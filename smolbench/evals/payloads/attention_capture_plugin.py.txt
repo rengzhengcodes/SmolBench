@@ -914,7 +914,7 @@ def _capture_tail(layer, job, session, n, view, q3, k3, v3, out2d, shared_from):
             entry["sink"] = sink.to(torch.float16).cpu().numpy() if sink is not None else None
     session["captured"][name] = entry
     session["gate"][name] = {"max_abs": max_abs, "max_rel": max_rel}
-    if max_rel > _gate_tol():
+    if not max_rel <= _gate_tol():  # a NaN error fails the gate too
         session["failed"] = "gate failed at %s: max_rel=%.3g > tol=%.3g (max_abs=%.3g)" % (
             name, max_rel, _gate_tol(), max_abs)
         _log(session["failed"])

@@ -371,6 +371,12 @@ def test_gate_fails_the_job_when_the_layer_lies_about_its_scale(monkeypatch, tmp
     assert done["ok"] is False and "gate failed" in done["error"]
     assert done["gate_max_rel"] > 3e-2
     assert not uploads
+    # A NaN error is not "within tolerance": it fails the gate as well.
+    liar.ref_scale = float("nan")
+    _arm(tmp_path, "nan", 4, t, [t - 1])
+    _run_forward([good, liar], t, d)
+    done = json.loads((tmp_path / "done" / "nan.r0.json").read_text())
+    assert done["ok"] is False and "gate failed" in done["error"] and not uploads
 
 
 def test_unarmed_forwards_and_length_mismatches_are_ignored(monkeypatch, tmp_path: Path) -> None:
