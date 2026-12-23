@@ -29,7 +29,7 @@ import fleet_status
 import lane_env
 import supervisor
 
-from smolbench.evals.results_store import ReplicateAddress, resolve_store
+from smolbench.core.results_store import ReplicateAddress, resolve_store
 
 # Match ec2's ready line, not its earlier in-flight line.
 SERVE_HEALTHY_RE = re.compile(r"serve_model: '.+?' is up at http://\S+")

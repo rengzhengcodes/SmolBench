@@ -132,11 +132,11 @@ def model_entry(key: str) -> dict:
 def serve_command(key: str) -> list[str]:
     """Build the `vllm serve` command for a self-hosted model.
 
-    Reads serving arguments from `smolbench.evals.providers.ec2.EC2_DEPLOY_SPECS` and removes
+    Reads serving arguments from `smolbench.core.ec2.lifecycle.EC2_DEPLOY_SPECS` and removes
     single-sequence settings (`--max-num-seqs 1`, `--enforce-eager`) because Horn runs batch
     requests.
     """
-    from smolbench.evals.providers.ec2 import (  # pylint: disable=import-outside-toplevel
+    from smolbench.core.ec2.lifecycle import (  # pylint: disable=import-outside-toplevel
         EC2_DEPLOY_SPECS,
     )
 

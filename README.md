@@ -89,7 +89,7 @@ What you set up yourself:
    `p5.48xlarge`, each using 192 vCPUs. In each hunted region request a Spot P-instance
    vCPU quota of at least 192, or the On-Demand quota when `EC2_MARKET=on-demand`.
    The default regions come from `[fleet].regions` in
-   `smolbench/evals/study_config.toml` with `AWS_REGION` prepended; override them with
+   `smolbench/core/study_config.toml` with `AWS_REGION` prepended; override them with
    `EC2_REGIONS`.
 4. **Results bucket.** Create your own S3 bucket with Block Public Access enabled and
    versioning enabled, or run
@@ -108,7 +108,7 @@ What you set up yourself:
    `iam:ListPolicies`, and `iam:AttachGroupPolicy`. Alternatively, provision the bucket
    yourself. Point the store at it with `SMOLBENCH_RESULTS_S3=s3://<your-bucket>` and
    `SMOLBENCH_RESULTS_S3_REGION`, or set `[results].bucket` and `[results].region` in
-   `smolbench/evals/study_config.toml`.
+   `smolbench/core/study_config.toml`.
 5. **Optional settings.** `EC2_KEY_NAME` names an existing key pair for SSH;
    `HF_TOKEN` is needed only for gated models; `EC2_S3_MODEL_CACHE` is an `s3://` URI
    for the model-weight cache.
@@ -314,7 +314,7 @@ which the table leaves out.
    ```
 
    `INDUCTION_MODELS` takes a comma-separated list. Leave it out to run the whole roster
-   in `smolbench/evals/study_config.toml`, which also holds models outside the table.
+   in `smolbench/core/study_config.toml`, which also holds models outside the table.
    The module docstring of `run_study.py` lists the other settings.
 
 1. Run the study, then terminate the instance:
@@ -360,7 +360,7 @@ The tests run offline. They use stub model servers and need no credentials.
 
 | Path | Contents |
 |---|---|
-| `smolbench/evals/` | Shared model client, serving specs, results storage, and tokenizers |
+| `smolbench/core/` | Shared model client, serving specs, results storage, and tokenizers |
 | `smolbench/induction/` | The induction task generator, reproduction CLI, and `iclr.json` |
 | `smolbench/deduction/horn/` | The Horn benchmark: theory generator, arms, checker, scoring modes, statistics, reproduction CLI, and `iclr.json` |
 | `scripts/deduction/horn/` | Sweep drivers for vLLM and Bedrock, chain-length calibration, and the demo |

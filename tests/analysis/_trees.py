@@ -10,8 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
-from smolbench.evals import Mark, Marks
-from smolbench.evals.quiz import COMPLIANT
+from smolbench.core import Mark, Marks
+from smolbench.core.quiz import COMPLIANT
 from tests._paths import NOTEBOOKS
 
 sys.path.insert(0, str(NOTEBOOKS / "induction" / "analysis"))

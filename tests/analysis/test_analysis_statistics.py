@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from scipy.stats import chi2, norm
 
-from smolbench.evals import Marks, study_config
+from smolbench.core import Marks, study_config
 from tests.analysis._trees import (
     FIRST_CELL, INFOS, MODELS, N_HARMONICS, N_PRIMARY, N_REPLICATES, build_tree, multiplicity_sim,
     power_analysis, run_captured, study_design,

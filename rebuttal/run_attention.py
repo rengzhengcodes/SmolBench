@@ -76,7 +76,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 _HERE = Path(__file__).resolve().parent
 
 #: Environment the EC2 provider reads WHEN IT IS IMPORTED (module-level constants), so
-#: it must be set before anything imports ``smolbench.evals.providers``. ``setdefault``
+#: it must be set before anything imports ``smolbench.core.ec2.lifecycle``. ``setdefault``
 #: keeps a value the caller already exported. The mirror is the fleet's weight cache (an
 #: instance without it fetches the checkpoint anonymously from the hub and its workers
 #: failed that way); 240 minutes is the provider's lifetime backstop, matching an AWS
@@ -95,7 +95,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import attention_replay as ar  # noqa: E402 -- must follow the environment defaults above
-from smolbench.evals.results_store import format_run_ts, utcnow  # noqa: E402
+from smolbench.core.results_store import format_run_ts, utcnow  # noqa: E402
 
 #: Per-batch ceiling (seconds) of one ``/attn`` call; 40 minutes.
 DEFAULT_BATCH_TIMEOUT_S: int = 2400
@@ -254,7 +254,7 @@ def _print_plan(model: str, results_root: Path, s3_uri: str, serve: Dict[str, ob
         Process exit code (``EXIT_OK``).
     """
     # Imported here: the module sets the provider's environment defaults at import time.
-    from smolbench.evals.providers import ec2
+    from smolbench.core.ec2 import lifecycle as ec2
 
     plan = ar.plan_replay(results_root, [model], s3_uri=s3_uri, **kwargs)[model]
     print(plan.summary())

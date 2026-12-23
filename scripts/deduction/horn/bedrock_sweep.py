@@ -32,7 +32,7 @@ for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
 # pylint: disable=wrong-import-position
 import sweep  # noqa: E402  (scripts/deduction/horn/sweep.py, same directory)
 from smolbench.deduction.horn.render import Rendered  # noqa: E402
-from smolbench.evals.openai_compat import ChatResult  # noqa: E402
+from smolbench.core.llm_compat.client import ChatResult  # noqa: E402
 
 _STOP_TO_FINISH = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length"}
 

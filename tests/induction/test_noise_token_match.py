@@ -6,7 +6,7 @@ import pytest
 from conftest import MergeEverythingTokenizer, StubTokenizer, TruncatingTokenizer
 from tests.induction._periodic import PERIODIC_TMPL, build_quizzes
 
-from smolbench.evals.tokenization import (
+from smolbench.core.tokenization import (
     WHITESPACE_UNITS, TiktokenTokenizer, Tokenizer, choose_whitespace_unit, token_matched_noise_prompt)
 from smolbench.induction.periodic import PeriodicConfig
 

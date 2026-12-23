@@ -26,8 +26,8 @@ import numpy as np
 import pytest
 from botocore.exceptions import ClientError
 
-from smolbench.evals import Mark, Marks, Numeric, attention, attention_analysis
-from smolbench.evals.quiz import COMPLIANT
+from smolbench.core import Mark, Marks, Numeric, attention, attention_analysis
+from smolbench.core.quiz import COMPLIANT
 from tests._paths import REPO_ROOT, load_by_path
 
 GEMMA, NEMO, DSV31 = "gemma-4-31b", "nemotron-3-super-120b-a12b", "deepseek-v3.1"
@@ -452,7 +452,7 @@ class CaptureBox:
     @staticmethod
     def _bind(name: str, *args: Any, **kwargs: Any) -> None:
         """``TypeError`` for a call the real provider function would refuse."""
-        from smolbench.evals.providers import ec2
+        from smolbench.core.ec2 import lifecycle as ec2
 
         inspect.signature(getattr(ec2, name)).bind(*args, **kwargs)
 
@@ -604,8 +604,8 @@ def cached_checkpoint(model: str, monkeypatch: Any) -> tuple[Any, Any]:
     """
     from huggingface_hub import try_to_load_from_cache
 
-    from smolbench.evals.providers import ec2
-    from smolbench.evals.tokenization import HFTokenizer, _pinned_revision
+    from smolbench.core.ec2 import lifecycle as ec2
+    from smolbench.core.tokenization import HFTokenizer, _pinned_revision
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     spec = ec2.EC2_DEPLOY_SPECS[model]
@@ -732,7 +732,7 @@ def horn_plan(horn: dict, **kw: Any) -> Any:
 
 def horn_replay(tmp_path: Path, horn: dict, box: CaptureBox, s3: FakeAws | None, monkeypatch: Any, **kw: Any) -> Any:
     """``replay`` of the deduction cells, with the state files under ``tmp_path``."""
-    from smolbench.evals.providers import ec2
+    from smolbench.core.ec2 import lifecycle as ec2
 
     monkeypatch.setattr(attention_replay(), "STATE_DIR", tmp_path / "state")
     # The resume check expects every rank of the plan's tp (derived from the real provider

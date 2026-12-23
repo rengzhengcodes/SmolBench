@@ -23,8 +23,8 @@ def log(msg: str) -> None:
     print(f"[{time.time() - T0:7.1f}s] {msg}", flush=True)
 
 
-from smolbench.evals.providers import (  # noqa: E402  (the shell already set env vars)
-    ec2,
+from smolbench.core.ec2 import (  # noqa: E402  (the shell already set env vars)
+    lifecycle as ec2,
 )
 
 log(f"tag={ec2.experiment_tag()} types={ec2.EC2_INSTANCE_TYPES} "
@@ -36,7 +36,8 @@ if STEP == "provision":
         f"region={state['region']} ip={state['public_ip']}")
 elif STEP == "serve_eval":
     os.environ["INFERENCE_PROVIDER"] = "ec2"
-    from smolbench.evals import ToF, provider
+    from smolbench.core import ToF
+    from smolbench.core.llm_compat import provider
     quiz = (
         ToF(prompt="Is 7 a prime number? Answer True or False only.", answer=True),
         ToF(prompt="Is 8 a prime number? Answer True or False only.", answer=False),

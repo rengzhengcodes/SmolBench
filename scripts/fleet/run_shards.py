@@ -22,7 +22,7 @@ from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence
 
 from supervisor import DRIVER, LOG_DIR, REPO_ROOT, VENV_PYTHON, ChildRun, Supervisor
 
-from smolbench.evals.study_config import load_study_config
+from smolbench.core.study_config import load_study_config
 
 FLEET = load_study_config().fleet
 

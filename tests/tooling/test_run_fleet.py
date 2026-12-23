@@ -14,10 +14,10 @@ from typing import Any
 
 import pytest
 
-from smolbench.evals import Mark, Marks
-from smolbench.evals.providers import ec2
-from smolbench.evals.quiz import COMPLIANT
-from smolbench.evals.study_config import load_study_config, roster_keys, tag_for
+from smolbench.core import Mark, Marks
+from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.quiz import COMPLIANT
+from smolbench.core.study_config import load_study_config, roster_keys, tag_for
 from tests._paths import NOTEBOOKS, REPO_ROOT, SCRIPTS, load_by_path
 from tests.fakes import FakeAws
 

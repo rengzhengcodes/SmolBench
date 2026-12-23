@@ -7,7 +7,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from scripts.results import provision_results_bucket as p
-from smolbench.evals import _aws
+from smolbench.core import _aws
 from tests.fakes import FakeAws, client_error
 
 

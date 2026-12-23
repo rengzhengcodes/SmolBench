@@ -17,8 +17,8 @@ import numpy as np
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from smolbench.evals import attention
-from smolbench.evals.quiz import Marks
+from smolbench.core import attention
+from smolbench.core.quiz import Marks
 from tests.fakes import (
     CONFIG, DS_SPECIALS, DSV31, GEMMA, NEMO, PAD, S3_PREFIX, S3_URI, STAMP_A, STAMP_B, CaptureBox,
     CharTokenizer, FakeAws, attention_replay, audit, audit_existing, build_jobs, cached_checkpoint, chat_template,
@@ -164,7 +164,7 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
 
 
 def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_and_never_sent(tmp_path) -> None:
-    from smolbench.evals.providers import ec2
+    from smolbench.core.ec2 import lifecycle as ec2
 
     assert ar.CAPTURE_MAX_MODEL_LEN[DSV31] == 49152 < ec2.EC2_DEPLOY_SPECS[DSV31]["max_model_len"] == 131072
     write_run(tmp_path, "intens", ["ab", "x" * 50_000], model=DSV31)  # one token per character

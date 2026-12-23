@@ -19,7 +19,7 @@ from smolbench.deduction.horn import stats
 from smolbench.deduction.horn.checker import designed_proof
 from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.theory import Theory
-from smolbench.evals.results_store import ReplicateAddress, S3ResultsStore
+from smolbench.core.results_store import ReplicateAddress, S3ResultsStore
 from smolbench.induction import repro as induction_repro
 from smolbench.induction.periodic import REVIEW_CONDITIONS
 from tests._paths import REPO_ROOT, load_by_path

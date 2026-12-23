@@ -10,7 +10,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
-from smolbench.evals.study_config import load_study_config
+from smolbench.core.study_config import load_study_config
 
 #: Configured regions and tag prefix, shared so listing matches launched instances.
 FLEET = load_study_config().fleet

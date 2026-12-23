@@ -1,7 +1,7 @@
 """The test template, arms and quiz builder shared by the periodic-quiz tests."""
 import string
 
-from smolbench.evals import Numeric, ToF
+from smolbench.core import Numeric, ToF
 from smolbench.induction.periodic import (CONDITIONS, Prompter, get_periodic_prompts, numeric_count_query_gen,
                                           quizzes_from_prompts, tof_membership_query_gen)
 

@@ -101,16 +101,16 @@ SHARD = _parse_shard("INDUCTION_SHARD")
 
 # ec2 freezes EC2_* constants at import, so imports follow load_dotenv.
 # pylint: disable=wrong-import-position
-from smolbench.evals import Numeric
-from smolbench.evals.experiment import validate_experiment_tag
-from smolbench.evals.providers import ec2
-from smolbench.evals.study_config import (
+from smolbench.core import Numeric
+from smolbench.core.experiment import validate_experiment_tag
+from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.study_config import (
     StudyParams,
     load_study_config,
     roster_keys,
     tag_for,
 )
-from smolbench.evals.tokenization import for_model
+from smolbench.core.tokenization import for_model
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import (
     CONDITIONS,

@@ -16,7 +16,7 @@ from typing import Mapping, Optional
 
 from supervisor import DRIVER, VENV_PYTHON
 
-from smolbench.evals.study_config import load_study_config, roster_keys
+from smolbench.core.study_config import load_study_config, roster_keys
 
 # Must precede run_study's module-scope logging, which fixes the root handler.
 logging.basicConfig(level=logging.INFO)
@@ -29,7 +29,7 @@ sys.modules[_spec.name] = run_study
 _spec.loader.exec_module(run_study)
 
 # This import follows run_study's dotenv setup, which ec2 reads at import time.
-from smolbench.evals.providers.ec2 import (  # noqa: E402
+from smolbench.core.ec2.lifecycle import (  # noqa: E402
     EC2_DEPLOY_SPECS,
     EC2_VLLM_IMAGE,
     gpu_info,
@@ -294,9 +294,9 @@ def lane_env(
 # Shutdown resolves the lane state file from the repo root, never cwd.
 _SHUTDOWN_SNIPPET = (
     "import os; "
-    "from smolbench.evals.results_store import repo_root; "
+    "from smolbench.core.results_store import repo_root; "
     "os.environ['EC2_STATE_FILE'] = str(repo_root() / os.environ['INDUCTION_STATE_FILE']); "
-    "from smolbench.evals.providers.ec2 import shutdown_instance; "
+    "from smolbench.core.ec2.lifecycle import shutdown_instance; "
     "shutdown_instance()"
 )
 

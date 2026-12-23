@@ -1,6 +1,6 @@
 """Single source of truth for repo-relative path anchors used across the test suite.
 
-tests/ is grouped into subject subdirectories (analysis/, tooling/, evals/,
+tests/ is grouped into subject subdirectories (analysis/, tooling/, core/,
 induction/, deduction/) while tests/conftest.py and tests/fixtures/ stay at the tests/ root
 (pytest resolves conftest.py by directory ancestry). Import
 these constants instead of hand-counting

@@ -5,7 +5,7 @@ import json
 import pytest
 import yaml
 
-from smolbench.evals.providers.ec2 import EC2_DEPLOY_SPECS
+from smolbench.core.ec2.lifecycle import EC2_DEPLOY_SPECS
 from smolbench.induction import repro
 from smolbench.induction.periodic import REVIEW_CONDITIONS
 from tests._paths import NOTEBOOKS, load_by_path

@@ -54,7 +54,7 @@ from smolbench.deduction.horn.extract import (  # noqa: E402
 from smolbench.deduction.horn.cli import parse_seeds  # noqa: E402
 from smolbench.deduction.horn.render import ARMS, Rendered, load_arm  # noqa: E402
 from smolbench.deduction.horn.theory import Theory  # noqa: E402
-from smolbench.evals.openai_compat import ChatClient, ChatResult  # noqa: E402
+from smolbench.core.llm_compat.client import ChatClient, ChatResult  # noqa: E402
 
 _FINAL_REASONS = ("stop", "length")
 
@@ -79,7 +79,7 @@ def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
         return {}
     if mode == "on":
         return {"chat_template_kwargs": {"enable_thinking": True}}
-    from smolbench.evals.study_config import (  # pylint: disable=import-outside-toplevel
+    from smolbench.core.study_config import (  # pylint: disable=import-outside-toplevel
         roster_keys,
     )
 
@@ -100,7 +100,7 @@ def provider_system_prompt(spec_key: str) -> str | None:
     default system message once any system message is sent, so the EC2 provider injects
     it.
     """
-    from smolbench.evals.providers import ec2  # pylint: disable=import-outside-toplevel
+    from smolbench.core.ec2 import lifecycle as ec2  # pylint: disable=import-outside-toplevel
 
     return ec2.EC2_DEPLOY_SPECS.get(spec_key, {}).get("system_prompt")
 

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.results import audit_run_completeness as audit
-from smolbench.evals.results_store import default_results_uri
+from smolbench.core.results_store import default_results_uri
 from tests._paths import SCRIPTS, load_by_path
 from tests.fakes import raiser
 

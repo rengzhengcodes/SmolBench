@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Tuple
 
-from smolbench.evals.experiment import Experiment
+from smolbench.core.experiment import Experiment
 from smolbench.induction import periodic
 
 

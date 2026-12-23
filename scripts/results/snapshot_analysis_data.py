@@ -15,7 +15,7 @@ import logging
 import pathlib
 from typing import Any, Dict, List, Tuple
 
-from smolbench.evals.results_store import resolve_results_location
+from smolbench.core.results_store import resolve_results_location
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 

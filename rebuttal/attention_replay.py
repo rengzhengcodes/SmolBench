@@ -4,7 +4,7 @@ The rebuttal collected the induction arms (``intens``, ``noise_intens``, ``exten
 ``related_intens``) and the deduction (Horn) arms from three hosted models and stored only text:
 the query, reasoning, and response. Because those hosted models expose no attention, this module
 rebuilds each transcript's token sequence, sends it to a spot GPU box running the vLLM
-attention-capture plugin (``smolbench.evals.attention`` is the store-agnostic client half), and
+attention-capture plugin (``smolbench.core.attention`` is the store-agnostic client half), and
 stores the attention arrays in a private S3 bucket. The offline reader (``read_captures``) computes
 the pad-mass ratio for the noise arm and the attention entropies; ``read_entropy_table`` returns
 both studies' entropies in one table.
@@ -201,9 +201,9 @@ from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Opti
 
 import numpy as np
 
-from smolbench.evals import attention, attention_analysis, tokenization
-from smolbench.evals.quiz import Marks
-from smolbench.evals.results_store import earliest_local_runs, format_run_ts, parse_s3_uri
+from smolbench.core import attention, attention_analysis, tokenization
+from smolbench.core.quiz import Marks
+from smolbench.core.results_store import earliest_local_runs, format_run_ts, parse_s3_uri
 
 _HERE = Path(__file__).resolve().parent
 # rebuttal/ is not a package; the guard covers a caller that loaded this file by path.
@@ -699,7 +699,7 @@ def _spec_repo_revision(model: str) -> Tuple[Dict[str, Any], str, Optional[str]]
     Raises:
         KeyError: When `model` has no deploy spec.
     """
-    from smolbench.evals.providers import ec2
+    from smolbench.core.ec2 import lifecycle as ec2
 
     spec = ec2.EC2_DEPLOY_SPECS.get(model)
     if spec is None:
@@ -2515,7 +2515,7 @@ def serve_settings(
             ...
         ValueError: gate_tol must be a finite number with 0 < gate_tol <= 0.05, got 0.06
     """
-    from smolbench.evals.providers import ec2
+    from smolbench.core.ec2 import lifecycle as ec2
 
     # Phase 1: validate each setting on its own, naming it in the message.
     if fill is not True and fill is not False:
@@ -2583,7 +2583,7 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
             has no file for the model, or ``job_ids`` names ids not among the built jobs (the
             message lists every missing id, sorted).
     """
-    from smolbench.evals.providers import ec2
+    from smolbench.core.ec2 import lifecycle as ec2
 
     horn = sel.study == "horn"
     spec = ec2.EC2_DEPLOY_SPECS[model]
@@ -3882,7 +3882,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         audit_workers: Jobs audited concurrently after shutdown (at least 1; peak memory scales
             with it). Each worker uses its own client from `s3_client_factory`.
         run_label: Distinguishes concurrent runs of one model in the tag and state file name.
-        ec2: Provider module or fake; defaults to ``smolbench.evals.providers.ec2``.
+        ec2: Provider module or fake; defaults to ``smolbench.core.ec2.lifecycle``.
         s3_client_factory: Returns a new S3 client per call; defaults to ``_default_s3_factory``.
         allow_horn_mass: Must be the singleton ``True`` for deduction mass mode (responses reach
             131072 tokens).
@@ -3924,7 +3924,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     """
     # Phase 0: a bad selection, fill mode without an allow-list and a bad serve setting
     # are refused before anything is read or built (and so before the gate and every client).
-    from smolbench.evals.providers import ec2 as real_ec2
+    from smolbench.core.ec2 import lifecycle as real_ec2
 
     sel = ReplaySelection(results_root=results_root, **select)
     # Design: fill needs an explicit allow-list. Fill adds objects under existing keys, so it
@@ -4271,7 +4271,7 @@ def _default_s3_factory() -> Any:
 
     Configures ``signature_version="s3v4"`` because V2 presigned URLs silently drop
     ``IfNoneMatch``. Builds a new ``Session`` on every call so rotated credentials are picked
-    up (``smolbench.evals._aws.fresh_client`` accepts no client config).
+    up (``smolbench.core._aws.fresh_client`` accepts no client config).
     """
     import boto3.session
     from botocore.config import Config
@@ -4476,7 +4476,7 @@ def audit_existing(
     # NOTE: planning imports the EC2 provider module (``_plan_one`` and the manifest need
     # its deploy specs). Only the import: nothing here calls provisioning, serving or
     # shutdown, and the function takes no provider argument.
-    from smolbench.evals.providers import ec2 as real_ec2
+    from smolbench.core.ec2 import lifecycle as real_ec2
 
     if arrays not in ("sample", "all"):
         raise ValueError(f"arrays must be 'sample' or 'all', got {arrays!r}")
