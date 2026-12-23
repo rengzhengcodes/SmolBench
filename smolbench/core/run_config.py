@@ -1,8 +1,8 @@
 """Load one named run of a YAML run file through the pydantic schema its driver declares.
 
 A run file holds ``runs`` (name to parameters) and optional ``defaults`` under every run. The
-driver's models, subclasses of ``RunModel``, are the whole schema; this module only reads the file,
-picks the run and words the errors.
+driver's models, subclasses of ``RunModel``, are the schema, and the whole file is validated
+into ``RunFile`` before any run is used.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 import yaml
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 
 class RunModel(BaseModel):
@@ -21,15 +21,23 @@ class RunModel(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
-class RunFile(RunModel):
-    """The layout of a run file."""
+class RunFile[Run](RunModel):
+    """A run file: every named run, already laid over ``defaults``."""
 
-    defaults: Optional[dict[str, Any]] = None
-    runs: dict[str, dict[str, Any]]
+    defaults: dict[str, Any] = {}
+    runs: dict[str, Run]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lay_runs_over_defaults(cls, data: Any) -> Any:
+        try:
+            return {**data, "runs": {name: {**data.get("defaults", {}), **run} for name, run in data["runs"].items()}}
+        except (AttributeError, KeyError, TypeError):
+            return data  # not the layout; the field checks say what is wrong
 
 
 class _NoDuplicateKeys(yaml.SafeLoader):
-    """Refuse a mapping that repeats a key; plain YAML keeps the last one silently."""
+    """Refuse a mapping that repeats a key; YAML and pydantic both keep the last one silently."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
         keys = [self.construct_object(key, deep=True) for key, _ in node.value]
@@ -38,39 +46,30 @@ class _NoDuplicateKeys(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def _validate(schema: Any, data: Any, where: str) -> Any:
-    """Validate ``data``; the error has one line per problem, ``<key>: <problem>``, under ``where``."""
-    try:
-        return TypeAdapter(schema).validate_python(data)
-    except ValidationError as err:
-        lines = [where + ":"]
-        for error in err.errors():
-            got = "" if isinstance(error["input"], dict) else f", got {error['input']!r}"
-            lines.append(": ".join(filter(None, [".".join(map(str, error["loc"])), error["msg"] + got])))
-        raise ValueError("\n  ".join(lines)) from err
-
-
 def load_run(path: Path | str, name: Optional[str], schema: Any) -> Any:
-    """Return run ``name`` of the run file ``path``, its keys laid over ``defaults``.
+    """Return run ``name`` of the run file ``path``.
 
     Args:
         path: The run file.
         name: A key of ``runs``.
-        schema: A ``RunModel`` subclass, or a discriminated union of them. Pydantic starts the keys
-            it reports for a union with the value of the discriminator (``horn.reps``).
+        schema: A ``RunModel`` subclass, or a discriminated union of them.
 
     Raises:
-        ValueError: On any problem; the message names the file, the run and every offending key.
+        ValueError: On any problem in the file, with one line per offending key
+            (``runs.<name>.<key>: <problem>``), or when ``name`` is not a run of it.
     """
     try:
         data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=_NoDuplicateKeys)  # noqa: S506
+        runs = RunFile[schema].model_validate(data).runs
+    except ValidationError as err:
+        lines = (f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in err.errors())
+        raise ValueError("\n  ".join([f"{path}:", *lines])) from err
     except (yaml.YAMLError, ValueError) as err:
         raise ValueError(f"{path}: {err}") from err
-    file = _validate(RunFile, data, str(path))
-    if name not in file.runs:
+    if name not in runs:
         problem = "no run name given" if name is None else f"no run {name!r}"
-        raise ValueError("\n  ".join([f"{path}: {problem}; the runs are:", *file.runs]))
-    return _validate(schema, {**(file.defaults or {}), **file.runs[name]}, f"{path}: run {name!r}")
+        raise ValueError("\n  ".join([f"{path}: {problem}; the runs are:", *runs]))
+    return runs[name]
 
 
 def run_from_argv(schema: Any, argv: Optional[Sequence[str]] = None) -> Any:

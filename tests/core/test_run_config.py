@@ -27,15 +27,15 @@ def test_defaults_lie_under_the_keys_of_the_run(config):
 
 
 @pytest.mark.parametrize("text, message", [
-    ("runs: {a: {model: m, rep: 1}}", "run 'a':\n  rep: Extra inputs are not permitted, got 1"),
-    ("defaults: {rep: 1}\nruns: {a: {model: m}}", "run 'a':\n  rep: Extra inputs"),
-    ("runs: {a: {rep: 1}}", "run 'a':\n  model: Field required\n  rep: Extra inputs"),
-    ("runs: {a: {model: m, reps: '1'}}", "run 'a':\n  reps: Input should be a valid integer, got '1'"),
-    ("runs: {a: {model: m, reps: true, minutes: true}}", "run 'a':\n  reps: .* got True\n  minutes: "),
+    ("runs: {a: {model: m, rep: 1}}", "\n  runs.a.rep: Extra inputs are not permitted"),
+    ("defaults: {rep: 1}\nruns: {a: {model: m}}", "\n  runs.a.rep: Extra inputs"),
+    ("runs: {a: {rep: 1}}", "\n  runs.a.model: Field required\n  runs.a.rep: Extra inputs"),
+    ("runs: {a: {model: m, reps: '1'}}", "\n  runs.a.reps: Input should be a valid integer"),
+    ("runs: {a: {model: m, reps: true, minutes: true}}", "\n  runs.a.reps: .*\n  runs.a.minutes: "),
     ("runs:\n  a: {model: m}\n  a: {model: n}", "key 'a' appears twice"),
     ("runs: {a: {model: m, reps: 1, reps: 2}}", "key 'reps' appears twice"),
     ("runs: {a: }", "\n  runs.a: "), ("runs: {b: {model: m}}", "no run 'a'; the runs are:\n  b"),
-    ("default: {reps: 1}\nruns: {a: {model: m}}", "\n  default: Extra inputs"), ("", "\n  Input should be"), ("runs: [", "")])
+    ("default: {reps: 1}\nruns: {a: {model: m}}", "\n  default: Extra inputs"), ("", "\n  : Input should be"), ("runs: [", "")])
 def test_a_bad_file_is_an_error_naming_the_file_the_run_and_the_key(config, text, message):
     with pytest.raises(ValueError, match=r"c\.yaml: ?" + message):
         load_run(config(text), "a", Schema)

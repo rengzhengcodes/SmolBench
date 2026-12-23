@@ -230,7 +230,7 @@ BAD_VALUES = {"rep_indices": [["a"], [-1], [], "0,2", [1.5], [True], [3]], "rows
 def test_bad_values_are_errors_before_any_billed_call(cli, mantle, tmp_path, bad):
     rp, calls = cli
     horn_only = {} if "study" in bad else {"reps": 3}
-    with pytest.raises(SystemExit, match=rf"config\.yaml: run 'one':\n  .*\b{next(iter(bad))}\b") as err:
+    with pytest.raises(SystemExit, match=rf"config\.yaml:\n  runs\.one\b.*\b{next(iter(bad))}\b") as err:
         rp.main(_argv(tmp_path, **SMOKE_HORN | {"concurrency": 8} | horn_only | bad))
     # A message as the code exits with 1, not 2, which here means "stopped after failures: run again".
     assert isinstance(err.value.code, str) and calls["mint"] == 0 and calls["probe"] == 0 and not _posts(mantle)
