@@ -722,7 +722,7 @@ def test_class_4_labels_leave_every_existing_array_identical(box, monkeypatch) -
 def test_answer_sums_equal_the_all_rows_computation_restricted_to_class_4_rows(box, monkeypatch) -> None:
     t, qs, n_answer = 36, 18, 7
     monkeypatch.setattr(box.plugin, "MASS_CHUNK_ELEMENTS", 4 * 36 * 5)  # the answer straddles chunks
-    layers = [_attn(0, 4, 2), _attn(1, sinks=torch.full((4,), 1.5)), _attn(2, 4, 2, window=12)]
+    layers = [_attn(0, 4, 2), _attn(1, sinks=torch.linspace(-1.5, 3.0, 4)), _attn(2, 4, 2, window=12)]
     classes = [0] * 9 + [1] * 7 + [2] * 2 + [3] * (t - qs - n_answer) + [4] * n_answer
     box.arm("ans", t, [t - 1, 25], mode="summary", query_start=qs, classes=classes)
     refs = _run_forward(layers, t, seed=21)
@@ -938,8 +938,7 @@ def test_register_logs_the_execute_model_timeout(monkeypatch, tmp_path, capsys, 
         monkeypatch.setenv("VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS", timeout)
     Box(monkeypatch, tmp_path)
     lines = [line for line in capsys.readouterr().out.splitlines() if "registered" in line]
-    assert lines and "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS" in lines[-1]
-    assert timeout is None or timeout in lines[-1]
+    assert lines and f"VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS={timeout or 'unset'}," in lines[-1]
 
 
 # --------------------------------------------------------------------------- no-overwrite PUT, fill mode

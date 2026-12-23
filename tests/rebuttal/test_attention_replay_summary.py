@@ -102,19 +102,21 @@ def _verdicts(cap, job, name, edits) -> list[bool]:
 
 def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> None:
     """Each bound is probed just inside and just outside it."""
+    row_sum, chain_abs, rel, ceil = tolerances = (2e-2, 0.05, 2e-3, 1e-2)
+    assert tolerances == (ar._ROW_SUM_TOL, ar._PE_CHAIN_ABS_TOL, ar._PE_CHAIN_REL_TOL, ar._ENTROPY_CEIL_TOL)
     cap, job, _s3 = _stored(20)
     s, p = cap["summary"], RESPONSE
     # sum_mass + sum_sink may deviate from P by _ROW_SUM_TOL per row.
     assert _verdicts(cap, job, "sum_mass", [
-        lambda a, f=f: a + np.array([0, 0, 0, f * ar._ROW_SUM_TOL * p]) for f in (0.5, 1.5)]) == [True, False]
+        lambda a, f=f: a + np.array([0, 0, 0, f * row_sum * p]) for f in (0.5, 1.5)]) == [True, False]
     # The chain rule: n * (abs + rel) + rel * sum_entropy, over the n rows that define it.
-    n, rel = int(s["n_prompt_entropy"][0, 0]), ar._PE_CHAIN_REL_TOL
-    tol = n * (ar._PE_CHAIN_ABS_TOL + rel) + rel * float(s["sum_entropy"][0, 0])
+    n = int(s["n_prompt_entropy"][0, 0])
+    tol = n * (chain_abs + rel) + rel * float(s["sum_entropy"][0, 0])
     for bound, sign in ((s["sum_chain_hi"][0, 0], 1), (s["sum_chain_lo"][0, 0], -1)):
         assert _verdicts(cap, job, "sum_m_hp", [
             lambda a, v=bound + sign * f * tol: np.where(CELL_00, v, a) for f in (0.5, 1.5)]) == [True, False]
     # sum_entropy / P <= mean_i ln(query_start + i + 1 + sink) + _ENTROPY_CEIL_TOL; layer 0 has no sink.
-    ceiling = np.mean(np.log(cap["query_start"] + np.arange(p) + 1)) + ar._ENTROPY_CEIL_TOL
+    ceiling = np.mean(np.log(cap["query_start"] + np.arange(p) + 1)) + ceil
     assert _verdicts(cap, job, "sum_entropy", [
         lambda a, v=(ceiling + excess) * p: np.where(CELL_00, v, a) for excess in (-1e-3, 5e-3)]) == [True, False]
 

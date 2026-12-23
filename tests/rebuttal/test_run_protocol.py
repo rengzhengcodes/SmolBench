@@ -1,6 +1,7 @@
 """Offline tests for ``rebuttal/run_protocol.py`` against the shared OpenAI stub."""
 # pylint: disable=redefined-outer-name,unused-argument  # fixtures are imported and requested by name
 import argparse
+import inspect
 import os
 import sys
 from datetime import datetime, timezone
@@ -97,9 +98,10 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     cli, tmp_path, monkeypatch, capsys
 ):
     rp, calls = cli
-    seen = {}
+    seen, signature = {}, inspect.signature(bt.run_horn)
 
     def fake_run_horn(model, region, reasoning, _rung, seeds, reps, **kw):
+        signature.bind(model, region, reasoning, _rung, seeds, reps, **kw)
         seen.update(model=model.key, region=region, reasoning=reasoning, seeds=seeds, reps=reps, **kw)
         return []
 

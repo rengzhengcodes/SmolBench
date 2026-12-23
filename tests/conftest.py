@@ -300,7 +300,8 @@ def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
     from smolbench.core.ec2 import lifecycle as ec2
 
     refuse = raiser(AssertionError("audit_existing reached EC2 or built a real AWS client"))
-    for name in ("provision_spot_instance", "serve_model", "shutdown_instance", "attn_start", "attn_status"):
+    for name in ("provision_spot_instance", "serve_model", "shutdown_instance", "attn_start", "attn_status",
+                 "attn_full_status", "agent_status"):
         monkeypatch.setattr(ec2, name, refuse)
     monkeypatch.setattr(attention_replay(), "_default_s3_factory", refuse)
     monkeypatch.setattr("boto3.session.Session", refuse)

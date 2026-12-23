@@ -18,14 +18,14 @@ from tests.fakes import (
 
 ar = attention_replay()
 ARMS = ("lem", "pad", "tjunk", "both")
-CELLS = [("m64", 100), ("m20", 100), ("m20", 101)]
+CELLS = [("m64", 100), ("m64", 101), ("m20", 100), ("m20", 101)]
 
 
 @pytest.fixture(scope="module")
 def rungs(tmp_path_factory) -> Path:
     """The cells of ``CELLS``, rendered with every arm."""
     root = tmp_path_factory.mktemp("rungs")
-    ar.bt.render_horn_rung(64, [100], rungs_dir=root)
+    ar.bt.render_horn_rung(64, [100, 101], rungs_dir=root)
     ar.bt.render_horn_rung(20, [100, 101], rungs_dir=root)
     return root
 
@@ -215,7 +215,7 @@ def _horn(tmp_path: Path, rungs: Path, cells, arms) -> dict:
 
 
 def test_the_labels_change_only_the_added_lines_and_the_plan_counts_them(tmp_path: Path, rungs) -> None:
-    horn = _horn(tmp_path, rungs, CELLS[:2], ARMS)
+    horn = _horn(tmp_path, rungs, CELLS[::2], ARMS)
     default, errors = build_jobs(Path("unused"), **horn)
     labelled, label_errors = build_jobs(Path("unused"), **horn, label_added_lines=True)
     assert errors == label_errors == [] and len(default) == len(labelled) == 8
