@@ -1,10 +1,10 @@
 """Run a staged live smoke test of the smolbench EC2 provider.
 
-Invoke as ``ec2_lifecycle_smoke.py <step>``. The provisioning code reads its
-most provisioning configuration at IMPORT time, so EC2_INSTANCE_TYPES,
-EC2_REGIONS, EC2_ROOT_VOLUME_GB and EC2_IDLE_TIMEOUT_MIN must be set in the
-environment before the script starts; EC2_EXPERIMENT_TAG and EC2_STATE_FILE
-are read at call time, but every step shares one, so set them up front too.
+Invoke as ``ec2_lifecycle_smoke.py <step>``. Most provisioning configuration is read
+at import time, so EC2_INSTANCE_TYPES, EC2_REGIONS, EC2_ROOT_VOLUME_GB, and
+EC2_IDLE_TIMEOUT_MIN must be set in the environment before the script starts.
+EC2_EXPERIMENT_TAG and EC2_STATE_FILE are read at call time, but every step shares
+one, so set them up front too.
 """
 import json
 import os
@@ -23,8 +23,8 @@ def log(msg: str) -> None:
     print(f"[{time.time() - T0:7.1f}s] {msg}", flush=True)
 
 
-from smolbench.evals.providers import (  # noqa: E402  (the shell already set env vars)
-    ec2,
+from smolbench.core.ec2 import (  # noqa: E402  (the shell already set env vars)
+    lifecycle as ec2,
 )
 
 log(f"tag={ec2.experiment_tag()} types={ec2.EC2_INSTANCE_TYPES} "
@@ -36,7 +36,8 @@ if STEP == "provision":
         f"region={state['region']} ip={state['public_ip']}")
 elif STEP == "serve_eval":
     os.environ["INFERENCE_PROVIDER"] = "ec2"
-    from smolbench.evals import ToF, provider
+    from smolbench.core import ToF
+    from smolbench.core.llm_compat import provider
     quiz = (
         ToF(prompt="Is 7 a prime number? Answer True or False only.", answer=True),
         ToF(prompt="Is 8 a prime number? Answer True or False only.", answer=False),

@@ -1,6 +1,6 @@
 """Single source of truth for repo-relative path anchors used across the test suite.
 
-tests/ is grouped into subject subdirectories (analysis/, tooling/, evals/,
+tests/ is grouped into subject subdirectories (analysis/, tooling/, core/,
 induction/, deduction/) while tests/conftest.py and tests/fixtures/ stay at the tests/ root
 (pytest resolves conftest.py by directory ancestry). Import
 these constants instead of hand-counting
@@ -21,7 +21,9 @@ SCRIPTS = REPO_ROOT / "scripts"
 NOTEBOOKS = REPO_ROOT / "notebooks"
 
 
-def load_by_path(path: Path, name: str, *, snapshot_env: bool = False) -> ModuleType:
+def load_by_path(
+    path: Path, name: str, *, snapshot_env: bool = False, on_path: bool = False
+) -> ModuleType:
     """Load `path` as module `name` and register it during execution.
 
     Registered in ``sys.modules`` before exec because a PEP 563 dataclass in the
@@ -38,11 +40,17 @@ def load_by_path(path: Path, name: str, *, snapshot_env: bool = False) -> Module
     snapshot_env : bool, optional
         Restore ``os.environ`` after the module executes.
 
+    on_path : bool, optional
+        Put the file's folder on ``sys.path`` first, for a script that imports its
+        siblings by bare name.
+
     Returns
     -------
     ModuleType
         Executed module.
     """
+    if on_path and str(path.parent) not in sys.path:
+        sys.path.insert(0, str(path.parent))
     saved = dict(os.environ) if snapshot_env else None
     try:
         spec = importlib.util.spec_from_file_location(name, path)

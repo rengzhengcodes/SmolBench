@@ -21,13 +21,11 @@ requires-python = ">=3.12,<3.13"
 # known to work here rather than the minimum ever supported.
 dependencies = [
     # 1.4 is the first release with Parallel(return_as="generator_unordered"),
-    # which smolbench.evals.openai_compat.ChatClient.evaluate streams results through.
+    # which smolbench.core.llm_compat.client.ChatClient.evaluate streams results through.
     "joblib>=1.4",
     "numpy>=2.4.3",
-    # smolbench.induction uses OrderedSet for deterministic, order-preserving sets.
-    "ordered-set>=4.1.0",
     "requests>=2.33.1",
-    # smolbench.evals.tokenization loads the tokenizer of the model under test
+    # smolbench.core.tokenization loads the tokenizer of the model under test
     # (its `tokenizer.json` off the HF hub) so smolbench.induction can pad its
     # noise arm to an exact TOKEN count. Core, not optional: without a
     # tokenizer the induction benchmarks cannot build one of their three
@@ -52,16 +50,16 @@ dev = [
     # Offline test suite under tests/ (stub-server provider round trips,
     # golden quiz regressions, ec2 payload checks) -- no AWS creds needed.
     "pytest>=8.0",
-    # tests/evals/test_dsv4_chat_template.py renders the inline DeepSeek-V4 serving
+    # tests/core/test_dsv4_chat_template.py renders the inline DeepSeek-V4 serving
     # template and byte-compares it against the vendored shipped encoding; the
     # pin must RUN (not importorskip away).
     "jinja2>=3.1",
 ]
 
-# AWS lifecycle paths: SageMaker endpoint provisioning + token minting in
-# smolbench/evals/providers/aws.py and EC2 spot provisioning in smolbench/evals/providers/ec2.py.
-# Both modules import these lazily, so plain inference through either
-# provider needs neither package; only provision/teardown/minting does. A
+# AWS lifecycle paths: EC2 spot provisioning in smolbench/core/ec2/lifecycle.py
+# and Bedrock token minting in scripts/smoke/bedrock_smoke.py. ec2/lifecycle.py imports
+# boto3 lazily and the aws provider needs no AWS SDK, so plain inference through
+# either provider needs neither package; only provision/teardown/minting does. A
 # named extra keeps that dependency import-testable without dragging in
 # notebook UI tooling.
 aws = [
@@ -112,16 +110,16 @@ include-package-data = false
 # Byte-exact on-instance payloads (cloud-init templates + the py3.10 control
 # agent/watchdog) shipped as data files inside the payloads subpackage.
 # setuptools auto-includes only *.py, so without this a non-editable install
-# would drop them and smolbench.evals.payloads would fail at import. The
+# would drop them and smolbench.core.ec2.payloads would fail at import. The
 # non-.py extensions are deliberate: they keep black/isort/pylint and the
 # import machinery away from files whose bytes are a production contract.
-"smolbench.evals.payloads" = ["*.sh", "*.py.txt"]
+"smolbench.core.ec2.payloads" = ["*.sh", "*.py.txt"]
 # study_config.toml (the committed results-bucket/fleet/roster config every
 # evals consumer reads): same reasoning as the payloads entry above --
 # include-package-data = false means setuptools picks up only *.py, so
 # without this entry a non-editable install would drop the .toml and every
-# importer of smolbench.evals.study_config would fail at import.
-"smolbench.evals" = ["*.toml"]
+# importer of smolbench.core.study_config would fail at import.
+"smolbench.core" = ["*.toml"]
 # iclr.json: the recorded protocol of the ICLR runs, read by smolbench.deduction.horn.repro
 # and smolbench.induction.repro.
 "smolbench.deduction.horn" = ["*.json"]

@@ -1,9 +1,8 @@
 """Run one study of the Bedrock protocol for one model from the command line.
 
-``bedrock_trio.ipynb`` runs the models one after another at a low concurrency, which is
-too slow for the full protocol (2,400 Horn cells per model, some of them 15 minutes
-long). This script runs one study for one model per process, so that one process per model
-can run side by side, each with its own concurrency, deadline and failure limit::
+``bedrock_trio.ipynb`` runs models sequentially at low concurrency, which is too slow for the full
+protocol (2,400 Horn cells per model, some 15 minutes long). Running one study and one model per
+process lets models run side by side with independent concurrency, deadlines, and failure limits::
 
     python rebuttal/run_protocol.py induction --model <key> [--seeds 0-29]
         [--concurrency 12] [--smoke] [--region us-east-1] [--no-s3] [--skip-prompt-check]
@@ -12,30 +11,26 @@ can run side by side, each with its own concurrency, deadline and failure limit:
         [--max-consecutive-failures 8] [--push-every 200] [--smoke] [--region us-east-1]
         [--no-s3] [--rep-indices 0,2] [--rows-label LABEL] [--ramp-start K [--ramp-minutes 30]]
 
-The steps are those of the notebook: check the results bucket, mint a Bedrock token that
-belongs to this process, resolve the model's Bedrock id, find the reasoning arguments with
-one small billed request (and refuse to go on if the model does not reason), then run the
-study. Both studies resume from the bucket, so a run that stopped (at its deadline, or
-after repeated failures) is continued by running the same command again.
+Each run checks the results bucket, mints a Bedrock token belonging to this process, finds the
+reasoning arguments with one small billed request (refusing to proceed if the model does not
+reason), and runs the study. Both studies resume from the bucket, so rerunning the same command
+continues after a deadline stop or repeated failures.
 
-Two processes can collect one model's cells at once, for example from two Bedrock regions
-without confounding arm with region: give each its own cells (``--rep-indices 0,2`` in one,
-``--rep-indices 1`` in the other, so that every arm has the same mix of regions) and its own
-local rows file (``--rows-label``, which names ``horn/<model>--<label>.jsonl``; the rows lock
-is per file). Each process pulls the bucket's rows before it chooses cells and pushes only
-rows the bucket lacks. A labelled file is a working copy: the reports read
-``horn/<model>.jsonl``, which ``bedrock_trio.pull_horn_rows`` refreshes from the bucket. The
-caller keeps the cells disjoint; ``run_horn`` prints how many of its cells were already
-done at the start and how many rows it wrote for cells the bucket covers twice at the end.
-``--ramp-start K`` starts with at most K cells in flight and doubles that every
-``--ramp-minutes`` (default 30) up to ``--concurrency``, because Bedrock answers 503 when
-the load more than doubles within 30 minutes.
+Two processes can collect one model's cells concurrently (for example, across two Bedrock regions
+without confounding arm with region) by giving each disjoint cells (``--rep-indices``) and its own
+local rows file (``--rows-label``, naming ``horn/<model>--<label>.jsonl``; the rows lock is per
+file). Each process pulls bucket rows before choosing cells and pushes only rows the bucket lacks.
+A labelled file is a working copy; reports read ``horn/<model>.jsonl``, refreshed from the bucket
+by ``bedrock_trio.pull_horn_rows``. The caller keeps cells disjoint; ``run_horn`` prints how many
+were already done at start and how many were covered twice at the end. ``--ramp-start K`` caps
+in-flight cells at K and doubles every ``--ramp-minutes`` (default 30) up to ``--concurrency``,
+avoiding Bedrock 503 responses when load more than doubles within 30 minutes.
 
-Exit code: 0 when the run finished or stopped at its deadline, 2 when ``run_horn`` stopped
-after consecutive failures (``bedrock_trio.HornRunStopped``, usually expired credentials),
-1 on any other error, including a command line that does not parse.
+Exit codes: 0 when the run finishes or stops at its deadline; 2 when ``run_horn`` stops after
+consecutive failures (``bedrock_trio.HornRunStopped``, usually expired credentials); 1 on any other
+error, including unparseable command-line arguments.
 
-Importing this module touches neither AWS nor the network.
+This module imports without touching AWS or the network.
 """
 
 from __future__ import annotations
@@ -73,78 +68,23 @@ DEFAULT_HORN_CONCURRENCY = 24
 EXIT_OK, EXIT_ERROR, EXIT_STOPPED = 0, 1, 2
 
 
-def parse_seeds(text: str) -> list[int]:
-    """Parse a seed list such as ``"100-103"``, ``"100,105"`` or ``"0-3,10"``.
-
-    A range ``a-b`` includes both ends. Items are separated by commas; a seed named twice
-    is kept once, in the position of its first mention.
-
-    Parameters
-    ----------
-    text : str
-        The list. Seeds are non-negative integers, and a range needs ``a <= b``.
-
-    Returns
-    -------
-    list[int]
-        The seeds, in the order given.
-
-    Raises
-    ------
-    argparse.ArgumentTypeError
-        If an item is not an integer or a range, a range runs backwards, or the list is
-        empty.
-
-    Examples
-    --------
-    >>> parse_seeds("100-103")
-    [100, 101, 102, 103]
-    >>> parse_seeds("100,105")
-    [100, 105]
-    >>> parse_seeds("0-1,5,1")
-    [0, 1, 5]
-    """
-    seeds: list[int] = []
-    for item in text.split(","):
-        item = item.strip()
-        lo, sep, hi = item.partition("-")
-        try:
-            first, last = int(lo), int(hi) if sep else int(lo)
-        except ValueError:
-            raise argparse.ArgumentTypeError(
-                f"bad seed list {text!r}: {item!r} is neither an integer nor a range such as 100-199"
-            ) from None
-        if first < 0 or last < first:
-            raise argparse.ArgumentTypeError(f"bad seed list {text!r}: {item!r} is not a range of non-negative seeds")
-        seeds += range(first, last + 1)
-    # dict.fromkeys: each seed once, in first-mention order.
-    return list(dict.fromkeys(seeds))
-
-
 def parse_deadline(text: str) -> datetime:
-    """Parse an ISO 8601 timestamp that carries a UTC offset (``Z`` is accepted).
+    """Parse an ISO 8601 timestamp with a UTC offset (``Z`` accepted).
 
-    Parameters
-    ----------
-    text : str
-        For example ``2026-11-16T10:30:00Z`` or ``2026-11-16T11:30:00+01:00``.
+    Args:
+        text: Timestamp string such as ``2026-11-16T10:30:00Z`` or ``2026-11-16T11:30:00+01:00``.
 
-    Returns
-    -------
-    datetime
-        A timezone-aware instant.
+    Returns:
+        Timezone-aware instant.
 
-    Raises
-    ------
-    argparse.ArgumentTypeError
-        If the text is not an ISO 8601 timestamp, or has no UTC offset. A naive time is
-        refused because the host's zone is not the operator's: the same text would mean
-        different instants on different machines.
+    Raises:
+        argparse.ArgumentTypeError: If ``text`` is not an ISO 8601 timestamp or lacks a UTC
+            offset (naive times are refused because the host timezone may differ from the
+            operator's).
 
-    Examples
-    --------
-    >>> parse_deadline("2026-11-16T10:30:00Z").isoformat()
-    '2026-11-16T10:30:00+00:00'
+    Example:
+        >>> parse_deadline("2026-11-16T10:30:00Z").isoformat()
+        '2026-11-16T10:30:00+00:00'
     """
     try:
         when = datetime.fromisoformat(text)
@@ -159,42 +99,17 @@ def parse_deadline(text: str) -> datetime:
     return when
 
 
-def _positive_int(text: str) -> int:
-    """An integer of at least 1; a bad value is a usage error, raised before any billed call."""
-    try:
-        value = int(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
-    if value < 1:
-        raise argparse.ArgumentTypeError(f"{text!r} must be at least 1")
-    return value
-
-
-def _non_negative_int(text: str) -> int:
-    """An integer of at least 0 (see ``_positive_int``)."""
-    try:
-        value = int(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
-    if value < 0:
-        raise argparse.ArgumentTypeError(f"{text!r} must not be negative")
-    return value
-
-
 def _index_list(text: str) -> list[int]:
-    """Parse a comma list of non-negative integers such as ``"0,2"``; each is kept once, in order.
+    """Parse a comma-separated list of non-negative integers, deduplicating in order.
 
-    Raises
-    ------
-    argparse.ArgumentTypeError
-        If an item is not a non-negative integer, or the list is empty.
+    Raises:
+        argparse.ArgumentTypeError: If any item is not a non-negative integer or the list is empty.
 
-    Examples
-    --------
-    >>> _index_list("0,2")
-    [0, 2]
-    >>> _index_list("1,1")
-    [1]
+    Examples:
+        >>> _index_list("0,2")
+        [0, 2]
+        >>> _index_list("1,1")
+        [1]
     """
     items = [item.strip() for item in text.split(",")]
     if not all(item.isascii() and item.isdigit() for item in items):
@@ -203,29 +118,17 @@ def _index_list(text: str) -> list[int]:
 
 
 def _rows_label(text: str) -> str:
-    """A rows-file label: only ``A-Za-z0-9._-`` (it becomes part of a file name)."""
+    """Validate a rows-file label containing only ``A-Za-z0-9._-`` (used in filenames)."""
     if not bt.HORN_LABEL.fullmatch(text):
         raise argparse.ArgumentTypeError(f"bad label {text!r}: use only A-Za-z0-9._- (at least one character)")
     return text
 
 
-def _positive_float(text: str) -> float:
-    """A finite number above 0 (see ``_positive_int``)."""
-    try:
-        value = float(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
-    if not 0 < value < float("inf"):
-        raise argparse.ArgumentTypeError(f"{text!r} must be positive and finite")
-    return value
-
-
 class _Parser(argparse.ArgumentParser):
-    """An ``ArgumentParser`` whose usage errors exit with 1, not argparse's 2.
+    """ArgumentParser subclass whose usage errors exit with code 1 instead of 2.
 
-    Exit code 2 means "``run_horn`` stopped after consecutive failures" here, and a
-    wrapper that reacts to it (refresh the credentials, start again) must not mistake a
-    mistyped option for it.
+    Exit code 2 is reserved for ``run_horn`` stopping after consecutive failures so wrappers
+    retrying on expired credentials do not confuse a mistyped option with a stopped run.
     """
 
     def error(self, message: str) -> NoReturn:
@@ -234,10 +137,10 @@ class _Parser(argparse.ArgumentParser):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The command-line parser: subcommands ``induction`` and ``horn``.
+    """Return the CLI parser with ``induction`` and ``horn`` subcommands.
 
-    A seed list or the arms left unset stay ``None``; ``resolve_defaults`` fills them
-    from the protocol, or from the smoke values with ``--smoke``.
+    Unset seeds, reps, and arms stay ``None`` until ``resolve_defaults`` fills them from
+    the protocol or smoke values.
     """
     parser = _Parser(description=__doc__.split("\n\n", maxsplit=1)[0])
     sub = parser.add_subparsers(dest="study", required=True, parser_class=_Parser)
@@ -246,8 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
         # The model key is checked in ``run`` (against ``bt.TRIO``), not with ``choices``,
         # so that an unknown key exits 1 with the roster in the message.
         p.add_argument("--model", required=True, help=f"roster key: one of {', '.join(bt.TRIO)}")
-        p.add_argument("--seeds", type=parse_seeds, default=None, help=seeds_help)
-        p.add_argument("--concurrency", type=_positive_int, default=concurrency, help="parallel requests (default %(default)s)")
+        p.add_argument("--seeds", type=bt.parse_seeds, default=None, help=seeds_help)
+        p.add_argument("--concurrency", type=bt.positive_int, default=concurrency, help="parallel requests (default %(default)s)")
         p.add_argument("--smoke", action="store_true", help="smoke seeds, bucket prefix and mirror folder")
         p.add_argument("--region", default=bt.DEFAULT_REGION, help="Bedrock region (default %(default)s)")
         p.add_argument("--no-s3", action="store_true", help="keep results local; no bucket")
@@ -258,36 +161,32 @@ def build_parser() -> argparse.ArgumentParser:
 
     horn = sub.add_parser("horn", help="Horn-rule deduction study")
     common(horn, DEFAULT_HORN_CONCURRENCY, "theory seeds, e.g. 100-199 (default; smoke: 100-101)")
-    horn.add_argument("--reps", type=_positive_int, default=None, help="replicates per arm and seed (default 3; smoke: 1)")
+    horn.add_argument("--reps", type=bt.positive_int, default=None, help="replicates per arm and seed (default 3; smoke: 1)")
     horn.add_argument("--arms", nargs="+", choices=bt.HORN_ARMS, default=None, metavar="ARM",
                       help=f"arms to run (default: all of {', '.join(bt.HORN_ARMS)})")
     horn.add_argument("--deadline", type=parse_deadline, default=None,
                       help="ISO 8601 time with an offset; no cell starts after it. Running cells "
                            "still finish (a long one takes 15 minutes or more), so set it well "
                            "before the credentials expire")
-    horn.add_argument("--max-consecutive-failures", type=_non_negative_int, default=8,
+    horn.add_argument("--max-consecutive-failures", type=bt.non_negative_int, default=8,
                       help="stop after this many failed cells in a row; 0 disables (default %(default)s)")
-    horn.add_argument("--push-every", type=_positive_int, default=200, help="new rows per upload (default %(default)s)")
+    horn.add_argument("--push-every", type=bt.positive_int, default=200, help="new rows per upload (default %(default)s)")
     horn.add_argument("--rep-indices", type=_index_list, default=None, metavar="I,J",
                       help="run only these replicate indices, e.g. 0,2 (default: all of range(reps)); "
                            "a second process takes the others")
     horn.add_argument("--rows-label", type=_rows_label, default=None, metavar="LABEL",
                       help="use the local rows file horn/<model>--LABEL.jsonl so that a second process of "
                            "this model can run at once (only A-Za-z0-9._-)")
-    horn.add_argument("--ramp-start", type=_positive_int, default=None, metavar="K",
+    horn.add_argument("--ramp-start", type=bt.positive_int, default=None, metavar="K",
                       help="start with at most K cells in flight and double that every --ramp-minutes "
                            "up to --concurrency (default: no ramp)")
-    horn.add_argument("--ramp-minutes", type=_positive_float, default=30, metavar="M",
+    horn.add_argument("--ramp-minutes", type=bt.positive_float, default=30, metavar="M",
                       help="minutes between doublings with --ramp-start (default %(default)s)")
     return parser
 
 
 def resolve_defaults(args: argparse.Namespace) -> argparse.Namespace:
-    """Fill the seeds, replicates and arms that were left unset; return ``args``.
-
-    Mutates ``args``. ``--smoke`` selects the notebook's smoke values, otherwise the
-    protocol's.
-    """
+    """Mutate and return ``args`` with unset seeds, reps, and arms filled from defaults."""
     if args.seeds is None:
         if args.study == "induction":
             args.seeds = list(SMOKE_INDUCTION_SEEDS if args.smoke else PROTOCOL_INDUCTION_SEEDS)
@@ -302,11 +201,11 @@ def resolve_defaults(args: argparse.Namespace) -> argparse.Namespace:
 
 
 def check_horn_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Refuse the Horn options that need another option to judge, as a usage error.
+    """Validate cross-dependent Horn flags before the billed reasoning probe runs.
 
-    ``--rep-indices`` is judged against ``--reps`` and ``--ramp-start`` against
-    ``--concurrency``, which are known only after ``resolve_defaults``. The same checks sit
-    in ``bt.run_horn``, but by then the (billed) reasoning probe has run.
+    ``--rep-indices`` is checked against ``--reps`` and ``--ramp-start`` against
+    ``--concurrency`` once ``resolve_defaults`` has run. ``bt.run_horn`` repeats these
+    checks, but only after the reasoning probe has been billed.
     """
     if args.study != "horn":
         return
@@ -317,14 +216,14 @@ def check_horn_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -
 
 
 def _seed_text(seeds: Sequence[int]) -> str:
-    """``100-199`` for a consecutive run, else the comma list."""
+    """Format consecutive seeds as ``start-end`` and non-consecutive ones as a comma list."""
     if len(seeds) > 1 and list(seeds) == list(range(seeds[0], seeds[0] + len(seeds))):
         return f"{seeds[0]}-{seeds[-1]}"
     return ",".join(map(str, seeds))
 
 
 def _horn_scope_text(args: argparse.Namespace) -> str:
-    """The Horn options that narrow or pace the run, for the start line (empty when none is set)."""
+    """Format Horn scoping and ramp options for the start line (always includes ramp status)."""
     text = ""
     if args.rep_indices is not None:
         text += f", rep indices {','.join(map(str, args.rep_indices))}"
@@ -338,34 +237,23 @@ def _horn_scope_text(args: argparse.Namespace) -> str:
 
 
 def _results_location(args: argparse.Namespace) -> tuple[Optional[str], Path]:
-    """The bucket URI (``None`` with ``--no-s3``) and the local mirror folder.
-
-    A smoke run gets its own prefix and folder, as in the notebook's config cell: the
-    bucket is append-only, so the protocol prefix must stay clean. ``bt.RESULTS_DIR`` is
-    read here, at call time.
-    """
-    s3_uri = None if args.no_s3 else bt.RESULTS_S3 + (f"/{bt.SMOKE_PREFIX}" if args.smoke else "")
-    results = bt.RESULTS_DIR / bt.SMOKE_PREFIX if args.smoke else bt.RESULTS_DIR
-    return s3_uri, results
+    """Return ``(s3_uri, results_dir)``, with ``s3_uri`` as ``None`` when ``--no-s3`` is set."""
+    s3_uri, results = bt.results_location(args.smoke)
+    return None if args.no_s3 else s3_uri, results
 
 
 def _prepare(args: argparse.Namespace, s3_uri: Optional[str]) -> tuple[bt.BedrockModel, dict]:
-    """Authenticate, resolve the Bedrock id and find the reasoning arguments.
+    """Authenticate and probe reasoning arguments (notebook cells 3 and 5).
 
-    The notebook's cells 3 and 5 for one model. The reasoning probe is one small billed
-    request.
+    Checks the bucket when ``s3_uri`` is set, drops any inherited
+    ``AWS_BEARER_TOKEN_BEDROCK`` before minting a token for this process, and runs one
+    small billed reasoning probe.
 
-    Returns
-    -------
-    tuple[bt.BedrockModel, dict]
-        The model with its Bedrock id, and the reasoning request fields.
+    Returns:
+        ``(model, reasoning_args)``.
 
-    Raises
-    ------
-    RuntimeError
-        If the bucket is unreachable or the model does not reason.
-    LookupError
-        If the model's Bedrock id cannot be resolved.
+    Raises:
+        RuntimeError: If the bucket is unreachable or the model does not reason.
     """
     if s3_uri is not None:
         bt.check_bucket(s3_uri)
@@ -374,22 +262,15 @@ def _prepare(args: argparse.Namespace, s3_uri: Optional[str]) -> tuple[bt.Bedroc
     # drop it so that the one used here is minted for this process.
     os.environ.pop("AWS_BEARER_TOKEN_BEDROCK", None)
     bt.mint_token(args.region)
-    listing: set[str] = set()
-    for path in ("/v1", "/openai/v1"):
-        try:
-            listing |= set(bt.list_mantle_models(args.region, path))
-        except Exception as err:  # pylint: disable=broad-exception-caught
-            # One path failing is not fatal (as in the notebook): the id may sit on the other.
-            LOG.warning("GET %s/models failed: %s", path, err)
-    model = bt.resolve_ids(sorted(listing), {args.model: bt.TRIO[args.model]})[args.model]
-    LOG.info("%s resolves to %s at %s", model.key, model.bedrock_id, bt.base_url(model, args.region))
+    model = bt.TRIO[args.model]
+    LOG.info("%s is %s at %s", model.key, model.bedrock_id, bt.base_url(model, args.region))
     reasoning, probes = bt.pick_reasoning_args(model, args.region)
     LOG.info("reasoning arguments %s (probe: %s)", reasoning, probes[-1])
     return model, reasoning
 
 
 def _run_induction(args: argparse.Namespace, s3_uri: Optional[str], results: Path) -> int:
-    """Run the induction study for ``args.model`` (the notebook's cells 7 and 9)."""
+    """Run the induction study for ``args.model`` (notebook cells 7 and 9)."""
     model, reasoning = _prepare(args, s3_uri)
     if not args.skip_prompt_check:
         run_study = bt.load_run_study()
@@ -413,10 +294,10 @@ def _run_induction(args: argparse.Namespace, s3_uri: Optional[str], results: Pat
 def _print_horn_summary(
     key: str, results: Path, written: Optional[int], label: Optional[str] = None, s3_uri: Optional[str] = None
 ) -> None:
-    """Rows written by this call (when known) and the verdict and finish-reason counts of its rows file.
+    """Print rows written and verdict/finish-reason counts for the process's rows file.
 
-    With a ``label`` the file is a working copy: the summary says so, and how to refresh the
-    main file that the reports read.
+    When ``label`` is set, notes that the file is a working copy and prints the command to
+    refresh the main rows file that reports read.
     """
     if written is not None:
         print(f"== {key} horn: {written} rows written by this call")
@@ -443,7 +324,7 @@ def _print_horn_summary(
 
 
 def _run_horn(args: argparse.Namespace, s3_uri: Optional[str], results: Path) -> int:
-    """Run the Horn study for ``args.model`` (the notebook's cell 11)."""
+    """Run the Horn study for ``args.model`` (notebook cell 11)."""
     model, reasoning = _prepare(args, s3_uri)
     m = bt.horn_m(model.key)
     rung = bt.render_horn_rung(m, args.seeds, rungs_dir=bt.RUNGS_DIR, arms=args.arms)
@@ -465,18 +346,14 @@ def _run_horn(args: argparse.Namespace, s3_uri: Optional[str], results: Path) ->
 
 
 def run(args: argparse.Namespace) -> int:
-    """Run the study that ``args`` selects and return the exit code.
+    """Run the selected study and return the exit code.
 
-    Parameters
-    ----------
-    args : argparse.Namespace
-        Parsed and defaulted arguments (``build_parser``, ``resolve_defaults``).
+    Args:
+        args: Parsed and defaulted arguments from ``build_parser`` and ``resolve_defaults``.
 
-    Returns
-    -------
-    int
-        0 on completion or at the deadline, 2 on ``HornRunStopped``, 1 on any other error
-        (an unknown model key, an unreachable bucket, a model that does not reason, ...).
+    Returns:
+        0 on completion or passed deadline, 2 on ``HornRunStopped``, or 1 on any other error
+        (unknown model, unreachable bucket, unreasoning model, etc.).
     """
     if args.model not in bt.TRIO:
         print(f"unknown model {args.model!r}: choose one of {', '.join(bt.TRIO)}", file=sys.stderr)
@@ -507,18 +384,13 @@ def run(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Command-line entry point.
+    """Run the command-line entry point.
 
-    Parameters
-    ----------
-    argv : Optional[Sequence[str]]
-        Arguments after the program name; default ``sys.argv[1:]``.
+    Args:
+        argv: Arguments after the program name; defaults to ``sys.argv[1:]``.
 
-    Returns
-    -------
-    int
-        The exit code (see the module docstring). A usage error exits through
-        ``SystemExit(1)``.
+    Returns:
+        Exit code as documented in the module docstring. Usage errors raise ``SystemExit(1)``.
     """
     parser = build_parser()
     args = resolve_defaults(parser.parse_args(argv))

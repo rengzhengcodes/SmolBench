@@ -1,34 +1,32 @@
 """Reproduction of the ICLR Horn runs (``horn.repro``, ``horn.stats``, ``demo.py``)."""
-
-from __future__ import annotations
-
-import importlib.util
 import json
 import random
-import sys
+from argparse import ArgumentTypeError
+
+import pytest
 
 from smolbench.deduction.horn import repro
 from smolbench.deduction.horn.cli import parse_seeds
 from smolbench.deduction.horn.render import ARMS
 from smolbench.deduction.horn.stats import contrast, format_p, load_rows, pass_rate
-from tests._paths import REPO_ROOT
-
-HORN_SCRIPTS = REPO_ROOT / "scripts" / "deduction" / "horn"
-
-
-def _load(name: str):
-    if str(HORN_SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(HORN_SCRIPTS))
-    spec = importlib.util.spec_from_file_location(name, HORN_SCRIPTS / f"{name}.py")
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+from tests._paths import REPO_ROOT, load_by_path
+from tests.fakes import write_rows
 
 
-def test_parse_seeds_mixes_ranges_and_numbers():
-    assert parse_seeds("100-102,200") == [100, 101, 102, 200]
+def _load(name):
+    return load_by_path(REPO_ROOT / "scripts" / "deduction" / "horn" / f"{name}.py", name, on_path=True)
+
+
+def _row(seed, rep, arm, verdict, rung="m2"):
+    return {"model": "zai.glm-4.7", "spec_key": "glm-4.7", "rung": rung, "arm": arm, "seed": seed,
+            "rep": rep, "verdict": verdict}
+
+
+def test_parse_seeds():
+    assert parse_seeds("100-102,200,101") == [100, 101, 102, 200]
+    for bad in ("", "7-5", "1,", "-5", "1-2-3", "x"):
+        with pytest.raises(ArgumentTypeError, match="bad seed list"):
+            parse_seeds(bad)
 
 
 def test_protocol_record_is_complete():
@@ -36,13 +34,13 @@ def test_protocol_record_is_complete():
     assert proto["seeds"] == "100-199" and proto["replicates"] == 3
     assert proto["arms"] == list(ARMS) and proto["scoring"] == "iclr"
     assert len(proto["models"]) == 16
-    for key, e in proto["models"].items():
-        assert str(e["m"]) in proto["rung_digests"], key
-        assert set(e["results"]) == {"iclr", "default"}
-        if e["backend"] == "vllm":
-            assert len(e["revision"]) == 40
+    for key, model in proto["models"].items():
+        assert str(model["m"]) in proto["rung_digests"], key
+        assert set(model["results"]) == {"iclr", "default"}
+        if model["backend"] == "vllm":
+            assert len(model["revision"]) == 40
         else:
-            assert e["bedrock_model_id"] and e["bedrock_region"]
+            assert model["bedrock_model_id"] and model["bedrock_region"]
     for digests in proto["rung_digests"].values():
         assert sorted(map(int, digests)) == parse_seeds("100-199")
 
@@ -73,21 +71,15 @@ def test_commands_carry_the_protocol_settings(tmp_path):
     assert "--enforce-eager" not in serve and serve[serve.index("--max-num-seqs") + 1] == "256"
 
 
-def _row(seed, rep, arm, verdict, rung="m2", model="glm-4.7"):
-    return {"model": "zai.glm-4.7", "spec_key": model, "rung": rung, "arm": arm, "seed": seed,
-            "rep": rep, "verdict": verdict}
-
-
 def test_load_rows_dedupes_cells_and_keeps_rungs_apart(tmp_path):
-    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
-    a.write_text("\n".join(json.dumps(r) for r in [
+    first = write_rows(tmp_path / "a.jsonl", [
         _row(1, 0, "lem", "success"), _row(1, 0, "both", "exception"), _row(1, 0, "both", "invalid_step"),
-    ]) + "\n{torn")
-    b.write_text("\n".join(json.dumps(r) for r in [
-        _row(1, 0, "lem", "invalid_step"),  # duplicate of a's cell: the first read wins
+    ], torn="{torn")
+    second = write_rows(tmp_path / "b.jsonl", [
+        _row(1, 0, "lem", "invalid_step"),  # duplicate of the first file's cell: the first read wins
         _row(1, 0, "lem", "success", rung="m6"),
-    ]) + "\n")
-    cells, dropped = load_rows([a, b])
+    ])
+    cells, dropped = load_rows([first, second])
     assert cells[("glm-4.7", "m2")]["lem"][1] == [True]
     assert cells[("glm-4.7", "m2")]["both"][1] == [False]
     assert cells[("glm-4.7", "m6")]["lem"][1] == [True]
@@ -105,11 +97,10 @@ def test_pass_rate_and_contrast_are_seed_paired():
 
 
 def test_report_compares_with_the_published_values(tmp_path):
-    rows = tmp_path / "rows.jsonl"
-    rows.write_text("\n".join(
-        json.dumps(_row(s, 0, arm, "success" if arm == "lem" or s == 0 else "invalid_step", rung="m48"))
-        for s in range(4) for arm in ARMS
-    ) + "\n")
+    rows = write_rows(tmp_path / "rows.jsonl", [
+        _row(seed, 0, arm, "success" if arm == "lem" or seed == 0 else "invalid_step", rung="m48")
+        for seed in range(4) for arm in ARMS
+    ])
     text = repro.report([rows])
     assert "== glm-4.7 m48: 16 cells, 4 seeds, scoring iclr" in text
     assert "published" in text and "74.0" in text  # the published lem rate
@@ -128,13 +119,13 @@ def test_lock_rows_refuses_a_second_writer_and_drops_a_torn_line(tmp_path):
 
 
 def test_demo_runs_end_to_end(tmp_path, capsys):
-    demo = _load("demo")
-    assert demo.main(["--out", str(tmp_path), "--m", "2", "--seeds", "0-1", "--style", "interleaved"]) == 0
+    argv = ["--out", str(tmp_path), "--m", "2", "--seeds", "0-1", "--style", "interleaved"]
+    assert _load("demo").main(argv) == 0
     verdicts = {}
     for mode in ("iclr", "default"):
-        rows = [json.loads(x) for x in (tmp_path / f"rows_interleaved_{mode}.jsonl").read_text().splitlines()]
-        assert len(rows) == 2 * len(ARMS)
-        verdicts[mode] = {r["verdict"] for r in rows}
+        lines = (tmp_path / f"rows_interleaved_{mode}.jsonl").read_text().splitlines()
+        assert len(lines) == 2 * len(ARMS)
+        verdicts[mode] = {json.loads(line)["verdict"] for line in lines}
     assert verdicts["default"] == {"success"}
     assert "success" not in verdicts["iclr"]
     assert "== oracle m2" in capsys.readouterr().out

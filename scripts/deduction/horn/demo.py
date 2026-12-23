@@ -38,13 +38,13 @@ ECHO = "A step applies one library rule with x set to one constant."
 
 
 class Oracle(BaseHTTPRequestHandler):
-    """Answer a chat completion with the designed proof of the prompt's theory."""
+    """HTTP handler that answers each chat completion with the prompt's designed proof."""
 
     proofs: dict[str, list[str]] = {}
     style = "clean"
 
     def do_POST(self):  # noqa: N802  # pylint: disable=invalid-name
-        """One non-streaming chat completion."""
+        """Handle one non-streaming chat completion request."""
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = body["messages"][-1]["content"]
         steps = self.proofs[hashlib.sha256(prompt.encode()).hexdigest()]
@@ -68,7 +68,7 @@ class Oracle(BaseHTTPRequestHandler):
 
 
 def load_proofs(rung: Path) -> dict[str, list[str]]:
-    """``sha256(prompt) -> designed proof steps`` for every rendered arm."""
+    """Return sha256(prompt) -> designed proof steps for every rendered arm."""
     out = {}
     for meta in rung.glob("s*/*/meta.json"):
         prompt = (meta.parent / "prompt.md").read_text(encoding="utf-8")
@@ -78,17 +78,17 @@ def load_proofs(rung: Path) -> dict[str, list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Render, serve, sweep and report."""
+    """Render a rung, serve the oracle, run both scoring modes, and print reports."""
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--m", type=int, default=4, help="chain length")
-    ap.add_argument("--seeds", default="0-4")
+    ap.add_argument("--seeds", type=parse_seeds, default="0-4")
     ap.add_argument("--replicates", type=int, default=1)
     ap.add_argument("--style", choices=["clean", "interleaved"], default="clean")
     a = ap.parse_args(argv)
 
     rung = a.out / f"m{a.m}"
-    render_rung(rung, a.m, parse_seeds(a.seeds))
+    render_rung(rung, a.m, a.seeds)
     Oracle.proofs = load_proofs(rung)
     Oracle.style = a.style
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Oracle)

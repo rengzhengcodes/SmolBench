@@ -21,19 +21,8 @@ _STEP_RE = re.compile(
     re.IGNORECASE,
 )
 _ATOM_RE = re.compile(r"\w+(?:\(\w+\))?")
-_SPLIT_ATOM_RE = re.compile(r"^(\w+)\((\w+)\)$")
+_SPLIT_ATOM_RE = re.compile(r"(\w+)(?:\((\w+)\))?")
 _GIVE_UP_RE = re.compile(r"^\s*give\s+up\s*\.?\s*$", re.IGNORECASE)
-
-#: Verdicts. ``success`` is the only pass. ``exception`` is infra, not scored.
-VERDICTS = (
-    "success",
-    "invalid_step",
-    "incomplete",
-    "given_up",
-    "no_answer",
-    "length",
-    "exception",
-)
 
 Sig = tuple[str, frozenset[str]]
 
@@ -51,6 +40,7 @@ class Step:
 class Verdict:
     """Outcome of checking one answer.
 
+    ``success`` is the only pass; ``exception`` is infrastructure, not scored.
     ``route`` is ``short`` (lemma steps only), ``long`` (tree steps only) or
     ``mixed``, over the valid steps plus, for a failure on a recognised rule,
     that rule; it is empty when no step used a recognised rule.
@@ -65,12 +55,11 @@ class Verdict:
 
 
 def parse(text: str) -> tuple[list[Step], bool, int]:
-    """Parse ``text`` into steps.
+    """Parse ``text`` into proof steps.
 
-    Returns
-    -------
-    tuple[list[Step], bool, int]
-        Steps, whether a ``give up`` line appeared, and ignored line count.
+    Returns:
+        A tuple of parsed steps, whether a ``give up`` line appeared, and the
+        count of ignored non-empty lines.
     """
     steps: list[Step] = []
     gave_up = False
@@ -97,14 +86,14 @@ def _atom(pred: str, c: str) -> str:
     return f"{pred}({c})"
 
 
-def _split(atom: str, default_const: str) -> tuple[str, str] | None:
-    """``pred(c)`` -> ``(pred, c)``; a bare ``pred`` takes ``default_const``."""
-    mt = _SPLIT_ATOM_RE.match(atom)
-    if mt:
-        return mt.group(1), mt.group(2)
-    if re.fullmatch(r"\w+", atom):
-        return atom, default_const
-    return None
+def _predicate(atom: str, c: str) -> str:
+    """Return the predicate of ``pred(c)`` or bare ``pred``; raise ``ValueError`` otherwise."""
+    mt = _SPLIT_ATOM_RE.fullmatch(atom)
+    if mt is None:
+        raise ValueError(f"atom {atom!r} is malformed")
+    if mt[2] not in (None, c):
+        raise ValueError(f"unknown constant {mt[2]!r}")
+    return mt[1]
 
 
 def extra_rules(rendered: Rendered) -> list[Rule]:
@@ -113,7 +102,7 @@ def extra_rules(rendered: Rendered) -> list[Rule]:
 
 
 def content_index(theory: Theory, rendered: Rendered) -> dict[Sig, Rule]:
-    """``(head, body set) -> rule`` over every rule shown in ``rendered``."""
+    """Return ``(head, body set) -> rule`` over every rule shown in ``rendered``."""
     out: dict[Sig, Rule] = {}
     for key in rendered.ids.values():
         r = theory.rules[key]
@@ -123,21 +112,7 @@ def content_index(theory: Theory, rendered: Rendered) -> dict[Sig, Rule]:
     return out
 
 
-def _bad(  # pylint: disable=too-many-arguments
-    i: int, why: str, ignored: int, kinds: list[str] = (), lines: list[str] = ()
-) -> Verdict:
-    """Invalid step ``i``; ``kinds`` are the rules the earlier, valid steps used."""
-    return Verdict(
-        "invalid_step",
-        i,
-        route=route_of(kinds) if kinds else "",
-        reason=f"step {i}: {why}",
-        ignored_lines=ignored,
-        step_lines=list(lines),
-    )
-
-
-def verify(  # pylint: disable=too-many-locals,too-many-return-statements
+def verify(  # pylint: disable=too-many-locals
     theory: Theory, rendered: Rendered, text: str, finish_reason: str = "stop"
 ) -> Verdict:
     """Score ``text`` as an answer to ``rendered``.
@@ -150,72 +125,37 @@ def verify(  # pylint: disable=too-many-locals,too-many-return-statements
     if not steps:
         return Verdict("given_up" if gave_up else "no_answer", ignored_lines=ignored)
     c = theory.constant
-    known = set(theory.fact_atoms())
-    goal = _atom(rendered.goal, c)
+    known = set(theory.facts)
     content = content_index(theory, rendered)
-    kinds: list[str] = []
+    kinds: list[str] = []  # rules of the valid steps, plus the failing step's
     lines: list[str] = []
     for i, st in enumerate(steps, 1):
-        hd = _split(st.head, c)
-        if hd is None:
-            return _bad(i, f"atom {st.head!r} is malformed", ignored, kinds, lines)
-        pred, const = hd
-        if const != c:
-            return _bad(i, f"unknown constant {const!r}", ignored, kinds, lines)
-        body_preds: set[str] = set()
-        body_atoms: set[str] = set()
-        for a in st.body:
-            sp = _split(a, c)
-            if sp is None:
-                return _bad(i, f"atom {a!r} is malformed", ignored, kinds, lines)
-            if sp[1] != c:
-                return _bad(i, f"unknown constant {sp[1]!r}", ignored, kinds, lines)
-            body_preds.add(sp[0])
-            body_atoms.add(_atom(*sp))
-        rule = content.get((pred, frozenset(body_preds)))
-        if rule is None:
-            return _bad(
-                i,
-                f"no library rule {' ∧ '.join(sorted(body_preds))} → {pred}",
-                ignored,
-                kinds,
-                lines,
-            )
-        missing = body_atoms - known
-        if missing:
-            return _bad(
-                i,
-                f"premise not derived: {sorted(missing)}",
-                ignored,
-                kinds + [rule.kind],
-                lines,
-            )
-        known.add(_atom(pred, c))
-        kinds.append(rule.kind)
+        try:
+            head = _predicate(st.head, c)
+            body = {_predicate(a, c) for a in st.body}
+            rule = content.get((head, frozenset(body)))
+            if rule is None:
+                raise ValueError(f"no library rule {' ∧ '.join(sorted(body))} → {head}")
+            kinds.append(rule.kind)
+            if missing := sorted(_atom(p, c) for p in body - known):
+                raise ValueError(f"premise not derived: {missing}")
+        except ValueError as err:
+            route = route_of(kinds) if kinds else ""
+            return Verdict("invalid_step", i, route, f"step {i}: {err}", ignored, lines)
+        known.add(head)
         lines.append(st.line)
-    if goal not in known:
-        return Verdict(
-            "incomplete",
-            len(steps),
-            route=route_of(kinds),
-            reason="goal not derived",
-            ignored_lines=ignored,
-            step_lines=lines,
-        )
-    return Verdict(
-        "success",
-        len(steps),
-        route=route_of(kinds),
-        ignored_lines=ignored,
-        step_lines=lines,
+    verdict, reason = (
+        ("success", "") if rendered.goal in known else ("incomplete", "goal not derived")
     )
+    return Verdict(verdict, len(steps), route_of(kinds), reason, ignored, lines)
 
 
 def route_of(kinds: list[str] | tuple[str, ...]) -> str:
-    """``short`` if only lemmas, ``long`` if only tree rules, else ``mixed``.
+    """Return the route label for a sequence of rule kinds.
 
-    ``disc``, ``fwd`` and ``tjunk`` rules count as tree rules (an attempt to
-    enter a tree).
+    Returns ``short`` if only lemmas, ``long`` if only tree rules, else
+    ``mixed``. ``disc``, ``fwd``, and ``tjunk`` rules count as tree rules
+    (an attempt to enter a tree).
     """
     path = set(kinds)
     if path <= {"lemma"}:
@@ -229,7 +169,7 @@ def route_of(kinds: list[str] | tuple[str, ...]) -> str:
 
 
 def closure(rules: list[Rule], facts: set[str]) -> set[str]:
-    """Predicates derivable from ``facts`` by forward chaining."""
+    """Return predicates derivable from ``facts`` by forward chaining."""
     known = set(facts)
     changed = True
     while changed:
@@ -242,8 +182,11 @@ def closure(rules: list[Rule], facts: set[str]) -> set[str]:
 
 
 def designed_proof(theory: Theory, route: str = "short") -> list[str]:
-    """Proof lines along the chain: the ``short`` route applies each chain lemma,
-    the ``long`` route applies each chain lemma's tree (axioms, leaves first)."""
+    """Return proof lines along the chain.
+
+    The ``short`` route applies each chain lemma; the ``long`` route applies
+    each chain lemma's tree (axioms, leaves first).
+    """
     if route not in ("short", "long"):
         raise ValueError(f"route {route!r}")
     c = theory.constant
@@ -260,30 +203,17 @@ def designed_proof(theory: Theory, route: str = "short") -> list[str]:
 
 @dataclass
 class Certificate:
-    """Why ``arm`` is sound. ``min_steps`` is the chain length ``m``: every route
-    to the goal applies at least one rule per chain level, and the lemma route
-    applies exactly one."""
+    """Soundness certificate for a rendered arm.
+
+    ``min_steps`` is the chain length ``m``: every route to the goal applies at
+    least one rule per chain level, and the lemma route applies exactly one.
+    """
 
     arm: str
     ok: bool
     min_steps: int
     designed_steps: int
     reasons: list[str] = field(default_factory=list)
-
-
-def on_path_heads(theory: Theory) -> set[str]:
-    """Predicates that lie on some path to the goal (ancestor closure over the library)."""
-    anc = {theory.goal}
-    changed = True
-    while changed:
-        changed = False
-        for lm in theory.library:
-            if lm.head in anc:
-                for b in lm.body:
-                    if b not in anc:
-                        anc.add(b)
-                        changed = True
-    return anc
 
 
 def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disable=too-many-locals,too-many-branches
@@ -313,7 +243,9 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disab
     full = closure(rules, facts)
     if theory.goal not in full:
         reasons.append("goal not derivable")
-    anc = on_path_heads(theory)
+    # Predicates on some path to the goal: close the goal under "head -> each premise".
+    back = [Rule("", b, (lm.head,), "") for lm in reversed(theory.library) for b in lm.body]
+    anc = closure(back, {theory.goal})
     off = [lm.index for lm in theory.library if lm.head not in anc]
     if off:
         reasons.append(f"{len(off)} library lemmas are not on a path to the goal: {off[:5]}")
@@ -354,7 +286,7 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disab
     long = verify(theory, rendered, "\n".join(designed_proof(theory, "long")))
     if rendered.arm in USABLE_TREE_ARMS:
         if long.verdict != "success" or long.route != "long":
-            reasons.append(f"tree route fails in both: {long.reason}")
+            reasons.append(f"tree route fails in {rendered.arm}: {long.reason}")
     elif long.verdict == "success":
         reasons.append(f"tree route is valid in {rendered.arm}")
     return Certificate(rendered.arm, not reasons, theory.m, short.steps, reasons)

@@ -41,7 +41,7 @@ openaipublic.blob.core.windows.net
 ```
 
 The Trusted list already covers PyPI, GitHub and `*.amazonaws.com`. It does
-not cover the Hugging Face hub, which `smolbench.evals.tokenization.HFTokenizer`
+not cover the Hugging Face hub, which `smolbench.core.tokenization.HFTokenizer`
 downloads each model's `tokenizer.json` from, or the tiktoken encoding host.
 
 ### Environment variables

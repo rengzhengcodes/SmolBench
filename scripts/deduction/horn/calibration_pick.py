@@ -23,23 +23,33 @@ from pathlib import Path
 _NAME = re.compile(r"^(?P<model>.+)_m(?P<m>\d+)\.jsonl$")
 
 
+def read_rows(path: Path) -> list[dict]:
+    """Return every parsed row from a non-empty line in a JSONL file."""
+    return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def tally(rows: list[dict]) -> tuple[int, int, int, int]:
+    """Return (passed, scored, length, exceptions), excluding exception rows from scored."""
+    scored = [r for r in rows if r.get("verdict") != "exception"]
+    passed = sum(r["verdict"] == "success" for r in scored)
+    length = sum(r.get("finish_reason") == "length" for r in scored)
+    return passed, len(scored), length, len(rows) - len(scored)
+
+
 def load_levels(dirs: list[Path]) -> dict[str, dict[int, tuple[int, int, int]]]:
-    """``model -> m -> (passed, scored, length)``; later directories add to earlier ones."""
+    """Load model -> m -> (passed, scored, length), summing across directories."""
     out: dict[str, dict[int, tuple[int, int, int]]] = collections.defaultdict(dict)
     for d in dirs:
         for f in sorted(d.glob("*_m*.jsonl")):
             mt = _NAME.match(f.name)
             if not mt:
                 continue
-            rows = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
-            scored = [r for r in rows if r.get("verdict") != "exception"]
-            if not scored:
+            ok, n, length, _ = tally(read_rows(f))
+            if not n:
                 continue
-            ok = sum(r["verdict"] == "success" for r in scored)
-            length = sum(r.get("finish_reason") == "length" for r in scored)
             m = int(mt.group("m"))
             prev = out[mt.group("model")].get(m, (0, 0, 0))
-            out[mt.group("model")][m] = (prev[0] + ok, prev[1] + len(scored), prev[2] + length)
+            out[mt.group("model")][m] = (prev[0] + ok, prev[1] + n, prev[2] + length)
     return out
 
 
@@ -59,9 +69,14 @@ def _loglik(a: float, b: float, points: list[tuple[float, int, int]], ridge: flo
 
 
 def fit_logistic(points: list[tuple[float, int, int]], ridge: float = 0.05) -> tuple[float, float]:
-    """Penalized maximum-likelihood ``(a, b)`` for ``P(pass) = sigmoid(a + b x)`` from
-    ``(x, passed, n)`` points: damped Newton steps with backtracking, and a small ridge
-    so separable data (all pass or all fail) still gives a finite fit."""
+    """Fit penalized MLE (a, b) for P(pass) = sigmoid(a + b * x).
+
+    Uses damped Newton steps with backtracking and a small ridge so separable data
+    (all pass or all fail) still yields a finite fit.
+
+    Args:
+        points: Sequence of (x, passed, n) observations.
+    """
     a, b = 0.0, -1.0
     ll = _loglik(a, b, points, ridge)
     for _ in range(200):
@@ -91,8 +106,14 @@ def fit_logistic(points: list[tuple[float, int, int]], ridge: float = 0.05) -> t
     return a, b
 
 
-def pick(levels: dict[int, tuple[int, int, int]], target: float, min_cells: int) -> dict:
-    """The chosen level and the fit for one model."""
+def pick(levels: dict[int, tuple[int, ...]], target: float, min_cells: int) -> dict:
+    """Select the chain length and logistic fit for one model.
+
+    Args:
+        levels: Mapping from m to (passed, scored, length, ...).
+        target: Target pass rate for choosing m.
+        min_cells: Minimum scored cells required for a level to enter the fit.
+    """
     full = {m: v for m, v in levels.items() if v[1] >= min_cells}
     if not full:
         return {"status": "no complete level", "levels": {}}
@@ -124,7 +145,7 @@ def pick(levels: dict[int, tuple[int, int, int]], target: float, min_cells: int)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Print a table and, with ``--json``, write the picks."""
+    """Print the calibration pick table and optionally write picks to JSON."""
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
     ap.add_argument("dirs", nargs="+", type=Path)
     ap.add_argument("--target", type=float, default=0.70)

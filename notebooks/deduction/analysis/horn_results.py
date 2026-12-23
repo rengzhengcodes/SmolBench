@@ -1,30 +1,32 @@
-"""Results table and ladder figures for the Horn-rule deduction benchmark.
+"""Generate results tables and ladder figures for the Horn-rule deduction benchmark.
 
-Reads the released results folder (``<data>/horn/rows/<model>.jsonl``, one file per model
-with the 1,200 cells behind the paper table) and writes:
+Reads ``<data>/horn/rows/<model>.jsonl`` (one file per model with the 1,200 cells
+behind the paper table) and writes under ``<out>/<scoring>/``:
+    horn_table.tex: Paper table with one row per model in ladder order, pass rates for
+        ``lem``, ``pad``, and ``both``, and the two seed-paired deltas against ``both``
+        as plain point values.
+    horn_table_full.tex: Same table grouped by family, with ``m``, ``n``, the ``disc``
+        arm, and its delta.
+    horn_table.md: Full markdown table with ``n`` per arm, followed by the per-arm
+        diagnostics table.
+    horn_summary.json: All table values for downstream scripts.
+    horn_diagnostics.md: Verdict counts, output-cap hits, and mean tokens per arm.
+    horn_ladder_arms.{pdf,png}: Arm pass rates per family ladder.
+    horn_ladder_deltas.{pdf,png}: The three deltas per family ladder with CI bands.
 
-* ``horn_table.tex``: the paper table. One row per model, ladder order, the pass rate of
-  the high-density (lem), high-density-+-irrelevant (pad) and low-density (both) arms,
-  and the two seed-paired deltas against low density as plain point values.
-* ``horn_table_full.tex``: the same grouped by family, with m, n, the disc arm and its delta.
-* ``horn_table.md``: the same table in markdown with n per arm.
-* ``horn_summary.json``: every number in the tables, for other scripts.
-* ``horn_diagnostics.md``: verdict counts, output-cap hits and mean tokens per arm.
-* ``horn_ladder_arms.{pdf,png}``: arm pass rates per family ladder.
-* ``horn_ladder_deltas.{pdf,png}``: the three deltas per family ladder with CI bands.
+Statistics: The unit is the cell mean over replicates (pass@1), paired by theory seed.
+A pass rate is the mean over seeds of per-seed pass@1; its ``±`` is the half-width of a
+95% percentile bootstrap CI over seeds (``--spread sd`` prints the sd over seeds
+instead; ``horn_table.tex`` always prints sd). A delta is the mean seed-paired
+difference in points with a 95% bootstrap CI and a sign-flip permutation p-value
+(``smolbench.deduction.horn.stats.contrast``).
 
-Statistics. The unit is the cell mean over replicates (pass@1), paired by theory seed.
-A pass rate is the mean over seeds of the per-seed pass@1; its ``±`` is the half-width
-of a 95% percentile bootstrap CI over seeds (``--spread sd`` prints the sd over seeds
-instead). A delta is the mean seed-paired difference in points with a 95% bootstrap CI
-and a sign-flip permutation p-value (``smolbench.deduction.horn.stats.contrast``).
+Scoring: Each row holds its verdict under both scoring modes
+(``smolbench.deduction.horn.extract``): ``--scoring iclr`` uses the verdicts from the
+ICLR 2027 submission, and ``--scoring default`` uses the default extractor.
 
-Scoring. Each row holds its verdict under both scoring modes
-(``smolbench.deduction.horn.extract``): ``--scoring iclr`` uses the verdicts the ICLR 2027
-submission was scored with, ``--scoring default`` those of the default extractor.
-Outputs go to ``<out>/<scoring>/``.
-
-usage: horn_results.py --data DIR [--scoring iclr|default] [--out DIR] [--spread ci|sd]
+Example:
+    horn_results.py --data DIR [--scoring iclr|default] [--out DIR] [--spread ci|sd]
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ import json
 import random
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -42,8 +45,10 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
+from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
 from smolbench.deduction.horn.extract import DEFAULT_SCORING, SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.stats import contrast  # noqa: E402
+from smolbench.induction.repro import load_protocol  # noqa: E402
 
 OUT = REPO / "notebooks" / "deduction" / "results"
 #: A token the Bedrock DeepSeek-V3.1 endpoint inserts into atoms (``bakal(极)``). Rows
@@ -58,25 +63,6 @@ PAPER_ARMS = ("lem", "pad", "both")
 PAPER_DELTAS = (("lem", "both"), ("pad", "both"))
 ARM_NAME = {"lem": "high density", "pad": "high density + irrelevant", "both": "low density", "disc": "dead trees"}
 DELTA_NAME = {("lem", "both"): "$\\Delta$ (high $-$ low)", ("pad", "both"): "$\\Delta$ (irrelevant $-$ low)"}
-#: Model column of the paper table: the names the induction table used.
-PAPER_NAME = {
-    "gemma-4-e2b": "Gemma4 E2B-it",
-    "gemma-4-12b": "Gemma4 12B-it",
-    "gemma-4-31b": "Gemma4 31B-it",
-    "nemotron-3-nano-4b": "Nemotron3 Nano-4B",
-    "nemotron-3-nano-30b-a3b": "Nemotron3 Nano-30B",
-    "nemotron-3-super-120b-a12b": "Nemotron3 Super-120B",
-    "qwen3.5-27b": "Qwen3.5 27B",
-    "qwen3.5-122b-a10b": "Qwen3.5 122B",
-    "qwen3.5-397b-a17b": "Qwen3.5 397B",
-    "deepseek-v4-flash": "Deepseek V4-Flash",
-    "deepseek-v3.1": "Deepseek V3.1",
-    "glm-4.7-flash": "GLM-4.7-Flash",
-    "glm-4.7": "GLM-4.7",
-    "ministral-3-3b": "Ministral3-2512 3B",
-    "ministral-3-8b": "Ministral3-2512 8B",
-    "ministral-3-14b": "Ministral3-2512 14B",
-}
 FAIL = {"length", "invalid_step", "incomplete", "given_up", "no_answer", "missing"}
 
 #: Family -> models, small to large, in the paper's family order.
@@ -107,14 +93,8 @@ DISPLAY = {
     "ministral-3-8b": "8B",
     "ministral-3-14b": "14B",
 }
-
-#: Shorter names for figure tick labels where the table name would collide.
-FIG_LABEL = {
-    "nemotron-3-nano-30b-a3b": "Nano-30B",
-    "nemotron-3-super-120b-a12b": "Super-120B",
-    "qwen3.5-122b-a10b": "122B",
-    "qwen3.5-397b-a17b": "397B",
-}
+#: Model column of the paper table: the names the induction table used.
+PAPER_NAME = {m: load_protocol()["models"][m]["name"] for m in MODELS}
 
 #: m set by hand, outside the calibration rule (flag b).
 FORCED = {"qwen3.5-397b-a17b"}
@@ -148,24 +128,41 @@ AXIS = "#c3c2b7"
 
 
 def rung_m(rung: str) -> int | None:
-    """``m48`` or ``calib_m48`` -> 48."""
+    """Extract the chain length from a rung name such as ``m48`` or ``calib_m48``."""
     mt = re.search(r"m(\d+)$", str(rung))
     return int(mt.group(1)) if mt else None
 
 
+@dataclass
+class ModelRows:
+    """One model's deduplicated rows."""
+
+    m: int
+    #: Whether some cells are ``missing`` and counted as failures (flag d).
+    imputed: bool
+    #: Arm -> rows in file order, which fixes the bootstrap draws.
+    arms: dict[str, list[dict]]
+
+
 def load_data(
     data: Path, anomalies: list[str], scoring: str = DEFAULT_SCORING, keep_text: bool = False
-) -> tuple[dict[tuple, dict], dict[str, int], set[str]]:
+) -> dict[str, ModelRows]:
     """Read ``<data>/horn/rows/<model>.jsonl`` for every model.
 
-    Returns ``(model, m, arm, seed, rep) -> row`` with the verdict fields of ``scoring``,
-    each model's chain length, and the models with ``missing`` cells (flag d). Rows keep
-    the file's order, which fixes the bootstrap draws. ``keep_text`` keeps ``content``,
-    ``reasoning`` and ``answer``.
+    A repeated ``(arm, seed, rep)`` keeps its first position and last row.
+
+    Args:
+        anomalies: List that receives load warnings and summary notes.
+        scoring: Verdict mode to extract (``"default"`` overlays ``scoring_default``).
+        keep_text: Retain ``content``, ``reasoning``, and ``answer`` fields when True.
+
+    Returns:
+        Mapping ``model -> ModelRows`` in ``MODELS`` order.
+
+    Raises:
+        ValueError: If a model file contains more than one chain length.
     """
-    rows: dict[tuple, dict] = {}
-    chosen: dict[str, int] = {}
-    imputed: set[str] = set()
+    models: dict[str, ModelRows] = {}
     corrupt: collections.Counter = collections.Counter()
     for model in MODELS:
         path = data / "horn" / "rows" / f"{model}.jsonl"
@@ -174,6 +171,7 @@ def load_data(
             continue
         levels: set[int] = set()
         n_missing = 0
+        by_arm: dict[str, dict[tuple[int, int], dict]] = {a: {} for a in ARMS}
         for line in path.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
             if scoring == "default":
@@ -184,35 +182,35 @@ def load_data(
             if not keep_text:
                 for heavy in ("content", "reasoning", "answer"):
                     r.pop(heavy, None)
-            m = rung_m(r["rung"])
-            levels.add(m)
+            levels.add(rung_m(r["rung"]))
             n_missing += r["verdict"] == "missing"
-            rows[(model, m, r["arm"], int(r["seed"]), int(r["rep"]))] = r
+            by_arm.setdefault(r["arm"], {})[(int(r["seed"]), int(r["rep"]))] = r
         if len(levels) != 1:
             raise ValueError(f"{path}: expected one chain length, found {sorted(levels)}")
-        chosen[model] = levels.pop()
+        arms = {a: list(v.values()) for a, v in by_arm.items()}
+        models[model] = ModelRows(levels.pop(), bool(n_missing), arms)
         if n_missing:
-            imputed.add(model)
             anomalies.append(f"{model}: {n_missing} missing cells counted as failures (flag d)")
-    anomalies.append(f"read {len(chosen)} models, {len(rows)} cells, scoring {scoring}")
+    n_cells = sum(len(v) for mr in models.values() for v in mr.arms.values())
+    anomalies.append(f"read {len(models)} models, {n_cells} cells, scoring {scoring}")
     for model in sorted({mdl for mdl, _ in corrupt}):
         per_arm = {arm: corrupt[(model, arm)] for arm in ARMS}
         anomalies.append(
             f"{model}: {sum(per_arm.values())} rows contain the stray token {CORRUPT_TOKEN!r} "
             f"(provider output corruption; still scored) {per_arm}"
         )
-    return rows, chosen, imputed
+    return models
 
 
-def cells(rows: dict[tuple, dict], model: str, m: int) -> dict[str, dict[int, list[bool]]]:
-    """``arm -> seed -> [pass per replicate]`` as ``stats.contrast`` expects."""
+def cells(model: str, arms: dict[str, list[dict]]) -> dict[str, dict[int, list[bool]]]:
+    """Reshape rows to ``arm -> seed -> [pass per replicate]`` for ``stats.contrast``."""
     out: dict[str, dict[int, list[bool]]] = {a: collections.defaultdict(list) for a in ARMS}
-    for (mo, mm, arm, seed, _rep), r in rows.items():
-        if mo == model and mm == m and arm in out:
+    for arm in ARMS:
+        for r in arms[arm]:
             v = r.get("verdict")
             if v != "success" and v not in FAIL:
                 raise ValueError(f"{model}: unknown verdict {v!r}")
-            out[arm][seed].append(v == "success")
+            out[arm][int(r["seed"])].append(v == "success")
     return out
 
 
@@ -220,7 +218,7 @@ def cells(rows: dict[tuple, dict], model: str, m: int) -> dict[str, dict[int, li
 
 
 def arm_stats(per_seed: dict[int, list[bool]], rng: np.random.Generator) -> dict:
-    """Mean over seeds of per-seed pass@1, bootstrap CI over seeds, sd over seeds, n cells."""
+    """Return mean per-seed pass@1, 95% bootstrap CI, sd over seeds, and cell count."""
     means = np.array([sum(v) / len(v) for v in per_seed.values()], dtype=float)
     n_cells = sum(len(v) for v in per_seed.values())
     if means.size == 0:
@@ -238,7 +236,7 @@ def arm_stats(per_seed: dict[int, list[bool]], rng: np.random.Generator) -> dict
 
 
 def holm(pvals: dict[str, float], alpha: float = ALPHA) -> set[str]:
-    """Keys whose p survives Holm step-down at ``alpha``."""
+    """Return keys whose p-value survives Holm step-down at ``alpha``."""
     items = sorted((p, k) for k, p in pvals.items() if p == p)
     survivors: set[str] = set()
     n = len(items)
@@ -249,16 +247,13 @@ def holm(pvals: dict[str, float], alpha: float = ALPHA) -> set[str]:
     return survivors
 
 
-def summarise(rows: dict[tuple, dict], chosen: dict[str, int], imputed: set[str] = frozenset()) -> dict[str, dict]:
-    """Per model: m, arm stats, deltas, flags."""
+def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
+    """Return per-model chain length, arm statistics, paired deltas, and flags."""
     rng_np = np.random.default_rng(0)
     rng_py = random.Random(0)
     out: dict[str, dict] = {}
-    for model in MODELS:
-        if model not in chosen:
-            continue
-        m = chosen[model]
-        c = cells(rows, model, m)
+    for model, mr in models.items():
+        c = cells(model, mr.arms)
         arms = {a: arm_stats(c[a], rng_np) for a in ARMS}
         deltas = {}
         for a, b in DELTAS:
@@ -266,14 +261,14 @@ def summarise(rows: dict[tuple, dict], chosen: dict[str, int], imputed: set[str]
             deltas[f"{a}-{b}"] = {"mean": mean, "lo": lo, "hi": hi, "p": p, "n_seeds": n}
         n_total = sum(s["n"] for s in arms.values())
         out[model] = {
-            "m": m,
+            "m": mr.m,
             "arms": arms,
             "deltas": deltas,
             "n": n_total,
             "incomplete": n_total < N_FULL,
             "forced": model in FORCED,
             "below_floor": model in BELOW_FLOOR,
-            "imputed": model in imputed,
+            "imputed": mr.imputed,
         }
     for name in (f"{a}-{b}" for a, b in DELTAS):
         pv = {mo: s["deltas"][name]["p"] for mo, s in out.items() if s["deltas"][name]["n_seeds"] > 0}
@@ -287,15 +282,13 @@ def summarise(rows: dict[tuple, dict], chosen: dict[str, int], imputed: set[str]
 VERDICTS = ("success", "length", "invalid_step", "incomplete", "given_up", "no_answer", "missing")
 
 
-def diagnostics(rows: dict[tuple, dict], chosen: dict[str, int]) -> dict[str, dict[str, dict]]:
-    """Per model and arm: verdict counts, cap hits and mean output tokens."""
+def diagnostics(models: dict[str, ModelRows]) -> dict[str, dict[str, dict]]:
+    """Return per-model and per-arm verdict counts, cap hits, and mean token counts."""
     out: dict[str, dict[str, dict]] = {}
-    for model in MODELS:
-        if model not in chosen:
-            continue
+    for model, mr in models.items():
         per_arm: dict[str, dict] = {}
         for arm in ARMS:
-            sel = [r for (mo, mm, a, _s, _r), r in rows.items() if mo == model and mm == chosen[model] and a == arm]
+            sel = mr.arms[arm]
             counts = collections.Counter(r.get("verdict") for r in sel)
             toks = [r["completion_tokens"] for r in sel if isinstance(r.get("completion_tokens"), (int, float))]
             per_arm[arm] = {
@@ -309,9 +302,16 @@ def diagnostics(rows: dict[tuple, dict], chosen: dict[str, int]) -> dict[str, di
     return out
 
 
+def md_table(heads: list[str], rows: list[list[str]]) -> str:
+    """Format a newline-terminated markdown table; empty cells render as one space."""
+    lines = ["| " + " | ".join(heads) + " |", "|" + "|".join(["---"] * len(heads)) + "|"]
+    lines += ["|" + "".join(f" {c} |" if c else " |" for c in row) for row in rows]
+    return "\n".join(lines) + "\n"
+
+
 def diagnostics_markdown(diag: dict[str, dict[str, dict]], only: set[str] | None = None) -> str:
     heads = ["Model", "arm", "n", "success", "length", "invalid_step", "incomplete", "no_answer", "missing", "mean out tok", "mean in tok"]
-    lines = ["| " + " | ".join(heads) + " |", "|" + "|".join(["---"] * len(heads)) + "|"]
+    rows = []
     for model, per_arm in diag.items():
         if only and model not in only:
             continue
@@ -321,14 +321,12 @@ def diagnostics_markdown(diag: dict[str, dict[str, dict]], only: set[str] | None
                 continue
             tok = f"{d['mean_completion_tokens']:,.0f}" if d["mean_completion_tokens"] is not None else "—"
             ptok = f"{d['mean_prompt_tokens']:,.0f}" if d["mean_prompt_tokens"] is not None else "—"
-            lines.append(
-                f"| {model} | {arm} | {d['n']} | {d['success']} | {d['length']} | {d['invalid_step']} | "
-                f"{d['incomplete']} | {d['no_answer']} | {d['missing']} | {tok} | {ptok} |"
-            )
+            counts = ("n", "success", "length", "invalid_step", "incomplete", "no_answer", "missing")
+            rows.append([model, arm, *(str(d[k]) for k in counts), tok, ptok])
     note = ("\n`length` = verdict length (output cap hit before an answer). Cells whose finish_reason is "
             "length but that still parsed an answer keep their checker verdict. `missing` = cell never written by a run "
             "that stopped just short of 1200, counted as a failure. Token means are over the arm's cells.\n")
-    return "\n".join(lines) + "\n" + note
+    return md_table(heads, rows) + note
 
 
 # ------------------------------------------------------------------------------ tables
@@ -361,12 +359,18 @@ def best_worst(arms: dict[str, dict]) -> tuple[str | None, str | None]:
 
 
 def latex_table(summary: dict[str, dict], spread: str, with_n: bool, layout: str = "full") -> str:
-    """``layout="full"``: family groups, short ``DISPLAY`` names, m, n, four arms, three deltas.
-    ``layout="paper"``: the induction table's layout. ``PAPER_NAME`` (family and size) in
-    one flat column, ladder order, no family rows, no m or n, the three arms in
-    ``PAPER_ARMS`` under their ``ARM_NAME`` headings, and the two ``PAPER_DELTAS`` as plain
-    point values. Values are ``mean ± sd`` over seeds with no bold, italic, stars, daggers,
-    flags or CI, exactly as the induction table printed them."""
+    """Format the summary as a LaTeX tabular environment.
+
+    Args:
+        spread: ``"sd"`` for standard deviation or ``"ci"`` for 95% CI half-width
+            (``layout="paper"`` always prints sd).
+        layout: ``"full"`` uses family groups, short ``DISPLAY`` names, ``m``, ``n``,
+            four arms, and three deltas with significance marks and CIs. ``"paper"``
+            uses ``PAPER_NAME`` in one flat column, ladder order, no family rows, no
+            ``m`` or ``n``, the three ``PAPER_ARMS`` under ``ARM_NAME`` headings, and
+            ``PAPER_DELTAS`` as plain point values with no bold, italic, stars,
+            daggers, flags, or CIs.
+    """
     paper = layout == "paper"
     arms = PAPER_ARMS if paper else ARMS
     deltas = PAPER_DELTAS if paper else DELTAS
@@ -430,12 +434,12 @@ def latex_table(summary: dict[str, dict], spread: str, with_n: bool, layout: str
 def markdown_table(summary: dict[str, dict], spread: str) -> str:
     pm_name = "sd" if spread == "sd" else "95% CI half-width"
     heads = ["Family", "Model", "m", "n"] + [f"{a} (n)" for a in ARMS] + [f"{a} − {b}" for a, b in DELTAS]
-    lines = ["| " + " | ".join(heads) + " |", "|" + "|".join(["---"] * len(heads)) + "|"]
+    rows = []
     for family, models in FAMILIES:
         for model in models:
             s = summary.get(model)
             if s is None:
-                lines.append(f"| {family} | {DISPLAY[model]} | | 0 | " + " | ".join(["—"] * (len(ARMS) + len(DELTAS))) + " |")
+                rows.append([family, DISPLAY[model], "", "0"] + ["—"] * (len(ARMS) + len(DELTAS)))
                 continue
             name = DISPLAY[model] + (f" ^{flags(s)}" if flags(s) else "")
             row = [family, name, str(s["m"]), str(s["n"])]
@@ -459,7 +463,7 @@ def markdown_table(summary: dict[str, dict], spread: str) -> str:
                     continue
                 mark = stars(d["p"]) + ("†" if d.get("holm") else "")
                 row.append(f"{d['mean']:+.1f}{mark} [{d['lo']:+.1f}, {d['hi']:+.1f}]")
-            lines.append("| " + " | ".join(row) + " |")
+            rows.append(row)
     note = (
         f"\nPass rate = mean over theory seeds of per-seed pass@1 (3 replicates); ± = {pm_name} "
         "over seeds. Bold = best arm, italic = worst arm in the row. Deltas in points, "
@@ -468,15 +472,14 @@ def markdown_table(summary: dict[str, dict], spread: str) -> str:
         f"(n < {N_FULL} cells), b = m set by hand, c = below floor (lem < 60% at m=1 on "
         "calibration seeds), d = a few missing cells counted as failures.\n"
     )
-    return "\n".join(lines) + "\n" + note
+    return md_table(heads, rows) + note
 
 
 # ----------------------------------------------------------------------------- figures
 
 
 def _style(ax) -> None:
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
+    ax.spines[["top", "right"]].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(AXIS)
     ax.tick_params(colors=MUTED, labelsize=8, length=3)
@@ -486,27 +489,46 @@ def _style(ax) -> None:
 
 def _tick_labels(models: tuple[str, ...], summary: dict[str, dict]) -> list[str]:
     return [
-        FIG_LABEL.get(mo, DISPLAY[mo]) + (f"\nm={summary[mo]['m']}" if mo in summary else "\n(not run)")
+        re.sub(r"-A\d+B$", "", DISPLAY[mo]) + (f"\nm={summary[mo]['m']}" if mo in summary else "\n(not run)")
         for mo in models
     ]
 
 
-def _panels(plt):
+def _ladder_figure(
+    summary: dict[str, dict], out: Path, stem: str, draw_panel, legend_panel, legend_title: str, ylabel: str, title: str
+) -> list[Path]:
+    """Save one panel per family ladder filled by ``draw_panel(ax, models)``.
+
+    The spare panel takes the legend from ``legend_panel(axes)``, or none if that
+    returns None.
+    """
+    import matplotlib.pyplot as plt
+
     fig, axes = plt.subplots(2, 4, figsize=(11, 5.4), sharey=True)
     axes = axes.ravel()
     for ax in axes[len(FAMILIES):]:
         ax.axis("off")
-    return fig, axes
-
-
-def figure_arms(summary: dict[str, dict], out: Path | None = None):
-    """Arm pass rates along each family ladder. Saves PDF and PNG when ``out`` is given."""
-    import matplotlib.pyplot as plt
-
-    fig, axes = _panels(plt)
     for ax, (family, models) in zip(axes, FAMILIES):
         _style(ax)
-        xs = np.arange(len(models))
+        draw_panel(ax, models)
+        ax.set_xticks(np.arange(len(models)), _tick_labels(models, summary))
+        ax.set_xlim(-0.5, len(models) - 0.5)
+        ax.set_title(family, fontsize=10, color=INK, loc="left")
+    for ax in axes[::4]:
+        ax.set_ylabel(ylabel, color=INK, fontsize=9)
+    source = legend_panel(axes)
+    if source is not None:
+        handles, labels = source.get_legend_handles_labels()
+        axes[-1].legend(handles, labels, loc="center", frameon=False, fontsize=9, title=legend_title, title_fontsize=9)
+    fig.suptitle(title, fontsize=11, color=INK, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return save_fig(fig, out, stem, dpi=200)
+
+
+def figure_arms(summary: dict[str, dict], out: Path) -> list[Path]:
+    """Save arm pass rates along each family ladder as PDF and PNG under ``out``."""
+
+    def panel(ax, models):
         for k, arm in enumerate(ARMS):
             off = (k - 1.5) * 0.08
             y, lo, hi, x = [], [], [], []
@@ -521,30 +543,16 @@ def figure_arms(summary: dict[str, dict], out: Path | None = None):
             if x:
                 ax.errorbar(x, y, yerr=[lo, hi], color=ARM_COLOR[arm], marker=ARM_MARKER[arm], markersize=5,
                             linewidth=1.5, capsize=2, elinewidth=1, label=arm)
-        ax.set_xticks(xs, _tick_labels(models, summary))
-        ax.set_xlim(-0.5, len(models) - 0.5)
         ax.set_ylim(0, 1.02)
-        ax.set_title(family, fontsize=10, color=INK, loc="left")
-    for ax in axes[::4]:
-        ax.set_ylabel("pass@1", color=INK, fontsize=9)
-    handles, labels = axes[0].get_legend_handles_labels()
-    axes[-1].legend(handles, labels, loc="center", frameon=False, fontsize=9, title="arm", title_fontsize=9)
-    fig.suptitle("Horn bench: pass rate per arm along each family ladder (95% CI over seeds)",
-                 fontsize=11, color=INK, x=0.01, ha="left")
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
-    if out is not None:
-        fig.savefig(out / "horn_ladder_arms.pdf")
-        fig.savefig(out / "horn_ladder_arms.png", dpi=200)
-    return fig
+
+    return _ladder_figure(summary, out, "horn_ladder_arms", panel, lambda axes: axes[0], "arm", "pass@1",
+                          "Horn bench: pass rate per arm along each family ladder (95% CI over seeds)")
 
 
-def figure_deltas(summary: dict[str, dict], out: Path | None = None):
-    """The three deltas along each family ladder with CI bands. Saves when ``out`` is given."""
-    import matplotlib.pyplot as plt
+def figure_deltas(summary: dict[str, dict], out: Path) -> list[Path]:
+    """Save the three deltas along each family ladder with CI bands under ``out``."""
 
-    fig, axes = _panels(plt)
-    for ax, (family, models) in zip(axes, FAMILIES):
-        _style(ax)
+    def panel(ax, models):
         ax.axhline(0, color=AXIS, linewidth=1)
         for k, (a, b) in enumerate(DELTAS):
             name = f"{a}-{b}"
@@ -565,33 +573,20 @@ def figure_deltas(summary: dict[str, dict], out: Path | None = None):
             else:
                 ax.fill_between(x, lo, hi, color=color, alpha=0.15, linewidth=0)
             ax.plot(x, y, color=color, marker=DELTA_MARKER[k], markersize=5, linewidth=1.5, label=f"{a} − {b}")
-        ax.set_xticks(np.arange(len(models)), _tick_labels(models, summary))
-        ax.set_xlim(-0.5, len(models) - 0.5)
-        ax.set_title(family, fontsize=10, color=INK, loc="left")
-    for ax in axes[::4]:
-        ax.set_ylabel("Δ pass@1 (points) vs both", color=INK, fontsize=9)
-    handles, labels = None, None
-    for ax in axes[:7]:
-        h, l = ax.get_legend_handles_labels()
-        if len(l) == len(DELTAS):
-            handles, labels = h, l
-            break
-    if handles:
-        axes[-1].legend(handles, labels, loc="center", frameon=False, fontsize=9, title="contrast", title_fontsize=9)
-    fig.suptitle("Horn bench: arm minus both along each family ladder (band = seed-paired 95% CI)",
-                 fontsize=11, color=INK, x=0.01, ha="left")
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
-    if out is not None:
-        fig.savefig(out / "horn_ladder_deltas.pdf")
-        fig.savefig(out / "horn_ladder_deltas.png", dpi=200)
-    return fig
+
+    def first_with_all(axes):
+        return next((ax for ax in axes if len(ax.get_legend_handles_labels()[1]) == len(DELTAS)), None)
+
+    return _ladder_figure(summary, out, "horn_ladder_deltas", panel, first_with_all, "contrast",
+                          "Δ pass@1 (points) vs both",
+                          "Horn bench: arm minus both along each family ladder (band = seed-paired 95% CI)")
 
 
 # -------------------------------------------------------------------------------- main
 
 
 def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
-    """Flag readings that need a second look."""
+    """Append notes to ``anomalies`` for readings that need a second look."""
     for model, s in summary.items():
         a = s["arms"]
         ns = {arm: a[arm]["n"] for arm in ARMS}
@@ -609,30 +604,27 @@ def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
             anomalies.append(f"{model}: lem = {a['lem']['mean']:.3f} at m={s['m']}, outside the 50-95% band")
 
 
+@dataclass
 class Results:
-    """Everything one run of the pipeline produces, before any file is written."""
+    """Pipeline outputs collected before any file is written."""
 
-    def __init__(self, rows: dict[tuple, dict], chosen: dict[str, int], summary: dict[str, dict],
-                 diag: dict[str, dict[str, dict]], anomalies: list[str]) -> None:
-        self.rows = rows
-        self.chosen = chosen
-        self.summary = summary
-        self.diag = diag
-        self.anomalies = anomalies
+    models: dict[str, ModelRows]
+    summary: dict[str, dict]
+    diag: dict[str, dict[str, dict]]
+    anomalies: list[str]
 
 
 def run_pipeline(data: Path, scoring: str = DEFAULT_SCORING, keep_text: bool = False) -> Results:
-    """Load, summarise, check and diagnose. No files are written."""
+    """Load, summarise, check, and diagnose without writing any files."""
     anomalies: list[str] = []
-    rows, chosen, imputed = load_data(data, anomalies, scoring, keep_text)
-    summary = summarise(rows, chosen, imputed)
+    models = load_data(data, anomalies, scoring, keep_text)
+    summary = summarise(models)
     data_checks(summary, anomalies)
-    diag = diagnostics(rows, chosen)
-    return Results(rows, chosen, summary, diag, anomalies)
+    return Results(models, summary, diagnostics(models), anomalies)
 
 
 def write_outputs(res: Results, out: Path = OUT, spread: str = "ci", with_n: bool = True, figures: bool = True) -> list[Path]:
-    """Write the tables, the JSON summary and (optionally) the figures under ``out``."""
+    """Write tables, JSON summary, and optional figures under ``out``."""
     out.mkdir(parents=True, exist_ok=True)
     md = markdown_table(res.summary, spread)
     diag_md = diagnostics_markdown(res.diag)
@@ -652,28 +644,28 @@ def write_outputs(res: Results, out: Path = OUT, spread: str = "ci", with_n: boo
         encoding="utf-8",
     )
     if figures:
-        import matplotlib.pyplot as plt
-
-        plt.close(figure_arms(res.summary, out))
-        plt.close(figure_deltas(res.summary, out))
-        written += [out / f"horn_ladder_{k}.{ext}" for k in ("arms", "deltas") for ext in ("pdf", "png")]
+        written += figure_arms(res.summary, out) + figure_deltas(res.summary, out)
     return written
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
+def arg_parser(doc: str | None) -> argparse.ArgumentParser:
+    """Return the options shared by the Horn scripts, described by the first paragraph of ``doc``."""
+    ap = argparse.ArgumentParser(description=(doc or "").split("\n\n", maxsplit=1)[0])
     ap.add_argument("--data", type=Path, required=True, help="the released results folder")
     ap.add_argument("--scoring", choices=list(SCORING_MODES), default=DEFAULT_SCORING)
     ap.add_argument("--out", type=Path, default=OUT, help="outputs go to <out>/<scoring>/")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = arg_parser(__doc__)
     ap.add_argument("--spread", choices=("ci", "sd"), default="ci", help="what ± means in the arm columns")
     ap.add_argument("--no-n", action="store_true", help="drop the n column from the LaTeX table")
     ap.add_argument("--no-figures", action="store_true")
     a = ap.parse_args(argv)
 
     if not a.no_figures:
-        import matplotlib
-
-        matplotlib.use("Agg")
+        use_agg()
     res = run_pipeline(a.data, a.scoring)
     written = write_outputs(res, a.out / a.scoring, a.spread, not a.no_n, not a.no_figures)
 
