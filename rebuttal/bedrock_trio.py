@@ -540,19 +540,21 @@ class ReproLayoutStore(ResultsStore):
         return f"local {self.root}/induction"
 
 
-def load_run_study() -> ModuleType:
-    """Import ``notebooks/induction/run_study.py`` (not a package) for its quiz factory."""
-    name = "smolbench_run_study"
+def _load_script(name: str, path: Path) -> ModuleType:
+    """Import a non-package script by path and cache it under ``sys.modules[name]``."""
     if name in sys.modules:
         return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(
-        name, REPO_ROOT / "notebooks" / "induction" / "run_study.py"
-    )
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def load_run_study() -> ModuleType:
+    """Import ``notebooks/induction/run_study.py`` (not a package) for its quiz factory."""
+    return _load_script("smolbench_run_study", REPO_ROOT / "notebooks" / "induction" / "run_study.py")
 
 
 def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
@@ -1060,17 +1062,7 @@ def induction_reasoning_report(results_dir: Path = RESULTS_DIR) -> dict[tuple[st
 
 def load_sweep() -> ModuleType:
     """Import ``scripts/deduction/horn/sweep.py`` (not a package) for its cell runner."""
-    name = "smolbench_horn_sweep"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(
-        name, REPO_ROOT / "scripts" / "deduction" / "horn" / "sweep.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    return _load_script("smolbench_horn_sweep", REPO_ROOT / "scripts" / "deduction" / "horn" / "sweep.py")
 
 
 def horn_m(key: str) -> int:
@@ -1227,6 +1219,13 @@ def _part_lines(client: Any, bucket: str, key: str) -> list[str]:
     return _row_lines(client.get_object(Bucket=bucket, Key=key)["Body"].read().decode("utf-8"))
 
 
+def _remote_horn_lines(client: Any, bucket: str, base: str, key: str) -> Iterator[str]:
+    """Yield every row line of ``key`` in the bucket, in part-key and line order."""
+    prefix = _join_key(base, "deduction", "horn", key) + "/"
+    for part in _horn_parts(client, bucket, prefix):
+        yield from _part_lines(client, bucket, part)
+
+
 def _local_text(out: Path) -> str:
     """A local rows file as text, ``""`` when it does not exist (bytes, so no newline translation)."""
     return out.read_bytes().decode("utf-8") if out.exists() else ""
@@ -1275,11 +1274,10 @@ def pull_horn_rows(
     text = _local_text(out)
     have = set(_row_lines(text))
     new: list[str] = []
-    for part in _horn_parts(client, bucket, _join_key(base, "deduction", "horn", key) + "/"):
-        for line in _part_lines(client, bucket, part):
-            if line not in have:
-                have.add(line)
-                new.append(line)
+    for line in _remote_horn_lines(client, bucket, base, key):
+        if line not in have:
+            have.add(line)
+            new.append(line)
     if new:
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("ab") as fh:
@@ -1329,7 +1327,7 @@ def push_horn_rows(
     out = out or horn_rows_path(key, results_dir)
     client = _s3(region)
     prefix = _join_key(base, "deduction", "horn", key) + "/"
-    remote = {line for part in _horn_parts(client, bucket, prefix) for line in _part_lines(client, bucket, part)}
+    remote = set(_remote_horn_lines(client, bucket, base, key))
     # dict.fromkeys: each missing line once, in file order.
     text = _local_text(out)
     whole = text if text.endswith("\n") else text[: text.rfind("\n") + 1]
@@ -1389,14 +1387,13 @@ def count_horn_duplicates(
     bucket, base = parse_s3_uri(s3_uri)
     client = _s3(region)
     by_cell: dict[tuple, list[tuple[str, Any]]] = collections.defaultdict(list)
-    for part in _horn_parts(client, bucket, _join_key(base, "deduction", "horn", key) + "/"):
-        for line in _part_lines(client, bucket, part):
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(row, dict):
-                by_cell[_cell_key(row)].append((line, row.get("verdict")))
+    for line in _remote_horn_lines(client, bucket, base, key):
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            by_cell[_cell_key(row)].append((line, row.get("verdict")))
     return sum(
         1
         for row in rows

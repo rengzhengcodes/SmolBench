@@ -159,26 +159,25 @@ def parse_deadline(text: str) -> datetime:
     return when
 
 
-def _positive_int(text: str) -> int:
-    """An integer of at least 1; a bad value is a usage error, raised before any billed call."""
+def _bounded_int(text: str, minimum: int, message: str) -> int:
+    """Parse ``text`` as an integer of at least ``minimum``."""
     try:
         value = int(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
-    if value < 1:
-        raise argparse.ArgumentTypeError(f"{text!r} must be at least 1")
+    if value < minimum:
+        raise argparse.ArgumentTypeError(f"{text!r} {message}")
     return value
+
+
+def _positive_int(text: str) -> int:
+    """An integer of at least 1; a bad value is a usage error, raised before any billed call."""
+    return _bounded_int(text, 1, "must be at least 1")
 
 
 def _non_negative_int(text: str) -> int:
     """An integer of at least 0 (see ``_positive_int``)."""
-    try:
-        value = int(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
-    if value < 0:
-        raise argparse.ArgumentTypeError(f"{text!r} must not be negative")
-    return value
+    return _bounded_int(text, 0, "must not be negative")
 
 
 def _index_list(text: str) -> list[int]:

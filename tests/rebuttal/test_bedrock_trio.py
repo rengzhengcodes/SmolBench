@@ -164,9 +164,9 @@ def test_horn_rows_score_and_load_through_stats(mantle, tmp_path):
     sent = {r["max_tokens_sent"] for r in rows}
     assert body["max_tokens"] in sent and all(100_000 < s < bt.HORN_MAX_TOKENS for s in sent)
     assert (bt.HORN_MAX_TOKENS, bt.HORN_CONTEXT_LENGTH) == (131072, 131072)
-    sampling = json.loads((REPO_ROOT / "smolbench/deduction/horn/iclr.json").read_text())["sampling"]
-    assert (sampling["max_tokens"], sampling["context_length"]) == (bt.HORN_MAX_TOKENS, bt.HORN_CONTEXT_LENGTH)
     iclr = json.loads((REPO_ROOT / "smolbench/deduction/horn/iclr.json").read_text())
+    sampling = iclr["sampling"]
+    assert (sampling["max_tokens"], sampling["context_length"]) == (bt.HORN_MAX_TOKENS, bt.HORN_CONTEXT_LENGTH)
     assert {r["scoring"] for r in rows} == {iclr["scoring"]} == {bt.HORN_SCORING}
     capped = bt.run_horn(NEMO, "us-east-1", {}, rung, [100], reps=1, out=tmp_path / "capped.jsonl",
                          arms=("lem",), max_tokens=4096)

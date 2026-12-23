@@ -271,7 +271,7 @@ def test_bad_replicate_label_and_ramp_options_are_usage_errors_before_any_billed
 
 
 def test_replicate_label_and_ramp_options_reach_run_horn_and_the_start_line(cli, mantle, tmp_path, monkeypatch, capsys):
-    rp, calls = cli
+    rp, _ = cli
     seen = {}
 
     def fake_run_horn(model, region, reasoning, rung, seeds, reps, **kw):
@@ -299,7 +299,7 @@ def test_replicate_label_and_ramp_options_reach_run_horn_and_the_start_line(cli,
 def test_a_labelled_run_writes_its_own_file_and_the_summary_says_how_to_refresh_the_main_one(
     cli, mantle, fake_s3, tmp_path, capsys
 ):
-    rp, calls = cli
+    rp, _ = cli
     _proof_response(mantle, tmp_path, reasoning="plan")
     argv = ["horn", "--smoke", "--model", NEMO.key, "--arms", "lem", "--seeds", "100", "--reps", "3",
             "--rep-indices", "1", "--rows-label", "east-2"]
