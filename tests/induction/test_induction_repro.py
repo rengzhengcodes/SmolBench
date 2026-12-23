@@ -83,6 +83,19 @@ def test_selection_scoring_cells_and_report(data):
         repro.replicate_accuracy(short)
 
 
+def test_selection_reads_seed_folders_by_their_number(data):
+    """A padded folder keeps its path on disk, a file is no folder and a bad name is refused."""
+    model = data / "induction" / "glm-4.7"
+    (model / "seed=2").rename(model / "seed=02")
+    (model / "seed=3").touch()
+    runs = repro.select_runs(data, ARMS)
+    assert len(runs) == 2 * 3 * 3 and all(path.is_file() for path in runs.values())
+    assert runs["glm-4.7", 2, "intens"].parent.name == "seed=02"
+    (model / "seed=x").mkdir()  # refused even when empty
+    with pytest.raises(ValueError, match="glm-4.7/seed=x: seed directory name must be seed=<int>"):
+        repro.select_runs(data, ARMS)
+
+
 def test_check_data_finds_changed_and_missing_runs_but_ignores_the_review_arm(data, monkeypatch):
     runs = repro.select_runs(data, ARMS)
     digests = {str(s): repro.seed_digest({a: runs["glm-4.7", s, a] for a in ARMS}) for s in range(3)}

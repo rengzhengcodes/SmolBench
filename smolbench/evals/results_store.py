@@ -13,7 +13,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, NamedTuple, Optional, Sequence
 
 import smolbench
 from smolbench.evals import Marks, _aws
@@ -293,14 +293,93 @@ class LocalResultsStore(ResultsStore):
         return str(self.root)
 
 
-#: One replicate's logged runs ``{run_ts: (key, etag)}`` and its supersession-marker stamps.
-_Cell = tuple[dict[str, tuple[str, Optional[str]]], set[str]]
+class RunName(NamedTuple):
+    """A result file name ``<arm>--<stamp>``, split."""
+
+    arm: str
+    stamp: str
+    #: The name is the run's ``.superseded`` marker, not the run.
+    superseded: bool
+
+
+def parse_run_name(filename: str) -> Optional[RunName]:
+    """Split a result file name, the one rule every reader of the log layout shares.
+
+    The last ``"--"`` ends the arm, because an arm may hold one and a stamp never does.
+
+    Returns:
+        ``None`` unless the name is ``<arm>--<stamp>`` plus ``.yaml`` or ``.superseded``, with
+        both parts non-empty.
+    """
+    superseded = filename.endswith(S3_SUPERSEDED_SUFFIX)
+    suffix = S3_SUPERSEDED_SUFFIX if superseded else ".yaml"
+    if not filename.endswith(suffix):
+        return None
+    arm, _, stamp = filename.removesuffix(suffix).rpartition("--")
+    return RunName(arm, stamp, superseded) if arm and stamp else None
+
+
+def parse_seed_dir(name: str) -> Optional[int]:
+    """Return the seed of a ``seed=<integer>`` folder name, or ``None`` for another name."""
+    prefix, sep, seed = name.partition("=")
+    try:
+        return int(seed) if (prefix, sep) == ("seed", "=") else None
+    except ValueError:
+        return None
+
+
+#: One replicate's runs ``{stamp: S3 (key, etag) or local path}`` and its marker stamps.
+_Cell = tuple[dict[str, Any], set[str]]
+#: Every replicate of one model, by ``(seed, arm)``.
+_Cells = dict[tuple[int, str], _Cell]
+
+
+def _file_run(cells: _Cells, seed: int, filename: str, run: Any) -> None:
+    """Add one file of a seed folder to `cells`; a name that is no run or marker is ignored."""
+    name = parse_run_name(filename)
+    if name is None:
+        return
+    runs, markers = cells.setdefault((seed, name.arm), ({}, set()))
+    if name.superseded:
+        markers.add(name.stamp)
+    else:
+        runs.setdefault(name.stamp, run)
 
 
 def _survivors(cell: _Cell) -> list[str]:
     """Return ascending run stamps without sibling supersession markers."""
     runs, markers = cell
     return sorted(runs.keys() - markers)
+
+
+def earliest_local_runs(model_dir: Path) -> dict[tuple[int, str], Path]:
+    """Find the run that counts for every replicate in a local copy of one model's log.
+
+    Selects as ``S3ResultsStore.load_marks`` does. A non-directory named like a seed folder is
+    ignored.
+
+    Args:
+        model_dir: Folder holding ``seed=<seed>/<arm>--<stamp>.yaml``; it need not exist.
+
+    Returns:
+        Mapping from ``(seed, arm)`` to the earliest surviving run's path on disk.
+
+    Raises:
+        ValueError: When a ``seed=`` name does not end in an integer.
+    """
+    cells: _Cells = {}
+    for seed_dir in sorted(model_dir.glob("seed=*")):
+        seed = parse_seed_dir(seed_dir.name)
+        if seed is None:
+            raise ValueError(f"{seed_dir}: seed directory name must be seed=<int>")
+        if seed_dir.is_dir():
+            for path in seed_dir.iterdir():
+                _file_run(cells, seed, path.name, path)
+    return {
+        address: cell[0][survivors[0]]
+        for address, cell in cells.items()
+        if (survivors := _survivors(cell))
+    }
 
 
 @dataclass(frozen=True)
@@ -351,18 +430,11 @@ class S3ResultsStore(ResultsStore):
         return _aws.fresh_client("s3", self.region)
 
     def exists(self, addr: ReplicateAddress) -> bool:
-        """Return whether an S3 run exists; ``None`` model returns ``False``.
+        """Return whether an S3 run or marker exists; ``None`` model returns ``False``.
 
         Listing avoids treating credential failures as absence.
         """
-        if addr.model is None:
-            return False
-        resp = self._client().list_objects_v2(
-            Bucket=self.bucket,
-            Prefix=self._info_prefix(addr.model, addr.seed, addr.info),
-            MaxKeys=1,
-        )
-        return bool(resp.get("Contents"))
+        return addr.model is not None and any(self._cell(addr))
 
     def dump_marks(
         self, marks: Marks, addr: ReplicateAddress, run_ts: datetime
@@ -390,54 +462,34 @@ class S3ResultsStore(ResultsStore):
             Bucket=self.bucket, Key=key, Body=marks.dumps().encode()
         )
 
-    def _scan(self, model: Optional[str], narrow: str = "") -> dict[tuple[int, str], _Cell]:
+    def _scan(self, model: Optional[str]) -> _Cells:
         """List one model's log in a single traversal, the only reader of its key layout.
 
         Selection happens after the traversal, so every marker shares the runs' snapshot. S3
-        listings are untrusted: keys other than ``seed=<int>/<info>--<run_ts>`` plus ``.yaml``
-        or the marker suffix are skipped.
-
-        Args:
-            narrow: Further listing prefix below the model prefix.
+        listings are untrusted: keys other than ``seed=<int>/`` plus a name that
+        ``parse_run_name`` accepts are skipped.
 
         Returns:
             ``{(seed, info): (runs, marker_stamps)}``; a stray marker gives empty ``runs``.
         """
         model_prefix = f"{self.log_prefix}/{model}/"
         paginator = self._client().get_paginator("list_objects_v2")
-        cells: dict[tuple[int, str], _Cell] = {}
-        for page in paginator.paginate(Bucket=self.bucket, Prefix=model_prefix + narrow):
+        cells: _Cells = {}
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=model_prefix):
             for obj in page.get("Contents", []):
                 key = obj["Key"]
-                rel = key[len(model_prefix) :]
-                marker = rel.endswith(S3_SUPERSEDED_SUFFIX)
-                if marker:
-                    rel = rel[: -len(S3_SUPERSEDED_SUFFIX)] + ".yaml"
-                parts = rel.split("/")
-                if len(parts) != 2:
-                    continue
-                seed_part, filename = parts
-                if not seed_part.startswith("seed=") or not filename.endswith(".yaml"):
-                    continue
-                try:
-                    seed = int(seed_part[len("seed=") :])
-                except ValueError:
-                    continue
-                # The last "--" ends the info name: a stamp never holds one, an arm may.
-                info, sep, run_ts = filename[: -len(".yaml")].rpartition("--")
-                if not sep:
-                    continue
-                runs, markers = cells.setdefault((seed, info), ({}, set()))
-                if marker:
-                    markers.add(run_ts)
-                else:
-                    runs.setdefault(run_ts, (key, obj.get("ETag")))
+                seed_part, _, filename = key[len(model_prefix) :].partition("/")
+                seed = parse_seed_dir(seed_part)
+                if seed is not None and "/" not in filename:
+                    _file_run(cells, seed, filename, (key, obj.get("ETag")))
         return cells
 
     def _cell(self, addr: ReplicateAddress) -> _Cell:
-        """Scan only `addr`'s own runs and markers."""
-        cells = self._scan(addr.model, f"seed={addr.seed}/{addr.info}--")
-        return cells.get((addr.seed, addr.info), ({}, set()))
+        """Return `addr`'s runs and markers.
+
+        Lists the whole model, because a narrower prefix misses a ``seed=07`` folder.
+        """
+        return self._scan(addr.model).get((addr.seed, addr.info), ({}, set()))
 
     def list_runs(self, addr: ReplicateAddress) -> "list[str]":
         """Return ascending run stamps without sibling supersession markers."""

@@ -12,7 +12,8 @@ from smolbench.evals import Marks, provider, replicates, study_config
 from smolbench.evals import results_store as rs
 from smolbench.evals.results_store import (LocalResultsStore, ReplicateAddress, S3ResultsStore,
     experiment_name, format_run_ts, parse_s3_uri, resolve_store, sync_down)
-from tests.fakes import FakeAws, graded_marks, make_quizzes
+from smolbench.induction import repro
+from tests.fakes import GEMMA, FakeAws, attention_replay, graded_marks, make_quizzes
 
 BUCKET = "smolbench-results-414266451290"
 URI = f"s3://{BUCKET}"
@@ -112,8 +113,7 @@ def test_s3_log_is_append_only_and_earliest_wins(fake_s3: FakeAws) -> None:
     based.dump_marks(RIGHT, dataclasses.replace(ADDR, seed=1), TS1)
     assert f"team/base/periodic_moe/stub-model/seed=1/intens--{STAMP1}.yaml" in fake_s3.objects
     assert store.exists(ADDR)
-    probe = fake_s3.sent("list_objects_v2")[-1]
-    assert (probe["Prefix"], probe["MaxKeys"]) == ("periodic_moe/stub-model/seed=1776/intens--", 1)
+    assert fake_s3.sent("list_objects_v2")[-1]["Prefix"] == "periodic_moe/stub-model/"  # one model only
     assert {(c["service"], c["region"]) for c in fake_s3.sent("fresh_client")} == {("s3", "us-west-2")}
     noise = dataclasses.replace(ADDR, info="noise_intens")
     store.dump_marks(RIGHT, noise, TS1)
@@ -352,6 +352,72 @@ def test_an_info_name_may_hold_the_separator(s3_env: None, fake_repo: Path, fake
     assert sync_down(results, TAGS) == 0 and not synced.exists()
 
 
+def test_all_four_readers_resolve_one_tree_alike(
+    s3_env: None, fake_repo: Path, fake_s3: FakeAws, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The S3 store, its ``exists``, ``repro.select_runs`` and ``find_runs`` share one naming rule."""
+    arms = ("intens", "intens--v2", "extens")
+    expected = {
+        (1, "intens--v2"): f"seed=1/intens--v2--{STAMP1}.yaml",  # and no "intens" run at seed 1
+        (3, "intens"): f"seed=3/intens--{STAMP2}.yaml",
+        (7, "intens"): f"seed=07/intens--{STAMP1}.yaml",
+        (7, "extens"): f"seed=07/extens--{STAMP2}.yaml",
+    }
+    names = [
+        *expected.values(),
+        f"seed=1/intens--v2--{STAMP2}.yaml",  # a later stamp of the same arm
+        "seed=2/intens--.yaml", "seed=3/intens--.yaml",  # an empty stamp is no run
+        f"seed=3/--{STAMP1}.yaml", "seed=3/notes.txt", "README.txt",
+        "seed=4",  # a file, not a folder
+        f"seed=5/extens--{STAMP1}.yaml", f"seed=5/extens--{STAMP1}.superseded",  # all retired
+        f"seed=7/intens--{STAMP2}.yaml",  # the same seed as seed=07
+        f"seed=07/extens--{STAMP1}.yaml", f"seed=7/extens--{STAMP1}.superseded",
+    ]
+    model_dir = tmp_path / "induction" / GEMMA
+    for name in names:
+        body = dataclasses.replace(RIGHT, model=name).dumps().encode()  # the body names its file
+        fake_s3.objects[f"induction/{GEMMA}/{name}"] = body
+        (model_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (model_dir / name).write_bytes(body)
+
+    selected = repro.select_runs(tmp_path, arms)
+    assert {key[1:]: str(path.relative_to(model_dir)) for key, path in selected.items()} == expected
+    replay = attention_replay()
+    monkeypatch.setattr(replay, "ARMS", arms)
+    found = replay.find_runs(tmp_path, GEMMA)
+    assert {(run.seed, run.arm): str(run.path.relative_to(model_dir)) for run in found} == expected
+    assert len(found) == len(expected)
+    assert all(run.path.name == f"{run.arm}--{run.stamp}.yaml" for run in found)
+
+    store = S3ResultsStore(BUCKET, "", "induction", "us-west-2")
+    for arm in arms:
+        assert store.list_seeds(GEMMA, "g", arm) == sorted(s for s, a in expected if a == arm)
+        for seed in range(9):
+            addr = ReplicateAddress(tag="g", info=arm, seed=seed, model=GEMMA)
+            # Only ``exists`` counts a retired run, so that resume does not pay for it again.
+            assert store.exists(addr) == ((seed, arm) in expected or (seed, arm) == (5, "extens")), addr
+            if (seed, arm) in expected:
+                assert store.load_marks(addr).model == expected[seed, arm]
+            else:
+                with pytest.raises(FileNotFoundError):
+                    store.load_marks(addr)
+    results = fake_repo / "induction"
+    assert sync_down(results, {GEMMA: "g"}) == len(expected)
+    assert {str(p.relative_to(results)): Marks.load(p).model for p in results.rglob("*.yaml")} == {
+        f"g_{arm}/rep_{seed}.yaml": name for (seed, arm), name in expected.items()}
+
+
+def test_a_malformed_seed_key_in_the_log_is_skipped(fake_s3: FakeAws) -> None:
+    """A stray object cannot stop a lane; the local readers refuse such a folder."""
+    store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
+    store.dump_marks(RIGHT, ADDR, TS1)
+    for folder in ("seed=x", "seed=", "1776", "seed=1776/nested"):
+        fake_s3.objects[f"periodic_moe/stub-model/{folder}/intens--0.yaml"] = b"x"
+    assert store.list_seeds("stub-model", "decode", "intens") == [1776]
+    assert store.list_seeds("stub-model", "decode", "nested/intens") == []
+    assert store.exists(ADDR) and store.load_marks(ADDR) == RIGHT
+
+
 def test_sync_down_skips_superseded_runs(fake_repo: Path, s3_env: None, fake_s3: FakeAws) -> None:
     results = fake_repo / "notebooks/periodic_moe/results"
     for ts, marks in ((TS1, RIGHT), (TS2, WRONG)):
@@ -361,6 +427,7 @@ def test_sync_down_skips_superseded_runs(fake_repo: Path, s3_env: None, fake_s3:
     store.supersede(address, STAMP1, "re-collected")
     # A marker without a run retires nothing, so the local file of that cell stays.
     fake_s3.objects["periodic_moe/stub-model/seed=2/intens--x.superseded"] = b"{}"
+    assert store.exists(dataclasses.replace(ADDR, seed=2))
     stray = results / "decode_intens" / "rep_2.yaml"
     stray.parent.mkdir(parents=True)
     stray.write_bytes(b"local")

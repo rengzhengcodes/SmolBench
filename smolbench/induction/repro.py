@@ -33,9 +33,9 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from smolbench.evals.results_store import earliest_local_runs
+
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
-#: The results-store key layout's ``.superseded`` marker suffix (``results_store``).
-SUPERSEDED_SUFFIX = ".superseded"
 #: (a, b) -> delta "a-b", both relative to the low-density arm.
 DELTAS = (("intens", "extens"), ("noise_intens", "extens"))
 #: Review-arm deltas: no published value, so kept out of ``DELTAS``, which the
@@ -83,22 +83,16 @@ def select_runs(data: Path, arms: tuple[str, ...]) -> dict[tuple[str, int, str],
     Returns:
         Mapping from ``(model, seed, arm)`` to the earliest run without a ``.superseded``
         marker.
+
+    Raises:
+        ValueError: When a ``seed=`` directory name does not end in an integer.
     """
     root = data / load_protocol()["prefix"]
-    runs: dict[tuple[str, int, str], list[str]] = {}
-    for seed_dir in sorted(root.glob("*/seed=*")):
-        names = {p.name for p in seed_dir.iterdir()}
-        for name in names:
-            arm, sep, stamp = name.removesuffix(".yaml").partition("--")
-            if not name.endswith(".yaml") or not sep or arm not in arms:
-                continue
-            if name.removesuffix(".yaml") + SUPERSEDED_SUFFIX in names:
-                continue
-            seed = int(seed_dir.name.removeprefix("seed="))
-            runs.setdefault((seed_dir.parent.name, seed, arm), []).append(stamp)
     return {
-        (model, seed, arm): root / model / f"seed={seed}" / f"{arm}--{min(stamps)}.yaml"
-        for (model, seed, arm), stamps in runs.items()
+        (model_dir.name, seed, arm): path
+        for model_dir in sorted(root.glob("*"))
+        for (seed, arm), path in earliest_local_runs(model_dir).items()
+        if arm in arms
     }
 
 

@@ -208,6 +208,9 @@ def test_find_runs_reads_only_the_models_own_folder(tmp_path: Path) -> None:
     write_run(tmp_path, "intens", ["ab"], seed=3)
     superseded = write_run(tmp_path, "extens", ["ab"], seed=3)
     superseded.with_suffix(".superseded").touch()
+    # Neither another arm that holds "--" nor an empty stamp is an "intens" or "extens" run.
+    for name in ("intens--a--0.yaml", "extens--.yaml"):
+        (superseded.parent / name).touch()
     other = tmp_path / "induction" / NEMO  # a malformed tree of another model is not this one's problem
     (other / "seed=x").mkdir(parents=True)
     (other / "seed=x" / path.name).touch()

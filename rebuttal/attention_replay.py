@@ -203,7 +203,7 @@ import numpy as np
 
 from smolbench.evals import attention, attention_analysis, tokenization
 from smolbench.evals.quiz import Marks
-from smolbench.evals.results_store import format_run_ts, parse_s3_uri
+from smolbench.evals.results_store import earliest_local_runs, format_run_ts, parse_s3_uri
 
 _HERE = Path(__file__).resolve().parent
 # rebuttal/ is not a package; the guard covers a caller that loaded this file by path.
@@ -1303,25 +1303,11 @@ def find_runs(results_root: Path, model: str) -> List[Run]:
     Raises:
         ValueError: When a ``seed=`` directory name does not end in an integer.
     """
-    from smolbench.induction.repro import SUPERSEDED_SUFFIX
-
-    seed_dirs = []
-    for seed_dir in (Path(results_root) / "induction" / model).glob("seed=*"):
-        try:
-            seed_dirs.append((int(seed_dir.name.removeprefix("seed=")), seed_dir))
-        except ValueError as exc:
-            raise ValueError(f"{seed_dir}: seed directory name must be seed=<int>") from exc
-    runs: List[Run] = []
-    for seed, seed_dir in sorted(seed_dirs):
-        for arm in ARMS:
-            stamps = [
-                path.stem.removeprefix(f"{arm}--") for path in seed_dir.glob(f"{arm}--*.yaml")
-                if not (seed_dir / (path.stem + SUPERSEDED_SUFFIX)).exists()
-            ]
-            if stamps:
-                stamp = min(stamps)
-                runs.append(Run(model, seed, arm, stamp, seed_dir / f"{arm}--{stamp}.yaml"))
-    return runs
+    found = earliest_local_runs(Path(results_root) / "induction" / model)
+    return [
+        Run(model, seed, arm, found[seed, arm].stem.removeprefix(f"{arm}--"), found[seed, arm])
+        for seed in sorted({seed for seed, _ in found}) for arm in ARMS if (seed, arm) in found
+    ]
 
 
 def _int_set(values: Optional[Sequence[int]], name: str) -> Optional[FrozenSet[int]]:
