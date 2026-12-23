@@ -27,12 +27,10 @@ import json
 import logging
 import os
 import re
-import shutil
 import string
 import sys
 import threading
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -42,7 +40,9 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 import requests
 
+from smolbench.deduction.horn.cli import parse_seeds  # noqa: F401  (the command lines use bt.parse_seeds)
 from smolbench.deduction.horn.render import ALL_ARMS
+from smolbench.deduction.horn.stats import model_key
 from smolbench.core import Marks, _aws
 from smolbench.core.results_store import (
     ReplicateAddress,
@@ -184,47 +184,6 @@ def results_location(smoke: bool) -> tuple[str, Path]:
     if smoke:
         return f"{RESULTS_S3}/{SMOKE_PREFIX}", RESULTS_DIR / SMOKE_PREFIX
     return RESULTS_S3, RESULTS_DIR
-
-
-_SEED_ITEM = re.compile(r"(\d+)(?:\s*-\s*(\d+))?")
-
-
-def parse_seeds(text: str) -> list[int]:
-    """Parse a seed list such as ``"100-103"``, ``"100,105"``, or ``"0-3,10"`` (argparse type).
-
-    A range ``a-b`` includes both ends. Items are separated by commas; a seed named twice
-    is kept once, in the position of its first mention.
-
-    Args:
-        text: Seed list of non-negative integers and ranges where ``a <= b``.
-
-    Returns:
-        The seeds, in the order given.
-
-    Raises:
-        argparse.ArgumentTypeError: If an item is not an integer or a range, a range runs
-            backwards, or the list is empty.
-
-    Examples:
-        >>> parse_seeds("100-103")
-        [100, 101, 102, 103]
-        >>> parse_seeds("0-1,5,1")
-        [0, 1, 5]
-    """
-    seeds: list[int] = []
-    for item in text.split(","):
-        item = item.strip()
-        match = _SEED_ITEM.fullmatch(item)
-        if match is None:
-            raise argparse.ArgumentTypeError(
-                f"bad seed list {text!r}: {item!r} is neither an integer nor a range such as 100-199"
-            )
-        first, last = int(match[1]), int(match[2] or match[1])
-        if last < first:
-            raise argparse.ArgumentTypeError(f"bad seed list {text!r}: {item!r} ends below its start")
-        seeds += range(first, last + 1)
-    # dict.fromkeys: each seed once, in first-mention order.
-    return list(dict.fromkeys(seeds))
 
 
 def number(cast: Callable[[str], Any], accept: Callable[[Any], bool], rule: str) -> Callable[[str], Any]:
@@ -418,20 +377,8 @@ def _s3(region: str) -> Any:
     return _aws.fresh_client("s3", region)
 
 
-def list_objects(client: Any, bucket: str, prefix: str) -> Iterator[tuple[str, int]]:
-    """Yield ``(key, size)`` of every object under ``prefix``, following pagination.
-
-    Raises:
-        KeyError: If a truncated page names no next page (it would be fetched forever).
-    """
-    token: dict = {}
-    while True:
-        page = client.list_objects_v2(Bucket=bucket, Prefix=prefix, **token)
-        for obj in page.get("Contents") or []:
-            yield obj["Key"], int(obj["Size"])
-        if not page.get("IsTruncated"):
-            return
-        token = {"ContinuationToken": page["NextContinuationToken"]}
+#: Re-exported for ``attention_replay``.
+list_objects = _aws.list_objects
 
 
 def _key_exists(client: Any, bucket: str, key: str) -> bool:
@@ -468,36 +415,6 @@ def put_new(client: Any, bucket: str, key: str, body: bytes, **put_args: Any) ->
         ):
             raise exists from err
         raise
-
-
-def mirror_objects(
-    client: Any, bucket: str, prefix: str, dest_of: Callable[[str], Optional[Path]]
-) -> int:
-    """Copy objects under ``prefix`` to local files and return how many files were written.
-
-    A local file matching the listed size is kept. Other files are written to
-    ``<name>.<random>.part`` and renamed, so an interrupted copy never leaves a partial
-    file under its final name.
-
-    Args:
-        dest_of: Maps an object key to its local path, or ``None`` to skip it.
-    """
-    written = 0
-    for key, size in list_objects(client, bucket, prefix):
-        dest = dest_of(key)
-        if dest is None or (dest.is_file() and dest.stat().st_size == size):
-            continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.part")
-        try:
-            with part.open("xb") as out:
-                shutil.copyfileobj(client.get_object(Bucket=bucket, Key=key)["Body"], out)
-            part.replace(dest)
-        except BaseException:
-            part.unlink(missing_ok=True)
-            raise
-        written += 1
-    return written
 
 
 def check_bucket(s3_uri: str, region: str = RESULTS_S3_REGION) -> None:
@@ -730,7 +647,7 @@ def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR, region: str = R
         rest = key[len(root) :]
         return results_dir / "induction" / "induction" / rest if _INDUCTION_KEY.fullmatch(rest) else None
 
-    return mirror_objects(_s3(region), bucket, root, dest_of)
+    return _aws.mirror_objects(_s3(region), bucket, root, dest_of)[0]
 
 
 def induction_budget(key: str) -> int:
@@ -782,15 +699,12 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
     Returns:
         Mapping of arm name to its 9 ``marks[i].query`` strings (empty if absent).
     """
-    import boto3  # pylint: disable=import-outside-toplevel
     import yaml  # pylint: disable=import-outside-toplevel
-    from botocore import UNSIGNED  # pylint: disable=import-outside-toplevel
-    from botocore.config import Config  # pylint: disable=import-outside-toplevel
 
     from smolbench.induction import repro  # pylint: disable=import-outside-toplevel
 
     proto = repro.load_protocol()
-    s3 = boto3.client("s3", region_name=proto["region"], config=Config(signature_version=UNSIGNED))
+    s3 = repro.s3_client(proto["bucket"], proto["region"])
     prefix = f"{proto['prefix']}/{key}/seed={seed}/"
     keys = [o["Key"] for o in s3.list_objects_v2(Bucket=proto["bucket"], Prefix=prefix).get("Contents", [])]
     out: dict[str, list[str]] = {}
@@ -1114,29 +1028,13 @@ def render_horn_rung(
     """
     from smolbench.deduction.horn import render as horn_render  # pylint: disable=import-outside-toplevel
     from smolbench.deduction.horn import repro  # pylint: disable=import-outside-toplevel
-    from smolbench.deduction.horn.cli import (  # pylint: disable=import-outside-toplevel
-        build_theory,
-        write_seed,
-    )
 
     for arm in arms:
         horn_render.check_arm(arm)
     # The digest check below reads the four paper arms, so they are rendered with any request.
     arms = tuple(dict.fromkeys([*arms, *horn_render.ARMS]))
     rung = rungs_dir / f"m{m}"
-    proto = repro.load_protocol()
-    tok = None
-    for seed in seeds:
-        sd = rung / f"s{seed:04d}"
-        todo = [
-            arm
-            for arm in arms
-            if not all((sd / arm / name).exists() for name in repro.ARM_FILES)
-        ]
-        if not todo:
-            continue
-        tok = tok or horn_render.Tokenizer()
-        write_seed(rung, build_theory(seed, m, proto["height"], proto["alt_per_lemma"]), todo, tok)
+    repro.render_rung(rung, m, list(seeds), arms, keep_existing=True)
     problems = repro.verify_rung(rung, m, list(seeds))
     if problems:
         raise RuntimeError(f"rung m{m} differs from the ICLR rung: {problems[:5]}")
@@ -1716,7 +1614,7 @@ def horn_breakdown(paths: Sequence[Path]) -> dict[tuple[str, str], dict]:
                 r = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            c = out[(r.get("spec_key") or r["model"], r["arm"])]
+            c = out[(model_key(r), r["arm"])]
             c["rows"] += 1
             c[f"verdict:{r['verdict']}"] += 1
             if r["verdict"] != "exception":

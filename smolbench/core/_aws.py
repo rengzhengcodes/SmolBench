@@ -12,8 +12,12 @@ require AWS credentials or the SDK.
 """
 
 import logging
+import shutil
 import time
-from typing import Any, Callable, Dict, List, Optional, TypeVar
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
 
 #: Generic success-value type for `poll_until` -- whatever `check` returns.
 T = TypeVar("T")
@@ -36,6 +40,62 @@ def fresh_client(service: str, region: Optional[str] = None):
     import boto3  # lazy: keep the inference paths boto3-free
 
     return boto3.session.Session().client(service, region_name=region)
+
+
+def list_objects(client: Any, bucket: str, prefix: str) -> Iterator[tuple[str, int]]:
+    """Yield ``(key, size)`` of every object under ``prefix``, following pagination.
+
+    Raises:
+        KeyError: If a truncated page names no next page (it would be fetched forever).
+    """
+    token: dict = {}
+    while True:
+        page = client.list_objects_v2(Bucket=bucket, Prefix=prefix, **token)
+        for obj in page.get("Contents") or []:
+            yield obj["Key"], int(obj["Size"])
+        if not page.get("IsTruncated"):
+            return
+        token = {"ContinuationToken": page["NextContinuationToken"]}
+
+
+def mirror_objects(
+    client: Any, bucket: str, prefix: str, dest_of: Callable[[str], Optional[Path]], workers: int = 1
+) -> Tuple[int, int]:
+    """Copy objects under ``prefix`` to local files; return ``(files written, files kept)``.
+
+    A local file matching the listed size is kept. Other files are written to
+    ``<name>.<random>.part`` and renamed, so an interrupted copy never leaves a partial
+    file under its final name.
+
+    Args:
+        dest_of: Maps an object key to its local path, or ``None`` to skip it.
+        workers: Parallel downloads.
+    """
+    todo, kept = [], 0
+    for key, size in list_objects(client, bucket, prefix):
+        dest = dest_of(key)
+        if dest is None:
+            continue
+        if dest.is_file() and dest.stat().st_size == size:
+            kept += 1
+        else:
+            todo.append((key, dest))
+
+    def get(job: Tuple[str, Path]) -> None:
+        key, dest = job
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.part")
+        try:
+            with part.open("xb") as out:
+                shutil.copyfileobj(client.get_object(Bucket=bucket, Key=key)["Body"], out)
+            part.replace(dest)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+
+    with ThreadPoolExecutor(workers) as pool:
+        list(pool.map(get, todo))
+    return len(todo), kept
 
 
 def error_code(err: Exception) -> str:

@@ -56,6 +56,8 @@ from urllib.parse import parse_qs, urlsplit
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from smolbench.core import _aws
+
 __all__ = [
     "CAPTURE_MARKER",
     "CAPTURE_MODES",
@@ -392,7 +394,7 @@ def token_classes(
         pad_start, pad_end = int(pad_span[0]), int(pad_span[1])
         union: List[Tuple[int, int]] = [(pad_start, pad_end)] if pad_start < pad_end else []
     elif pad_spans is not None:
-        union = _union_of_spans(pad_spans, len(text))
+        union = union_of_spans(pad_spans, len(text))
     else:
         run_start, run_len = _longest_whitespace_run(text)
         union = [(run_start, run_start + run_len)] if run_len >= MIN_PAD_RUN_CHARS else []
@@ -417,7 +419,7 @@ def token_classes(
     return classes
 
 
-def _union_of_spans(pad_spans: Sequence[Tuple[int, int]], text_len: int) -> List[Tuple[int, int]]:
+def union_of_spans(pad_spans: Sequence[Tuple[int, int]], text_len: int) -> List[Tuple[int, int]]:
     """Return sorted, disjoint, non-touching `[start, end)` ranges for `pad_spans`.
 
     Drops empty spans and merges touching spans (`a_end == b_start`) so a token crossing their
@@ -942,18 +944,7 @@ def job_keys_present(client: Any, bucket: str, job: Job) -> List[str]:
     Returns:
         Existing keys in listing order, or `[]` if none exist.
     """
-    prefix = job.key[: -len(".npz")] + "."
-    found: List[str] = []
-    token: Optional[str] = None
-    while True:
-        kwargs: Dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
-        if token is not None:
-            kwargs["ContinuationToken"] = token
-        listing = client.list_objects_v2(**kwargs)
-        found.extend(o["Key"] for o in listing.get("Contents") or [])
-        if not listing.get("IsTruncated"):
-            return found
-        token = listing["NextContinuationToken"]
+    return [key for key, _size in _aws.list_objects(client, bucket, job.key[: -len(".npz")] + ".")]
 
 
 def fill_refusal(

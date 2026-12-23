@@ -25,7 +25,6 @@ files are read as plain YAML because the released ones predate the ``server_conf
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import hashlib
 import json
 import statistics
@@ -33,6 +32,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from smolbench.core import _aws
 from smolbench.core.results_store import earliest_local_runs
 
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
@@ -269,27 +269,7 @@ def fetch(out: Path, bucket: str, prefix: str, client: Any) -> tuple[int, int]:
     study = load_protocol()["prefix"]
     root = "/".join(p for p in (prefix, study) if p) + "/"
     keep = len(root) - len(study) - 1
-    todo, skipped = [], 0
-    for page in client.get_paginator("list_objects_v2").paginate(
-        Bucket=bucket, Prefix=root
-    ):
-        for obj in page.get("Contents", []):
-            dest = out / obj["Key"][keep:]
-            if dest.exists() and dest.stat().st_size == obj["Size"]:
-                skipped += 1
-            else:
-                todo.append((obj["Key"], dest))
-
-    def get(job: tuple[str, Path]) -> None:
-        key, dest = job
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(dest.name + ".part")
-        part.write_bytes(client.get_object(Bucket=bucket, Key=key)["Body"].read())
-        part.replace(dest)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
-        list(pool.map(get, todo))
-    return len(todo), skipped
+    return _aws.mirror_objects(client, bucket, root, lambda key: out / key[keep:], FETCH_WORKERS)
 
 
 def cmd_models(_: argparse.Namespace) -> int:

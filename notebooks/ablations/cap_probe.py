@@ -22,7 +22,6 @@ usage::
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import sys
@@ -74,11 +73,7 @@ def run_probe(a: argparse.Namespace) -> list[dict]:
         )  # fmt: skip
     else:
         path = bt.REPO_ROOT / "scripts" / "deduction" / "horn" / "bedrock_sweep.py"
-        spec = importlib.util.spec_from_file_location("smolbench_horn_bedrock_sweep", path)
-        assert spec is not None and spec.loader is not None
-        bedrock_sweep = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = bedrock_sweep
-        spec.loader.exec_module(bedrock_sweep)
+        bedrock_sweep = bt._load_script("smolbench_horn_bedrock_sweep", path)
         bedrock_sweep.main([
             "--model", CONVERSE_IDS[a.model], "--spec-key", a.model, "--region", a.region,
             "--rung-dir", str(rung), "--arms", a.arm, "--seeds", a.seeds, "--replicates", "1",

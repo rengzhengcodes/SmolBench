@@ -187,7 +187,6 @@ import hashlib
 import io
 import json
 import logging
-import math
 import numbers
 import re
 import signal
@@ -201,7 +200,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Opti
 
 import numpy as np
 
-from smolbench.core import attention, attention_analysis, tokenization
+from smolbench.core import _aws, attention, attention_analysis, tokenization
 from smolbench.core.ec2 import specs
 from smolbench.core.quiz import Marks
 from smolbench.core.results_store import earliest_local_runs, format_run_ts, parse_s3_uri
@@ -981,18 +980,11 @@ def _pad_spans_in_pieces(
     lead = len(query) - len(query.lstrip()) if located != query else 0
     # Prompt coordinates, clipped to the located text, then joined where they touch, so a
     # token crossing the shared edge of two adjacent ranges lies inside the union.
-    ranges = sorted(
-        (q_start + min(max(lo - lead, 0), len(located)), q_start + min(max(hi - lead, 0), len(located)))
-        for lo, hi in pad_query_spans
+    union = attention.union_of_spans(
+        [(q_start + min(max(lo - lead, 0), len(located)), q_start + min(max(hi - lead, 0), len(located)))
+         for lo, hi in pad_query_spans],
+        q_start + len(located),
     )
-    union: List[Tuple[int, int]] = []
-    for lo, hi in ranges:
-        if lo >= hi:
-            continue
-        if union and lo <= union[-1][1]:
-            union[-1] = (union[-1][0], max(union[-1][1], hi))
-        else:
-            union.append((lo, hi))
 
     members: List[int] = []
     straddling = 0
@@ -1214,32 +1206,24 @@ def rebuild_sequence(
             f"pad ranges by construction: {len(members)} tokens class 1 in "
             f"{len(pad_query_spans)} ranges, {n_straddle} straddle an edge of a range"
         )
-        return Rebuilt(
-            prompt_ids=prompt_ids,
-            completion_ids=completion_ids,
-            classes=tuple(classes),
-            prompt_text=prompt_text,
-            completion_text=completion_text,
-            notes=tuple(notes),
-        )
-    if pad_query_span is not None and pad_query_span[0] == pad_query_span[1]:
-        # An empty span labels nothing, so the piece-coordinate mapping is not needed, and it
-        # must be skipped: a tokenizer that splits one character into byte tokens (U+2227 in
-        # Nemotron) gives overlapping offsets such as (538, 540) then (539, 540), and the
-        # mapping's tiling check would refuse the whole cell. (0, 0) is valid for any text.
-        pad_span = (0, 0)
-    elif pad_query_span is not None:
-        pad_span, n_straddle = _pad_span_in_pieces(
-            offsets, pieces, pad_query_span, query, located, q_start
-        )
-    classes = attention.token_classes(
-        prompt_ids, completion_ids, lambda ids: pieces, pad_span=pad_span, answer_start=answer_start
-    )
-    if pad_query_span is not None:
-        if pad_query_span[0] == pad_query_span[1]:
-            # An empty span marks nothing; "by construction" would suggest a pad was found.
+    else:
+        if pad_query_span is None:
+            pass
+        elif pad_query_span[0] == pad_query_span[1]:
+            # An empty span labels nothing, so the piece-coordinate mapping is not needed, and it
+            # must be skipped: a tokenizer that splits one character into byte tokens (U+2227 in
+            # Nemotron) gives overlapping offsets such as (538, 540) then (539, 540), and the
+            # mapping's tiling check would refuse the whole cell. (0, 0) is valid for any text.
+            pad_span = (0, 0)
             notes.append("no pad class (deduction)")
         else:
+            pad_span, n_straddle = _pad_span_in_pieces(
+                offsets, pieces, pad_query_span, query, located, q_start
+            )
+        classes = attention.token_classes(
+            prompt_ids, completion_ids, lambda ids: pieces, pad_span=pad_span, answer_start=answer_start
+        )
+        if pad_query_span is not None and pad_query_span[0] != pad_query_span[1]:
             n_pad = classes[: len(prompt_ids)].count(1)
             notes.append(
                 f"pad span by construction: {n_pad} tokens class 1, "
@@ -2516,34 +2500,15 @@ def serve_settings(
     """
     from smolbench.core.ec2 import lifecycle as ec2
 
-    # Phase 1: validate each setting on its own, naming it in the message.
-    if fill is not True and fill is not False:
-        raise ValueError(f"fill must be a bool, got {fill!r}")
-    if gate_tol is not None:
-        if (
-            isinstance(gate_tol, bool) or not isinstance(gate_tol, numbers.Real)
-            or not math.isfinite(gate_tol) or not 0 < gate_tol <= MAX_GATE_TOL
-        ):
-            raise ValueError(
-                f"gate_tol must be a finite number with 0 < gate_tol <= {MAX_GATE_TOL}, got {gate_tol!r}"
-            )
-    if execute_model_timeout_s is not None:
-        if (
-            isinstance(execute_model_timeout_s, bool) or not isinstance(execute_model_timeout_s, numbers.Integral)
-            or execute_model_timeout_s < ec2.MIN_CAPTURE_EXECUTE_TIMEOUT_S
-        ):
-            raise ValueError(
-                f"execute_model_timeout_s must be an int >= {ec2.MIN_CAPTURE_EXECUTE_TIMEOUT_S}, "
-                f"got {execute_model_timeout_s!r}"
-            )
-    if gpu_memory_utilization is not None:
-        if (
-            isinstance(gpu_memory_utilization, bool) or not isinstance(gpu_memory_utilization, numbers.Real)
-            or not math.isfinite(gpu_memory_utilization) or not 0 < gpu_memory_utilization < 1
-        ):
-            raise ValueError(
-                f"gpu_memory_utilization must be a finite number with 0 < value < 1, got {gpu_memory_utilization!r}"
-            )
+    # Phase 1: the serve's own validation, then the tighter cap of a certified capture.
+    ec2.CaptureSettings(
+        execute_model_timeout_s=execute_model_timeout_s, gate_tol=gate_tol, fill=fill,
+        gpu_memory_utilization=gpu_memory_utilization,
+    )
+    if gate_tol is not None and gate_tol > MAX_GATE_TOL:
+        raise ValueError(
+            f"gate_tol must be a finite number with 0 < gate_tol <= {MAX_GATE_TOL}, got {gate_tol!r}"
+        )
 
     # Phase 2: replace each unset setting with the value the serve would use.
     if gpu_memory_utilization is None:
@@ -4706,33 +4671,23 @@ def pull_captures(
     # With explicit models, one listing per model prefix; otherwise one
     # listing of the whole study folder, grouped by the model folder in the key.
     listings = [study_root + model + "/" for model in models] if models is not None else [study_root]
-    return sum(bt.mirror_objects(client, bucket, listing, dest_of) for listing in listings)
-
-
-class _MirrorClient:
-    """Object client over a local directory: ``get_object`` reads ``<root>/<Key>``."""
-
-    def __init__(self, root: Path) -> None:
-        self._root = root
-
-    def get_object(self, Bucket: str, Key: str) -> Dict[str, Any]:  # noqa: N803 -- boto3 names
-        """Return ``{"Body": <readable>}`` for a key under the mirror root."""
-        return {"Body": io.BytesIO((self._root / Key).read_bytes())}
+    return sum(_aws.mirror_objects(client, bucket, listing, dest_of)[0] for listing in listings)
 
 
 class _MirrorStore:
-    """Minimal store adapter for ``attention_analysis.load_capture``.
-
-    Exposes ``bucket`` and ``_client()`` backed by a local mirror directory.
-    """
+    """Local mirror as the store and the client that ``attention_analysis.load_capture`` reads."""
 
     bucket = "local-mirror"
 
     def __init__(self, root: Path) -> None:
         self._root = root
 
-    def _client(self) -> _MirrorClient:
-        return _MirrorClient(self._root)
+    def _client(self) -> "_MirrorStore":
+        return self
+
+    def get_object(self, Bucket: str, Key: str) -> Dict[str, Any]:  # noqa: N803 -- boto3 names
+        """Return ``{"Body": <readable>}`` for a key under the mirror root."""
+        return {"Body": io.BytesIO((self._root / Key).read_bytes())}
 
 
 #: The two entropy statistics ``read_captures`` summarises, in output order.
@@ -4782,12 +4737,7 @@ def _nanmean_columns(rows: Sequence[np.ndarray]) -> np.ndarray:
     """
     stacked = np.vstack(rows)
     defined = ~np.isnan(stacked)
-    mean = np.full(stacked.shape[1], np.nan, dtype=np.float64)
-    np.divide(
-        np.where(defined, stacked, 0.0).sum(axis=0), defined.sum(axis=0),
-        out=mean, where=defined.any(axis=0),
-    )
-    return mean
+    return attention_analysis.safe_divide(np.where(defined, stacked, 0.0).sum(axis=0), defined.sum(axis=0))
 
 
 def _job_stats(job: Mapping[str, Any], job_sums: np.ndarray, job_counts: np.ndarray) -> Dict[str, Any]:
@@ -4925,10 +4875,8 @@ class _ArmStats:
         """Return the arm's statistics dict for ``read_captures``, or ``None`` if no jobs exist."""
         if not self.records or self.sums is None or self.counts is None:
             return None  # nothing read; any skips were already logged per folder
-        # nan, not 0, where no query had a defined baseline (no pad token anywhere);
-        # np.divide with ``where`` never emits a divide warning.
-        layer_head = np.full(self.sums.shape, np.nan, dtype=np.float64)
-        np.divide(self.sums, self.counts, out=layer_head, where=self.counts > 0)
+        # nan, not 0, where no query had a defined baseline (no pad token anywhere).
+        layer_head = attention_analysis.safe_divide(self.sums, self.counts)
         total = int(self.counts.sum())
         out: Dict[str, Any] = {
             "jobs": len(self.records),

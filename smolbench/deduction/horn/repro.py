@@ -114,13 +114,21 @@ def check_data(data: Path) -> list[str]:
     return problems
 
 
-def render_rung(out: Path, m: int, seeds: list[int]) -> None:
-    """Render and certify the four arms of every seed at chain length `m`."""
+def render_rung(
+    out: Path, m: int, seeds: list[int], arms: tuple[str, ...] = ARMS, keep_existing: bool = False
+) -> None:
+    """Render and certify `arms` of every seed at chain length `m`.
+
+    With `keep_existing`, an arm whose `ARM_FILES` are all present is not rendered again.
+    """
     proto = load_protocol()
-    tok = Tokenizer()
+    tok = None
     for seed in seeds:
-        theory = build_theory(seed, m, proto["height"], proto["alt_per_lemma"])
-        write_seed(out, theory, list(ARMS), tok)
+        sd = out / f"s{seed:04d}"
+        todo = [a for a in arms if not (keep_existing and all((sd / a / f).exists() for f in ARM_FILES))]
+        if todo:
+            tok = tok or Tokenizer()
+            write_seed(out, build_theory(seed, m, proto["height"], proto["alt_per_lemma"]), todo, tok)
 
 
 def model_entry(key: str) -> dict:

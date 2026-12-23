@@ -216,7 +216,7 @@ def load_capture(store: Any, prefix: str, job_id: str, tp: int) -> Dict[str, Any
     return joined
 
 
-def _safe_divide(total: np.ndarray, count: np.ndarray) -> np.ndarray:
+def safe_divide(total: np.ndarray, count: np.ndarray) -> np.ndarray:
     """Divide total by count into a float64 array, leaving NaN where count <= 0."""
     # where= keeps count 0 out of the divide: NaN, no RuntimeWarning.
     out = np.full(total.shape, np.nan, dtype=np.float64)
@@ -283,7 +283,7 @@ def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
         defined = ~np.isnan(values)
         count = defined.sum(axis=(1, 2)).astype(np.int64)
         total = np.where(defined, values, 0.0).sum(axis=(1, 2))
-        return _safe_divide(total, count), count
+        return safe_divide(total, count), count
 
     n_layers = entropy.shape[0]
     if prompt_entropy is None:
@@ -320,10 +320,10 @@ def _summary_entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
     # Whole-row entropy is defined for every (row, head), so its count is
     # exactly rows * H per layer.
     e_count = np.full(n_layers, int(job["rows"]) * n_heads, dtype=np.int64)
-    e_mean = _safe_divide(sum_entropy.sum(axis=1), e_count)
+    e_mean = safe_divide(sum_entropy.sum(axis=1), e_count)
     pe_count = np.asarray(job["n_prompt_entropy"]).sum(axis=1).astype(np.int64)
     pe_total = np.asarray(job["sum_prompt_entropy"], dtype=np.float64).sum(axis=1)
-    pe_mean = _safe_divide(pe_total, pe_count)
+    pe_mean = safe_divide(pe_total, pe_count)
     out = {
         "prompt_entropy": pe_mean,
         "prompt_entropy_count": pe_count,
@@ -334,15 +334,15 @@ def _summary_entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
     if by_class is not None:
         # Same denominator as the prompt-entropy mean, so the three class means add up to it.
         totals = np.asarray(by_class, dtype=np.float64).sum(axis=1)  # [L, 3]
-        out["prompt_entropy_by_class"] = _safe_divide(totals, pe_count[:, None])
+        out["prompt_entropy_by_class"] = safe_divide(totals, pe_count[:, None])
     if job.get("rows_answer"):
         # Version 4 with at least one answer row: the same means over the answer rows only.
         a_count = np.asarray(job["n_prompt_entropy_answer"]).sum(axis=1).astype(np.int64)
         a_total = np.asarray(job["sum_prompt_entropy_answer"], dtype=np.float64).sum(axis=1)
-        out["prompt_entropy_answer"] = _safe_divide(a_total, a_count)
+        out["prompt_entropy_answer"] = safe_divide(a_total, a_count)
         out["prompt_entropy_answer_count"] = a_count
         a_totals = np.asarray(job["sum_prompt_entropy_by_class_answer"], dtype=np.float64).sum(axis=1)
-        out["prompt_entropy_by_class_answer"] = _safe_divide(a_totals, a_count[:, None])
+        out["prompt_entropy_by_class_answer"] = safe_divide(a_totals, a_count[:, None])
     return out
 
 
