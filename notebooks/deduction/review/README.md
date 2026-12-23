@@ -22,7 +22,8 @@ Haiku 4.5. `smolbench/deduction/horn/render.py` defines the arms.
 - **Settings.** The paper's settings: Converse API in us-east-2, `reasoning_effort: high`
   for GLM, Nemotron and DeepSeek, an output cap of 131,072 tokens, temperature 0.7.
 - **Scoring.** The `iclr` rule, which scored the paper table (`horn/extract.py`).
-- **Errors.** Server errors were retried until every cell had a verdict.
+- **Errors.** Server errors were retried. One September cell has no verdict (Nemotron 3 Nano,
+  `disc`, seed 191, replicate 0: `exception`); the table counts it as a failure.
 
 The new arms ran seven weeks after the paper's arms. A change in Bedrock serving between
 the two batches would shift every comparison across batches, including `rep` − `lem`.
@@ -34,7 +35,9 @@ the two batches would shift every comparison across batches, including `rep` −
 - **Runs.** All eight arms at m = 160, seeds 100-199, one replicate. Each cell is a
   Read-only Claude Code subagent (`horn-solver`) that reads the prompt and returns a proof.
 - **Coverage.** 486 of the 800 cells completed. An API outage stopped 296 cells, and 18
-  cells were dropped because the solver answered a chat message instead of the proof.
+  cells were dropped because the solver answered a chat message instead of the proof. The
+  arms therefore cover different seeds (51 to 68 per arm; 39 seeds are in all eight), and the
+  rates in the table are not seed-paired.
 - **Read coverage.** Transcript audits show that the solvers requested the full prompt
   file in every arm.
 

@@ -12,8 +12,12 @@ paper arms `lem`, `pad`, `disc`, `both` and the review arms `fwd`, `tjunk`, `rep
 | `deepseek-v3.1` | DeepSeek | 685B MoE, 37B active | 64 |
 
 The notebook's first cell explains the choice and lists how these runs differ from the
-ICLR runs: the induction temperature default and seeding. The output budgets are the ICLR
-ones.
+ICLR runs: the induction temperature default, the seeding, the serving stack (bedrock-mantle,
+where the published induction rows and the Gemma Horn rows came from self-hosted vLLM) and
+the reasoning switch (`reasoning_effort: high` is tried first for every model, where the
+ICLR induction runs sent `chat_template_kwargs`). On this branch the `extens` and
+`noise_intens` arms also differ from the published ones (see Caveats). The output budgets
+follow the ICLR rule.
 
 | File | Contents |
 |---|---|
@@ -70,14 +74,16 @@ ISO-8859-1; the stream reader is fixed since). Nothing reads that prefix.
 Seeded, on bedrock-mantle. Induction: 30 seeds per arm, accuracy over 270 questions, with
 95% bootstrap intervals that resample seeds (10,000 draws).
 
-| | high density (`intens`) | with whitespace (`noise_intens`) | with related rules (`related_intens`) | low density (`extens`) |
+| | high density (`intens`) | with whitespace (`noise_intens`) | with related rules (`related_intens`) | rules, then listing (`extens`) |
 |---|---|---|---|---|
 | Gemma 4 31B | 1.000 [1.000, 1.000] | 0.996 [0.989, 1.000] | 0.981 [0.959, 1.000] | 1.000 [1.000, 1.000] |
 | Nemotron 3 Super | 0.993 [0.981, 1.000] | 0.993 [0.981, 1.000] | 0.919 [0.874, 0.956] | 0.956 [0.911, 0.989] |
 | DeepSeek V3.1 | 1.000 [1.000, 1.000] | 1.000 [1.000, 1.000] | 0.967 [0.941, 0.989] | 1.000 [1.000, 1.000] |
 
 An arm with 270 of 270 correct has no variance over seeds, so its bootstrap interval is a
-point; the exact binomial interval for 270 of 270 is 0.986 to 1.000.
+point; the exact binomial interval for 270 of 270 is 0.986 to 1.000. That interval treats the
+270 questions as independent. With the seed as the unit, as in the bootstrap, 30 of 30 seeds
+gives 0.884 to 1.000.
 
 Horn: 100 seeds × 3 replicates per arm (300 cells), pass rate in percent.
 
@@ -92,9 +98,10 @@ points (95% interval +4.7 to +16.7, p = 0.0011), Nemotron +25.7 (+19.3 to +32.0,
 DeepSeek +20.3 (+15.0 to +26.0, p < 5e-05).
 
 Regions: Gemma 2,027 cells in `us-east-1` and 373 in `us-east-2`; Nemotron 990 in
-`us-east-1`, 610 in `us-east-2` and 800 in `us-west-2`; DeepSeek all in `us-east-1`. The
-regions ran different replicates, not different arms, and each row records its region in
-`provider`.
+`us-east-1`, 610 in `us-east-2` and 800 in `us-west-2`; DeepSeek all in `us-east-1`. A
+replicate is 800 cells, so one replicate of Gemma and one of Nemotron were split between two
+regions, and the arms of those replicates are not balanced by region by construction. Each
+row records its region in `provider`.
 
 ## Caveats
 
@@ -105,7 +112,10 @@ regions ran different replicates, not different arms, and each row records its r
   bedrock-mantle honours them. `cap_probe.py` checked this on 2026-11-13 on mantle in
   `us-east-1` and `us-east-2` and on the Converse API in `us-east-2`: all three returned
   completions above the output caps on the model cards (8K for DeepSeek V3.1, 32K for
-  Nemotron Super), up to the full 131,072 tokens. Its rows are in the bucket as
+  Nemotron Super). The cap a cell sends is 131,072 less 1.5 times its prompt tokens and 1,024,
+  so it is below 131,072 (`sweep.output_cap`). The probe covers DeepSeek V3.1 and Nemotron
+  Super with Horn's `max_tokens` field; it does not cover Gemma 4 31B or the
+  `max_completion_tokens` field that induction sends. Its rows are in the bucket as
   `probes/cap-probe--<label>--<stamp>.jsonl`. The first smoke sent the model-card caps, so
   most of its Horn answers were truncated; that is one more reason `bedrock-trio/smoke/`
   is not read.
@@ -122,9 +132,23 @@ regions ran different replicates, not different arms, and each row records its r
   same form (one of the replicate's periods with a fresh label that no question asks about),
   filled to the token count of `extens` under the model's tokenizer, with a few whitespace
   tokens to make the count exact (about 3,500 to 4,700 added lines). The added lines are
-  one stream per seed, the same for every model. The four paper conditions are unchanged.
-  It is the induction counterpart of the Horn arm `tjunk`: padding that is irrelevant but
-  has the structure of the relevant information.
+  one stream per seed, the same for every model. Adding the arm leaves the prompts of the
+  other three arms unchanged. It is the induction counterpart of the Horn arm `tjunk`:
+  padding that is irrelevant but has the structure of the relevant information. The
+  placement differs: the added lines all follow the nine real rules, where the `tjunk` trees
+  are interleaved with the lemmas.
+- **Horn `pad` length.** The renderer matches the `pad` filler to `both` in tokens of
+  tiktoken's `cl100k_base`, where the two prompts differ by one or two tokens. Under the
+  models' own tokenizers they differ: for seeds 100 and 150, `pad` is 23% shorter than `both`
+  for Gemma 4 31B (`m`=64), 15% longer for DeepSeek V3.1 (`m`=64) and 9% longer for Nemotron
+  3 Super (`m`=20). `disc`, `fwd` and `tjunk` stay within 0.4% of `both`. A contrast against
+  `pad` therefore includes a length difference whose sign depends on the model; `tjunk`
+  minus `both` does not. The published rungs have the same property.
+- **Horn truncation.** The Horn table gives pass rates only. In the published Converse rows
+  (`notebooks/deduction/review/bedrock_cells.csv`), the cells of 300 that end at the output
+  cap are, for Nemotron 3 Super, 31 (`lem`), 45 (`rep`), 69 (`pad`), 109 (`tjunk`), 191
+  (`both`) and 216 (`disc`), and for DeepSeek V3.1 at most 4 in any arm. The rows of the
+  runs reported here carry `finish_reason`, so the same count can be taken from the bucket.
 - **`extens`.** On this branch the `extens` context is the intensional rules followed by the
   listing. The published `extens` and `noise_intens` values come from the earlier arm, which
   carried the listing only, so only `intens` is like-for-like with the published values. The
@@ -136,19 +160,23 @@ regions ran different replicates, not different arms, and each row records its r
 Bedrock returns no attention weights. `attention_replay.py` replays each stored induction
 mark or Horn cell (prompt, returned reasoning, answer) through the matching open-weights
 checkpoint on a self-hosted vLLM server on EC2, teacher-forced, with a capture plugin. For
-each response token, layer and head it measures:
+each token after the prompt (the reasoning, its delimiters and the answer), layer and head
+it measures:
 
 - the prompt entropy: the Shannon entropy, in nats, of the attention weights on the input
   prompt after they are renormalized to sum to 1;
 - the entropy of the whole attention row;
 - the attention mass on four classes of earlier tokens: the informative prompt, the
   padding (the whitespace of `noise_intens`, the added rule lines of `related_intens`),
-  template tokens, and the response so far.
+  template tokens (with the prompt's other whitespace and, for Horn, the system turn), and
+  the response so far.
 
 There are two capture modes. `mass` stores one value per response token (float16 arrays,
 about 35 MB per induction mark for Gemma 4 31B). `summary` stores, per layer and head, the
 sums over the response tokens and the counts they need, which is all the tables below use
-(a few kB per mark). The two modes agree: on Gemma seed 0 the per-layer mean prompt entropy
+(8 bytes per layer, head and stored sum: about 30 kB per mark for Nemotron 3 Super, 200 kB
+for Gemma 4 31B and 800 kB for DeepSeek V3.1 in version 3, and twice that in version 4,
+plus the token classes). The two modes agree: on Gemma seed 0 the per-layer mean prompt entropy
 differs by at most 2e-5 nats over 36 marks. Horn cells are captured in `summary` mode only,
 because a Horn answer runs to tens of thousands of tokens.
 
@@ -169,8 +197,8 @@ The notebook section is off by default and has three switches:
 - `ATTENTION = True` plans the replay offline (jobs, tokens, errors, storage estimate) and
   reports the captures already stored. Planning makes no AWS call.
 - `ATTENTION_APPROVED = True` launches. `replay_model` provisions one billed EC2 spot GPU
-  instance, serves the checkpoint, captures, audits every stored array against the model's
-  shape and terminates the instance. It refuses anything but the literal `True` before
+  instance, serves the checkpoint, captures, terminates the instance and then audits every
+  stored array against the model's shape. It refuses anything but the literal `True` before
   any AWS client is built.
 - `ATTENTION_ALLOW_UNVERIFIED = True` is also needed for `deepseek-v3.1`.
 
@@ -197,7 +225,14 @@ it loads; short `intens` marks then take the captured prefill path.
 Induction: all 30 seeds, four arms, 9 questions per replicate (270 responses per arm). Horn:
 the arms `lem`, `pad`, `both` and `tjunk`, seeds 100 to 189, replicates 0 to 2 (270 responses
 per arm, as for induction). Mean prompt entropy in nats; for Gemma
-4 31B over its 10 global-attention layers, for the others over all attention layers.
+4 31B over its 10 global-attention layers (of 60), for the others over all attention layers:
+the 8 attention layers among Nemotron 3 Super's 88 blocks, and DeepSeek V3.1's 61 layers.
+
+Prompt entropy is at most the logarithm of the number of prompt tokens, and it is reported
+here without that normalization. The arms differ in length: `intens` and `lem` are the
+short arms, and `pad` differs from `both` in the models' own tokens (see Caveats). Only arms
+of equal length compare directly: `noise_intens`, `extens` and `related_intens` within one
+model, and `both` with `tjunk`.
 
 | | Gemma 4 31B | Nemotron 3 Super | DeepSeek V3.1 |
 |---|---|---|---|
@@ -243,8 +278,9 @@ the default suite. In an environment with torch, run
 
 You need:
 - AWS credentials that can call Bedrock in `us-east-1` and read and write the results
-  bucket in `us-west-2`. A short-term bearer token is minted from them; an
-  `AWS_BEARER_TOKEN_BEDROCK` already set is used instead.
+  bucket in `us-west-2`. A short-term bearer token is minted from them. The notebook uses an
+  `AWS_BEARER_TOKEN_BEDROCK` that is already set; `run_protocol.py` and `cap_probe.py`
+  always mint a new one.
 - Access to the three models.
 - The Hugging Face tokenizers. `google/gemma-4-31B-it` is gated, so set `HF_TOKEN` unless
   it is already cached.
