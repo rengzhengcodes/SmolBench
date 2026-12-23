@@ -24,8 +24,6 @@ dependencies = [
     # which smolbench.evals.openai_compat.ChatClient.evaluate streams results through.
     "joblib>=1.4",
     "numpy>=2.4.3",
-    # smolbench.induction uses OrderedSet for deterministic, order-preserving sets.
-    "ordered-set>=4.1.0",
     "requests>=2.33.1",
     # smolbench.evals.tokenization loads the tokenizer of the model under test
     # (its `tokenizer.json` off the HF hub) so smolbench.induction can pad its
