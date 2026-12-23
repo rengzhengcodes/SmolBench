@@ -12,7 +12,7 @@ import importlib.util
 import jinja2
 import pytest
 
-from smolbench.core.ec2.lifecycle import DSV4_CHAT_TEMPLATE
+from smolbench.core.ec2.specs import DSV4_CHAT_TEMPLATE
 from tests._paths import FIXTURES
 
 _VENDORED = FIXTURES / "dsv4" / "encoding_dsv4_vendored.py"

@@ -10,7 +10,7 @@ upstream instead, and check the hash:
 sha256 bdbd57c132a1b3725042323d02b98b9d1df28e5f388f134399555d041f5055e0  (27908 bytes)
 ```
 
-identical at both revisions `smolbench/core/ec2/lifecycle.py` pins
+identical at both revisions `smolbench/core/ec2/specs.py` pins
 (MIT-licensed):
 
 - https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/resolve/b5968e9190ef611bbf34a7229255be88a0e937c1/encoding/encoding_dsv4.py

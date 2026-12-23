@@ -1,4 +1,4 @@
-"""Test the AWS primitives shared by aws.py and ec2.py, offline."""
+"""Test the AWS primitives shared by the Bedrock client and the EC2 lifecycle, offline."""
 
 import inspect
 import json

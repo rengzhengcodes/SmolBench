@@ -12,7 +12,8 @@ from collections import Counter
 import pytest
 
 from smolbench.core.ec2 import lifecycle as ec2
-from smolbench.core.ec2.lifecycle import (
+from smolbench.core.ec2 import specs
+from smolbench.core.ec2.specs import (
     DETERMINISM_ARGS, DSV4_CHAT_TEMPLATE, EC2_DEPLOY_SPECS, MINISTRAL_THINK_SYSTEM, MODEL_ATTENTION_HEADS,
     derive_tp)
 from tests._paths import FIXTURES
@@ -88,12 +89,12 @@ def test_ec2_vllm_image_default_is_digest_pinned():
                          ids=["plain", "equals", "underscores"])
 def test_a_spec_refuses_a_flag_that_breaks_determinism_or_capture(flag, spell):
     with pytest.raises(ValueError, match=f"'{flag}'"):
-        ec2._spec("org/model", 1, "0" * 40, spell(flag))
+        specs._spec("org/model", 1, "0" * 40, spell(flag))
 
 
 def test_a_spec_with_its_own_gpu_share_in_either_spelling_gets_no_second_one():
     for own in (["--gpu-memory-utilization", "0.9"], ["--gpu-memory-utilization=0.9"]):
-        args = ec2._spec("org/model", 1, "0" * 40, *own)["vllm_args"]
+        args = specs._spec("org/model", 1, "0" * 40, *own)["vllm_args"]
         assert args == [*own, "--revision", "0" * 40, "--tokenizer-revision", "0" * 40, *DETERMINISM_ARGS]
 
 
@@ -106,7 +107,7 @@ def test_a_spec_with_its_own_gpu_share_in_either_spelling_gets_no_second_one():
     (["--a_b=c_d", "--a-b", "2"], {"--a-b": ("2", 1, 3)}),  # one flag to vLLM; the last wins
 ])
 def test_vllm_flags_are_read_in_every_spelling_vllm_accepts(args, expected):
-    parsed = ec2.parse_vllm_flags(args)
+    parsed = specs.parse_vllm_flags(args)
     assert {name: (f.value, f.span.start, f.span.stop) for name, f in parsed.items()} == expected
 
 

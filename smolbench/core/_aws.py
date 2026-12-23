@@ -1,7 +1,7 @@
 """Provide AWS provisioning primitives for the EC2 provider and S3 tools.
 
-Includes fresh-Session clients, ``Error.Code`` extraction, IAM role and
-instance-profile creation, and a poll loop. There is deliberately no shared
+Includes fresh-Session clients, ``Error.Code`` extraction, the live-instance
+lookup by experiment tag, IAM role and instance-profile creation, and a poll loop. There is deliberately no shared
 provision -> poll -> teardown framework: ``ec2`` provisions one instance per
 experiment and tears down nothing on exit (an on-box idle watchdog plus a
 max-lifetime shutdown cover abandonment, since the instance outlives any one
@@ -13,7 +13,7 @@ require AWS credentials or the SDK.
 
 import logging
 import time
-from typing import Callable, List, Optional, Required, TypedDict, TypeVar
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 #: Generic success-value type for `poll_until` -- whatever `check` returns.
 T = TypeVar("T")
@@ -49,6 +49,22 @@ def error_code(err: Exception) -> str:
     response = getattr(err, "response", None)
     error = response.get("Error") if isinstance(response, dict) else None
     return error.get("Code", "") if isinstance(error, dict) else ""
+
+
+def live_tagged_instances(client: Any, tag_value: str) -> List[Dict[str, Any]]:
+    """Return the pending and running instances one EC2 client's region holds for a tag.
+
+    Args:
+        client: EC2 client of the region to search.
+        tag_value: ``smolbench:experiment`` filter value; ``*`` matches any suffix.
+    """
+    reservations = client.describe_instances(
+        Filters=[
+            {"Name": "tag:smolbench:experiment", "Values": [tag_value]},
+            {"Name": "instance-state-name", "Values": ["pending", "running"]},
+        ]
+    )["Reservations"]
+    return [instance for r in reservations for instance in r["Instances"]]
 
 
 def ensure_instance_profile(role_name: str, bucket: str, propagation_sleep_s: int) -> str:
@@ -171,7 +187,7 @@ def poll_until(
         timeout_s: Deadline in seconds, measured from entry.
         on_timeout: Returns (does not raise) the exception raised on timeout;
             deferred so it can close over state from the last ``check()`` call
-            (for example, ``ec2.py`` embeds the last polled status in
+            (for example, ``ec2/lifecycle.py`` embeds the last polled status in
             ``TimeoutError``).
     """
     deadline = time.time() + timeout_s
@@ -182,45 +198,3 @@ def poll_until(
         if time.time() > deadline:
             raise on_timeout()
         time.sleep(interval_s)
-
-
-class DeploySpec(TypedDict, total=False):
-    """Hold one model's EC2/vLLM deployment parameters.
-
-    ``hf_model_id`` is the only required field; all other fields are optional,
-    each with a documented default.
-    """
-
-    #: HuggingFace repo id to serve, e.g. ``"Qwen/Qwen2.5-1.5B-Instruct"``,
-    #: passed as the control agent's ``hf_model_id`` payload field, i.e. vLLM's
-    #: ``--model`` flag (``ec2.serve_model`` / ``_serve`` in ``payloads/agent.py.txt``).
-    hf_model_id: Required[str]
-    #: Tensor-parallel degree, ``spec.get("tp", 1)``: the ``tp`` payload field
-    #: (vLLM's ``--tensor-parallel-size``).
-    tp: int
-    #: Context window vLLM launches with (``--max-model-len``),
-    #: doubling as ``get_model_context_length``'s soft token guard. Read via
-    #: ``spec.get("max_model_len", EC2_CONTEXT_LENGTH)``.
-    max_model_len: int
-    #: Extra CLI flags appended verbatim to the ``docker run``
-    #: vLLM command (e.g. ``["--trust-remote-code"]``, ``["--reasoning-parser",
-    #: "qwen3"]``); read via ``spec.get("vllm_args", [])``.
-    vllm_args: List[str]
-    #: A system prompt the provider layer injects ahead of every
-    #: user prompt for this model (e.g. Nemotron-Ultra's "detailed thinking on"
-    #: CoT toggle); read via ``spec.get("system_prompt")``. Uniquely, it has no
-    #: non-None default: absence means "no provider-injected system prompt".
-    system_prompt: str
-    #: Repo id to load this model's TOKENIZER from when that
-    #: differs from ``hf_model_id``; ``tokenization.for_model`` reads it via
-    #: ``spec.get("tokenizer_hf_id")``, falling back to ``hf_model_id``. Exists
-    #: because a quantized redistribution occasionally ships weights with no
-    #: ``tokenizer.json`` while its unquantized base repo has one; the
-    #: tokenizer is identical either way, so pointing at the base repo keeps
-    #: token-matched prompts (the induction noise arm) buildable.
-    tokenizer_hf_id: str
-    #: LoRA adapters to stage from S3 and register with vLLM,
-    #: as ``[{"name": ..., "s3": "<prefix>/<base_key>[/<sub>]", "region": ...}]``.
-    #: ``ec2.serve_model`` consumes this field and passes the staging plan to
-    #: the on-box agent. Base-only studies never set it.
-    adapters: list

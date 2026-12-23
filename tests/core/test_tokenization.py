@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from smolbench.core import tokenization
-from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 
 
 @pytest.fixture
@@ -67,7 +67,7 @@ def test_for_model_resolution(seen: list, monkeypatch: pytest.MonkeyPatch) -> No
         "bare-flag-model": {"hf_model_id": "Org/B", "vllm_args": ["--tokenizer-revision"]},
     }
     for alias, spec in specs.items():
-        monkeypatch.setitem(ec2.EC2_DEPLOY_SPECS, alias, spec)
+        monkeypatch.setitem(EC2_DEPLOY_SPECS, alias, spec)
     assert tokenization.for_model("plain-model") == "tokenizer<Org/M>"
     assert tokenization.for_model("weights-only-model") == "tokenizer<someone/Override>"
     assert tokenization.for_model("no-revision-model") == "tokenizer<someone/Base>"

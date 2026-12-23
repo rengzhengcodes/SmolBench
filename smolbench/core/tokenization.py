@@ -9,6 +9,8 @@ import functools
 import logging
 from typing import Any, Callable, Mapping, Optional, Protocol, Tuple, runtime_checkable
 
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS, parse_vllm_flags
+
 
 @runtime_checkable
 class Tokenizer(Protocol):
@@ -162,9 +164,7 @@ def _pinned_revision(spec: Mapping[str, Any]) -> str | None:
     Raises:
         ValueError: The flag has no value.
     """
-    from smolbench.core.ec2 import lifecycle as ec2
-
-    flag = ec2.parse_vllm_flags(spec.get("vllm_args", ())).get("--tokenizer-revision")
+    flag = parse_vllm_flags(spec.get("vllm_args", ())).get("--tokenizer-revision")
     if flag is not None and not flag.value:
         raise ValueError("--tokenizer-revision has no value")
     return flag.value if flag else None
@@ -174,14 +174,10 @@ def _pinned_revision(spec: Mapping[str, Any]) -> str | None:
 def for_model(model: str) -> Tokenizer:
     """Return the tokenizer for served alias ``model``.
 
-    Imports ``ec2`` lazily so environment-derived settings are not frozen early.
-
     Args:
-        model: A key of ``ec2.EC2_DEPLOY_SPECS``.
+        model: A key of ``EC2_DEPLOY_SPECS``.
     """
-    from smolbench.core.ec2 import lifecycle as ec2
-
-    spec = ec2.EC2_DEPLOY_SPECS.get(model)
+    spec = EC2_DEPLOY_SPECS.get(model)
     if spec is None:
         raise KeyError(
             f"no EC2_DEPLOY_SPECS entry for model {model!r}; pass a "

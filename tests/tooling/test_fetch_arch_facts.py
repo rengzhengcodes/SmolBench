@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from smolbench.core.ec2.lifecycle import EC2_DEPLOY_SPECS
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 from tests._paths import SCRIPTS, load_by_path
 
 faf = load_by_path(SCRIPTS / "arch" / "fetch_arch_facts.py", "fetch_arch_facts")

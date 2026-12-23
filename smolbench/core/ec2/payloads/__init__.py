@@ -90,7 +90,7 @@ def render_user_data(
             disables it.
         vllm_port: Passed as ``SMOLBENCH_VLLM_PORT``. Default mirrors
             ``ec2.EC2_VLLM_PORT`` (not importable here: ``ec2`` imports this
-            package), so ``ec2.py`` passes it.
+            package), so ``ec2/lifecycle.py`` passes it.
 
     Returns:
         Rendered script; pass through ``pack_user_data`` before

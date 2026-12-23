@@ -202,6 +202,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Opti
 import numpy as np
 
 from smolbench.core import attention, attention_analysis, tokenization
+from smolbench.core.ec2 import specs
 from smolbench.core.quiz import Marks
 from smolbench.core.results_store import earliest_local_runs, format_run_ts, parse_s3_uri
 
@@ -699,9 +700,7 @@ def _spec_repo_revision(model: str) -> Tuple[Dict[str, Any], str, Optional[str]]
     Raises:
         KeyError: When `model` has no deploy spec.
     """
-    from smolbench.core.ec2 import lifecycle as ec2
-
-    spec = ec2.EC2_DEPLOY_SPECS.get(model)
+    spec = specs.EC2_DEPLOY_SPECS.get(model)
     if spec is None:
         raise KeyError(f"no EC2_DEPLOY_SPECS entry for model {model!r}")
     repo = spec.get("tokenizer_hf_id") or spec["hf_model_id"]
@@ -2583,10 +2582,8 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
             has no file for the model, or ``job_ids`` names ids not among the built jobs (the
             message lists every missing id, sorted).
     """
-    from smolbench.core.ec2 import lifecycle as ec2
-
     horn = sel.study == "horn"
-    spec = ec2.EC2_DEPLOY_SPECS[model]
+    spec = specs.EC2_DEPLOY_SPECS[model]
     max_len = capture_max_model_len(model, spec, sel.capture_max_model_len)
     built = _select(model, sel)
     try:
@@ -2645,7 +2642,7 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
                 stats[f"class{class_id}_tokens_mean"] = sum(counts) / len(counts) if counts else 0.0
 
     instance_types = tuple(INSTANCE_TYPES.get(model, ()))
-    tp = ec2.derive_tp(model, instance_types[0], spec) if instance_types else None
+    tp = specs.derive_tp(model, instance_types[0], spec) if instance_types else None
     config: Optional[Mapping[str, Any]]
     try:
         config, source_text = sel.config(model)
@@ -3937,7 +3934,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     # The REAL deploy spec, not the injected provider's: the settings are validated against the
     # spec the serve will use, and the check must not depend on a fake. A KeyError for an unknown
     # model surfaces here exactly as it does when the plan is built.
-    real_spec = real_ec2.EC2_DEPLOY_SPECS[model_key]
+    real_spec = specs.EC2_DEPLOY_SPECS[model_key]
     serve = serve_settings(
         spec=real_spec,
         capture_max_model_len=capture_max_model_len(model_key, real_spec, sel.capture_max_model_len),
@@ -4008,7 +4005,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             "Python starts, as the notebook's first cell does."
         )
     make_s3 = s3_client_factory or _default_s3_factory
-    spec = (getattr(ec2, "EC2_DEPLOY_SPECS", None) or real_ec2.EC2_DEPLOY_SPECS)[model_key]
+    spec = (getattr(ec2, "EC2_DEPLOY_SPECS", None) or specs.EC2_DEPLOY_SPECS)[model_key]
     max_len = capture_max_model_len(model_key, spec, sel.capture_max_model_len)
     report = ReplayReport(model_key, plan=plan, serve_settings=serve)
     report.over_context = [p.job.job_id for p in planned if p.job.n_tokens > max_len]
@@ -4473,11 +4470,6 @@ def audit_existing(
         KeyError: When the model has no deploy spec.
         RuntimeError: When planning fails or ``config.json`` lacks an attention shape.
     """
-    # NOTE: planning imports the EC2 provider module (``_plan_one`` and the manifest need
-    # its deploy specs). Only the import: nothing here calls provisioning, serving or
-    # shutdown, and the function takes no provider argument.
-    from smolbench.core.ec2 import lifecycle as real_ec2
-
     if arrays not in ("sample", "all"):
         raise ValueError(f"arrays must be 'sample' or 'all', got {arrays!r}")
     _check_workers(workers, "workers")
@@ -4490,7 +4482,7 @@ def audit_existing(
     if not planned and plan.errors:
         raise RuntimeError(f"{model_key}: nothing to audit, the plan failed: {plan.errors[0]}")
     config = sel.audit_config(model_key)
-    spec = real_ec2.EC2_DEPLOY_SPECS[model_key]
+    spec = specs.EC2_DEPLOY_SPECS[model_key]
     report = ReplayReport(model_key, plan=plan)
     if not planned:
         return report

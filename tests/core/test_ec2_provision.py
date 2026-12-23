@@ -1,4 +1,4 @@
-"""Offline tests for ec2.py's provisioning helpers, server_config and live probes."""
+"""Offline tests for ec2/lifecycle.py's provisioning helpers, server_config and live probes."""
 
 import gzip
 from contextlib import nullcontext
@@ -10,6 +10,7 @@ from botocore.exceptions import ClientError, WaiterError
 
 from smolbench.core.ec2.payloads import pack_user_data
 from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 from tests.fakes import FakeAws, client_error, raiser
 
 _SPOT = {"SpotInstanceType": "one-time", "InstanceInterruptionBehavior": "terminate"}
@@ -298,7 +299,7 @@ _STATE = {"instance_type": "g7.24xlarge", "region": "us-east-2", "availability_z
 _HAPPY = dict(
     instance_type="g7.24xlarge", gpu="4x RTX PRO 4500 32GB", instance_id="i-abc123", region="us-east-2",
     availability_zone="us-east-2c", tp=4, max_model_len=131072, served_at=_SERVED_AT,
-    hf_model_id=ec2.EC2_DEPLOY_SPECS["ministral-3-14b"]["hf_model_id"], vllm_args=["--seed", "0"],
+    hf_model_id=EC2_DEPLOY_SPECS["ministral-3-14b"]["hf_model_id"], vllm_args=["--seed", "0"],
     vllm_image=ec2.EC2_VLLM_IMAGE, vllm_image_digest=_DIGEST, vllm_version=_VER, vllm_cache_config=_CACHE,
     agent_fingerprint=_FP, attention_backend_log=["INFO backend."], max_parallel_requests=3, stream=True)
 # No box: box-derived fields are blank, but the env-only client config survives.
@@ -398,6 +399,6 @@ def test_serve_model_records_the_launched_argv_in_last_serve(monkeypatch, tmp_pa
         "model": model, "max_model_len": 131072, "image": ec2.EC2_VLLM_IMAGE,
         "hf_model_id": "mistralai/Ministral-3-14B-Reasoning-2512",
         "tp": 4,  # derived from g7.24xlarge, not the spec's static pin
-        "vllm_args": ec2.EC2_DEPLOY_SPECS[model]["vllm_args"],
+        "vllm_args": EC2_DEPLOY_SPECS[model]["vllm_args"],
     }
     assert state["serving"]["served_model_name"] == model

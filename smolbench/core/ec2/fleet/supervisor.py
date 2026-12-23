@@ -1,10 +1,10 @@
-"""Supervise child `run_study.py` processes for lanes and shards.
+"""Supervise child processes that each own an EC2 box.
 
 `ChildRun` is one supervised process; `Supervisor` is the launch, poll, restart-policy,
-back-off, halt, and shutdown loop over many of them. `run_fleet.py` supervises lanes (one model
-on one box) and `run_shards.py` supervises shards (one seed stride of one model). Nothing here
-loads a dotenv file or imports `ec2`, so `run_shards.py` hands its children the environment it
-inherited.
+back-off, halt, and shutdown loop over many of them. In `scripts/fleet/`, `run_fleet.py`
+supervises lanes (one model on one box) and `run_shards.py` supervises shards (one seed stride
+of one model). Nothing here loads a dotenv file or imports `lifecycle`, so `run_shards.py` hands
+its children the environment it inherited.
 """
 
 from __future__ import annotations
@@ -17,14 +17,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Mapping, Optional, Sequence
 
-import policy
+from smolbench.core.ec2.fleet import policy
+from smolbench.core.results_store import repo_root
 
-REPO_ROOT: Path = Path(__file__).resolve().parents[2]
+REPO_ROOT: Path = repo_root()
 VENV_PYTHON: Path = REPO_ROOT / ".venv" / "bin" / "python"
-DRIVER: Path = REPO_ROOT / "notebooks" / "induction" / "run_study.py"
-
-# Anchor logs at the repo root because entry points may use any cwd.
-LOG_DIR: Path = REPO_ROOT / "notebooks" / "induction" / "results" / "fleet_logs"
 
 #: Read enough tail data that a reclaim pattern cannot fall outside the window
 #: and be misclassified as a crash.

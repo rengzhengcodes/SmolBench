@@ -1,7 +1,7 @@
 # tests/fixtures/
 
 Shared fixtures for the offline suite. `roster_configs.json` is read by
-`tests/core/test_deploy_specs.py`, which drift-pins `ec2.MODEL_ATTENTION_HEADS`
+`tests/core/test_deploy_specs.py`, which drift-pins `ec2/specs.py`'s `MODEL_ATTENTION_HEADS`
 against it, and by `scripts/arch/fetch_arch_facts.py --check`.
 
 `golden_quizzes.json` holds SHA-256 hashes of the induction generation

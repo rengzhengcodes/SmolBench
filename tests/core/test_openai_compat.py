@@ -15,6 +15,7 @@ from smolbench.core.llm_compat import client as openai_compat
 from smolbench.core.llm_compat import provider
 from smolbench.core.llm_compat.client import ChatClient, collect_stream, metadata_get
 from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.ec2.specs import MINISTRAL_THINK_SYSTEM
 from tests.fakes import raiser
 
 MODEL = "qwen2.5-1.5b"
@@ -120,7 +121,7 @@ def test_provider_dispatch_grades_and_orders(ec2_env, monkeypatch):
     assert (result.content, result.total_tokens) == ("7", 10)
     provider.complete("p", "ministral-3-14b", system="extra", **CALL)
     assert ec2_env.requests[-1]["body"]["messages"] == [  # provider prompt, caller's, then the user
-        {"role": "system", "content": ec2.MINISTRAL_THINK_SYSTEM},
+        {"role": "system", "content": MINISTRAL_THINK_SYSTEM},
         {"role": "system", "content": "extra"}, {"role": "user", "content": "p"}]
     quiz = (*(Numeric(prompt=f"q{i}", answer=7) for i in range(3)), ToF(prompt="q", answer=True))
     for text in ("7", "8", "no digits here", "True"):

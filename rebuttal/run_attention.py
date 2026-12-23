@@ -95,6 +95,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import attention_replay as ar  # noqa: E402 -- must follow the environment defaults above
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS  # noqa: E402
 from smolbench.core.results_store import format_run_ts, utcnow  # noqa: E402
 
 #: Per-batch ceiling (seconds) of one ``/attn`` call; 40 minutes.
@@ -253,9 +254,6 @@ def _print_plan(model: str, results_root: Path, s3_uri: str, serve: Dict[str, ob
     Returns:
         Process exit code (``EXIT_OK``).
     """
-    # Imported here: the module sets the provider's environment defaults at import time.
-    from smolbench.core.ec2 import lifecycle as ec2
-
     plan = ar.plan_replay(results_root, [model], s3_uri=s3_uri, **kwargs)[model]
     print(plan.summary())
     for err in plan.errors[:_LIST_LIMIT]:
@@ -263,7 +261,7 @@ def _print_plan(model: str, results_root: Path, s3_uri: str, serve: Dict[str, ob
     if len(plan.errors) > _LIST_LIMIT:
         print(f"  ... and {len(plan.errors) - _LIST_LIMIT} more errors")
     settings = ar.serve_settings(
-        spec=ec2.EC2_DEPLOY_SPECS[model], capture_max_model_len=plan.capture_max_model_len, **serve,
+        spec=EC2_DEPLOY_SPECS[model], capture_max_model_len=plan.capture_max_model_len, **serve,
     )
     print("serve settings (what --approved would launch with):")
     print(f"  capture context (max_model_len): {settings['max_model_len']} tokens")

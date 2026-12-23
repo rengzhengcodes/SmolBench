@@ -7,6 +7,7 @@ import pytest
 
 from smolbench.core.ec2 import payloads
 from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 from tests.fakes import raiser
 
 MODEL = "ministral-3-14b"
@@ -60,14 +61,14 @@ def _served(calls):
 @pytest.fixture
 def spec_args(monkeypatch):
     """The vLLM args of a private copy of the model's spec, free to change."""
-    spec = copy.deepcopy(ec2.EC2_DEPLOY_SPECS[MODEL])
-    monkeypatch.setitem(ec2.EC2_DEPLOY_SPECS, MODEL, spec)
+    spec = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
+    monkeypatch.setitem(EC2_DEPLOY_SPECS, MODEL, spec)
     return spec["vllm_args"]
 
 
 def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
     """Default settings: the study's own args plus the ceiling, the plugin's env and its package."""
-    spec_before = copy.deepcopy(ec2.EC2_DEPLOY_SPECS[MODEL])
+    spec_before = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
     _serve()
     _serve(capture=True)
     plain, capture = _served(calls)
@@ -84,7 +85,7 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
         },
     }
     assert capture["vllm_args"].count("--enforce-eager") == 1
-    assert ec2.EC2_DEPLOY_SPECS[MODEL] == spec_before
+    assert EC2_DEPLOY_SPECS[MODEL] == spec_before
 
 
 def test_the_plugin_asset_is_read_lazily_not_at_import():
@@ -178,7 +179,7 @@ def test_a_capture_serve_refuses_a_spec_that_would_corrupt_the_capture(calls, sp
 def test_a_refused_apply_leaves_the_payload_unchanged(case):
     """Without ``--enforce-eager`` and with a new GPU share, so there are edits to leak."""
     removed, added, kwargs, _ = _UNFIT_SPECS[case]
-    args = [a for a in ec2.EC2_DEPLOY_SPECS[MODEL]["vllm_args"] if a not in (*removed, "--enforce-eager")]
+    args = [a for a in EC2_DEPLOY_SPECS[MODEL]["vllm_args"] if a not in (*removed, "--enforce-eager")]
     payload = {"served_model_name": MODEL, "max_model_len": 131072, "vllm_args": [*args, *added]} | kwargs
     before = copy.deepcopy(payload)
     with pytest.raises(ValueError):
@@ -189,7 +190,7 @@ def test_a_refused_apply_leaves_the_payload_unchanged(case):
 def test_a_missing_plugin_asset_leaves_the_payload_unchanged(monkeypatch):
     monkeypatch.setattr(payloads, "attention_capture_plugin_py", raiser(FileNotFoundError("plugin")))
     payload = {"served_model_name": MODEL, "max_model_len": 131072,
-               "vllm_args": list(ec2.EC2_DEPLOY_SPECS[MODEL]["vllm_args"])}
+               "vllm_args": list(EC2_DEPLOY_SPECS[MODEL]["vllm_args"])}
     before = copy.deepcopy(payload)
     with pytest.raises(FileNotFoundError):
         ec2.CaptureSettings().apply(payload)
@@ -230,11 +231,11 @@ def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(calls
         (payload,) = _served(calls)
         assert payload["max_model_len"] == context
         assert payload["vllm_args"][-2:] == ["--max-num-batched-tokens", str(context)]
-        assert ec2.EC2_DEPLOY_SPECS[MODEL]["max_model_len"] == 131072
+        assert EC2_DEPLOY_SPECS[MODEL]["max_model_len"] == 131072
 
 
 def test_a_capture_serve_carries_the_optional_settings_when_given(calls):
-    spec_before = copy.deepcopy(ec2.EC2_DEPLOY_SPECS[MODEL])
+    spec_before = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
     _serve(capture=True, **_GOOD_SETTINGS)
     (payload,) = _served(calls)
     assert payload["env"] == _ENV | {"VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "7200",
@@ -243,7 +244,7 @@ def test_a_capture_serve_carries_the_optional_settings_when_given(calls):
     args = payload["vllm_args"]
     assert args.count("--gpu-memory-utilization") == 1
     assert args[args.index("--gpu-memory-utilization") + 1] == "0.95"
-    assert ec2.EC2_DEPLOY_SPECS[MODEL] == spec_before
+    assert EC2_DEPLOY_SPECS[MODEL] == spec_before
 
 
 def test_the_lowest_execute_timeout_accepted_is_300(calls):

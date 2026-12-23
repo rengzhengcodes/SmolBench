@@ -164,9 +164,9 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
 
 
 def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_and_never_sent(tmp_path) -> None:
-    from smolbench.core.ec2 import lifecycle as ec2
+    from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 
-    assert ar.CAPTURE_MAX_MODEL_LEN[DSV31] == 49152 < ec2.EC2_DEPLOY_SPECS[DSV31]["max_model_len"] == 131072
+    assert ar.CAPTURE_MAX_MODEL_LEN[DSV31] == 49152 < EC2_DEPLOY_SPECS[DSV31]["max_model_len"] == 131072
     write_run(tmp_path, "intens", ["ab", "x" * 50_000], model=DSV31)  # one token per character
     write_run(tmp_path, "noise_intens", ["ab", "cd"], model=DSV31)
     plan = ar.plan_replay(tmp_path, [DSV31], **stubs())[DSV31]

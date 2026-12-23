@@ -38,15 +38,16 @@ base_prefix = ""
 [fleet]
 # Spot-capacity hunt regions for scripts/fleet/run_fleet.py and
 # ec2/lifecycle.py's own provisioning retries. Overridable per-process via
-# the EC2_REGIONS environment variable (ec2.py applies that override itself;
+# the EC2_REGIONS environment variable (ec2/lifecycle.py applies that override itself;
 # this list is only the DEFAULT).
 regions = ["us-east-1", "us-east-2", "us-west-2"]
 # Prefix run_fleet.py gives each lane's EC2_EXPERIMENT_TAG ("scaling-<spec-key>"),
-# so fleet_status/fleet_teardown can recognize and enumerate fleet-owned boxes.
+# so ec2/fleet/status.py and ec2/fleet/teardown.py can recognize and enumerate
+# fleet-owned boxes.
 tag_prefix = "scaling-"
 # Default EC2_EXPERIMENT_TAG for a STANDALONE (non-fleet) run of
-# run_study.py, deliberately outside "scaling-" so fleet_status/
-# fleet_teardown never touch a standalone box; `run_study.py --teardown`
+# run_study.py, deliberately outside "scaling-" so ec2/fleet/status.py and
+# ec2/fleet/teardown.py never touch a standalone box; `run_study.py --teardown`
 # owns it. A fleet-exported EC2_EXPERIMENT_TAG wins.
 standalone_tag = "induction-scaling"
 

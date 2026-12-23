@@ -1,8 +1,9 @@
 """List or explicitly terminate the scaling study's EC2 fleet.
 
-Deleting local state cannot stop billing because `ec2.py` recovers boxes from their
-`smolbench:experiment` tags; only termination reclaims them. Re-checks each AWS tag before
-termination because callers do not control those values.
+Run as `python -m smolbench.core.ec2.fleet.teardown`. Deleting local state cannot stop billing
+because `lifecycle.py` recovers boxes from their `smolbench:experiment` tags; only termination
+reclaims them. Re-checks each AWS tag before termination because callers do not control those
+values.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 import argparse
 from typing import Any, Optional
 
-import fleet_status
+from smolbench.core.ec2.fleet import status
 
 
 def terminate_fleet(
@@ -26,11 +27,11 @@ def terminate_fleet(
     Returns:
         Terminated row dicts.
     """
-    factory = client_factory or fleet_status._default_client_factory
+    factory = client_factory or status._default_client_factory
     terminated: list[dict] = []
     for row in rows:
         tag = row.get("experiment_tag", "")
-        if not tag.startswith(fleet_status.FLEET.tag_prefix):
+        if not tag.startswith(status.FLEET.tag_prefix):
             continue  # Never terminate a row outside the study prefix.
         client = factory(row["region"])
         client.terminate_instances(InstanceIds=[row["instance_id"]])
@@ -59,8 +60,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    rows = fleet_status.fleet_rows()
-    print(fleet_status.format_fleet_table(rows))
+    rows = status.fleet_rows()
+    print(status.format_fleet_table(rows))
 
     if not args.terminate:
         print(

@@ -293,9 +293,9 @@ def run_study() -> ModuleType:
 def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every way of reaching EC2 or a real AWS client fail the test.
 
-    ``audit_existing`` imports the provider module for its static tables (the plan needs
-    them), so the import cannot be blocked; what must never happen is a call that
-    provisions, serves, talks to or terminates a box, or builds a real client.
+    ``audit_existing`` needs only the static tables of ``ec2/specs.py``; what must never
+    happen is a call that provisions, serves, talks to or terminates a box, or builds a
+    real client.
     """
     from smolbench.core.ec2 import lifecycle as ec2
 

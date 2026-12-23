@@ -57,7 +57,7 @@ dev = [
 ]
 
 # AWS lifecycle paths: EC2 spot provisioning in smolbench/core/ec2/lifecycle.py
-# and Bedrock token minting in scripts/smoke/bedrock_smoke.py. ec2.py imports
+# and Bedrock token minting in scripts/smoke/bedrock_smoke.py. ec2/lifecycle.py imports
 # boto3 lazily and the aws provider needs no AWS SDK, so plain inference through
 # either provider needs neither package; only provision/teardown/minting does. A
 # named extra keeps that dependency import-testable without dragging in

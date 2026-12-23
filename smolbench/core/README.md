@@ -11,8 +11,12 @@ smolbench/core/
   quiz.py           QnA / ToF / Numeric / Quiz / Mark / Marks
   llm_compat/       client.py (shared HTTP and parsing engine), bedrock.py,
                     provider.py (call-time provider registry)
-  ec2/              lifecycle.py (provision, serve, shut down), payloads/ (byte-exact EC2 assets)
+  ec2/              specs.py (model roster, vLLM flags, GPU table; no side effects),
+                    lifecycle.py (provision, serve, shut down), payloads/ (byte-exact EC2 assets),
+                    fleet/ (supervisor.py and policy.py supervise child runs; status.py lists
+                    and teardown.py terminates the tagged fleet)
   _aws.py           shared AWS primitives
+  plotting.py       figure saving and the Agg backend for the plotting scripts
   parsing.py  tokenization.py  replicates.py  results_store.py
   study_config.py   loads study_config.toml
   study_config.toml committed results bucket/fleet/roster/study/analysis config

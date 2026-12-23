@@ -62,7 +62,7 @@ def test_render_user_data_fills_and_packs_deterministically():
 
 @pytest.mark.parametrize("name,expected", [("STARTUP_GRACE_MIN", "180"), ("IDLE_TIMEOUT_MIN", "30")])
 def test_watchdog_and_client_defaults_are_twins(name, expected):
-    """If the user-data plumbing breaks, the watchdog's own fallback must match ec2.py."""
+    """If the user-data plumbing breaks, the watchdog's own fallback must match ec2/lifecycle.py."""
     watchdog = [node.args[1].value for node in ast.walk(ast.parse(WATCHDOG_PY))
                 if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get"
                 and len(node.args) == 2 and getattr(node.args[0], "value", "") == name]

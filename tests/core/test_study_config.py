@@ -8,6 +8,7 @@ import pytest
 
 from smolbench.core import study_config as sc
 from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 from smolbench.core.results_store import default_results_uri
 from tests._paths import REPO_ROOT
 
@@ -48,7 +49,7 @@ def test_the_committed_config_is_the_studys(monkeypatch: pytest.MonkeyPatch) -> 
     assert set(regions) <= set(ec2.EC2_REGIONS)
     # Every deploy spec but the smoke entry is a rung: seven families of three, flattened in order.
     keys, families = sc.roster_keys(), config.roster.families
-    assert len(keys) == 21 and set(keys) == set(ec2.EC2_DEPLOY_SPECS) - {"qwen2.5-1.5b"}
+    assert len(keys) == 21 and set(keys) == set(EC2_DEPLOY_SPECS) - {"qwen2.5-1.5b"}
     assert [len(rungs) for rungs in families.values()] == [3] * 7
     assert keys == tuple(key for rungs in families.values() for key in rungs)
     assert len({sc.tag_for(key) for key in keys}) == 21

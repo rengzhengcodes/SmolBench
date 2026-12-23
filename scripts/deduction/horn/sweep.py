@@ -54,6 +54,7 @@ from smolbench.deduction.horn.extract import (  # noqa: E402
 from smolbench.deduction.horn.cli import parse_seeds  # noqa: E402
 from smolbench.deduction.horn.render import ARMS, Rendered, load_arm  # noqa: E402
 from smolbench.deduction.horn.theory import Theory  # noqa: E402
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS  # noqa: E402
 from smolbench.core.llm_compat.client import ChatClient, ChatResult  # noqa: E402
 
 _FINAL_REASONS = ("stop", "length")
@@ -100,9 +101,7 @@ def provider_system_prompt(spec_key: str) -> str | None:
     default system message once any system message is sent, so the EC2 provider injects
     it.
     """
-    from smolbench.core.ec2 import lifecycle as ec2  # pylint: disable=import-outside-toplevel
-
-    return ec2.EC2_DEPLOY_SPECS.get(spec_key, {}).get("system_prompt")
+    return EC2_DEPLOY_SPECS.get(spec_key, {}).get("system_prompt")
 
 
 @dataclass

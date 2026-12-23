@@ -20,8 +20,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence
 
-from supervisor import DRIVER, LOG_DIR, REPO_ROOT, VENV_PYTHON, ChildRun, Supervisor
+from study_paths import DRIVER, LOG_DIR
 
+from smolbench.core import _aws
+from smolbench.core.ec2.fleet.supervisor import (
+    REPO_ROOT,
+    VENV_PYTHON,
+    ChildRun,
+    Supervisor,
+)
 from smolbench.core.study_config import load_study_config
 
 FLEET = load_study_config().fleet
@@ -100,9 +107,7 @@ class ShardRun(ChildRun):
         """
         try:
             state = json.loads(self.state_file.read_text(encoding="utf-8"))
-            import boto3  # deferred: needed only on the success path
-
-            boto3.client("ec2", region_name=state["region"]).terminate_instances(
+            _aws.fresh_client("ec2", state["region"]).terminate_instances(
                 InstanceIds=[state["instance_id"]]
             )
             logging.info(
@@ -212,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Base EC2_EXPERIMENT_TAG (shard suffix is derived by the driver). "
         "Defaults to the committed study config's [fleet].standalone_tag, "
         "which sits deliberately outside the fleet's tag prefix -- see "
-        "refuse_fleet_prefix_tag -- so fleet_teardown.py --terminate "
+        "refuse_fleet_prefix_tag -- so smolbench.core.ec2.fleet.teardown --terminate "
         "cannot reach these shard boxes.",
     )
     parser.add_argument(
@@ -260,7 +265,7 @@ def refuse_fleet_prefix_tag(
             f"--tag {args.tag!r}: shard tags become "
             f"'{args.tag}-<model>-s<i>of<n>', which starts with the fleet's "
             f"{FLEET.tag_prefix!r} prefix -- these shard boxes would "
-            "sit inside fleet_teardown.py --terminate's blast radius, so a "
+            "sit inside smolbench.core.ec2.fleet.teardown --terminate's blast radius, so a "
             "routine fleet teardown would terminate them. Pass a --tag outside "
             "that prefix (the default, 'induction-scaling', already is), or "
             "pass --allow-fleet-prefix to launch anyway."

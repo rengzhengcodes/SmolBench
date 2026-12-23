@@ -360,7 +360,7 @@ The tests run offline. They use stub model servers and need no credentials.
 
 | Path | Contents |
 |---|---|
-| `smolbench/core/` | Shared model client, serving specs, results storage, and tokenizers |
+| `smolbench/core/` | Shared model client, serving specs, EC2 lifecycle and fleet supervision, results storage, and tokenizers |
 | `smolbench/induction/` | The induction task generator, reproduction CLI, and `iclr.json` |
 | `smolbench/deduction/horn/` | The Horn benchmark: theory generator, arms, checker, scoring modes, statistics, reproduction CLI, and `iclr.json` |
 | `scripts/deduction/horn/` | Sweep drivers for vLLM and Bedrock, chain-length calibration, and the demo |

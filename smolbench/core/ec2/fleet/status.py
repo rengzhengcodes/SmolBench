@@ -1,6 +1,7 @@
 """List the scaling study's live EC2 fleet without changing it.
 
-Needs no AWS SDK on import because `boto3` is loaded only when a client is created.
+Run as `python -m smolbench.core.ec2.fleet.status`. Needs no AWS SDK on import because `boto3`
+is loaded only when a client is created.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
+from smolbench.core import _aws
 from smolbench.core.study_config import load_study_config
 
 #: Configured regions and tag prefix, shared so listing matches launched instances.
@@ -18,9 +20,7 @@ FLEET = load_study_config().fleet
 
 def _default_client_factory(region: str) -> Any:
     """Build an EC2 client lazily for `region`."""
-    import boto3
-
-    return boto3.client("ec2", region_name=region)
+    return _aws.fresh_client("ec2", region)
 
 
 def fleet_rows(
@@ -47,46 +47,39 @@ def fleet_rows(
 
     for region in regions:
         try:
-            client = factory(region)
-            response = client.describe_instances(
-                Filters=[
-                    {"Name": "tag:smolbench:experiment", "Values": [f"{tag_prefix}*"]},
-                    {"Name": "instance-state-name", "Values": ["running", "pending"]},
-                ]
-            )
+            instances = _aws.live_tagged_instances(factory(region), f"{tag_prefix}*")
         except Exception as exc:  # noqa: BLE001 -- one bad region must not hide others
             logging.warning(
                 f"fleet_rows: {region} describe_instances failed, skipping: {exc}"
             )
             continue
 
-        for reservation in response.get("Reservations", []):
-            for instance in reservation.get("Instances", []):
-                tags = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
-                experiment_tag = tags.get("smolbench:experiment", "")
-                if not experiment_tag.startswith(tag_prefix):
-                    continue  # Guard against a mismatched server-side filter.
-                launch_time = instance.get("LaunchTime")
-                age_hours = (
-                    (now - launch_time).total_seconds() / 3600
-                    if launch_time is not None
-                    else 0.0
-                )
-                rows.append(
-                    {
-                        "region": region,
-                        "experiment_tag": experiment_tag,
-                        "lane": experiment_tag[len(tag_prefix) :],
-                        "instance_id": instance.get("InstanceId", "?"),
-                        "instance_type": instance.get("InstanceType", "?"),
-                        "availability_zone": instance.get("Placement", {}).get(
-                            "AvailabilityZone", "?"
-                        ),
-                        "state": instance.get("State", {}).get("Name", "?"),
-                        "launch_time": launch_time,
-                        "age_hours": age_hours,
-                    }
-                )
+        for instance in instances:
+            tags = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
+            experiment_tag = tags.get("smolbench:experiment", "")
+            if not experiment_tag.startswith(tag_prefix):
+                continue  # Guard against a mismatched server-side filter.
+            launch_time = instance.get("LaunchTime")
+            age_hours = (
+                (now - launch_time).total_seconds() / 3600
+                if launch_time is not None
+                else 0.0
+            )
+            rows.append(
+                {
+                    "region": region,
+                    "experiment_tag": experiment_tag,
+                    "lane": experiment_tag[len(tag_prefix) :],
+                    "instance_id": instance.get("InstanceId", "?"),
+                    "instance_type": instance.get("InstanceType", "?"),
+                    "availability_zone": instance.get("Placement", {}).get(
+                        "AvailabilityZone", "?"
+                    ),
+                    "state": instance.get("State", {}).get("Name", "?"),
+                    "launch_time": launch_time,
+                    "age_hours": age_hours,
+                }
+            )
     return rows
 
 
