@@ -292,11 +292,11 @@ def rendered_queries(
     The quiz is fixed so the model is the independent variable.
 
     Args:
-        model: Needed because ``noise_intens`` (and the review arm) are padded under
+        model: Needed because ``noise_intens`` (and the ablation arm) are padded under
             this model's tokenizer.
         conditions: Arms to render. ``None`` reads module-level ``CONDITIONS`` at
-            call time; pass ``{**CONDITIONS, **REVIEW_CONDITIONS}`` to add the
-            review arm.
+            call time; pass ``{**CONDITIONS, **ABLATION_CONDITIONS}`` to add the
+            ablation arm.
 
     Returns:
         Queries for every arm of `conditions` (the four ``CONDITIONS`` arms by
@@ -362,7 +362,7 @@ def completion_budget(model: str, seeds: range) -> int:
     """
     worst = 0
     for seed in probe_seeds(seeds):
-        # ``CONDITIONS`` only: the review arm has ``extens``'s token count, so it can
+        # ``CONDITIONS`` only: the ablation arm has ``extens``'s token count, so it can
         # never be the worst prompt.
         for query in rendered_queries(seed, model):
             worst = max(worst, *query.token_counts.values())

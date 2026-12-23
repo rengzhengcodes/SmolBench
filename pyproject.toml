@@ -115,7 +115,7 @@ include-package-data = false
 # import machinery away from files whose bytes are a production contract.
 "smolbench.core.ec2.payloads" = ["*.sh", "*.py.txt"]
 # study_config.toml (the committed results-bucket/fleet/roster config every
-# evals consumer reads): same reasoning as the payloads entry above --
+# smolbench.core consumer reads): same reasoning as the payloads entry above --
 # include-package-data = false means setuptools picks up only *.py, so
 # without this entry a non-editable install would drop the .toml and every
 # importer of smolbench.core.study_config would fail at import.

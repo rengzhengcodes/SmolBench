@@ -1,4 +1,6 @@
-"""Offline tests of the command line ``rebuttal/run_attention.py``, run against the shared fakes."""
+"""Offline tests of the command line ``notebooks/ablations/run_attention.py``, run against the shared fakes."""
+import functools
+import inspect
 import json
 import os
 import subprocess
@@ -13,7 +15,7 @@ from tests.fakes import (
     set_meta, store_capture, stubs, write_results, write_rows, write_rung)
 
 ar = attention_replay()
-CLI_PATH = REPO_ROOT / "rebuttal" / "run_attention.py"
+CLI_PATH = REPO_ROOT / "notebooks" / "ablations" / "run_attention.py"
 HORN_IDS = [f"horn.m20.{a}.s{s}.rep{r}" for s in (100, 101) for a in HORN_PROMPTS for r in (0, 1)]
 RAN = AssertionError("the capture path was reached")
 
@@ -29,6 +31,7 @@ def _wrap(monkeypatch, cli, name, **fakes) -> dict:
     """Run ``cli.ar.<name>`` against the fakes; return what the command line passed to it."""
     seen, real = {}, getattr(ar, name)
 
+    @functools.wraps(real)
     def call(*args, **kw):
         seen.update(kw, args=args)
         return real(*args, **kw, **fakes)
@@ -38,9 +41,17 @@ def _wrap(monkeypatch, cli, name, **fakes) -> dict:
 
 
 def _record(monkeypatch, cli, name, report=None) -> dict:
-    """Replace ``cli.ar.<name>`` by a recorder that returns ``report``."""
-    seen, report = {}, report or ar.ReplayReport(GEMMA)
-    monkeypatch.setattr(cli.ar, name, lambda *args, **kw: seen.update(kw, args=args) or report)
+    """Replace ``cli.ar.<name>`` by a recorder that returns ``report`` and takes only what the real one takes."""
+    seen, real = {}, getattr(ar, name)
+
+    @functools.wraps(real)
+    def call(*args, **kw):
+        bound = inspect.signature(real).bind(*args, **kw).arguments
+        ar.ReplaySelection(**bound.get("select", {}))  # an unknown selection field is a TypeError here
+        seen.update(kw, args=args)
+        return report or ar.ReplayReport(GEMMA)
+
+    monkeypatch.setattr(cli.ar, name, call)
     return seen
 
 
@@ -315,9 +326,11 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(cli, tmp_path,
     assert {name: seen[name] for name in want} == want
     out = capsys.readouterr().out
     assert "arm lem: 1 jobs" in out and "arm pad: 1 jobs" in out and "capture mode: mass" in out
+    assert "class-1 tokens" not in out
     assert cli.main([*argv, "--label-added-lines", "--label-answer-tokens"]) == 0
     assert seen["label_added_lines"] is seen["label_answer_tokens"] is True
-    assert "label_added_lines: the added lines of every padded arm" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "label_added_lines: the added lines of every padded arm" in out and "class-1 tokens 0 total" in out
     picked = [HORN_IDS[7], HORN_IDS[0]]
     code = cli.main([*argv, "--job-ids", *picked, "--fill", "--exec-timeout-s", "7200", "--gate-tol", "0.05",
                      "--gpu-memory-utilization", "0.95", "--capture-max-model-len", "5000"])
@@ -338,8 +351,7 @@ def test_an_engine_death_is_printed_and_exits_3(cli, tmp_path, monkeypatch, caps
         GEMMA, failed={"a": "engine died during this job: 'HTTP Error 500: Internal Server Error'"},
         not_sent=["b", "c"], engine_died="a: HTTP Error 500: Internal Server Error",
         engine_log=str(tmp_path / "attention_engine_log--x.log"))
-    seen = {}
-    monkeypatch.setattr(cli.ar, "replay_model", lambda *args, **kw: seen.update(kw) or report)
+    seen = _record(monkeypatch, cli, "replay_model", report)
     assert cli.main(["--model", GEMMA, "--results-root", str(_root(tmp_path)), "--approved",
                      "--label-added-lines", "--label-answer-tokens"]) == 3
     assert seen["label_added_lines"] is True and seen["label_answer_tokens"] is True

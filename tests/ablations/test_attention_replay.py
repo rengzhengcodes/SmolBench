@@ -1,4 +1,4 @@
-"""Offline tests of the Bedrock-transcript attention replay driver (``rebuttal/attention_replay.py``)."""
+"""Offline tests of the Bedrock-transcript attention replay driver (``notebooks/ablations/attention_replay.py``)."""
 from __future__ import annotations
 
 import io

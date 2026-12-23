@@ -22,6 +22,9 @@ notebooks/
   deduction/                  Horn-rule deduction benchmark
     analysis/                   tables and figures from the released results
                                 (make_figures.py; see smolbench/deduction/horn/README.md)
+    ablations/                  cells and tables of the added Horn arms
+  ablations/                  ablations over both studies: Bedrock serving, attention
+                              entropy, output cap (see its README)
 ```
 
 ## What may not move

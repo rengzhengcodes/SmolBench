@@ -6,7 +6,7 @@ requests, ``ReplicateHarness`` and ``notebooks/induction/run_study.make_quizzes`
 the induction study, and ``scripts/deduction/horn/sweep.py`` runs and scores the Horn
 cells. This module adds only what Bedrock needs on top: the model roster, a per-model
 endpoint switch, a results store with the released-results layout, and a check that
-every response was reasoned. The induction study also has one opt-in review arm,
+every response was reasoned. The induction study also has one opt-in ablation arm,
 ``related_intens``, next to the three arms of the ICLR table.
 
 The private S3 bucket (``RESULTS_S3``) is the store of record for both studies and
@@ -54,26 +54,26 @@ from smolbench.core.results_store import (
 )
 from smolbench.core.tokenization import WHITESPACE_UNITS
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-REBUTTAL_DIR = REPO_ROOT / "rebuttal"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ABLATIONS_DIR = REPO_ROOT / "notebooks" / "ablations"
 #: Local mirror of the bucket (``RESULTS_S3``), not committed: induction YAMLs and Horn rows.
-RESULTS_DIR = REBUTTAL_DIR / "results"
+RESULTS_DIR = ABLATIONS_DIR / "results"
 #: Rendered Horn rungs; deterministic and digest-checked, so not committed.
-RUNGS_DIR = REBUTTAL_DIR / "rungs"
-# Per-cell verdicts of the paper's Bedrock Horn cells and of the review-round ``rep`` and
+RUNGS_DIR = ABLATIONS_DIR / "rungs"
+# Per-cell verdicts of the paper's Bedrock Horn cells and of the ablation arms ``rep`` and
 # ``tjunk`` cells (Converse API, us-east-2, 131,072-token output cap).
-REVIEW_CELLS = REPO_ROOT / "notebooks" / "deduction" / "review" / "bedrock_cells.csv"
+ABLATION_CELLS = REPO_ROOT / "notebooks" / "deduction" / "ablations" / "bedrock_cells.csv"
 
 MANTLE_URL = "https://bedrock-mantle.{region}.api.aws{path}"
 DEFAULT_REGION = "us-east-1"
 #: The three induction arms of the ICLR table (``zero`` is left out, as there).
 INDUCTION_PAPER_ARMS = ("intens", "noise_intens", "extens")
-#: The paper arms, then the review arm ``related_intens`` (``periodic.REVIEW_CONDITIONS``).
+#: The paper arms, then the ablation arm ``related_intens`` (``periodic.ABLATION_CONDITIONS``).
 #: A literal, so that importing this module does not import ``periodic``.
 INDUCTION_ARMS = INDUCTION_PAPER_ARMS + ("related_intens",)
 #: The arms the paper reports; ``horn_repro.report`` contrasts cover these only.
 HORN_PAPER_ARMS = ("lem", "pad", "disc", "both")
-#: The paper arms, then the four review arms (``render.ALL_ARMS``).
+#: The paper arms, then the four ablation arms (``render.ALL_ARMS``).
 HORN_ARMS = tuple(ALL_ARMS)
 HORN_TEMPERATURE = 0.7
 # Output budgets are the ICLR ones; bedrock-mantle honours them (``cap_probe.py``; the model
@@ -627,8 +627,8 @@ def load_run_study() -> ModuleType:
 def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
     """Return one replicate's quizzes for every arm in ``INDUCTION_ARMS``.
 
-    Calls ``run_study.make_quizzes`` for ``run_study.CONDITIONS`` plus the review arm of
-    ``periodic.REVIEW_CONDITIONS``. ``CONDITIONS`` is read at call time.
+    Calls ``run_study.make_quizzes`` for ``run_study.CONDITIONS`` plus the ablation arm of
+    ``periodic.ABLATION_CONDITIONS``. ``CONDITIONS`` is read at call time.
 
     Args:
         seed: Replicate seed.
@@ -636,14 +636,14 @@ def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
 
     Returns:
         Mapping of arm name to that arm's quiz, one per arm of ``CONDITIONS`` and the
-        review arm.
+        ablation arm.
     """
     from smolbench.induction.periodic import (  # pylint: disable=import-outside-toplevel
-        REVIEW_CONDITIONS,
+        ABLATION_CONDITIONS,
     )
 
     rs = load_run_study()
-    return rs.make_quizzes(seed, model, conditions={**rs.CONDITIONS, **REVIEW_CONDITIONS})
+    return rs.make_quizzes(seed, model, conditions={**rs.CONDITIONS, **ABLATION_CONDITIONS})
 
 
 def induction_harness(
@@ -656,7 +656,7 @@ def induction_harness(
     """Build a ``ReplicateHarness`` over the three ICLR arms and ``related_intens``.
 
     Writes the released layout. Resume is per arm: a replicate whose three paper arms are
-    already stored gets only the review arm's requests.
+    already stored gets only the ablation arm's requests.
 
     Args:
         models: Models the harness may run.
@@ -794,7 +794,7 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
     prefix = f"{proto['prefix']}/{key}/seed={seed}/"
     keys = [o["Key"] for o in s3.list_objects_v2(Bucket=proto["bucket"], Prefix=prefix).get("Contents", [])]
     out: dict[str, list[str]] = {}
-    # The review arm has no released counterpart.
+    # The ablation arm has no released counterpart.
     for arm in INDUCTION_PAPER_ARMS:
         runs = sorted(k for k in keys if k.rsplit("/", 1)[1].startswith(f"{arm}--") and k.endswith(".yaml"))
         if not runs:
@@ -860,7 +860,7 @@ def check_induction_prompts(
         tokenizer: The model's own tokenizer, with ``count(text) -> int``.
 
     Returns:
-        ``check_related_prompts`` report for the review arm (one dict with ``added_lines``
+        ``check_related_prompts`` report for the ablation arm (one dict with ``added_lines``
         and ``pad_tokens`` per question, in question order).
 
     Raises:
@@ -1726,7 +1726,7 @@ def horn_breakdown(paths: Sequence[Path]) -> dict[tuple[str, str], dict]:
 
 
 def horn_reference(
-    keys: Sequence[str], path: Path = REVIEW_CELLS
+    keys: Sequence[str], path: Path = ABLATION_CELLS
 ) -> dict[tuple[str, str], dict]:
     """Return per-(model, arm) pass rate and output length of published Bedrock Horn cells.
 

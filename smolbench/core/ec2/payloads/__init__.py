@@ -76,7 +76,7 @@ def render_user_data(
 
     Args:
         control_token: Per-experiment bearer token the control agent
-            (``ec2.EC2_AGENT_PORT``) requires.
+            (``lifecycle.EC2_AGENT_PORT``) requires.
         vllm_api_key: Per-experiment bearer token vLLM requires.
         hf_token: Token for gated checkpoints; ``""`` is fine (default specs
             are ungated).
@@ -89,7 +89,7 @@ def render_user_data(
         s3_cache_uri: ``s3://bucket/prefix`` model-cache mirror; ``""``
             disables it.
         vllm_port: Passed as ``SMOLBENCH_VLLM_PORT``. Default mirrors
-            ``ec2.EC2_VLLM_PORT`` (not importable here: ``ec2`` imports this
+            ``lifecycle.EC2_VLLM_PORT`` (not importable here: ``lifecycle`` imports this
             package), so ``ec2/lifecycle.py`` passes it.
 
     Returns:

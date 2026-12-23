@@ -51,8 +51,8 @@ per lemma) and `m` scales the chain, the search space and the tokens together.
 ## 3. The four arms
 
 `render.render(theory, arm)` produces one prompt per arm. `ARMS = (lem, pad, disc, both)`.
-These four are the arms the paper reports. `REVIEW_ARMS = (fwd, tjunk, rep, marked-lemma)` are
-control arms added for the review round; the module docstring of `render.py` defines them, and
+These four are the arms the paper reports. `ABLATION_ARMS = (fwd, tjunk, rep, marked-lemma)` are
+control arms added as ablations; the module docstring of `render.py` defines them, and
 they render only when named.
 
 | arm | library section | what the extra lines are |

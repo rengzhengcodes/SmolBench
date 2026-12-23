@@ -1,4 +1,4 @@
-"""Capture version 4 in the rebuttal replay (audit, loader, reader) and the class 1 and 4 labels."""
+"""Capture version 4 in the ablation replay (audit, loader, reader) and the class 1 and 4 labels."""
 from __future__ import annotations
 
 import io
@@ -170,6 +170,8 @@ def test_the_listing_span_is_what_extens_adds_after_the_rules() -> None:
                       (intens, "empty"), (RULES + LISTING, "no ")):
         with pytest.raises(ValueError, match=word):
             ar._extens_listing_span(intens, bad)
+    with pytest.raises(ValueError, match="the related_intens query does not start"):
+        ar._related_pad_span(intens, "x" + extens)
 
 
 def test_the_extens_listing_is_class_1_only_with_the_flag(tmp_path: Path) -> None:

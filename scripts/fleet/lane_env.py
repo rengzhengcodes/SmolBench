@@ -59,7 +59,7 @@ class Tier:
     """One hardware tier and the checkpoints it serves.
 
     Every type in `instance_types` has one GPU count, preserving
-    `ec2.derive_tp` = gcd(attention heads, GPU count) across reclaims.
+    `specs.derive_tp` = gcd(attention heads, GPU count) across reclaims.
 
     Attributes:
         require_gpu: `EC2_REQUIRE_GPU` pin `"<name>:<count>"`; an empty name accepts any silicon.
@@ -154,7 +154,7 @@ class Lane:
 
 
 def _gpu_pin_guard() -> None:
-    """Reject a tier whose GPU pin is not the one ec2's hardware table gives its types.
+    """Reject a tier whose GPU pin is not the one the hardware table of ec2/specs.py gives its types.
 
     A pin names the silicon only where every type shares it. Raises SystemExit
     instead of asserting because `python -O` strips assertions.

@@ -1,4 +1,4 @@
-"""Offline tests for ``rebuttal/bedrock_trio.py`` against the shared OpenAI stub."""
+"""Offline tests for ``notebooks/ablations/bedrock_trio.py`` against the shared OpenAI stub."""
 
 import collections
 import json
@@ -21,12 +21,12 @@ from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.theory import Theory
 from smolbench.core.results_store import ReplicateAddress, S3ResultsStore
 from smolbench.induction import repro as induction_repro
-from smolbench.induction.periodic import REVIEW_CONDITIONS
+from smolbench.induction.periodic import ABLATION_CONDITIONS
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import FakeAws, attention_replay, client_error, raiser
 from conftest import StubTokenizer, chat_completion
 
-bt = load_by_path(REPO_ROOT / "rebuttal" / "bedrock_trio.py", "bedrock_trio_under_test")
+bt = load_by_path(REPO_ROOT / "notebooks" / "ablations" / "bedrock_trio.py", "bedrock_trio_under_test")
 GEMMA, NEMO = bt.TRIO["gemma-4-31b"], bt.TRIO["nemotron-3-super-120b-a12b"]
 DSV31 = replace(bt.TRIO["deepseek-v3.1"], bedrock_id="deepseek.v3-v1:0")
 HIGH = {"reasoning_effort": "high"}
@@ -101,7 +101,7 @@ def test_resolve_ids_warns_about_an_id_missing_from_the_listing(caplog):
 
 def test_arm_names():
     assert bt.INDUCTION_PAPER_ARMS == ("intens", "noise_intens", "extens")
-    assert bt.INDUCTION_ARMS == bt.INDUCTION_PAPER_ARMS + tuple(REVIEW_CONDITIONS)
+    assert bt.INDUCTION_ARMS == bt.INDUCTION_PAPER_ARMS + tuple(ABLATION_CONDITIONS)
     assert bt.INDUCTION_ARMS[-1] == "related_intens"
 
 
@@ -150,7 +150,7 @@ def test_a_local_tree_holding_the_paper_arms_gets_only_the_review_arm_and_empty_
         _induce(bt.induction_harness([DSV31], seeds=[0], results_dir=tmp_path))
     assert len(mantle.requests) == 27
     _induce(bt.induction_harness([DSV31], seeds=[0], results_dir=tmp_path))
-    assert len(mantle.requests) == 36, "only the review arm's 9 questions are sent"
+    assert len(mantle.requests) == 36, "only the ablation arm's 9 questions are sent"
     seed_dir = tmp_path / "induction" / "induction" / "deepseek-v3.1" / "seed=0"
     assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
     report = bt.induction_reasoning_report(tmp_path).values()
@@ -167,7 +167,7 @@ def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree
         _induce(bt.induction_harness([DSV31], seeds=[0], results_dir=local, s3_uri=URI))
     before = dict(fake_s3.objects)
     assert len(mantle.requests) == 27 and len(before) == 3
-    # A tree without the review arm: the mirror and both reports work.
+    # A tree without the ablation arm: the mirror and both reports work.
     assert bt.pull_induction(URI, mirror) == 3
     assert set(induction_repro.load_cells(mirror / "induction")) == _cells(bt.INDUCTION_PAPER_ARMS)
     assert set(bt.induction_reasoning_report(mirror)) == _cells(bt.INDUCTION_PAPER_ARMS)
@@ -177,7 +177,7 @@ def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree
     harness = bt.induction_harness([DSV31], seeds=[0], results_dir=local, s3_uri=URI)
     assert isinstance(harness.store, S3ResultsStore) and harness.store.describe() == URI + "/induction"
     _induce(harness)
-    assert len(mantle.requests) == 36, "only the review arm's 9 questions are sent"
+    assert len(mantle.requests) == 36, "only the ablation arm's 9 questions are sent"
     sent = [r["body"]["messages"][-1]["content"] for r in mantle.requests[27:]]
     assert all(re.search(r"write [a-z]+\.\n\s*\nQuestion:", p) for p in sent)
     key = rf"{PREFIX}/induction/deepseek-v3\.1/seed=0/(\w+)--\d{{8}}T\d{{6}}\.\d{{6}}Z\.yaml"
@@ -192,7 +192,7 @@ def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree
     assert len(mantle.requests) == 36, "a finished replicate must not be re-billed"
     assert len(fake_s3.objects) == 4
 
-    # A tree with the review arm.
+    # A tree with the ablation arm.
     assert bt.pull_induction(URI, mirror) == 1
     assert set(induction_repro.load_cells(mirror / "induction")) == _cells(bt.INDUCTION_ARMS)
     row = bt.induction_reasoning_report(mirror)[("deepseek-v3.1", "related_intens")]
@@ -353,7 +353,7 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(m
     assert horn_repro.verify_rung(rung, 2, [100]) == []
     with pytest.raises(ValueError, match="bad arm"):
         bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=("nope",))
-    # A fresh rung asked for one review arm also gets the paper arms the digest check reads.
+    # A fresh rung asked for one ablation arm also gets the paper arms the digest check reads.
     fresh = bt.render_horn_rung(2, [100], rungs_dir=tmp_path / "fresh", arms=("tjunk",))
     assert {p.name for p in (fresh / "s0100").iterdir() if p.is_dir()} == {"tjunk", *paper_arms}
 

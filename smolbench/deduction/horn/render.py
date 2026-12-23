@@ -11,7 +11,7 @@ The four default arms:
         predicates that are never facts. Trees keep their shape, same-head root rules,
         and token counts, but cannot be entered from the facts.
 
-Review arms (``REVIEW_ARMS``, not in the default ladder) change only what ``both``'s
+Ablation arms (``ABLATION_ARMS``, not in the default ladder) change only what ``both``'s
 tree slots hold. A tree touches the rest of the theory at its leaves (the lemma's body
 atoms) and its root head (the lemma's head); internal predicates are private to it:
     fwd: ``both`` with every tree's root head renamed to a fresh predicate, so each
@@ -43,9 +43,9 @@ from .theory import Rule, Theory, _Names
 
 #: The arms, in ladder order.
 ARMS = ("lem", "pad", "disc", "both")
-#: Control arms added for the ICLR 2027 review round; rendered on request only.
-REVIEW_ARMS = ("fwd", "tjunk", "rep", "marked-lemma")
-ALL_ARMS = ARMS + REVIEW_ARMS
+#: Control arms added as ablations after the ICLR 2027 runs; rendered on request only.
+ABLATION_ARMS = ("fwd", "tjunk", "rep", "marked-lemma")
+ALL_ARMS = ARMS + ABLATION_ARMS
 #: Arms whose tree slots hold renamed tree rules, with the salt of each arm's names. The
 #: salts decide the rendered bytes.
 _RENAME_SALTS = {"disc": 3, "fwd": 5, "tjunk": 7}

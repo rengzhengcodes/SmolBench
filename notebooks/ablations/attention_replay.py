@@ -1,6 +1,6 @@
-"""Replay the rebuttal's stored transcripts through an open-weights attention capture.
+"""Replay the Bedrock ablation's stored transcripts through an open-weights attention capture.
 
-The rebuttal collected the induction arms (``intens``, ``noise_intens``, ``extens``,
+The Bedrock ablation collected the induction arms (``intens``, ``noise_intens``, ``extens``,
 ``related_intens``) and the deduction (Horn) arms from three hosted models and stored only text:
 the query, reasoning, and response. Because those hosted models expose no attention, this module
 rebuilds each transcript's token sequence, sends it to a spot GPU box running the vLLM
@@ -207,12 +207,12 @@ from smolbench.core.quiz import Marks
 from smolbench.core.results_store import earliest_local_runs, format_run_ts, parse_s3_uri
 
 _HERE = Path(__file__).resolve().parent
-# rebuttal/ is not a package; the guard covers a caller that loaded this file by path.
+# notebooks/ablations/ is not a package; the guard covers a caller that loaded this file by path.
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import bedrock_trio as bt  # noqa: E402  # pylint: disable=wrong-import-position
 
-#: Private results bucket of the rebuttal (created for the rebuttal runs only).
+#: Private results bucket of the ablations (its name predates the term and stays, because stored objects are keyed on it).
 BUCKET: str = "smolbench-rebuttals-414266451290"
 #: Region of ``BUCKET``.
 REGION: str = "us-west-2"
@@ -337,7 +337,7 @@ _HORN_BEDROCK_COUNTS_NOTE: str = (
 #: Wire-safe job-id characters; ``attention.mass_job`` accepts exactly these.
 _UNSAFE_ID_CHAR = re.compile(r"[^A-Za-z0-9._=+-]")
 #: Where the repository vendors each checkpoint's ``config.json`` at its pinned revision.
-_ARCH_CONFIGS_PATH: Path = _HERE.parent / "scripts" / "arch" / "arch_configs_raw.json"
+_ARCH_CONFIGS_PATH: Path = _HERE.parents[1] / "scripts" / "arch" / "arch_configs_raw.json"
 #: A special-token string, e.g. ``<think>``, ``<|channel>`` or ``<channel|>``.
 _SPECIAL_TOKEN_RE = re.compile(r"<[^<>\s]*>")
 #: Allowed deviation of ``mass.sum(-1) + sink`` from 1 in the content audit.

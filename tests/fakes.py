@@ -3,7 +3,7 @@
 ``FakeAws`` is the one in-memory AWS client (S3 over a dict, every other operation from
 scripted replies), ``CaptureBox`` the one fake capture instance, ``CharTokenizer`` the one
 stub tokenizer of the replay tests. The rest builds what those tests feed them: synthetic
-captures, stored runs, Horn cells and the stubbed calls of ``rebuttal/attention_replay.py``.
+captures, stored runs, Horn cells and the stubbed calls of ``notebooks/ablations/attention_replay.py``.
 """
 from __future__ import annotations
 
@@ -71,8 +71,9 @@ def _check_s3_arguments(operation: str, kwargs: dict) -> None:
 class FakeAws:
     """In-memory AWS client: S3 over ``objects``, every other operation from ``replies``.
 
-    An S3 call with a missing or unknown argument is a ``TypeError``, as in boto3. A listing is
-    one page unless ``page_size`` is set.
+    An S3 call with a missing or unknown argument is a ``TypeError``, as in boto3. ``objects`` is
+    one ``bucket``, the one the first S3 call names unless a test sets it: a call that names (or
+    copies from) another fails the test. A listing is one page unless ``page_size`` is set.
 
     ``calls`` holds every ``(operation, kwargs)`` in order (a refused put is not a call), and
     ``sent(operation)`` the kwargs of one operation. A reply is a value, an exception to raise
@@ -84,6 +85,7 @@ class FakeAws:
     def __init__(self, objects: dict[str, bytes] | None = None, *, append_only: bool = False,
                  replies: dict[str, Any] | None = None, default: Callable[..., Any] | None = None) -> None:
         self.objects = {} if objects is None else objects
+        self.bucket: str | None = None
         self.append_only, self.replies, self.default = append_only, dict(replies or {}), default
         self.etags: dict[str, str] = {}
         self.page_size: int | None = None  # keys per ``list_objects_v2`` page
@@ -114,8 +116,14 @@ class FakeAws:
 
         return call
 
-    def _body(self, operation: str, kwargs: dict, code: str) -> bytes:
+    def _check(self, operation: str, kwargs: dict) -> None:
         _check_s3_arguments(operation, kwargs)
+        self.bucket = self.bucket or kwargs["Bucket"]
+        named = {kwargs["Bucket"], kwargs.get("CopySource", kwargs)["Bucket"]}
+        assert named == {self.bucket}, f"{operation} on bucket(s) {sorted(named)}, not {self.bucket!r}"
+
+    def _body(self, operation: str, kwargs: dict, code: str) -> bytes:
+        self._check(operation, kwargs)
         self.calls.append((operation, kwargs))
         if kwargs["Key"] not in self.objects:
             raise client_error(code, operation, 404)
@@ -126,7 +134,7 @@ class FakeAws:
         assert not exists, f"overwrote s3://{kwargs['Bucket']}/{kwargs['Key']}"
 
     def put_object(self, **kwargs: Any) -> None:
-        _check_s3_arguments("put_object", kwargs)
+        self._check("put_object", kwargs)
         key = kwargs["Key"]
         # S3's conditional write: "*" refuses to replace an existing key.
         if kwargs.get("IfNoneMatch") == "*" and key in self.objects:
@@ -136,7 +144,7 @@ class FakeAws:
         self.objects[key] = kwargs["Body"]
 
     def copy_object(self, **kwargs: Any) -> None:
-        _check_s3_arguments("copy_object", kwargs)
+        self._check("copy_object", kwargs)
         self._refuse_overwrite(kwargs)
         self.calls.append(("copy_object", kwargs))
         self.objects[kwargs["Key"]] = self.objects[kwargs["CopySource"]["Key"]]
@@ -148,7 +156,7 @@ class FakeAws:
         return {"ContentLength": len(self._body("head_object", kwargs, "404"))}
 
     def list_objects_v2(self, **kwargs: Any) -> dict:
-        _check_s3_arguments("list_objects_v2", kwargs)
+        self._check("list_objects_v2", kwargs)
         self.calls.append(("list_objects_v2", kwargs))
         keys = sorted(k for k in self.objects if k.startswith(kwargs.get("Prefix", "")))
         # The token is the index of the next page's first key, as an opaque string.
@@ -166,13 +174,17 @@ class FakeAws:
 
     def paginate(self, **kwargs: Any) -> Iterator[dict]:
         """One key per page, plus a trailing page carrying no ``Contents``."""
-        for entry in self.list_objects_v2(**kwargs)["Contents"]:
-            yield {"Contents": [entry]}
+        more = True
+        while more:
+            listing = self.list_objects_v2(**kwargs)
+            yield from ({"Contents": [entry]} for entry in listing["Contents"])
+            if more := listing["IsTruncated"]:
+                kwargs["ContinuationToken"] = listing["NextContinuationToken"]
         yield {}
 
     def generate_presigned_url(self, op: str, Params: dict, ExpiresIn: int) -> str:
         assert op == "put_object"
-        _check_s3_arguments("presign", Params)
+        self._check("presign", Params)
         self.calls.append(("presign", Params))
         # Mirror a SigV4 URL: the signed-headers list names If-None-Match only when the
         # condition was passed, as boto3 does under signature_version="s3v4".
@@ -410,8 +422,11 @@ class CaptureBox:
     (experiment tag, state file) of each provision, ``serve_kwargs`` each serve's arguments and
     ``shutdowns`` each shutdown's ``wait`` and the SIGINT handler then in force.
 
-    Every upload goes through the minted URL and honours the condition that URL signed, so a
-    rank whose npz existed keeps it and writes ``npz_put: "existing"`` with this run's own size.
+    Every upload goes through the minted URL and honours the condition that URL signed. In fill
+    mode (what the serve was told, or ``fill`` for a box used without a serve) a rank whose npz
+    existed keeps it and writes ``npz_put: "existing"`` with this run's own size; otherwise an
+    object that exists fails the rank, and its meta is not uploaded after a refused npz. The box
+    counts the tokens it was sent: ``classes`` of another length never arm the ranks.
     A rank gates at ``gate_max_rel`` against the tolerance the serve was given (0.03 unless
     set). Failures by job id: ``lost`` ranks neither upload nor report, ``gate_failures`` report
     rank 0 not ok, ``bad_shape`` uploads miss a row, ``agent_errors`` never reach the ranks.
@@ -425,14 +440,14 @@ class CaptureBox:
     def __init__(self, s3: FakeAws, tp: int = 2, *, lost: dict[str, Sequence[int]] | None = None,
                  gate_failures: Sequence[str] = (), bad_shape: Sequence[str] = (),
                  agent_errors: dict[str, str] | None = None, full_status: Any = None,
-                 meta_version: int | None = None, gate_max_rel: float = 0.001,
+                 meta_version: int | None = None, gate_max_rel: float = 0.001, fill: bool = False,
                  provision_exc: BaseException | None = None, attn_exc: BaseException | None = None,
                  shutdown_script: Sequence[BaseException | None] = ()) -> None:
         self.s3, self.tp, self.meta_version, self.gate_max_rel = s3, tp, meta_version, gate_max_rel
         self.lost, self.gate_failures, self.bad_shape = lost or {}, gate_failures, bad_shape
         self.agent_errors, self.full_status = agent_errors or {}, full_status
         self.provision_exc, self.attn_exc = provision_exc, attn_exc
-        self.shutdown_script = list(shutdown_script)
+        self.shutdown_script, self.fill = list(shutdown_script), fill
         self.calls: list[str] = []
         self.batches: list[dict] = []
         self.provisions: list[tuple[str, str]] = []
@@ -475,16 +490,18 @@ class CaptureBox:
         self.calls.append(f"serve:{model}:capture={capture}")
         yield model
 
-    def _put(self, url: str, body: bytes) -> bool:
+    def _put(self, url: str, body: bytes) -> int | str:
+        """The status of the plugin's ``_put``: 200, or for an object that exists 412 or its fill-mode answer."""
         key, query = url.split("signed/", 1)[1].split("?", 1)
         condition = {"IfNoneMatch": "*"} if "if-none-match" in query else {}
         try:
-            self.s3.put_object(Bucket="b", Key=key, Body=body, **condition)
+            self.s3.put_object(Bucket=self.s3.bucket, Key=key, Body=body, **condition)
         except ClientError as err:
             if err.response["Error"]["Code"] != "PreconditionFailed":
                 raise
-            return False
-        return True
+            fill = self.serve_kwargs[-1].get("fill") if self.serve_kwargs else self.fill
+            return "412-exists" if fill else 412
+        return 200
 
     def _capture(self, seed: int, line: dict, payload: dict) -> dict:
         jid, tp, mode = line["job_id"], payload["tp"], line["mode"]
@@ -497,12 +514,15 @@ class CaptureBox:
                 blob = edit_npz(blob, **dict.fromkeys(("mass", "entropy", "sink"), lambda a: a[:, :-1]))
             meta = capture_meta(cap, blob, rank, tp, job_id=jid, mode=mode, model=payload["served_model_name"],
                                 version=self.meta_version, gate_max_rel=self.gate_max_rel, gate_tol=tol)
-            if not self._put(line["put_urls"][rank], blob):
+            statuses = [self._put(line["put_urls"][rank], blob)]
+            if statuses[0] == "412-exists":
                 meta.update(npz_put="existing", bytes=len(blob) + 7)
-            self._put(line["meta_put_urls"][rank], json.dumps(meta).encode())
+            if statuses[0] != 412:
+                statuses.append(self._put(line["meta_put_urls"][rank], json.dumps(meta).encode()))
             gate = 0.4 if rank == 0 and jid in self.gate_failures else self.gate_max_rel
-            ranks[str(rank)] = {"ok": gate <= tol, "error": None if gate <= tol else f"gate {gate} > {tol}",
-                                "gate_max_rel": gate}
+            error = (f"gate {gate} > {tol}" if gate > tol else
+                     f"upload failed: {statuses}" if 412 in statuses else None)
+            ranks[str(rank)] = {"ok": error is None, "error": error, "gate_max_rel": gate}
         return ranks
 
     def attn_start(self, state, payload):
@@ -511,9 +531,13 @@ class CaptureBox:
         self.batches.append(payload)
         results = {}
         for seed, line in enumerate(payload["jobs"]):
-            jid = line["job_id"]
+            jid, n_prompt = line["job_id"], len(line["prompt_token_ids"])
+            # The real box cannot see a wrong split of prompt and completion: refuse it here.
+            assert line["query_start"] == n_prompt, f"{jid}: query_start is not the prompt length {n_prompt}"
             if jid in self.agent_errors:
                 results[jid] = {"error": self.agent_errors[jid]}
+            elif len(line["classes"]) != n_prompt + len(line["completion_token_ids"]):
+                results[jid] = {"error": f"{jid}: 0/{payload['tp']} ranks done"}
             elif ranks := self._capture(seed, line, payload):
                 results[jid] = ranks
         self._status = [{"running": True, "results": {}}, {"running": False, "results": results, "error": None}]
@@ -575,7 +599,7 @@ class CharTokenizer:
         return self.encode_ids(token)[0] if token in self.specials else None
 
 
-# ------------------------------------------------------------------ rebuttal/attention_replay.py
+# ------------------------------------------------------------------ notebooks/ablations/attention_replay.py
 
 S3_PREFIX = "bedrock-trio/attention"
 S3_URI = f"s3://bucket/{S3_PREFIX}"
@@ -587,7 +611,7 @@ PAD = " \t" * 40  # an 80-character whitespace run, like the noise arm's pad
 @functools.cache
 def attention_replay() -> ModuleType:
     """The replay driver, loaded once: every test file and helper shares this copy."""
-    module = load_by_path(REPO_ROOT / "rebuttal" / "attention_replay.py", "attention_replay_under_test")
+    module = load_by_path(REPO_ROOT / "notebooks" / "ablations" / "attention_replay.py", "attention_replay_under_test")
     assert module.bt is sys.modules["bedrock_trio"], "the driver must share a loaded bedrock_trio"
     return module
 
@@ -637,6 +661,8 @@ def build_jobs(root: Path, prefix: str = S3_PREFIX, *, model: str = GEMMA, tok: 
 
 def replay(root: Path, box: CaptureBox, s3: FakeAws | None, *, model: str = GEMMA, **kw: Any) -> Any:
     """``replay_model`` against the fakes, approved unless told otherwise."""
+    if s3 is not None:
+        s3.bucket = "bucket"  # the one S3_URI names
     kw = {"approved": True, "s3_client_factory": lambda: s3, **stubs(), **kw}
     return attention_replay().replay_model(model, root, S3_URI, ec2=box, poll_s=0, batch_timeout_s=10,
                                            url_ttl_s=99, **kw)
@@ -644,6 +670,7 @@ def replay(root: Path, box: CaptureBox, s3: FakeAws | None, *, model: str = GEMM
 
 def audit_existing(root: Path, s3: FakeAws, **kw: Any) -> Any:
     """``audit_existing`` of Gemma against the fakes."""
+    s3.bucket = "bucket"
     return attention_replay().audit_existing(GEMMA, root, S3_URI, s3_client_factory=lambda: s3, **stubs(), **kw)
 
 

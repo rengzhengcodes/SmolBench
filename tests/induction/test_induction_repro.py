@@ -7,14 +7,14 @@ import yaml
 
 from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 from smolbench.induction import repro
-from smolbench.induction.periodic import REVIEW_CONDITIONS
+from smolbench.induction.periodic import ABLATION_CONDITIONS
 from tests._paths import NOTEBOOKS, load_by_path
 from tests.fakes import FakeAws
 
 ARMS = ("intens", "noise_intens", "extens")
 CORRECT = dict(zip(ARMS, (9, 6, 3)))  # right answers of 9 at seed 0; one fewer per later seed
 STAMP = "20260811T065805Z"
-# ``repro.report`` before the review arm existed, on the glm-4.7 runs of ``CORRECT``.
+# ``repro.report`` before the ablation arm existed, on the glm-4.7 runs of ``CORRECT``.
 REPORT_WITHOUT_REVIEW = (
     "== glm-4.7: 3 seeds\n"
     "                          mean     sd        published\n"
@@ -96,7 +96,7 @@ def test_selection_reads_seed_folders_by_their_number(data):
         repro.select_runs(data, ARMS)
 
 
-def test_check_data_finds_changed_and_missing_runs_but_ignores_the_review_arm(data, monkeypatch):
+def test_check_data_finds_changed_and_missing_runs_but_ignores_the_ablation_arm(data, monkeypatch):
     runs = repro.select_runs(data, ARMS)
     digests = {str(s): repro.seed_digest({a: runs["glm-4.7", s, a] for a in ARMS}) for s in range(3)}
     proto = dict(repro.load_protocol(), seed_digests={"glm-4.7": digests})
@@ -104,7 +104,7 @@ def test_check_data_finds_changed_and_missing_runs_but_ignores_the_review_arm(da
     assert not repro.check_data(data)
     for seed in range(3):
         _write(data, "glm-4.7", seed, "related_intens", 4)
-    assert not repro.check_data(data), "a review-arm run must not disturb the published digests"
+    assert not repro.check_data(data), "a ablation-arm run must not disturb the published digests"
     _write(data, "glm-4.7", 1, "extens", 9)
     (data / "induction" / "glm-4.7" / "seed=2" / f"noise_intens--{STAMP}.yaml").unlink()
     assert repro.check_data(data) == [
@@ -147,7 +147,7 @@ def test_results_script_checks_the_data_then_writes_the_tables(data, tmp_path, c
 
 
 def test_review_arm_is_reported_when_present_but_not_in_the_published_protocol(tmp_path):
-    assert repro.REVIEW_ARMS == tuple(REVIEW_CONDITIONS) == ("related_intens",)
+    assert repro.ABLATION_ARMS == tuple(ABLATION_CONDITIONS) == ("related_intens",)
     assert "related_intens" not in repro.load_protocol()["arms"]
     for seed in range(3):
         for arm, correct in CORRECT.items():

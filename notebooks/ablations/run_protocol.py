@@ -4,9 +4,9 @@
 protocol (2,400 Horn cells per model, some 15 minutes long). Running one study and one model per
 process lets models run side by side with independent concurrency, deadlines, and failure limits::
 
-    python rebuttal/run_protocol.py induction --model <key> [--seeds 0-29]
+    python notebooks/ablations/run_protocol.py induction --model <key> [--seeds 0-29]
         [--concurrency 12] [--smoke] [--region us-east-1] [--no-s3] [--skip-prompt-check]
-    python rebuttal/run_protocol.py horn --model <key> [--seeds 100-199] [--reps 3]
+    python notebooks/ablations/run_protocol.py horn --model <key> [--seeds 100-199] [--reps 3]
         [--arms lem pad ...] [--concurrency 24] [--deadline 2026-11-16T10:30:00Z]
         [--max-consecutive-failures 8] [--push-every 200] [--smoke] [--region us-east-1]
         [--no-s3] [--rep-indices 0,2] [--rows-label LABEL] [--ramp-start K [--ramp-minutes 30]]
@@ -312,7 +312,7 @@ def _print_horn_summary(
                 f"not the other process's later rows, and the reports read {main}.\n"
                 f"  Refresh {main} with every row of the bucket (no process may be writing it) by running from "
                 f"the repository root:\n"
-                f"    python -c \"import sys; sys.path.insert(0, 'rebuttal'); import bedrock_trio as bt; "
+                f"    python -c \"import sys; sys.path.insert(0, 'notebooks/ablations'); import bedrock_trio as bt; "
                 f"print(bt.pull_horn_rows({key!r}, {s3_uri!r}, results_dir=bt.Path({str(results)!r})))\""
             )
     if not path.exists():

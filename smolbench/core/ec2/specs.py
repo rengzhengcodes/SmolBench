@@ -20,7 +20,7 @@ class DeploySpec(TypedDict, total=False):
 
     #: HuggingFace repo id to serve, e.g. ``"Qwen/Qwen2.5-1.5B-Instruct"``,
     #: passed as the control agent's ``hf_model_id`` payload field, i.e. vLLM's
-    #: ``--model`` flag (``ec2.serve_model`` / ``_serve`` in ``payloads/agent.py.txt``).
+    #: ``--model`` flag (``lifecycle.serve_model`` / ``_serve`` in ``payloads/agent.py.txt``).
     hf_model_id: Required[str]
     #: Tensor-parallel degree, ``spec.get("tp", 1)``: the ``tp`` payload field
     #: (vLLM's ``--tensor-parallel-size``).
@@ -48,7 +48,7 @@ class DeploySpec(TypedDict, total=False):
     tokenizer_hf_id: str
     #: LoRA adapters to stage from S3 and register with vLLM,
     #: as ``[{"name": ..., "s3": "<prefix>/<base_key>[/<sub>]", "region": ...}]``.
-    #: ``ec2.serve_model`` consumes this field and passes the staging plan to
+    #: ``lifecycle.serve_model`` consumes this field and passes the staging plan to
     #: the on-box agent. Base-only studies never set it.
     adapters: list
 

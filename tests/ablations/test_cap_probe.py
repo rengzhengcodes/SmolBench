@@ -1,4 +1,4 @@
-"""Offline tests for ``rebuttal/cap_probe.py``: the mantle stub and a fake Converse client."""
+"""Offline tests for ``notebooks/ablations/cap_probe.py``: the mantle stub and a fake Converse client."""
 # pylint: disable=redefined-outer-name,unused-argument  # fixtures are imported and requested by name
 import json
 import os
@@ -20,7 +20,7 @@ def probe(mantle, tmp_path, monkeypatch):
     monkeypatch.setattr(bt, "mint_token", lambda region: monkeypatch.setenv(
         "AWS_BEARER_TOKEN_BEDROCK", os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or f"for {region}"))
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stale")
-    module = load_by_path(REPO_ROOT / "rebuttal" / "cap_probe.py", "cap_probe_under_test")
+    module = load_by_path(REPO_ROOT / "notebooks" / "ablations" / "cap_probe.py", "cap_probe_under_test")
     monkeypatch.setattr(module, "PROBE_DIR", tmp_path / "cap_probe")
     monkeypatch.setattr(module, "PROBE_RUNGS", tmp_path / "rungs")
     return module

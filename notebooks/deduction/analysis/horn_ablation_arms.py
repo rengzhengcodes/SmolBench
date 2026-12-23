@@ -1,7 +1,7 @@
-"""Review-round control arms (rep, tjunk) next to the paper's four arms, on Bedrock and Haiku.
+"""Ablation control arms (rep, tjunk) next to the paper's four arms, on Bedrock and Haiku.
 
-Reads the per-cell verdicts in ``notebooks/deduction/review/`` and writes
-``notebooks/deduction/review/review_table.md``:
+Reads the per-cell verdicts in ``notebooks/deduction/ablations/`` and writes
+``notebooks/deduction/ablations/ablation_table.md``:
 
 * Bedrock: one row per model at its paper chain length m. Pass rates of lem, pad, disc
   and both (the September 2026 cells behind the paper table) and of rep and tjunk (run
@@ -14,7 +14,7 @@ Statistics are those of ``horn_results.py``: the unit is the per-seed pass rate 
 replicates), a delta is the mean seed-paired difference in points with a 95% percentile
 bootstrap CI and a sign-flip p-value (``smolbench.deduction.horn.stats.contrast``).
 
-usage: horn_review_arms.py [--review DIR]
+usage: horn_ablation_arms.py [--ablations DIR]
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from smolbench.deduction.horn.stats import contrast, format_p, pass_rate
 
-REVIEW = Path(__file__).resolve().parents[1] / "review"
+ABLATIONS = Path(__file__).resolve().parents[1] / "ablations"
 BEDROCK_ARMS = ("lem", "pad", "disc", "both", "rep", "tjunk")
 HAIKU_ARMS = ("lem", "pad", "disc", "both", "fwd", "tjunk", "rep", "marked-lemma")
 CONTRASTS = (("rep", "lem"), ("rep", "pad"), ("tjunk", "pad"), ("both", "tjunk"))
@@ -79,17 +79,17 @@ def haiku_tables(cells_path: Path, calib_path: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Write review_table.md next to the cell files and print it."""
+    """Write ablation_table.md next to the cell files and print it."""
     ap = argparse.ArgumentParser()
-    ap.add_argument("--review", type=Path, default=REVIEW)
+    ap.add_argument("--ablations", type=Path, default=ABLATIONS)
     a = ap.parse_args(argv)
     rng = random.Random(0)
-    lines = ["# Review-round arms", "", "## Bedrock (300 cells per arm, 100 seeds × 3 replicates)", ""]
-    lines += bedrock_table(a.review / "bedrock_cells.csv", rng)
+    lines = ["# Ablation arms", "", "## Bedrock (300 cells per arm, 100 seeds × 3 replicates)", ""]
+    lines += bedrock_table(a.ablations / "bedrock_cells.csv", rng)
     lines += ["", "† below the calibration floor (lem < 60% at m = 1).", ""]
     lines += ["## Haiku 4.5, m = 160 (completed cells, 1 replicate)", ""]
-    lines += haiku_tables(a.review / "haiku_m160_cells.csv", a.review / "haiku_calibration.csv")
-    (a.review / "review_table.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    lines += haiku_tables(a.ablations / "haiku_m160_cells.csv", a.ablations / "haiku_calibration.csv")
+    (a.ablations / "ablation_table.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
 

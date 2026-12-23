@@ -117,7 +117,7 @@ What you set up yourself:
    Bedrock console for those model IDs in that region. `bedrock_sweep.py` loads
    `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key) from the repository-root `.env`, or
    uses boto3's standard chain, which needs Bedrock `InvokeModelWithResponseStream`
-   access for its `converse_stream` call. For the evals client, set
+   access for its `converse_stream` call. For the `smolbench.core.llm_compat` client, set
    `INFERENCE_PROVIDER=aws` and provide `AWS_BEARER_TOKEN_BEDROCK` or
    `AWS_INFERENCE_API_KEY`; that client authenticates with a bearer key, not IAM
    access keys.
@@ -347,6 +347,22 @@ which the table leaves out.
 vLLM does not guarantee identical outputs across runs, so a rerun matches the published
 numbers up to sampling noise, not replicate for replicate.
 
+## Ablations
+
+The ablations vary one thing about the two studies and reuse their run code. They are not part
+of the published tables.
+
+| Ablation | Question | Where |
+|---|---|---|
+| Serving stack | Do both studies give the same picture on Amazon Bedrock, for three ladder models from three labs? | `notebooks/ablations/bedrock_trio.ipynb`, `run_protocol.py` |
+| Added induction arm | Does length-matched padding with irrelevant rules (`related_intens`), not whitespace, change accuracy? | `smolbench/induction/periodic.py` (`ABLATION_CONDITIONS`), run by the Bedrock notebook |
+| Added Horn arms | Which part of the low-density prompt costs: line count (`rep`), rule structure (`tjunk`), leaf connection (`fwd`) or not knowing the lemmas (`marked-lemma`)? | `smolbench/deduction/horn/render.py` (`ABLATION_ARMS`), `notebooks/deduction/ablations/` |
+| Attention entropy | How does the entropy of attention over the prompt differ between conditions? | `notebooks/ablations/attention_replay.py`, `run_attention.py`, `plot_entropy.py` |
+| Output cap | Does an endpoint honour an output cap above the model-card cap? | `notebooks/ablations/cap_probe.py` |
+
+`notebooks/ablations/README.md` gives the results, caveats and run commands;
+`notebooks/deduction/ablations/README.md` covers the added Horn arms.
+
 ## Run the tests
 
 ```
@@ -370,4 +386,6 @@ The tests run offline. They use stub model servers and need no credentials.
 | `scripts/results/` | Results-bucket provisioning, completeness audits, and analysis-data snapshots |
 | `scripts/arch/` | The model-architecture facts pipeline |
 | `notebooks/deduction/analysis/` | Horn tables and figures |
+| `notebooks/ablations/` | Ablations over both studies: Bedrock serving, attention entropy, output cap |
+| `notebooks/deduction/ablations/` | Cells and tables of the added Horn arms |
 | `tests/` | The test suite |

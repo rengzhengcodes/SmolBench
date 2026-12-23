@@ -36,6 +36,10 @@ def test_every_fetch_uses_the_spec_pinned_sha_not_main() -> None:
         assert bundle["facts"][key]["pinned_revision"] == pinned
         assert bundle["raw"][key]["pinned_revision"] == pinned
         assert bundle["facts"][key]["revision"] == pinned
+        assert {name: group for name, group in bundle["facts"][key]["derived"].items() if group} == {
+            "shape": {"model_type": "fake", "num_hidden_layers": 4, "hidden_size": 512},
+            "attention": {"num_attention_heads": 8, "num_key_value_heads": 2},
+            "positional": {"max_position_embeddings": 131072}}
 
 
 def test_spec_revision_refuses_an_unpinned_spec() -> None:

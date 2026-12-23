@@ -1,8 +1,22 @@
-# Rebuttal: SmolBench on Amazon Bedrock
+# Ablations: SmolBench on Amazon Bedrock
+
+This folder holds the ablations that reuse the two studies' run code:
+
+| Ablation | Question | Where |
+|---|---|---|
+| Serving stack | Do both studies give the same picture on Amazon Bedrock, for three ladder models from three labs? | `notebooks/ablations/bedrock_trio.ipynb`, `run_protocol.py` |
+| Added induction arm | Does length-matched padding with irrelevant rules (`related_intens`), not whitespace, change accuracy? | `smolbench/induction/periodic.py` (`ABLATION_CONDITIONS`), run by the Bedrock notebook |
+| Added Horn arms | Which part of the low-density prompt costs: line count (`rep`), rule structure (`tjunk`), leaf connection (`fwd`) or not knowing the lemmas (`marked-lemma`)? | `smolbench/deduction/horn/render.py` (`ABLATION_ARMS`), `notebooks/deduction/ablations/` |
+| Attention entropy | How does the entropy of attention over the prompt differ between conditions? | `notebooks/ablations/attention_replay.py`, `run_attention.py`, `plot_entropy.py` |
+| Output cap | Does an endpoint honour an output cap above the model-card cap? | `notebooks/ablations/cap_probe.py` |
+
+The bucket `smolbench-rebuttals-414266451290`, its IAM policy `SmolbenchRebuttalsBucketRW` and
+the EC2 tag `smolbench-rebuttal-attention` keep their names: stored objects and running
+instances are keyed on them.
 
 `bedrock_trio.ipynb` runs both studies on Amazon Bedrock with reasoning switched on: periodic
-induction (arms `intens`, `noise_intens`, `extens` and the review arm `related_intens`) and Horn-rule deduction (eight arms: the
-paper arms `lem`, `pad`, `disc`, `both` and the review arms `fwd`, `tjunk`, `rep`,
+induction (arms `intens`, `noise_intens`, `extens` and the ablation arm `related_intens`) and Horn-rule deduction (eight arms: the
+paper arms `lem`, `pad`, `disc`, `both` and the ablation arms `fwd`, `tjunk`, `rep`,
 `marked-lemma`). It runs them for three ladder models from three labs:
 
 | roster key | lab | parameters | Horn `m` |
@@ -106,7 +120,7 @@ row records its region in `provider`.
 ## Caveats
 
 - **Horn arms.** `horn_repro.report` gives contrasts for the four paper arms only; the four
-  review arms appear in its per-arm pass rates and in the notebook's per-arm breakdown.
+  ablation arms appear in its per-arm pass rates and in the notebook's per-arm breakdown.
 - **Output budgets.** Both studies send the ICLR budgets: for Horn a 131,072-token cap cut
   to fit a 131,072-token context, for induction `run_study.completion_budget`.
   bedrock-mantle honours them. `cap_probe.py` checked this on 2026-11-13 on mantle in
@@ -127,8 +141,8 @@ row records its region in `provider`.
 - **Horn reference.** The published DeepSeek and Nemotron Horn rows ran through the Bedrock
   Converse API in `us-east-2` without a seed. The notebook prints their pass rates and
   answer lengths (`bedrock_trio.horn_reference`, from
-  `notebooks/deduction/review/bedrock_cells.csv`) next to its own seeded mantle runs.
-- **`related_intens`.** The review arm for induction: the rules, then irrelevant rules of the
+  `notebooks/deduction/ablations/bedrock_cells.csv`) next to its own seeded mantle runs.
+- **`related_intens`.** The ablation arm for induction: the rules, then irrelevant rules of the
   same form (one of the replicate's periods with a fresh label that no question asks about),
   filled to the token count of `extens` under the model's tokenizer, with a few whitespace
   tokens to make the count exact (about 3,500 to 4,700 added lines). The added lines are
@@ -145,7 +159,7 @@ row records its region in `provider`.
   `pad` therefore includes a length difference whose sign depends on the model; `tjunk`
   minus `both` does not. The published rungs have the same property.
 - **Horn truncation.** The Horn table gives pass rates only. In the published Converse rows
-  (`notebooks/deduction/review/bedrock_cells.csv`), the cells of 300 that end at the output
+  (`notebooks/deduction/ablations/bedrock_cells.csv`), the cells of 300 that end at the output
   cap are, for Nemotron 3 Super, 31 (`lem`), 45 (`rep`), 69 (`pad`), 109 (`tjunk`), 191
   (`both`) and 216 (`disc`), and for DeepSeek V3.1 at most 4 in any arm. The rows of the
   runs reported here carry `finish_reason`, so the same count can be taken from the bucket.
@@ -269,7 +283,7 @@ Every cell has all 270 responses. Twenty-four of them were captured in a second 
 `bedrock-trio/smoke-2/attention/` holds the Gemma pilot on the second smoke (54 jobs). It
 predates the prompt entropy and the `related_intens` arm and is not read.
 
-The offline tests are in `tests/rebuttal/test_attention_replay.py` and
+The offline tests are in `tests/ablations/test_attention_replay.py` and
 `tests/core/test_attention*.py`. The capture plugin tests need torch and are skipped by
 the default suite. In an environment with torch, run
 `python -m pytest tests/core/test_attention_capture_plugin.py`.
@@ -290,7 +304,7 @@ uv sync --all-extras
 .venv/bin/python -m ipykernel install --user --name smolbench
 ```
 
-Open `rebuttal/bedrock_trio.ipynb` with the `smolbench` kernel, set `SMOKE`, and run all
+Open `notebooks/ablations/bedrock_trio.ipynb` with the `smolbench` kernel, set `SMOKE`, and run all
 cells. `SMOKE = True` runs 2 induction seeds and 2 Horn seeds × 1 replicate per model;
 `SMOKE = False` runs the full protocol. A rerun skips finished replicates and rows.
 
@@ -299,10 +313,10 @@ The same runs from the command line, one model per process (the Horn options `--
 model):
 
 ```
-python rebuttal/run_protocol.py induction --model gemma-4-31b --seeds 0-29
-python rebuttal/run_protocol.py horn --model gemma-4-31b
-python rebuttal/run_attention.py --model gemma-4-31b --study induction --mode summary
-python rebuttal/run_attention.py --model gemma-4-31b --study horn --seeds 100-189 --arms lem pad both tjunk --reps 0-2
+python notebooks/ablations/run_protocol.py induction --model gemma-4-31b --seeds 0-29
+python notebooks/ablations/run_protocol.py horn --model gemma-4-31b
+python notebooks/ablations/run_attention.py --model gemma-4-31b --study induction --mode summary
+python notebooks/ablations/run_attention.py --model gemma-4-31b --study horn --seeds 100-189 --arms lem pad both tjunk --reps 0-2
 ```
 
 `run_attention.py` prints the plan and stops; it launches only with `--approved`.
@@ -310,8 +324,8 @@ python rebuttal/run_attention.py --model gemma-4-31b --study horn --seeds 100-18
 Score the local mirror without the notebook (the notebook's report cells pull it first):
 
 ```
-python -m smolbench.induction.repro report rebuttal/results/induction
-python -m smolbench.deduction.horn.repro report rebuttal/results/horn/*.jsonl
+python -m smolbench.induction.repro report notebooks/ablations/results/induction
+python -m smolbench.deduction.horn.repro report notebooks/ablations/results/horn/*.jsonl
 ```
 
-The offline tests are in `tests/rebuttal/`.
+The offline tests are in `tests/ablations/`.

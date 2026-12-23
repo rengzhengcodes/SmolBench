@@ -379,7 +379,7 @@ def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one() -> No
     s3 = FakeAws()
     part, done, fresh = job("part", 6, 3), job("done", 5, 3), job("fresh", 4, 2)
     store_capture(s3, part, ranks=[0])          # rank 0 stored by an earlier run, rank 1 lost
-    box = CaptureBox(s3)
+    box = CaptureBox(s3, fill=True)
     result = run(box, s3, [part])
     assert box.batches == [] and set(result.skipped_existing) == {"part"}
     store_capture(s3, done)
@@ -426,7 +426,7 @@ def test_fill_completes_a_missing_meta_and_reads_a_meta_without_a_mode_as_mass()
     del s3.objects[meta1]
     s3.objects[meta0] = json.dumps(
         {k: v for k, v in json.loads(s3.objects[meta0]).items() if k != "mode"}).encode()
-    assert run(CaptureBox(s3), s3, [part], fill=True).verified == ["part"]
+    assert run(CaptureBox(s3, fill=True), s3, [part], fill=True).verified == ["part"]
     assert json.loads(s3.objects[meta1])["npz_put"] == "existing"
 
 
