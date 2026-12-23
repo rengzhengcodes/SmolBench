@@ -1,281 +1,131 @@
 """Test ``InductionExperiment`` offline: no AWS, no network."""
-
 import contextlib
+import dataclasses
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
-from pathlib import Path
-from typing import Any
 
 import pytest
 
-from smolbench.evals import Numeric
+from smolbench.evals import Marks
 from smolbench.evals.providers import ec2
-from smolbench.evals.replicates import ReplicateHarness
-from smolbench.evals.results_store import repo_root
+from smolbench.evals.replicates import ReplicateHarness, provider
+from smolbench.evals.results_store import LocalResultsStore, repo_root
 from smolbench.induction.experiment import InductionExperiment
-
-
-def make_quizzes(seed: int, model: str) -> dict[str, tuple[Numeric, ...]]:
-    """Build one-question stub quizzes by seed and model."""
-    return {
-        "intens": (Numeric(prompt=f"i/{seed}/{model}", answer=1),),
-        "extens": (Numeric(prompt=f"e/{seed}/{model}", answer=2),),
-    }
-
-
-@pytest.fixture
-def exp() -> InductionExperiment:
-    """Build a small state-free periodic experiment."""
-    return InductionExperiment(
-        notebook_dir="periodic",
-        archetype_tags={"stub-model": "decode"},
-        make_quizzes=make_quizzes,
-        n_replicates=3,
-        info_types=("intens", "extens"),
-    )
-
-
-def test_config_and_harness_passthrough(exp: InductionExperiment) -> None:
-    """Pass configuration fields to the harness."""
-    assert exp.results_dir == repo_root() / "notebooks" / "periodic" / "results"
-    assert exp.shard is None
-    harness = exp.harness
-    assert isinstance(harness, ReplicateHarness)
-    assert harness.results_dir == exp.results_dir
-    assert harness.archetype_tags == {"stub-model": "decode"}
-    assert harness.make_quizzes is make_quizzes
-    # Zero is the documented default base seed.
-    assert harness.seeds == exp.seeds == (0, 1, 2)
-    assert harness.info_types == ("intens", "extens")
-    assert harness.prefix == ""
-    assert harness.force_seeds is None
-
-    custom = InductionExperiment(
-        notebook_dir="divisor",
-        archetype_tags={"m": "decode"},
-        make_quizzes=make_quizzes,
-        n_replicates=4,
-        base_seed=100,
-        prefix="one_hop_",
-        force_seeds=frozenset({100}),
-    )
-    assert custom.results_dir == repo_root() / "notebooks" / "divisor" / "results"
-    assert custom.seeds == (100, 101, 102, 103)
-    assert custom.harness.prefix == "one_hop_"
-    assert custom.harness.force_seeds == frozenset({100})
-
-
-def test_apply_env(monkeypatch: pytest.MonkeyPatch, exp: InductionExperiment) -> None:
-    """Set the provider and derive ``EC2_STATE_FILE`` from the experiment."""
-    monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
-    monkeypatch.delenv("EC2_STATE_FILE", raising=False)
-    namespaced = InductionExperiment(
-        notebook_dir="divisor",
-        archetype_tags={},
-        make_quizzes=make_quizzes,
-        state_file=".ec2_state_divisor.json",
-    )
-    namespaced._apply_env()
-    assert os.environ["INFERENCE_PROVIDER"] == "ec2"
-    assert os.environ["EC2_STATE_FILE"] == str(repo_root() / ".ec2_state_divisor.json")
-
-    monkeypatch.setenv("EC2_STATE_FILE", "/tmp/some_other_experiments_state.json")
-    exp._apply_env()
-    assert os.environ["EC2_STATE_FILE"] == str(
-        repo_root() / ".ec2_state_induction-scaling.json"
-    )
-
+from smolbench.induction.periodic import CONDITIONS
+from tests.fakes import graded_marks, make_quizzes
 
 NO_KWARGS = {"extra_args": None, "max_parallel": None, "request_timeout": None}
 SOME_KWARGS = {"extra_args": {"max_completion_tokens": 64}, "max_parallel": 8}
+STATE = {"instance_id": "i-0123456789abcdef0", "instance_type": "p5.48xlarge",
+         "availability_zone": "us-east-1a", "public_ip": "203.0.113.5"}
+RECEIPT = "instance i-0123456789abcdef0 (p5.48xlarge) in us-east-1a at 203.0.113.5"
 
 
-@pytest.mark.parametrize(
-    "kwargs, expected", [({}, NO_KWARGS), (SOME_KWARGS, {**NO_KWARGS, **SOME_KWARGS})]
-)
-def test_run_serves_then_runs_replicates_then_exits(
-    monkeypatch: pytest.MonkeyPatch,
-    exp: InductionExperiment,
-    kwargs: dict[str, Any],
-    expected: dict[str, Any],
-) -> None:
-    """Apply env, serve, run, and exit."""
-    monkeypatch.setattr(ReplicateHarness, "has_outstanding", lambda self, model: True)
+@pytest.fixture
+def exp(monkeypatch) -> InductionExperiment:
+    """A small periodic experiment, starting with no provider in the environment."""
     monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
-    events = []
+    return InductionExperiment(notebook_dir="periodic", archetype_tags={"stub-model": "decode"},
+                               make_quizzes=make_quizzes, n_replicates=3, info_types=("intens", "extens"))
+
+
+def test_configuration_reaches_the_harness(exp):
+    notebooks = repo_root() / "notebooks"
+    custom = InductionExperiment(notebook_dir="divisor", archetype_tags={"m": "decode"}, make_quizzes=make_quizzes,
+                                 n_replicates=4, base_seed=100, prefix="one_hop_", force_seeds=frozenset({100}))
+    for experiment, results, tags, seeds, info_types, prefix, force_seeds in (
+        (exp, "periodic", {"stub-model": "decode"}, (0, 1, 2), ("intens", "extens"), "", None),
+        (custom, "divisor", {"m": "decode"}, (100, 101, 102, 103), tuple(CONDITIONS), "one_hop_", frozenset({100})),
+    ):
+        harness = experiment.harness
+        assert experiment.shard is None
+        assert harness.results_dir == experiment.results_dir == notebooks / results / "results"
+        assert harness.seeds == experiment.seeds == seeds
+        assert harness.make_quizzes is make_quizzes
+        assert (harness.archetype_tags, harness.info_types) == (tags, info_types)
+        assert (harness.prefix, harness.force_seeds) == (prefix, force_seeds)
+
+
+@pytest.mark.parametrize("state_file, expected", [
+    (".ec2_state_divisor.json", ".ec2_state_divisor.json"),
+    (None, ".ec2_state_induction-scaling.json"),  # derived from the experiment tag
+])
+def test_the_state_file_replaces_another_experiments(monkeypatch, exp, state_file, expected):
+    monkeypatch.setenv("EC2_STATE_FILE", "/tmp/some_other_experiments_state.json")
+    dataclasses.replace(exp, state_file=state_file)._apply_env()
+    assert os.environ["INFERENCE_PROVIDER"] == "ec2"
+    assert os.environ["EC2_STATE_FILE"] == str(repo_root() / expected)
+
+
+def test_importing_experiment_does_not_import_ec2():
+    code = ("import sys, smolbench.induction.experiment; "
+            "sys.exit('smolbench.evals.providers.ec2' in sys.modules)")
+    assert subprocess.run([sys.executable, "-c", code], cwd=repo_root(), check=False).returncode == 0
+
+
+def test_replicates_are_built_per_seed_and_stored_per_arm(monkeypatch, exp, tmp_path):
+    calls = []
+    exp = dataclasses.replace(exp, make_quizzes=lambda seed, model: calls.append((seed, model))
+                              or make_quizzes(seed, model))
+    exp.harness.__dict__["store"] = LocalResultsStore(tmp_path)  # a frozen dataclass's cached property
+    monkeypatch.setattr(provider, "evaluate", lambda quiz, model, seed, **kwargs: graded_marks(quiz, model))
+    exp.harness.run_replicates("stub-model")
+    assert calls == [(seed, "stub-model") for seed in (0, 1, 2)]
+    stored = {str(p.relative_to(tmp_path)): [m.query for m in Marks.load(p).marks] for p in tmp_path.rglob("*.yaml")}
+    assert stored == {f"decode_{arm}/rep_{seed}.yaml": [q.prompt for q in make_quizzes(seed, "stub-model")[arm]]
+                      for arm in ("intens", "extens") for seed in (0, 1, 2)}
+
+
+@pytest.mark.parametrize("kwargs, expected", [({}, NO_KWARGS), (SOME_KWARGS, {**NO_KWARGS, **SOME_KWARGS})])
+def test_run_serves_then_runs_replicates_then_exits(monkeypatch, exp, kwargs, expected):
+    events, captured = [], {}
 
     @contextlib.contextmanager
-    def fake_serve_model(model: str) -> Iterator[str]:
+    def fake_serve_model(model):
         events.append(("enter", model))
         yield model
         events.append(("exit", model))
 
-    monkeypatch.setattr(ec2, "serve_model", fake_serve_model)
-    captured = {}
-
-    def fake_run(self: Any, model: str, **kw: Any) -> None:
+    def fake_run(_self, model, **kw):
         events.append(("run", model))
         captured.update(kw)
 
+    monkeypatch.setattr(ec2, "serve_model", fake_serve_model)
+    monkeypatch.setattr(ReplicateHarness, "has_outstanding", lambda self, model: True)
     monkeypatch.setattr(ReplicateHarness, "run_replicates", fake_run)
-
     exp.run("stub-model", **kwargs)
-
-    assert events == [
-        ("enter", "stub-model"),
-        ("run", "stub-model"),
-        ("exit", "stub-model"),
-    ]
+    assert events == [(step, "stub-model") for step in ("enter", "run", "exit")]
     assert isinstance(captured.pop("server_config"), dict)
     assert captured == expected
     assert os.environ["INFERENCE_PROVIDER"] == "ec2"
 
 
-def test_run_skips_serving_when_nothing_is_outstanding(
-    monkeypatch: pytest.MonkeyPatch, exp: InductionExperiment
-) -> None:
-    """Do not serve when no replicates remain."""
-    served = []
-    monkeypatch.setattr(
-        ec2, "serve_model", lambda m: served.append(m) or contextlib.nullcontext(m)
-    )
+def test_run_skips_serving_when_nothing_is_outstanding(monkeypatch, exp):
+    monkeypatch.setattr(ec2, "serve_model", lambda m: pytest.fail("must not serve with no work"))
     monkeypatch.setattr(ReplicateHarness, "has_outstanding", lambda self, model: False)
-    monkeypatch.setattr(
-        ReplicateHarness,
-        "run_replicates",
-        lambda *a, **k: pytest.fail("must not run with no work"),
-    )
+    monkeypatch.setattr(ReplicateHarness, "run_replicates", lambda *a, **k: pytest.fail("must not run"))
     exp.run("stub-model")
-    assert not served
 
 
-def test_provision_applies_env_prints_summary_and_returns_state(
-    monkeypatch: pytest.MonkeyPatch,
-    exp: InductionExperiment,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Return provisioning state and print its summary."""
-    monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
-    fixed_state = {
-        "instance_id": "i-0123456789abcdef0",
-        "instance_type": "p5.48xlarge",
-        "availability_zone": "us-east-1a",
-        "public_ip": "203.0.113.5",
-    }
-    monkeypatch.setattr(ec2, "provision_spot_instance", lambda: fixed_state)
-
-    returned = exp.provision()
-
-    assert returned is fixed_state
-    assert os.environ["INFERENCE_PROVIDER"] == "ec2"
-    assert (
-        "instance i-0123456789abcdef0 (p5.48xlarge) in us-east-1a at 203.0.113.5"
-        in capsys.readouterr().out
-    )
-
-
-def test_offline_delegates(exp: InductionExperiment) -> None:
-    """Delegate ``summarize`` to the harness."""
-    recorded = []
-
-    class _Recorder:
-        def summarize(self, model: str) -> None:
-            """Record the model summarized by the harness."""
-            recorded.append(("summarize", model))
-
-    exp.__dict__["harness"] = _Recorder()
+def test_summarize_delegates_to_the_harness(monkeypatch, exp):
+    summarized = []
+    monkeypatch.setattr(ReplicateHarness, "summarize", lambda self, model: summarized.append(model))
     exp.summarize("stub-model")
-    assert recorded == [("summarize", "stub-model")]
+    assert summarized == ["stub-model"]
 
 
-@pytest.mark.parametrize(
-    "method, ec2_fn, returns",
-    [
-        ("agent_status", "agent_status", {"healthy": True}),
-        ("teardown", "shutdown_instance", None),
-    ],
-)
-def test_ec2_delegates(
-    monkeypatch: pytest.MonkeyPatch,
-    exp: InductionExperiment,
-    method: str,
-    ec2_fn: str,
-    returns: Any,
-) -> None:
-    """Apply environment before EC2 delegation."""
-    monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
+@pytest.mark.parametrize("method, ec2_fn, returns", [
+    ("provision", "provision_spot_instance", STATE),
+    ("agent_status", "agent_status", {"healthy": True}),
+    ("teardown", "shutdown_instance", None),
+])
+def test_ec2_delegates(monkeypatch, exp, capsys, method, ec2_fn, returns):
+    """Apply environment before EC2 delegation; ``provision`` also prints its receipt."""
     calls = []
     monkeypatch.setattr(ec2, ec2_fn, lambda: calls.append(ec2_fn) or returns)
-    assert getattr(exp, method)() == returns
+    assert getattr(exp, method)() is returns
     assert calls == [ec2_fn]
     assert os.environ["INFERENCE_PROVIDER"] == "ec2"
-
-
-def test_importing_experiment_does_not_import_ec2() -> None:
-    """Keep facade imports free of ``ec2``."""
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, smolbench.induction.experiment; "
-            "sys.exit(1 if 'smolbench.evals.providers.ec2' in sys.modules else 0)",
-        ],
-        cwd=str(repo_root()),
-        check=False,
-    )
-    assert result.returncode == 0
-
-
-def test_run_replicates_calls_make_quizzes_with_seed_and_model(
-    monkeypatch: pytest.MonkeyPatch, exp: InductionExperiment, tmp_path: Path
-) -> None:
-    """Exercise real replication and local storage with a stubbed provider."""
-    from smolbench.evals import Mark, Marks
-    from smolbench.evals import replicates as replicates_mod
-    from smolbench.evals.quiz import COMPLIANT
-    from smolbench.evals.results_store import LocalResultsStore
-
-    calls: list[tuple[int, str]] = []
-    real_make = make_quizzes
-
-    def recording_make(seed: int, model: str) -> dict[str, tuple[Numeric, ...]]:
-        calls.append((seed, model))
-        return real_make(seed, model)
-
-    harness = exp.harness
-    # Frozen cached property requires writing through ``__dict__``.
-    harness.__dict__["store"] = LocalResultsStore(tmp_path)
-    object.__setattr__(harness, "make_quizzes", recording_make)
-
-    def fake_evaluate(
-        quiz: tuple[Numeric, ...], model: str, seed: int, **kwargs: Any
-    ) -> Any:
-        return Marks(
-            model=model,
-            marks=tuple(
-                Mark(
-                    query=q.prompt,
-                    answer=q.answer,
-                    response="1",
-                    score=1,
-                    compliance=COMPLIANT,
-                )
-                for q in quiz
-            ),
-        )
-
-    monkeypatch.setattr(replicates_mod.provider, "evaluate", fake_evaluate)
-
-    harness.run_replicates("stub-model")
-
-    # Invoke once per seed with model.
-    assert calls == [(0, "stub-model"), (1, "stub-model"), (2, "stub-model")]
-    for info in ("intens", "extens"):
-        for seed in (0, 1, 2):
-            stored = tmp_path / f"decode_{info}" / f"rep_{seed}.yaml"
-            assert stored.exists(), stored
-            marks = Marks.load(stored)
-            assert len(marks.marks) == 1
-            assert marks.marks[0].query == f"{info[0]}/{seed}/stub-model"
+    if method == "provision":
+        assert RECEIPT in capsys.readouterr().out

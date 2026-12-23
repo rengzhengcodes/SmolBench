@@ -29,6 +29,7 @@ in every arm.
 
 from __future__ import annotations
 
+import itertools
 import json
 import random
 from dataclasses import asdict, dataclass
@@ -43,20 +44,14 @@ _RETIRED_FIELDS = {"open_frac": 1.0, "fact_height": 0, "fact_chain": 0, "deep_fa
 class Rule:
     """One Horn rule ``body -> head`` over the variable ``x``.
 
-    Parameters
-    ----------
-    key : str
-        Stable internal key (``lem3``, ``ax3.r``, ``ax3.01``).
-    head : str
-    body : tuple[str, ...]
-        One or two body predicates.
-    kind : str
-        ``lemma`` or ``axiom`` (``disc`` for the rules the ``disc`` arm adds).
-    link : int
-        1-based lemma index (``<= m`` means on the chain).
-    depth : int
-        Tree depth of the head node for an ``axiom`` (0 is the root, which
-        shares the lemma's head); 0 for a lemma; -1 otherwise.
+    Attributes:
+        key: Stable internal key (``lem3``, ``ax3.r``, ``ax3.01``).
+        body: One or two body predicates.
+        kind: ``lemma`` or ``axiom`` (``disc`` for rules added by the ``disc``
+            arm).
+        link: 1-based lemma index (``<= m`` means on the chain).
+        depth: Tree depth of the head node for an ``axiom`` (0 is the root, which
+            shares the lemma's head); 0 for a lemma; -1 otherwise.
     """
 
     key: str
@@ -86,10 +81,6 @@ class Lemma:
     height: int
     node_pred: dict[str, str]
     role: str = "chain"
-
-    def nodes_at(self, depth: int) -> list[str]:
-        """Node paths at ``depth``, in path order."""
-        return sorted(p for p in self.node_pred if len(p) == depth)
 
 
 @dataclass
@@ -134,36 +125,31 @@ class Theory:
 
     def tree(self, i: int) -> list[Rule]:
         """The axioms of lemma ``i``'s derivation tree, root first."""
-        lm = self.library[i - 1]
-        return [
-            self.rules[self.axiom_key(i, p)]
-            for d in range(lm.height)
-            for p in lm.nodes_at(d)
-        ]
+        height = self.library[i - 1].height
+        return [self.rules[self.axiom_key(i, p)] for d in range(height) for p in _paths(d)]
 
     def tree_keys(self) -> list[str]:
         """Keys of every axiom (all trees)."""
         return [r.key for i in range(1, len(self.library) + 1) for r in self.tree(i)]
 
-    def alternatives(self) -> list[Lemma]:
-        """The open alternatives (every library lemma that is not on the chain)."""
-        return [lm for lm in self.library if lm.role == "open"]
-
     # -- io ---------------------------------------------------------------
     def to_json(self) -> str:
-        """Serialize."""
+        """Serialize the theory to JSON."""
         d = asdict(self)
         d["rules"] = [asdict(self.rules[k]) for k in self.rules]
         return json.dumps(d, ensure_ascii=False, indent=1)
 
     @classmethod
     def from_json(cls, text: str) -> Theory:
-        """Deserialize.
+        """Deserialize a theory from JSON.
 
         Files written before the setup was fixed carry fields of retired
         variants. They load when those fields hold this setup's values (one
         constant, no derivations below the facts); their partial-cut rules
-        (``sublemma``), which no arm shows, are dropped. Anything else raises.
+        (``sublemma``), which no arm shows, are dropped.
+
+        Raises:
+            ValueError: If the JSON uses a retired setup.
         """
         d = json.loads(text)
         for k, v in _RETIRED_FIELDS.items():
@@ -200,7 +186,7 @@ class _Names:
         self.used: set[str] = set()
 
     def word(self, syllables: int = 2) -> str:
-        """A fresh CVCV(C) word."""
+        """Return a fresh CVCV(C) word."""
         while True:
             w = "".join(
                 self.rng.choice(_CONSONANTS) + self.rng.choice(_VOWELS)
@@ -213,73 +199,29 @@ class _Names:
                 return w
 
 
-def _build_tree(  # pylint: disable=too-many-arguments
-    rng: random.Random,
-    names: _Names,
-    rules: dict[str, Rule],
-    i: int,
-    head: str,
-    body: tuple[str, ...],
-    height: int,
-    role: str,
-) -> Lemma:
-    """Add lemma ``i`` and its binary derivation tree of depth ``height`` to ``rules``."""
-    node_pred: dict[str, str] = {"": head}
-    for d in range(1, height):
-        for p in _paths(d):
-            node_pred[p] = names.word()
-    leaves = _paths(height)
-    leaf_pred = [rng.choice(body) for _ in leaves]
-    for k, b in enumerate(body):  # every body atom appears at least once
-        if b not in leaf_pred:
-            leaf_pred[k if k < len(leaf_pred) else -1] = b
-    for p, pred in zip(leaves, leaf_pred):
-        node_pred[p] = pred
-    lm = Lemma(
-        index=i, head=head, body=body, height=height, node_pred=node_pred, role=role
-    )
-    rules[Theory.lemma_key(i)] = Rule(Theory.lemma_key(i), head, body, "lemma", i, 0)
-    for d in range(height):
-        for p in lm.nodes_at(d):
-            k = Theory.axiom_key(i, p)
-            kids = (node_pred[p + "0"], node_pred[p + "1"])
-            if kids[0] == kids[1]:  # two equal leaves: a one-premise axiom
-                kids = (kids[0],)
-            rules[k] = Rule(k, node_pred[p], kids, "axiom", i, d)
-    return lm
+def _paths(depth: int) -> list[str]:
+    """All node paths at ``depth``, in path order."""
+    return ["".join(p) for p in itertools.product("01", repeat=depth)]
 
 
 def generate(  # pylint: disable=too-many-locals
-    seed: int,
-    m: int = 12,
-    height: int = 2,
-    n_extra: int = 4,
-    depths: dict[int, int] | None = None,
+    seed: int, m: int = 12, height: int = 2, n_extra: int = 4
 ) -> Theory:
     """Build a theory.
 
-    Parameters
-    ----------
-    seed : int
-    m : int
-        Chain length: steps in the shortest proof.
-    height : int
-        Base derivation-tree depth, at least 2 (at 1 the root axiom would
-        equal the lemma).
-    n_extra : int
-        Open alternatives to add, exactly (a detour counts as two).
-    depths : dict[int, int], optional
-        Per-lemma tree depth overrides (1-based lemma index -> depth >= 2).
+    Args:
+        m: Chain length (steps in the shortest proof).
+        height: Derivation-tree depth of every lemma, at least 2 (at 1 the root
+            axiom equals the lemma).
+        n_extra: Target number of open alternatives to add (a detour counts as
+            two). Bounded by a retry guard, so the returned ``Theory.n_extra``
+            may be smaller.
 
-    Returns
-    -------
-    Theory
+    Raises:
+        ValueError: If ``m < 1``, ``height < 2``, or ``n_extra < 0``.
     """
     if m < 1 or height < 2 or n_extra < 0:
         raise ValueError("need m >= 1, height >= 2, n_extra >= 0")
-    depths = depths or {}
-    if any(h < 2 for h in depths.values()):
-        raise ValueError("every depth must be >= 2")
     rng = random.Random(seed)
     names = _Names(rng)
     constant = names.word(1)
@@ -293,25 +235,41 @@ def generate(  # pylint: disable=too-many-locals
     level: dict[str, float] = {f: 0.0 for f in fact_preds}
     for i, h in enumerate(heads, 1):
         level[h] = float(i)
-    derivable: set[str] = set(fact_preds)
+    derivable: set[str] = set(fact_preds)  # facts and the heads of lemmas added so far
     used_sigs: set[tuple[str, frozenset[str]]] = set()
 
-    def add(i: int, head: str, body: tuple[str, ...], role: str) -> Lemma:
+    def add(head: str, body: tuple[str, ...], role: str) -> None:
+        """Add the next lemma and its binary derivation tree."""
         sig = (head, frozenset(body))
         assert sig not in used_sigs
         used_sigs.add(sig)
-        return _build_tree(rng, names, rules, i, head, body, depths.get(i, height), role)
+        i = len(library) + 1
+        node_pred = {"": head}
+        for d in range(1, height):
+            node_pred.update((p, names.word()) for p in _paths(d))
+        leaves = [rng.choice(body) for _ in range(2**height)]
+        for k, b in enumerate(body):  # every body atom appears at least once
+            if b not in leaves:
+                leaves[k] = b
+        node_pred.update(zip(_paths(height), leaves))
+        library.append(Lemma(i, head, body, height, node_pred, role))
+        derivable.add(head)
+        key = Theory.lemma_key(i)
+        rules[key] = Rule(key, head, body, "lemma", i, 0)
+        for d in range(height):
+            for p in _paths(d):
+                key = Theory.axiom_key(i, p)
+                # two equal leaves: a one-premise axiom
+                kids = tuple(dict.fromkeys((node_pred[p + "0"], node_pred[p + "1"])))
+                rules[key] = Rule(key, node_pred[p], kids, "axiom", i, d)
 
-    for i in range(1, m + 1):
-        body = (fact_preds[0] if i == 1 else heads[i - 2], fact_preds[i])
-        library.append(add(i, heads[i - 1], body, "chain"))
-        derivable.add(heads[i - 1])
+    for i, head in enumerate(heads):
+        add(head, (heads[i - 1] if i else fact_preds[0], fact_preds[i + 1]), "chain")
 
     # Open alternatives: a second route into a head already on the way to the
     # goal. One premise sits just below the head (no level is skipped); a
     # second, if any, is any lower derivable predicate.
     targets: list[str] = list(heads)
-    i = m
     guard = 0
     while len(library) < m + n_extra and guard < 50 * (n_extra + 1):
         guard += 1
@@ -328,17 +286,11 @@ def generate(  # pylint: disable=too-many-locals
             # two-step detour through a fresh intermediate
             mid = names.word()
             level[mid] = lv - 0.5
-            i += 1
-            library.append(add(i, mid, body, "open"))
-            derivable.add(mid)
-            i += 1
-            library.append(add(i, head, (mid,), "open"))
+            add(mid, body, "open")
+            add(head, (mid,), "open")
             targets.append(mid)
-        else:
-            if (head, frozenset(body)) in used_sigs:
-                continue
-            i += 1
-            library.append(add(i, head, body, "open"))
+        elif (head, frozenset(body)) not in used_sigs:
+            add(head, body, "open")
 
     facts = list(fact_preds)
     rng.shuffle(facts)
@@ -356,10 +308,3 @@ def generate(  # pylint: disable=too-many-locals
         rules=rules,
         order=order,
     )
-
-
-def _paths(depth: int) -> list[str]:
-    """All node paths at ``depth``, in path order."""
-    if depth == 0:
-        return [""]
-    return [format(n, f"0{depth}b") for n in range(2**depth)]

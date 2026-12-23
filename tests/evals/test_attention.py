@@ -1,209 +1,26 @@
-"""The store-agnostic capture client: key classes, mass jobs, verification and the batch runner.
-
-Offline: a dict-backed S3 fake whose presigned URLs encode the key, and a fake box that
-"uploads" through those URLs exactly as the on-box plugin would, then scripts ``/status``.
-"""
+"""The store-agnostic capture client, offline against the fakes of ``tests/fakes.py``."""
 from __future__ import annotations
 
-import io
+import functools
 import json
 from typing import Any
 
 import numpy as np
 import pytest
-from botocore.exceptions import ClientError
 
-from smolbench.evals import attention
-
-
-class FakeS3:
-    """Dict-backed S3 client: the calls the capture client makes, nothing more."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
-        self.presigned: list[str] = []
-        self.puts: list[str] = []
-        self.if_none_match: list[Any] = []  # the IfNoneMatch of each put, None when absent
-        self.page_size: int | None = None  # keys per list_objects_v2 page; None = a single page
-        self.list_calls = 0
-
-    def put_object(self, Bucket: str, Key: str, Body: bytes, IfNoneMatch: Any = None, **_: Any) -> None:
-        self.if_none_match.append(IfNoneMatch)
-        # S3's conditional write: "*" refuses to replace an existing key.
-        if IfNoneMatch == "*" and Key in self.objects:
-            raise ClientError({"Error": {"Code": "PreconditionFailed"},
-                               "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject")
-        self.puts.append(Key)
-        self.objects[Key] = Body
-
-    def get_object(self, Bucket: str, Key: str) -> dict:
-        if Key not in self.objects:
-            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
-        return {"Body": io.BytesIO(self.objects[Key])}
-
-    def head_object(self, Bucket: str, Key: str) -> dict:
-        if Key not in self.objects:
-            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
-        return {"ContentLength": len(self.objects[Key])}
-
-    def list_objects_v2(self, Bucket: str, Prefix: str = "", ContinuationToken: Any = None,
-                        **_: Any) -> dict:
-        keys = sorted(k for k in self.objects if k.startswith(Prefix))
-        self.list_calls += 1
-        # One page holding everything, unless a test sets ``page_size``; then the token is
-        # the index of the first key of the next page, as an opaque string.
-        start = int(ContinuationToken) if ContinuationToken is not None else 0
-        stop = len(keys) if self.page_size is None else start + self.page_size
-        page = {"Contents": [{"Key": k, "Size": len(self.objects[k])} for k in keys[start:stop]],
-                "IsTruncated": stop < len(keys)}
-        if stop < len(keys):
-            page["NextContinuationToken"] = str(stop)
-        return page
-
-    def generate_presigned_url(self, op: str, Params: dict, ExpiresIn: int) -> str:
-        assert op == "put_object"
-        self.presigned.append(Params["Key"])
-        # Mirror a SigV4 URL: the signed-headers list names If-None-Match only when the
-        # condition was passed, as boto3 does under signature_version="s3v4".
-        signed = "content-type%3Bhost" + ("%3Bif-none-match" if Params.get("IfNoneMatch") == "*" else "")
-        return f"https://signed/{Params['Key']}?ttl={ExpiresIn}&X-Amz-SignedHeaders={signed}"
+from smolbench.evals import attention, payloads
+from tests.fakes import CaptureBox, FakeAws, edit_npz, npz_bytes, raiser, set_meta, store_capture
 
 
-def mass_npz(n_tokens: int, query_start: int, classes: list[int], *, heads: int = 2,
-             broken: bool = False) -> bytes:
-    """One rank's mass-mode upload: mass ``[L, P, H, 4]``, entropy/sink ``[L, P, H]``, classes ``[T]``."""
-    rows = n_tokens - query_start - (1 if broken else 0)
-    mass = np.zeros((2, rows, heads, 4), np.float16)
-    mass[..., 1], mass[..., 3] = 0.25, 0.75
-    buf = io.BytesIO()
-    np.savez(buf, mass=mass, entropy=np.zeros((2, rows, heads), np.float16),
-             sink=np.zeros((2, rows, heads), np.float16),
-             classes=np.asarray(classes, np.uint8), query_start=np.asarray(query_start, np.int32),
-             layers=np.arange(2, dtype=np.int32), positions=np.asarray([n_tokens - 1], np.int32))
-    return buf.getvalue()
+def job(job_id: str, n_prompt: int, n_completion: int, mode: str = "mass") -> attention.Job:
+    return attention.mass_job(job_id, tuple(range(n_prompt)), tuple(range(n_completion)),
+                              [0] * n_prompt + [3] * n_completion, f"p/run/{job_id}.npz", mode=mode)
 
 
-class FakeBox:
-    """Stand-in for ``ec2``'s ``attn_start``/``attn_status``: uploads through the minted URLs."""
-
-    def __init__(self, s3: FakeS3) -> None:
-        self.s3 = s3
-        self.batches: list[dict] = []
-        self.gate_failures: set[str] = set()
-        self.missing: set[str] = set()
-        self.bad_shape: set[str] = set()
-        self._status: list[dict] = []
-
-    def attn_start(self, state: dict, payload: dict) -> dict:
-        self.batches.append(payload)
-        results: dict[str, dict] = {}
-        for line in payload["jobs"]:
-            jid = line["job_id"]
-            if jid in self.missing:
-                continue
-            n = len(line["prompt_token_ids"]) + len(line["completion_token_ids"])
-            ranks = {}
-            for rank in range(payload["tp"]):
-                blob = mass_npz(n, line["query_start"], line["classes"], broken=jid in self.bad_shape)
-                key = line["put_urls"][rank].split("signed/", 1)[1].split("?", 1)[0]
-                meta_key = line["meta_put_urls"][rank].split("signed/", 1)[1].split("?", 1)[0]
-                self.s3.objects[key] = blob
-                self.s3.objects[meta_key] = json.dumps(
-                    {"n_tokens": n, "bytes": len(blob), "mode": "mass",
-                     "query_start": line["query_start"], "rank": rank}).encode()
-                ok = not (rank == 0 and jid in self.gate_failures)
-                ranks[str(rank)] = {"ok": ok, "error": None if ok else "gate 0.4 > 0.03",
-                                    "gate_max_rel": 0.001 if ok else 0.4}
-            results[jid] = ranks
-        self._status = [{"running": True, "results": {}},
-                        {"running": False, "results": results, "error": None}]
-        return {"ok": True}
-
-    def attn_status(self, state: dict) -> dict:
-        return self._status.pop(0) if len(self._status) > 1 else self._status[0]
-
-
-def job(job_id: str, n_prompt: int, n_completion: int, prefix: str = "p/run/") -> attention.Job:
-    prompt, completion = tuple(range(n_prompt)), tuple(range(n_completion))
-    classes = [0] * n_prompt + [3] * n_completion
-    return attention.mass_job(job_id, prompt, completion, classes, f"{prefix}{job_id}.npz")
-
-
-def run(box: FakeBox, s3: FakeS3, jobs, *, tp: int = 2, batch_size: int = 16, factory=None):
-    return attention.run_capture_batches(
-        box, {"public_ip": "x"}, "served", jobs, tp, factory or (lambda: s3), "bucket",
-        batch_size=batch_size, url_ttl_s=99, batch_timeout_s=10, poll_s=0)
-
-
-# ------------------------------------------------------------------ key classes
-
-#: A 4-char whitespace pad unit, a newline, an empty special, and two text tokens (one
-#: CONTAINS a space, so whitespace-only must not be confused with contains-whitespace).
-CLASS_TABLE = {1: "The", 2: " answer", 3: "\n", 4: " \t  ", 5: "", 6: "."}
-
-
-def decode(ids):
-    return [CLASS_TABLE[int(i)] for i in ids]
-
-
-def test_token_classes_labels_only_the_prompts_long_whitespace_run() -> None:
-    """Class 1 is the noise arm's pad run; short runs, specials and text are 2/0, completions 3."""
-    prompt = (5, 1, 2, 3, 6) + (4,) * 10  # one 40-char whitespace run at the end
-    assert attention.token_classes(prompt, (1, 2), decode) == [2, 0, 0, 2, 0] + [1] * 10 + [3, 3]
-    # 20 chars is below the 32-char floor: nothing is class 1.
-    assert attention.token_classes((1, 6) + (4,) * 5, (2,), decode) == [0, 0] + [2] * 5 + [3]
-    # Two equal 32-char runs: the FIRST wins, the second is ordinary whitespace.
-    two_runs = (4,) * 8 + (6,) + (4,) * 8
-    assert attention.token_classes(two_runs, (1,), decode) == [1] * 8 + [0] + [2] * 8 + [3]
-    with pytest.raises(ValueError, match="one piece per token"):
-        attention.token_classes((1, 2), (), lambda ids: ["x"])
-
-
-#: Pieces for the ``pad_span`` tests; the prompt text of ``SPAN_PROMPT`` is ``"The.ab..\nThe"``
-#: with token spans The 0-3, "." 3-4, "ab." 4-7, "." 7-8, "\n" 8-9, The 9-12.
-SPAN_TABLE = {**CLASS_TABLE, 7: "ab."}
-SPAN_PROMPT = (1, 6, 7, 6, 3, 1)
-
-
-def span_decode(ids):
-    return [SPAN_TABLE[int(i)] for i in ids]
-
-
-def test_pad_span_labels_exactly_the_tokens_inside_it() -> None:
-    """Non-whitespace tokens inside the span are class 1; the rest keep their class 0/2."""
-    got = attention.token_classes(SPAN_PROMPT, (1,), span_decode, pad_span=(4, 8))
-    assert got == [0, 0, 1, 1, 2, 0, 3]
-    # The "\n" right after the span is whitespace outside it: class 2, not 1.
-    assert attention.token_classes(SPAN_PROMPT, (), span_decode, pad_span=(0, 12)) == [1] * 6
-    # An empty piece inside the span is a template token, not a pad token.
-    assert attention.token_classes((1, 5, 6), (), span_decode, pad_span=(0, 4)) == [1, 2, 1]
-    # An empty span is valid and labels nothing.
-    assert attention.token_classes(SPAN_PROMPT, (), span_decode, pad_span=(4, 4)) == [0, 0, 0, 0, 2, 0]
-
-
-def test_pad_span_never_labels_a_token_that_straddles_an_edge() -> None:
-    # Left edge at 5 cuts "ab." (4-7): that token is text, the "." after it is pad.
-    assert attention.token_classes(SPAN_PROMPT, (), span_decode, pad_span=(5, 8)) == [0, 0, 0, 1, 2, 0]
-    # Right edge at 6 cuts the same token from the other side.
-    assert attention.token_classes(SPAN_PROMPT, (), span_decode, pad_span=(4, 6)) == [0, 0, 0, 0, 2, 0]
-    # A straddling whitespace token takes class 2, as any whitespace outside the pad.
-    assert attention.token_classes((1, 4), (), span_decode, pad_span=(2, 5)) == [0, 2]
-
-
-def test_pad_span_replaces_the_whitespace_run_rule() -> None:
-    """With a span, a long whitespace run elsewhere is NOT class 1; without one it still is."""
-    prompt = (1,) + (4,) * 10 + (6,)  # "The", a 40-char whitespace run, "."
-    by_rule = [0] + [1] * 10 + [0]
-    assert attention.token_classes(prompt, (), span_decode) == by_rule
-    assert attention.token_classes(prompt, (), span_decode, pad_span=None) == by_rule
-    assert attention.token_classes(prompt, (), span_decode, pad_span=(0, 3)) == [1] + [2] * 10 + [0]
-    assert attention.token_classes(prompt, (), span_decode, pad_span=(3, 43)) == [0] + [1] * 10 + [0]
-
-
-@pytest.mark.parametrize("span", [(-1, 2), (3, 2), (0, 13), (13, 13)])
-def test_pad_span_outside_the_prompt_text_is_refused(span) -> None:
-    with pytest.raises(ValueError, match="pad_span"):
-        attention.token_classes(SPAN_PROMPT, (), span_decode, pad_span=span)
+def run(box: CaptureBox, s3: FakeAws | None, jobs, *, tp: int = 2, factory=None, **kw: Any):
+    kw = {"url_ttl_s": 99, "batch_timeout_s": 10, "poll_s": 0, **kw}
+    return attention.run_capture_batches(box, {"public_ip": "x"}, "served", jobs, tp,
+                                         factory or (lambda: s3), "bucket", **kw)
 
 
 def test_mass_job_gates_inside_the_completion_and_refuses_malformed_jobs() -> None:
@@ -214,713 +31,434 @@ def test_mass_job_gates_inside_the_completion_and_refuses_malformed_jobs() -> No
     assert j.mass_keys()["classes"] == [0] * 10 + [3] * 9
     good = dict(job_id="q0", prompt_token_ids=(1, 2), completion_token_ids=(3,),
                 classes=[0, 0, 3], key="p/q0.npz")
-    for bad, match in [({"completion_token_ids": ()}, "empty|completion"),
-                       ({"classes": [0, 0]}, "classes"),
-                       ({"classes": [0, 3, 3]}, "class"),
-                       ({"classes": [0, 0, 0]}, "class"),
-                       ({"classes": [0, 7, 3]}, "class"),
-                       ({"key": "p/q0.json"}, "npz"),
-                       ({"job_id": "a:b"}, "job_id|id")]:
+    for bad, match in [({"completion_token_ids": ()}, "empty|completion"), ({"classes": [0, 0]}, "classes"),
+                       ({"classes": [0, 3, 3]}, "class"), ({"classes": [0, 0, 0]}, "class"),
+                       ({"classes": [0, 7, 3]}, "class"), ({"key": "p/q0.json"}, "npz"),
+                       ({"job_id": "a:b"}, "job_id|id"), ({"mode": "rows"}, "mode"),
+                       ({"completion_token_ids": (3, 4), "classes": [0, 0, 4, 3]}, "follows")]:
         with pytest.raises(ValueError, match=match):
             attention.mass_job(**{**good, **bad})
 
 
-def test_rank_keys_name_one_object_pair_per_tensor_parallel_rank() -> None:
-    assert attention.rank_keys("p/attn/q3.npz", 1) == ("p/attn/q3.r1.npz", "p/attn/q3.r1.json")
+def test_mass_job_accepts_an_answer_suffix_and_refuses_misplaced_class_4() -> None:
+    build = functools.partial(attention.mass_job, "q0", key="p/q0.npz")
+    assert build((1, 2), (3, 4, 5), [0, 2, 3, 4, 4], mode="summary").classes == (0, 2, 3, 4, 4)
+    assert build((1,), (3, 4), [0, 4, 4]).classes == (0, 4, 4)
+    for classes, needle in (([4, 3, 3], "prompt token"), ([0, 4, 3], "follows"),
+                            ([0, 3, 5], "outside"), ([0, 3, 2], "other than 3 or 4")):
+        with pytest.raises(ValueError, match=needle):
+            build((1,), (3, 4), classes)
 
 
-# ----------------------------------------------------------------- verification
-
-def _upload(s3: FakeS3, j: attention.Job, tp: int = 2, **kw: Any) -> None:
-    for rank in range(tp):
-        npz, meta = attention.rank_keys(j.key, rank)
-        blob = mass_npz(j.n_tokens, j.query_start, list(j.classes), **kw)
-        s3.objects[npz] = blob
-        s3.objects[meta] = json.dumps({"n_tokens": j.n_tokens, "bytes": len(blob)}).encode()
-
-
-def test_verify_capture_uploads_checks_every_rank_and_the_mass_arrays() -> None:
-    s3 = FakeS3()
-    jobs = [job("q0", 5, 3), job("q1", 6, 2)]
-    for j in jobs:
-        _upload(s3, j)
-    assert attention.verify_capture_uploads(s3, "b", jobs, 2, sample=2, mode="mass") == (["q0", "q1"], [])
-    # The same objects checked as rows fail: the two modes never certify each other.
-    assert attention.verify_capture_uploads(s3, "b", jobs[:1], 2, mode="rows") == ([], ["q0"])
-    # A missing rank fails the job even though rank 0 is perfect.
-    del s3.objects["p/run/q1.r1.npz"]
-    assert attention.verify_capture_uploads(s3, "b", jobs, 2, sample=2, mode="mass") == (["q0"], ["q1"])
-    # Wrong P is a content failure, not an existence one.
-    _upload(s3, jobs[0], broken=True)
-    assert attention.verify_capture_uploads(s3, "b", jobs[:1], 2, mode="mass") == ([], ["q0"])
-
-
-# ------------------------------------------------------------------ batch runner
-
-def test_run_capture_batches_sends_longest_first_and_verifies_every_rank() -> None:
-    s3, jobs = FakeS3(), [job("short", 3, 2), job("long", 30, 10), job("mid", 10, 5)]
-    box = FakeBox(s3)
-    result = run(box, s3, jobs, batch_size=2)
-    assert [[line["job_id"] for line in b["jobs"]] for b in box.batches] == [["long", "mid"], ["short"]]
-    assert sorted(result.verified) == ["long", "mid", "short"] and result.failed == {}
-    assert result.gates["long"] == {"0": 0.001, "1": 0.001}
-    line = box.batches[0]["jobs"][0]
-    assert line["mode"] == "mass" and line["query_start"] == 30 and len(line["classes"]) == 40
-    assert len(line["put_urls"]) == len(line["meta_put_urls"]) == 2
-    assert box.batches[0]["served_model_name"] == "served" and box.batches[0]["tp"] == 2
-
-
-def test_a_failed_rank_a_missing_job_or_a_bad_shape_fails_the_job() -> None:
-    s3 = FakeS3()
-    box = FakeBox(s3)
-    box.gate_failures, box.missing, box.bad_shape = {"a"}, {"b"}, {"c"}
-    result = run(box, s3, [job("a", 4, 2), job("b", 5, 2), job("c", 6, 2), job("d", 3, 2)], batch_size=1)
-    assert result.verified == ["d"]
-    assert set(result.failed) == {"a", "b", "c"}
-    assert "ok=false" in result.failed["a"] and "never reported" in result.failed["b"]
-    assert result.gates["a"]["0"] == 0.4  # the failing rank's gate is still on record
-
-
-def test_an_existing_capture_is_skipped_and_never_overwritten() -> None:
-    """Append-only: no presigned PUT is ever minted for a key that already exists."""
-    s3 = FakeS3()
-    done, partial, fresh = job("done", 5, 3), job("partial", 6, 3), job("fresh", 4, 2)
-    _upload(s3, done)
-    s3.objects["p/run/partial.r0.json"] = b"{}"
-    before = dict(s3.objects)
-    box = FakeBox(s3)
-    result = run(box, s3, [done, partial, fresh])
-    assert set(result.skipped_existing) == {"done", "partial"}
-    assert result.skipped_existing["partial"] == ["p/run/partial.r0.json"]
-    assert [line["job_id"] for b in box.batches for line in b["jobs"]] == ["fresh"]
-    assert not any(k in before for k in s3.presigned), "a URL was minted for an existing key"
-    assert {k: s3.objects[k] for k in before} == before
-    # A second invocation finds everything present and starts no batch at all.
-    box2 = FakeBox(s3)
-    again = run(box2, s3, [done, partial, fresh])
-    assert box2.batches == [] and set(again.skipped_existing) == {"done", "partial", "fresh"}
-
-
-def test_bad_arguments_raise_before_the_box_or_the_bucket_is_touched() -> None:
-    def never():
-        raise AssertionError("S3 client built")
-
-    box = FakeBox(FakeS3())
-    for jobs, kw, match in [([job("x", 3, 2), job("x", 4, 2)], {}, "x"),
-                            ([job("x", 3, 2)], {"tp": 0}, "tp"),
-                            ([job("x", 3, 2)], {"batch_size": 0}, "batch")]:
+def test_summary_is_a_capture_mode_and_a_job_carries_its_mode() -> None:
+    assert attention.CAPTURE_MODES == ("rows", "mass", "summary")
+    j = job("s100.rep0", 10, 9, "summary")
+    assert j.mode == "summary" and j.query_start == 10 and j.positions == (13, 16, 18)
+    assert j.mass_keys() == {"mode": "summary", "query_start": 10, "classes": [0] * 10 + [3] * 9}
+    # Mass is the builder's default; a rows job has no additions to the wire line.
+    assert attention.mass_job("q0", (1,), (2,), [0, 3], "p/q0.npz").mode == "mass"
+    assert attention.Job("q0", (1,), (2,), (1,), "p/q0.npz").mass_keys() == {}
+    for kw, match in (({"mode": "sum"}, "mode"), ({"mode": "summary", "classes": [3, 3]}, "class")):
         with pytest.raises(ValueError, match=match):
-            run(box, None, jobs, factory=never, **kw)
-    with pytest.raises(ValueError, match="must exceed"):
-        attention.run_capture_batches(box, {}, "s", [job("x", 3, 2)], 1, never, "b",
-                                      url_ttl_s=10, batch_timeout_s=10)
-    assert box.batches == []
+            attention.mass_job("q0", (1,), (2,), **{"classes": [0, 3], "key": "p/q0.npz", **kw})
 
 
-def test_a_fresh_client_is_built_for_every_batch() -> None:
-    s3, built = FakeS3(), []
+def test_versions_and_array_names_match_the_plugin() -> None:
+    source = payloads.attention_capture_plugin_py()
+    assert "\nCAPTURE_VERSION = 2\n" in source and "\nSUMMARY_CAPTURE_VERSION = 4\n" in source
+    assert "\nANSWER_CLASS = 4\n" in source and attention.ANSWER_CLASS == 4
+    assert attention.CAPTURE_VERSIONS == {"rows": 2, "mass": 2, "summary": 4}
+    assert set(attention.SUMMARY_ARRAYS) == {
+        "rows", "sum_entropy", "sum_prompt_entropy", "n_prompt_entropy", "sum_mass", "sum_sink",
+        "sum_pad_ratio", "n_pad_ratio", "sum_m_hp", "sum_chain_hi", "sum_chain_lo"}
+    for name in (*attention.SUMMARY_ARRAYS, *attention.SUMMARY_V4_ARRAYS, "rows_answer"):
+        assert f'"{name}"' in source, name
 
-    def factory():
-        built.append(1)
-        return s3
 
-    run(FakeBox(s3), s3, [job("a", 3, 2), job("b", 4, 2), job("c", 5, 2)], batch_size=1, factory=factory)
-    assert len(built) >= 3
+# ------------------------------------------------------------------ key classes
+
+#: Token pieces: a 4-char whitespace unit, a newline, an empty special, text, and one text token
+#: that CONTAINS a space (whitespace-only must not be confused with contains-whitespace).
+PIECES = {1: "The", 2: " answer", 3: "\n", 4: " \t  ", 5: "", 6: ".", 7: "ab."}
+#: The text "The.ab..\nThe": The 0-3, "." 3-4, "ab." 4-7, "." 7-8, "\n" 8-9, The 9-12.
+SPANS = (1, 6, 7, 6, 3, 1)
+#: "The", a 40-char whitespace run (3-43), ".".
+RUN = (1, *(4,) * 10, 6)
 
 
-# ------------------------------------------------------------ no-overwrite presigned PUT
+def classes_of(prompt, completion=(), **kw) -> list[int]:
+    return attention.token_classes(prompt, completion, lambda ids: [PIECES[i] for i in ids], **kw)
 
-def _offline_boto3_s3(monkeypatch, config=None):
-    """A real boto3 S3 client with static fake credentials and no user config (presigning is offline)."""
+
+@pytest.mark.parametrize("prompt, completion, kw, want", [
+    # The rule: class 1 is the long whitespace run; short runs and specials are 2, text 0.
+    ((5, 1, 2, 3, 6) + (4,) * 10, (1, 2), {}, [2, 0, 0, 2, 0] + [1] * 10 + [3, 3]),
+    ((1, 6) + (4,) * 8, (), {}, [0, 0] + [1] * 8),                       # 32 chars, the floor itself
+    ((1, 6) + (4,) * 7 + (3,) * 3, (2,), {}, [0, 0] + [2] * 10 + [3]),   # 31 chars, one below it
+    ((1, 6) + (4,) * 5, (2,), {}, [0, 0] + [2] * 5 + [3]),
+    ((4,) * 8 + (6,) + (4,) * 8, (1,), {}, [1] * 8 + [0] + [2] * 8 + [3]),  # equal runs: the first
+    # A span replaces the rule: every non-empty token inside it is pad, whatever it holds.
+    (SPANS, (1,), {"pad_span": (4, 8)}, [0, 0, 1, 1, 2, 0, 3]),
+    (SPANS, (), {"pad_span": (0, 12)}, [1] * 6),
+    ((1, 5, 6), (), {"pad_span": (0, 4)}, [1, 2, 1]),
+    (SPANS, (), {"pad_span": (4, 4)}, [0, 0, 0, 0, 2, 0]),
+    # A token that straddles an edge is not pad.
+    (SPANS, (), {"pad_span": (5, 8)}, [0, 0, 0, 1, 2, 0]),
+    (SPANS, (), {"pad_span": (4, 6)}, [0, 0, 0, 0, 2, 0]),
+    ((1, 4), (), {"pad_span": (2, 5)}, [0, 2]),
+    # A long whitespace run outside the span is not pad.
+    (RUN, (), {}, [0] + [1] * 10 + [0]),
+    (RUN, (), {"pad_span": None}, [0] + [1] * 10 + [0]),
+    (RUN, (), {"pad_span": (0, 3)}, [1] + [2] * 10 + [0]),
+    (RUN, (), {"pad_span": (3, 43)}, [0] + [1] * 10 + [0]),
+    # Answer tokens are class 4 from answer_start on, and only when it is given.
+    ((5, 1), (7, 7, 7), {"answer_start": None}, [2, 0, 3, 3, 3]),
+    ((5, 1), (7, 7, 7), {"answer_start": 1}, [2, 0, 3, 4, 4]),
+    ((5, 1), (7, 7, 7), {"answer_start": 0}, [2, 0, 4, 4, 4]),
+    ((5, 1), (7, 7, 7), {"answer_start": 3}, [2, 0, 3, 3, 3]),
+])
+def test_token_classes(prompt, completion, kw, want) -> None:
+    assert classes_of(prompt, completion, **kw) == want
+
+
+@pytest.mark.parametrize("kw, match", [
+    *(({"pad_span": span}, "pad_span") for span in ((-1, 2), (3, 2), (0, 13), (13, 13))),
+    *(({"answer_start": start}, "answer_start") for start in (-1, 4)),
+])
+def test_token_classes_refuses_spans_and_offsets_outside_the_sequence(kw, match) -> None:
+    with pytest.raises(ValueError, match=match):
+        classes_of(SPANS, (1, 1, 1), **kw)
+
+
+def test_token_classes_needs_one_piece_per_token() -> None:
+    with pytest.raises(ValueError, match="one piece per token"):
+        attention.token_classes((1, 2), (), lambda _ids: ["x"])
+
+
+# ------------------------------------------------------------------ no-overwrite presigned PUT
+
+def offline_boto3_s3(monkeypatch, **kw: Any) -> Any:
+    """A real boto3 S3 client with fake static credentials and no user config: it can only sign."""
     import boto3
 
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     monkeypatch.setenv("AWS_CONFIG_FILE", "/dev/null")
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
-    return boto3.session.Session().client(
-        "s3", region_name="us-west-2", aws_access_key_id="AKIDEXAMPLE",
-        aws_secret_access_key="x" * 40, config=config)
+    return boto3.session.Session().client("s3", region_name="us-west-2", aws_access_key_id="AKIDEXAMPLE",
+                                          aws_secret_access_key="x" * 40, **kw)
 
 
-def _signed_headers(url: str) -> list[str]:
+def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it(monkeypatch) -> None:
+    """Signed, S3 refuses a PUT onto an existing key; a default client's SigV2 URL drops the condition."""
     from urllib.parse import parse_qs, urlsplit
 
-    values = parse_qs(urlsplit(url).query).get("X-Amz-SignedHeaders", [""])
-    return values[0].split(";") if values[0] else []
-
-
-def test_presign_put_signs_if_none_match_into_a_sigv4_url(monkeypatch) -> None:
-    """The URL itself carries the no-overwrite condition: S3 then refuses a PUT onto an existing key."""
     from botocore.config import Config
 
-    client = _offline_boto3_s3(monkeypatch, Config(signature_version="s3v4"))
-    url = attention.presign_put(client, "smolbench-rebuttals-414266451290",
-                                "bedrock-trio/attention/q0.r0.npz", "application/octet-stream", 60)
-    headers = _signed_headers(url)
-    assert "if-none-match" in headers and "content-type" in headers, url
-
-
-def test_presign_put_refuses_a_client_that_drops_the_condition(monkeypatch) -> None:
-    """A default boto3 client presigns S3 with SigV2, which silently drops IfNoneMatch: refuse it."""
-    client = _offline_boto3_s3(monkeypatch)
+    target = ("smolbench-rebuttals-414266451290", "bedrock-trio/attention/q0.r0.npz",
+              "application/octet-stream", 60)
+    sigv4 = offline_boto3_s3(monkeypatch, config=Config(signature_version="s3v4"))
+    query = parse_qs(urlsplit(attention.presign_put(sigv4, *target)).query)
+    assert {"if-none-match", "content-type"} <= set(query["X-Amz-SignedHeaders"][0].split(";"))
+    assert query["X-Amz-Expires"] == ["60"]
     with pytest.raises(ValueError, match="(?i)if-none-match"):
-        attention.presign_put(client, "smolbench-rebuttals-414266451290",
-                              "bedrock-trio/attention/q0.r0.npz", "application/octet-stream", 60)
+        attention.presign_put(offline_boto3_s3(monkeypatch), *target)
 
 
-def test_presign_put_passes_the_condition_to_the_signer() -> None:
-    s3 = FakeS3()
-    url = attention.presign_put(s3, "b", "p/q0.r0.json", "application/json", 30)
-    assert "if-none-match" in _signed_headers(url.replace("%3B", ";"))
+# ------------------------------------------------------------------ batch runner
+
+def test_run_capture_batches_sends_longest_first_and_verifies_every_rank() -> None:
+    s3, built = FakeAws(), []
+    jobs = [job("short", 3, 2), job("long", 30, 10), job("mid", 10, 5)]
+    box = CaptureBox(s3)
+    result = run(box, s3, jobs, batch_size=2, factory=lambda: built.append(1) or s3)
+    assert [[line["job_id"] for line in b["jobs"]] for b in box.batches] == [["long", "mid"], ["short"]]
+    assert sorted(result.verified) == ["long", "mid", "short"] and result.failed == {}
+    assert result.gates["long"] == {"0": 0.001, "1": 0.001}
+    assert all(b["served_model_name"] == "served" and b["tp"] == 2 for b in box.batches)
+    line = box.sent["long"]
+    assert line["prompt_token_ids"] == list(range(30)) and line["completion_token_ids"] == list(range(10))
+    assert line["mode"] == "mass" and line["query_start"] == 30 and line["positions"] == [33, 36, 39]
+    assert line["classes"] == [0] * 30 + [3] * 10
+    for field, suffix in (("put_urls", "npz"), ("meta_put_urls", "json")):
+        assert [url.split("?")[0] for url in line[field]] == [
+            f"https://signed/p/run/long.r{rank}.{suffix}" for rank in range(2)]
+    # Credentials rotate: a fresh client signs each batch and another one verifies it.
+    assert len(built) == 4
 
 
-# ------------------------------------------------------------------ summary mode
-
-def summary_npz(n_tokens: int, query_start: int, classes: list[int], *, heads: int = 2,
-                layers: int = 2, rows_delta: int = 0, sum_mass_heads: int | None = None) -> bytes:
-    """One rank's summary-mode upload: ``rows`` scalar and per-(layer, head) float64 sums."""
-    p = n_tokens - query_start
-    shape = (layers, heads)
-    arrays = {name: np.zeros(shape, np.float64) for name in (
-        "sum_entropy", "sum_prompt_entropy", "sum_sink", "sum_pad_ratio", "sum_m_hp",
-        "sum_chain_hi", "sum_chain_lo")}
-    arrays["n_prompt_entropy"] = np.full(shape, p, np.int64)
-    arrays["n_pad_ratio"] = np.zeros(shape, np.int64)
-    arrays["sum_mass"] = np.zeros((layers, sum_mass_heads or heads, 4), np.float64)
-    arrays["sum_mass"][..., 3] = p
-    buf = io.BytesIO()
-    np.savez(buf, rows=np.asarray(p + rows_delta, np.int64), capture_version=np.asarray(3, np.int32),
-             classes=np.asarray(classes, np.uint8), query_start=np.asarray(query_start, np.int32),
-             layers=np.arange(layers, dtype=np.int32), positions=np.asarray([n_tokens - 1], np.int32),
-             **arrays)
-    return buf.getvalue()
-
-
-def summary_job(job_id: str, n_prompt: int, n_completion: int, prefix: str = "p/run/") -> attention.Job:
-    prompt, completion = tuple(range(n_prompt)), tuple(range(n_completion))
-    classes = [0] * n_prompt + [3] * n_completion
-    return attention.mass_job(job_id, prompt, completion, classes, f"{prefix}{job_id}.npz", mode="summary")
-
-
-def test_summary_is_a_capture_mode_and_the_job_carries_its_mode() -> None:
-    assert attention.CAPTURE_MODES == ("rows", "mass", "summary")
-    j = summary_job("s100.rep0", 10, 9)
-    assert j.mode == "summary" and j.query_start == 10 and j.positions == (13, 16, 18)
-    keys = j.mass_keys()
-    assert keys == {"mode": "summary", "query_start": 10, "classes": [0] * 10 + [3] * 9}
-    # The default stays mass, and a rows job cannot be built by the class-labelled builder.
-    assert job("q0", 3, 2).mass_keys()["mode"] == "mass"
-    with pytest.raises(ValueError, match="mode"):
-        attention.mass_job("q0", (1,), (2,), [0, 3], "p/q0.npz", mode="rows")
-    with pytest.raises(ValueError, match="mode"):
-        attention.mass_job("q0", (1,), (2,), [0, 3], "p/q0.npz", mode="sum")
-    # The summary job is validated exactly like a mass job.
-    with pytest.raises(ValueError, match="class"):
-        attention.mass_job("q0", (1,), (2,), [3, 3], "p/q0.npz", mode="summary")
-
-
-def test_summary_arrays_constant_names_every_summed_array() -> None:
-    assert set(attention.SUMMARY_ARRAYS) == {
-        "rows", "sum_entropy", "sum_prompt_entropy", "n_prompt_entropy", "sum_mass", "sum_sink",
-        "sum_pad_ratio", "n_pad_ratio", "sum_m_hp", "sum_chain_hi", "sum_chain_lo"}
-
-
-def _upload_summary(s3: FakeS3, j: attention.Job, tp: int = 2, **kw: Any) -> None:
-    for rank in range(tp):
-        npz, meta = attention.rank_keys(j.key, rank)
-        blob = summary_npz(j.n_tokens, j.query_start, list(j.classes), **kw)
-        s3.objects[npz] = blob
-        s3.objects[meta] = json.dumps({"n_tokens": j.n_tokens, "bytes": len(blob)}).encode()
-
-
-def test_verify_capture_uploads_checks_the_summary_arrays_and_never_crosses_modes() -> None:
-    s3 = FakeS3()
-    jobs = [summary_job("a", 5, 3), summary_job("b", 6, 2)]
-    for j in jobs:
-        _upload_summary(s3, j)
-    assert attention.verify_capture_uploads(s3, "b", jobs, 2, sample=2, mode="summary") == (["a", "b"], [])
-    # A summary upload is not a mass upload, and a mass upload is not a summary upload.
-    assert attention.verify_capture_uploads(s3, "b", jobs[:1], 2, mode="mass") == ([], ["a"])
-    m = job("m", 5, 3)
-    _upload(s3, m)
-    assert attention.verify_capture_uploads(s3, "b", [m], 2, mode="summary") == ([], ["m"])
-    # rows must be P, the sums must share their [L, H] shape, and classes must cover every token.
-    for kw in ({"rows_delta": 1}, {"sum_mass_heads": 3}):
-        _upload_summary(s3, jobs[0], **kw)
-        assert attention.verify_capture_uploads(s3, "b", jobs[:1], 2, mode="summary") == ([], ["a"]), kw
-    short = summary_job("c", 5, 3)
-    for rank in range(2):
-        npz, meta = attention.rank_keys(short.key, rank)
-        blob = summary_npz(short.n_tokens, short.query_start, list(short.classes)[:-1])
-        s3.objects[npz] = blob
-        s3.objects[meta] = json.dumps({"n_tokens": short.n_tokens, "bytes": len(blob)}).encode()
-    assert attention.verify_capture_uploads(s3, "b", [short], 2, mode="summary") == ([], ["c"])
-
-
-class SummaryBox(FakeBox):
-    """FakeBox that uploads summary arrays, as the plugin does for a summary job."""
-
-    def attn_start(self, state: dict, payload: dict) -> dict:
-        self.batches.append(payload)
-        results: dict[str, dict] = {}
-        for line in payload["jobs"]:
-            assert line["mode"] == "summary"
-            n = len(line["prompt_token_ids"]) + len(line["completion_token_ids"])
-            ranks = {}
-            for rank in range(payload["tp"]):
-                blob = summary_npz(n, line["query_start"], line["classes"])
-                key = line["put_urls"][rank].split("signed/", 1)[1].split("?", 1)[0]
-                meta_key = line["meta_put_urls"][rank].split("signed/", 1)[1].split("?", 1)[0]
-                self.s3.objects[key] = blob
-                self.s3.objects[meta_key] = json.dumps({"n_tokens": n, "bytes": len(blob)}).encode()
-                ranks[str(rank)] = {"ok": True, "error": None, "gate_max_rel": 0.001}
-            results[line["job_id"]] = ranks
-        self._status = [{"running": False, "results": results, "error": None}]
-        return {"ok": True}
+def test_an_existing_capture_is_skipped_and_never_overwritten() -> None:
+    """Append-only: no presigned PUT is ever minted for a key that already exists."""
+    s3 = FakeAws()
+    done, partial, fresh = job("done", 5, 3), job("partial", 6, 3), job("fresh", 4, 2)
+    store_capture(s3, done)
+    s3.objects["p/run/partial.r0.json"] = b"{}"
+    before = dict(s3.objects)
+    box = CaptureBox(s3)
+    result = run(box, s3, [done, partial, fresh])
+    assert set(result.skipped_existing) == {"done", "partial"}
+    assert result.skipped_existing["partial"] == ["p/run/partial.r0.json"]
+    assert list(box.sent) == ["fresh"]
+    assert sorted(p["Key"] for p in s3.sent("presign")) == [
+        f"p/run/fresh.r{rank}.{suffix}" for rank in range(2) for suffix in ("json", "npz")]
+    assert {k: s3.objects[k] for k in before} == before
+    # A second invocation finds everything present and starts no batch at all.
+    again_box = CaptureBox(s3)
+    again = run(again_box, s3, [done, partial, fresh])
+    assert again_box.batches == [] and set(again.skipped_existing) == {"done", "partial", "fresh"}
 
 
 def test_run_capture_batches_sends_summary_jobs_and_verifies_their_arrays() -> None:
-    s3 = FakeS3()
-    box = SummaryBox(s3)
-    jobs = [summary_job("x", 4, 3), summary_job("y", 6, 2)]
-    result = attention.run_capture_batches(
-        box, {"public_ip": "x"}, "served", jobs, 2, lambda: s3, "bucket", mode="summary",
-        url_ttl_s=99, batch_timeout_s=10, poll_s=0)
+    s3 = FakeAws()
+    box = CaptureBox(s3)
+    result = run(box, s3, [job("x", 4, 3, "summary"), job("y", 6, 2, "summary")], mode="summary")
     assert sorted(result.verified) == ["x", "y"] and result.failed == {}
     line = box.batches[0]["jobs"][0]
     assert line["mode"] == "summary" and line["query_start"] == 6 and len(line["classes"]) == 8
-    # A mass job in a summary run is refused before anything is touched.
-    with pytest.raises(ValueError, match="mode"):
-        attention.run_capture_batches(box, {}, "s", [job("z", 3, 2)], 1, lambda: s3, "b",
-                                      mode="summary", url_ttl_s=99, batch_timeout_s=10)
+
+
+def test_job_keys_present_reads_every_page_and_only_the_jobs_own_keys() -> None:
+    own = ["p/q3.r0.json", "p/q3.r0.npz", "p/q3.r1.npz"]
+    s3 = FakeAws(dict.fromkeys([*own, "p/q30.r0.npz", "p/q2.r0.npz"], b"x"))
+    s3.page_size = 1
+    j = attention.mass_job("q3", (1,), (2,), [0, 3], "p/q3.npz")
+    assert attention.job_keys_present(s3, "b", j) == own
+    assert len(s3.sent("list_objects_v2")) == 3
+
+
+def test_a_failed_rank_a_missing_job_or_a_bad_shape_fails_the_job() -> None:
+    s3 = FakeAws()
+    box = CaptureBox(s3, gate_failures=["a"], lost={"b": (0, 1)}, bad_shape=["c"],
+                     agent_errors={"e": "e: 7/8 ranks done"})  # a collection timeout, not an engine death
+    jobs = [job("a", 4, 2), job("b", 5, 2), job("c", 6, 2), job("d", 3, 2), job("e", 2, 2)]
+    result = run(box, s3, jobs, batch_size=1)
+    assert result.verified == ["d"]
+    assert set(result.failed) == {"a", "b", "c", "e"}
+    assert "agent reported an error" in result.failed["e"] and not result.engine_died
+    assert "ok=false" in result.failed["a"] and "never reported" in result.failed["b"]
+    assert result.gates["a"]["0"] == 0.4  # the failing rank's gate is still on record
+
+
+def test_bad_arguments_raise_before_the_box_or_the_bucket_is_touched() -> None:
+    never = raiser(AssertionError("S3 client built"))
+    box = CaptureBox(FakeAws())
+    one = [job("x", 3, 2)]
+    for jobs, kw, match in [([job("x", 3, 2), job("x", 4, 2)], {}, "x"), (one, {"tp": 0}, "tp"),
+                            (one, {"batch_size": 0}, "batch"), (one, {"url_ttl_s": 10}, "must exceed"),
+                            (one, {"mode": "summary", "tp": 1}, "mode")]:
+        with pytest.raises(ValueError, match=match):
+            run(box, None, jobs, factory=never, **kw)
+    assert box.batches == []
+
+
+def verify(s3: FakeAws, j: attention.Job, mode: str | None = None) -> bool:
+    """Whether ``j`` alone verifies; the answer must name it either way."""
+    ok, bad = attention.verify_capture_uploads(s3, "b", [j], 2, mode=mode or j.mode)
+    assert ok + bad == [j.job_id]
+    return bool(ok)
+
+
+def _one_more_head(a: np.ndarray) -> np.ndarray:
+    return np.concatenate([a, a[:, :1]], axis=1)
+
+
+def test_verify_capture_uploads_needs_every_rank_and_the_right_row_count() -> None:
+    s3, jobs = FakeAws(), [job("q0", 5, 3), job("q1", 6, 2)]
+    check = functools.partial(attention.verify_capture_uploads, s3, "b", jobs, 2, sample=2, mode="mass")
+    for j in jobs:
+        store_capture(s3, j)
+    assert check() == (["q0", "q1"], [])
+    del s3.objects["p/run/q1.r1.npz"]  # rank 0 alone is perfect
+    assert check() == (["q0"], ["q1"])
+    store_capture(s3, jobs[0], corrupt=lambda _rank, blob: edit_npz(blob, mass=lambda a: a[:, :-1]))
+    assert check() == ([], ["q0", "q1"])
+
+
+def test_verify_capture_uploads_checks_a_rows_capture() -> None:
+    s3 = FakeAws()
+    j = attention.Job("q0", (1, 2, 3), (4, 5), (3, 4), "p/run/q0.npz")
+    for rows, positions, good in (((2, 2, 4, 5), (3, 4), True), ((2, 2, 4, 6), (3, 4), False),
+                                  ((2, 4, 5), (3, 4), False), ((2, 2, 4, 5), (2, 4), False)):
+        blob = npz_bytes({"rows": np.zeros(rows, np.float16), "positions": np.asarray(positions)})
+        for rank in range(2):
+            npz, meta = attention.rank_keys(j.key, rank)
+            s3.objects[npz], s3.objects[meta] = blob, json.dumps({"n_tokens": 5, "bytes": len(blob)}).encode()
+        assert verify(s3, j) is good, (rows, positions)
+
+
+def test_verify_capture_uploads_checks_the_summary_arrays_and_never_crosses_modes() -> None:
+    s3 = FakeAws()
+    jobs = [job("a", 5, 3, "summary"), job("b", 6, 2, "summary")]
+    for j in jobs:
+        store_capture(s3, j)
+    assert attention.verify_capture_uploads(s3, "b", jobs, 2, sample=2, mode="summary") == (["a", "b"], [])
+    m = job("m", 5, 3)
+    store_capture(s3, m)
+    j = jobs[0]
+    assert verify(s3, j) and not verify(s3, j, "mass") and not verify(s3, m, "summary")
+    assert not verify(s3, m, "rows")
+    # A version-3 upload has no class split; version 4 also requires the split and the answer sums.
+    for version, edits in (
+            (3, ({"rows": lambda a: a + 1}, {"sum_mass": _one_more_head}, {"classes": lambda a: a[:-1]})),
+            (4, ({attention.SUMMARY_BY_CLASS_ARRAY: None}, {"sum_mass_answer": None}, {"rows_answer": None},
+                 {attention.SUMMARY_BY_CLASS_ARRAY: _one_more_head},
+                 {"rows_answer": np.asarray(4, np.int64)}))):
+        for edit in edits:
+            store_capture(s3, j, version=version, corrupt=lambda _rank, blob: edit_npz(blob, **edit))
+            assert not verify(s3, j), edit
+    store_capture(s3, j, version=3)
+    assert verify(s3, j)
 
 
 # ------------------------------------------------------------------ engine death
 
-#: The agent's ``{"error": str(exc)}`` wording for each way a dead vLLM answers (copied from
-#: a real run's log): the in-flight request gets a 500, later ones a reset, a broken pipe or
-#: a refused connection once the server is gone.
+#: The agent's wording for each way a dead vLLM answers, copied from a real run's log.
 ENGINE_500 = "HTTP Error 500: Internal Server Error"
 ENGINE_RESET = "[Errno 104] Connection reset by peer"
 ENGINE_PIPE = "<urlopen error [Errno 32] Broken pipe>"
 ENGINE_REFUSED = "<urlopen error [Errno 111] Connection refused>"
+UP = {"healthy": True, "container": "running", "log_tail": ""}
+DOWN = {"healthy": False, "container": "exited", "log_tail": "EngineDeadError: step timed out"}
 
 
-class ScriptedBox(FakeBox):
-    """FakeBox whose jobs can report an agent-level error instead of ranks, plus a full /status.
-
-    ``agent_errors`` maps job id -> the agent's error string. A job without one uploads and
-    reports success like ``FakeBox``. ``full_status`` is what ``attn_full_status`` returns (or
-    raises, when it is an exception); every call is recorded in ``full_status_calls``.
-    """
-
-    def __init__(self, s3: FakeS3, agent_errors: dict, full_status: Any = None) -> None:
-        super().__init__(s3)
-        self.agent_errors = agent_errors
-        self.full_status = full_status if full_status is not None else {
-            "healthy": False, "container": "exited", "log_tail": "EngineDeadError: step timed out"}
-        self.full_status_calls = 0
-
-    def attn_start(self, state: dict, payload: dict) -> dict:
-        erroring = [line for line in payload["jobs"] if line["job_id"] in self.agent_errors]
-        rest = dict(payload, jobs=[line for line in payload["jobs"] if line not in erroring])
-        super().attn_start(state, rest)
-        self.batches[-1] = payload  # record the batch as it was sent
-        final = self._status[-1]
-        # Rebuild results in SEND order, as the agent's dict insertion order is.
-        merged = {}
-        for line in payload["jobs"]:
-            jid = line["job_id"]
-            if jid in self.agent_errors:
-                merged[jid] = {"error": self.agent_errors[jid]}
-            elif jid in final["results"]:
-                merged[jid] = final["results"][jid]
-        final["results"] = merged
-        return {"ok": True}
-
-    def attn_full_status(self, state: dict) -> dict:
-        self.full_status_calls += 1
-        if isinstance(self.full_status, BaseException):
-            raise self.full_status
-        return self.full_status
-
-
-def _sent_ids(box: FakeBox) -> list:
-    return [line["job_id"] for b in box.batches for line in b["jobs"]]
-
-
-def _death_run(box, s3, jobs, *, batch_size, hook=None):
-    return attention.run_capture_batches(
-        box, {"public_ip": "x"}, "served", jobs, 2, lambda: s3, "bucket",
-        batch_size=batch_size, url_ttl_s=99, batch_timeout_s=10, poll_s=0,
-        on_engine_death=hook)
-
-
-def _five_jobs():
-    # Longest first: j1 > j2 > ... > j5, so batches of 3 are [j1, j2, j3], [j4, j5].
-    return [job(f"j{i}", 40 - 5 * i, 3) for i in range(1, 6)]
+def death_run(errors: dict[str, str], status: Any = DOWN, *, hook=None):
+    """Five jobs in batches [j1, j2, j3], [j4, j5]; returns the box, the result and what the hook got."""
+    s3, seen = FakeAws(), []
+    box = CaptureBox(s3, agent_errors=errors, full_status=status)
+    result = run(box, s3, [job(f"j{i}", 40 - 5 * i, 3) for i in range(1, 6)], batch_size=3,
+                 on_engine_death=lambda got: seen.append(got) or (hook and hook()))
+    # Every job id lands in exactly one group.
+    groups = [*result.verified, *result.failed, *result.skipped_existing, *result.not_sent]
+    assert sorted(groups) == ["j1", "j2", "j3", "j4", "j5"]
+    return box, result, seen
 
 
 def test_engine_death_stops_further_batches_and_marks_the_rest_not_sent() -> None:
-    s3 = FakeS3()
-    box = ScriptedBox(s3, {"j2": ENGINE_500, "j3": ENGINE_REFUSED})
-    seen = []
-    result = _death_run(box, s3, _five_jobs(), batch_size=3, hook=seen.append)
-    # One batch only: nothing is sent once the engine is gone.
-    assert len(box.batches) == 1 and _sent_ids(box) == ["j1", "j2", "j3"]
-    assert result.verified == ["j1"]
-    # The job in flight when the engine died, and the job the agent still attempted after it,
-    # were sent: they are failures, each saying which.
-    assert set(result.failed) == {"j2", "j3"}
-    assert "engine died" in result.failed["j2"] and ENGINE_500 in result.failed["j2"]
-    assert "engine" in result.failed["j3"] and ENGINE_REFUSED in result.failed["j3"]
-    # The later batch was never handed to the agent: not sent, not failed, no URL minted.
+    box, result, seen = death_run({"j2": ENGINE_500, "j3": ENGINE_REFUSED})
+    assert list(box.sent) == ["j1", "j2", "j3"] and result.verified == ["j1"]
+    # The job in flight at the death and the one the agent still tried were sent: they failed.
+    assert result.failed == {"j2": f"engine died during this job: {ENGINE_500!r}",
+                             "j3": f"engine already dead: {ENGINE_REFUSED!r}"}
+    assert result.engine_died == f"j2: {ENGINE_500}"
+    # The later batch was never handed over, so no URL was minted for it.
     assert result.not_sent == ["j4", "j5"]
-    assert not any(k.startswith("p/run/j4.") or k.startswith("p/run/j5.") for k in s3.presigned)
-    assert result.engine_died is not None and "j2" in result.engine_died
-    # The hook got the full /status reply once, log tail included.
-    assert box.full_status_calls == 1
-    assert seen == [box.full_status] and seen[0]["log_tail"].startswith("EngineDeadError")
-    # Every job id lands in exactly one group.
-    groups = [set(result.verified), set(result.failed), set(result.skipped_existing), set(result.not_sent)]
-    assert sum(len(g) for g in groups) == 5 and set().union(*groups) == {f"j{i}" for i in range(1, 6)}
+    assert {p["Key"].split(".")[0] for p in box.s3.sent("presign")} == {"p/run/j1", "p/run/j2", "p/run/j3"}
+    assert box.full_status_calls == 1 and seen == [DOWN]
 
 
-@pytest.mark.parametrize("error", [ENGINE_500, ENGINE_RESET, ENGINE_PIPE, ENGINE_REFUSED])
-def test_each_engine_gone_wording_ending_a_batch_is_a_death(error) -> None:
-    s3 = FakeS3()
-    box = ScriptedBox(s3, {"j3": error})
-    result = _death_run(box, s3, _five_jobs(), batch_size=3)
-    assert len(box.batches) == 1 and result.not_sent == ["j4", "j5"]
-    assert result.engine_died is not None and set(result.failed) == {"j3"}
-
-
-def test_one_engine_error_followed_by_a_healthy_job_is_not_a_death() -> None:
-    """A 500 that a later job of the same batch survived cannot be read as a dead engine."""
-    s3 = FakeS3()
-    box = ScriptedBox(s3, {"j1": ENGINE_500})
-    result = _death_run(box, s3, _five_jobs(), batch_size=3)
-    assert len(box.batches) == 2 and _sent_ids(box) == ["j1", "j2", "j3", "j4", "j5"]
-    assert set(result.failed) == {"j1"} and "engine died" not in result.failed["j1"]
-    assert sorted(result.verified) == ["j2", "j3", "j4", "j5"]
-    assert result.not_sent == [] and result.engine_died is None
-    assert box.full_status_calls == 0  # no trailing engine error: health is not even asked
-
-
-def test_a_batch_ending_in_engine_errors_on_a_healthy_engine_is_not_a_death() -> None:
-    """The pattern alone is not enough: /status must corroborate that vLLM is down."""
-    s3 = FakeS3()
-    box = ScriptedBox(s3, {"j3": ENGINE_RESET},
-                      full_status={"healthy": True, "container": "running", "log_tail": ""})
-    seen = []
-    result = _death_run(box, s3, _five_jobs(), batch_size=3, hook=seen.append)
-    assert len(box.batches) == 2 and result.not_sent == [] and result.engine_died is None
-    assert set(result.failed) == {"j3"} and sorted(result.verified) == ["j1", "j2", "j4", "j5"]
-    assert box.full_status_calls == 1 and seen == []
-
-
-@pytest.mark.parametrize("status", [
-    {"healthy": False, "container": "running", "log_tail": "x"},
-    {"healthy": True, "container": "exited", "log_tail": "x"},
+@pytest.mark.parametrize("errors, status, dead, asked", [
+    *(({"j3": error}, DOWN, True, 1) for error in (ENGINE_500, ENGINE_RESET, ENGINE_PIPE, ENGINE_REFUSED)),
+    # Either unhealthy signal is enough, and so is a status that cannot be read.
+    ({"j3": ENGINE_REFUSED}, DOWN | {"container": "running"}, True, 1),
+    ({"j3": ENGINE_REFUSED}, DOWN | {"healthy": True}, True, 1),
+    ({"j3": ENGINE_REFUSED}, RuntimeError("agent unreachable"), True, 1),
+    # An engine error alone is not a death: the box answers that vLLM is up.
+    ({"j3": ENGINE_RESET}, UP, False, 1),
+    # A later job of the batch survived, a slow rank, no error: the status is not even asked.
+    ({"j1": ENGINE_500}, DOWN, False, 0),
+    ({"j3": "j3: 7/8 ranks done"}, DOWN, False, 0),
+    ({}, DOWN, False, 0),
 ])
-def test_either_unhealthy_signal_corroborates_a_death(status) -> None:
-    s3 = FakeS3()
-    box = ScriptedBox(s3, {"j3": ENGINE_REFUSED}, full_status=status)
-    result = _death_run(box, s3, _five_jobs(), batch_size=3)
-    assert len(box.batches) == 1 and result.not_sent == ["j4", "j5"]
+def test_an_engine_death_needs_a_trailing_engine_error_and_an_unhealthy_status(
+        errors, status, dead, asked) -> None:
+    box, result, seen = death_run(errors, status)
+    assert box.full_status_calls == asked and len(seen) == dead and len(box.batches) == (1 if dead else 2)
+    assert (result.engine_died is not None) is dead and result.not_sent == (["j4", "j5"] if dead else [])
+    assert set(result.failed) == set(errors)
+    assert dead or not any("engine died" in reason for reason in result.failed.values())
 
 
-def test_an_unreadable_status_after_engine_errors_counts_as_a_death() -> None:
-    """Stopping is the cheap mistake (the unsent jobs are recorded and re-runnable)."""
-    s3 = FakeS3()
-    box = ScriptedBox(s3, {"j3": ENGINE_REFUSED}, full_status=RuntimeError("agent unreachable"))
-    seen = []
-    result = _death_run(box, s3, _five_jobs(), batch_size=3, hook=seen.append)
-    assert len(box.batches) == 1 and result.not_sent == ["j4", "j5"] and result.engine_died
-    assert len(seen) == 1  # the hook still hears about it
-
-
-def test_a_rank_collection_timeout_is_not_an_engine_death() -> None:
-    s3 = FakeS3()
-    box = ScriptedBox(s3, {"j3": "j3: 7/8 ranks done"})
-    result = _death_run(box, s3, _five_jobs(), batch_size=3)
-    assert len(box.batches) == 2 and result.not_sent == [] and result.engine_died is None
-    assert box.full_status_calls == 0
-
-
-def test_a_hook_that_raises_does_not_lose_the_result() -> None:
-    s3 = FakeS3()
-    box = ScriptedBox(s3, {"j3": ENGINE_REFUSED})
-
-    def hook(status):
-        raise OSError("disk full")
-
-    result = _death_run(box, s3, _five_jobs(), batch_size=3, hook=hook)
-    assert result.not_sent == ["j4", "j5"] and result.verified == ["j1", "j2"]
-
-
-def test_without_engine_errors_the_full_status_is_never_asked() -> None:
-    """Fakes without attn_full_status keep working: it is called on the death path only."""
-    s3 = FakeS3()
-    box = FakeBox(s3)
-    box.gate_failures = {"j3"}
-    result = _death_run(box, s3, _five_jobs(), batch_size=3)
-    assert len(box.batches) == 2 and result.not_sent == [] and result.engine_died is None
+def test_a_death_hook_that_raises_does_not_lose_the_result() -> None:
+    _box, result, seen = death_run({"j3": ENGINE_REFUSED}, hook=raiser(OSError("disk full")))
+    assert len(seen) == 1 and result.not_sent == ["j4", "j5"] and result.verified == ["j1", "j2"]
 
 
 # ------------------------------------------------------------------ fill mode
 
-class FillBox(FakeBox):
-    """Fake box honouring the plugin's fill contract: a key that exists is answered 412 ("exists")
-    and left untouched; a rank whose npz existed uploads its meta with ``npz_put: "existing"``."""
-
-    def attn_start(self, state: dict, payload: dict) -> dict:
-        self.batches.append(payload)
-        results: dict[str, dict] = {}
-        for line in payload["jobs"]:
-            n = len(line["prompt_token_ids"]) + len(line["completion_token_ids"])
-            ranks = {}
-            for rank in range(payload["tp"]):
-                blob = mass_npz(n, line["query_start"], line["classes"])
-                key = line["put_urls"][rank].split("signed/", 1)[1].split("?", 1)[0]
-                meta_key = line["meta_put_urls"][rank].split("signed/", 1)[1].split("?", 1)[0]
-                npz_existed = key in self.s3.objects
-                if not npz_existed:
-                    self.s3.objects[key] = blob
-                if meta_key not in self.s3.objects:
-                    meta = {"n_tokens": n, "bytes": len(blob), "mode": "mass", "capture_version": 2,
-                            "tp": payload["tp"], "rank": rank}
-                    if npz_existed:
-                        meta["npz_put"] = "existing"
-                    self.s3.objects[meta_key] = json.dumps(meta).encode()
-                ranks[str(rank)] = {"ok": True, "error": None, "gate_max_rel": 0.001}
-            results[line["job_id"]] = ranks
-        self._status = [{"running": False, "results": results, "error": None}]
-        return {"ok": True}
-
-
-def _store_rank(s3: FakeS3, j: attention.Job, rank: int, *, meta: dict | None = None,
-                npz: bool = True, meta_obj: bool = True, tp: int = 2, **kw: Any) -> None:
-    """Store one rank's objects as an earlier run would have (meta bytes match its npz)."""
-    npz_key, meta_key = attention.rank_keys(j.key, rank)
-    blob = mass_npz(j.n_tokens, j.query_start, list(j.classes), **kw)
-    if npz:
-        s3.objects[npz_key] = blob
-    if meta_obj:
-        body = {"n_tokens": j.n_tokens, "bytes": len(blob), "mode": "mass", "capture_version": 2,
-                "tp": tp, "rank": rank}
-        body.update(meta or {})
-        s3.objects[meta_key] = json.dumps(body).encode()
-
-
-def _fill_run(box, s3, jobs, *, fill=True, mode="mass", tp=2):
-    return attention.run_capture_batches(
-        box, {"public_ip": "x"}, "served", jobs, tp, lambda: s3, "bucket", mode=mode,
-        url_ttl_s=99, batch_timeout_s=10, poll_s=0, fill=fill)
-
-
-def test_fill_mode_sends_a_partial_stem_and_skips_a_complete_one() -> None:
-    s3 = FakeS3()
+def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one() -> None:
+    s3 = FakeAws()
     part, done, fresh = job("part", 6, 3), job("done", 5, 3), job("fresh", 4, 2)
-    _store_rank(s3, part, 0)                    # rank 0 stored by an earlier run, rank 1 lost
-    for rank in range(2):
-        _store_rank(s3, done, rank)
+    store_capture(s3, part, ranks=[0])          # rank 0 stored by an earlier run, rank 1 lost
+    box = CaptureBox(s3)
+    result = run(box, s3, [part])
+    assert box.batches == [] and set(result.skipped_existing) == {"part"}
+    store_capture(s3, done)
     before = dict(s3.objects)
-    box = FillBox(s3)
-    result = _fill_run(box, s3, [part, done, fresh])
-    assert sorted(_sent_ids(box)) == ["fresh", "part"]
+    result = run(box, s3, [part, done, fresh], fill=True)
+    assert sorted(box.sent) == ["fresh", "part"]
     assert set(result.skipped_existing) == {"done"}
-    sent = {line["job_id"]: line for b in box.batches for line in b["jobs"]}
     # URLs for EVERY rank, existing ones included: the box answers those with "exists".
-    assert len(sent["part"]["put_urls"]) == len(sent["part"]["meta_put_urls"]) == 2
+    assert len(box.sent["part"]["put_urls"]) == len(box.sent["part"]["meta_put_urls"]) == 2
     assert sorted(result.verified) == ["fresh", "part"] and result.failed == {}
-    # Nothing that existed was replaced.
-    assert {k: s3.objects[k] for k in before} == before
+    assert {k: s3.objects[k] for k in before} == before  # nothing that existed was replaced
     assert attention.rank_keys(part.key, 1)[0] in s3.objects
 
 
-def test_without_fill_a_partial_stem_is_still_never_sent() -> None:
-    s3 = FakeS3()
-    part = job("part", 6, 3)
-    _store_rank(s3, part, 0)
-    box = FillBox(s3)
-    result = _fill_run(box, s3, [part], fill=False)
-    assert box.batches == [] and set(result.skipped_existing) == {"part"}
-
-
-def test_fill_completes_a_rank_whose_npz_exists_and_meta_is_missing() -> None:
-    """The npz of rank 1 landed earlier, its meta did not: the new meta says npz_put existing."""
-    s3 = FakeS3()
-    part = job("part", 6, 3)
-    _store_rank(s3, part, 0)
-    _store_rank(s3, part, 1, meta_obj=False)
-    box = FillBox(s3)
-    result = _fill_run(box, s3, [part])
-    assert result.verified == ["part"]
-    meta = json.loads(s3.objects[attention.rank_keys(part.key, 1)[1]])
-    assert meta["npz_put"] == "existing"
-
-
-@pytest.mark.parametrize("setup, needle", [
-    # Existing meta in the other mode: a mass job must not be completed with summary objects.
-    (lambda s3, j: _store_rank(s3, j, 0, meta={"mode": "summary", "capture_version": 3}), "mode"),
-    # Same mode, but an older capture format.
-    (lambda s3, j: _store_rank(s3, j, 0, meta={"capture_version": 1}), "capture_version"),
+@pytest.mark.parametrize("stored, damage, needle", [
+    ({"mode": "summary", "capture_version": 3}, None, "mode"),
+    ({"capture_version": 1}, None, "capture_version"),
     # A meta without a version is version 1.
-    (lambda s3, j: s3.objects.__setitem__(attention.rank_keys(j.key, 0)[1], b"{}"), "capture_version"),
-    # Captured with another tensor-parallel degree.
-    (lambda s3, j: _store_rank(s3, j, 0, meta={"tp": 4}), "tp"),
-    # Only an npz: there is no meta to read the mode from.
-    (lambda s3, j: _store_rank(s3, j, 0, meta_obj=False), "meta"),
-    # A key outside ranks 0..tp-1.
-    (lambda s3, j: (_store_rank(s3, j, 0), _store_rank(s3, j, 2)), "unexpected"),
+    ({}, lambda s3, j: s3.objects.update({attention.rank_keys(j.key, 0)[1]: b"{}"}), "capture_version"),
+    ({}, lambda s3, j: set_meta(s3, j, 0, tp=4), "tp"),
+    ({}, lambda s3, j: s3.objects.pop(attention.rank_keys(j.key, 0)[1]), "meta"),
+    ({"ranks": [0, 2]}, None, "unexpected"),  # a key outside ranks 0..tp-1
 ])
-def test_fill_refuses_a_stem_it_cannot_safely_complete(setup, needle) -> None:
-    s3 = FakeS3()
+def test_fill_refuses_a_stem_it_cannot_safely_complete(stored, damage, needle) -> None:
+    s3 = FakeAws()
     part, fresh = job("part", 6, 3), job("fresh", 4, 2)
-    setup(s3, part)
-    box = FillBox(s3)
-    result = _fill_run(box, s3, [part, fresh])
-    assert _sent_ids(box) == ["fresh"]
+    store_capture(s3, part, **{"ranks": [0], **stored})
+    if damage:
+        damage(s3, part)
+    box = CaptureBox(s3)
+    result = run(box, s3, [part, fresh], fill=True)
+    assert list(box.sent) == ["fresh"]
     assert "part" in result.failed and needle in result.failed["part"]
     assert "fill" in result.failed["part"]
-    assert not any(k.startswith("p/run/part.") for k in s3.presigned)
+    assert not any(url["Key"].startswith("p/run/part.") for url in s3.sent("presign"))
 
 
-def test_fill_accepts_a_meta_without_mode_as_a_mass_capture() -> None:
-    s3 = FakeS3()
+def test_fill_completes_a_missing_meta_and_reads_a_meta_without_a_mode_as_mass() -> None:
+    """Rank 1's npz landed earlier and its meta did not: the new meta says the npz existed."""
+    s3 = FakeAws()
     part = job("part", 6, 3)
-    npz_key, meta_key = attention.rank_keys(part.key, 0)
-    _store_rank(s3, part, 0)
-    meta = json.loads(s3.objects[meta_key])
-    del meta["mode"]
-    s3.objects[meta_key] = json.dumps(meta).encode()
-    result = _fill_run(FillBox(s3), s3, [part])
-    assert result.verified == ["part"]
+    store_capture(s3, part)
+    (_npz0, meta0), (_npz1, meta1) = (attention.rank_keys(part.key, rank) for rank in range(2))
+    del s3.objects[meta1]
+    s3.objects[meta0] = json.dumps(
+        {k: v for k, v in json.loads(s3.objects[meta0]).items() if k != "mode"}).encode()
+    assert run(CaptureBox(s3), s3, [part], fill=True).verified == ["part"]
+    assert json.loads(s3.objects[meta1])["npz_put"] == "existing"
 
 
-def test_capture_versions_match_the_plugin() -> None:
-    from smolbench.evals import payloads
-
-    source = payloads.attention_capture_plugin_py()
-    assert "\nCAPTURE_VERSION = 2\n" in source and "\nSUMMARY_CAPTURE_VERSION = 4\n" in source
-    assert "\nANSWER_CLASS = 4\n" in source and attention.ANSWER_CLASS == 4
-    assert attention.CAPTURE_VERSIONS == {"rows": 2, "mass": 2, "summary": 4}
-    # Every array the client requires of a version-4 summary is one the plugin stacks.
-    for name in attention.SUMMARY_V4_ARRAYS:
-        assert f'"{name}"' in source, name
-
-
-# ------------------------------------------------------------------ version 4 (class split, answer rows)
-def _summary_v4_npz(j: attention.Job, *, drop: tuple = (), by_class_heads: int | None = None,
-                    rows_answer: int | None = None) -> bytes:
-    """A version-4 summary upload of `j`: the version-3 arrays plus the class split and answer sums."""
-    arrays = dict(np.load(io.BytesIO(summary_npz(j.n_tokens, j.query_start, list(j.classes)))))
-    arrays["capture_version"] = np.asarray(4, np.int32)
-    layers, heads = arrays["sum_entropy"].shape
-    for name, tail in attention.SUMMARY_V4_ARRAYS.items():
-        h = by_class_heads if (by_class_heads and name == attention.SUMMARY_BY_CLASS_ARRAY) else heads
-        dtype = np.int64 if name.startswith("n_") else np.float64
-        arrays[name] = np.zeros((layers, h) + tail, dtype)
-    arrays["rows_answer"] = np.asarray(0 if rows_answer is None else rows_answer, np.int64)
-    for name in drop:
-        arrays.pop(name)
-    buf = io.BytesIO()
-    np.savez(buf, **arrays)
-    return buf.getvalue()
-
-
-def _put_v4(s3: FakeS3, j: attention.Job, tp: int = 2, **kw: Any) -> None:
-    for rank in range(tp):
-        npz, meta = attention.rank_keys(j.key, rank)
-        blob = _summary_v4_npz(j, **kw)
-        s3.objects[npz] = blob
-        s3.objects[meta] = json.dumps({"n_tokens": j.n_tokens, "bytes": len(blob)}).encode()
-
-
-def test_verify_requires_the_version_4_arrays_of_a_version_4_summary() -> None:
-    s3 = FakeS3()
-    j = summary_job("v4", 5, 3)
-    _put_v4(s3, j)
-    assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="summary") == (["v4"], [])
-    for kw in ({"drop": (attention.SUMMARY_BY_CLASS_ARRAY,)}, {"drop": ("sum_mass_answer",)},
-               {"drop": ("rows_answer",)}, {"by_class_heads": 3}, {"rows_answer": 4}):
-        _put_v4(s3, j, **kw)
-        assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="summary") == ([], ["v4"]), kw
-    # A version-3 upload (no class split) still verifies: the stored captures are of that kind.
-    _upload_summary(s3, j)
-    assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="summary") == (["v4"], [])
-
-
-@pytest.mark.parametrize("stored_version, refused", [(3, True), (4, False)])
-def test_fill_never_completes_a_version_3_summary_stem_with_version_4_objects(stored_version, refused) -> None:
-    s3 = FakeS3()
-    j = summary_job("s7", 6, 3)
-    npz_key, meta_key = attention.rank_keys(j.key, 0)
-    s3.objects[npz_key] = b"npz"
-    s3.objects[meta_key] = json.dumps({"mode": "summary", "capture_version": stored_version, "tp": 2}).encode()
-    reason = attention.fill_refusal(s3, "b", j, 2, "summary", [npz_key, meta_key])
-    if refused:
-        assert reason is not None and "capture_version" in reason and "this run writes 4" in reason, reason
-    else:
+@pytest.mark.parametrize("stored_version", [3, 4])
+def test_fill_never_completes_a_version_3_summary_with_version_4_objects(stored_version) -> None:
+    s3, j = FakeAws(), job("s7", 6, 3, "summary")
+    store_capture(s3, j, ranks=[0], version=stored_version)
+    reason = attention.fill_refusal(s3, "b", j, 2, "summary", list(attention.rank_keys(j.key, 0)))
+    if stored_version == 4:
         assert reason is None
+    else:
+        assert "capture_version" in reason and "this run writes 4" in reason
 
-
-def test_token_classes_marks_the_answer_tokens_class_4_only_when_asked() -> None:
-    table = {0: "", 1: "Hi", 2: " " * 40}
-    decode = lambda ids: [table[i] for i in ids]  # noqa: E731
-    plain = attention.token_classes([0, 1, 2], [7, 8, 9], decode)
-    assert plain == [2, 0, 1, 3, 3, 3]
-    assert attention.token_classes([0, 1, 2], [7, 8, 9], decode, answer_start=None) == plain
-    assert attention.token_classes([0, 1, 2], [7, 8, 9], decode, answer_start=1) == [2, 0, 1, 3, 4, 4]
-    assert attention.token_classes([0, 1, 2], [7, 8, 9], decode, answer_start=0)[3:] == [4, 4, 4]
-    assert attention.token_classes([0, 1, 2], [7, 8, 9], decode, answer_start=3) == plain
-    for bad in (-1, 4):
-        with pytest.raises(ValueError, match="answer_start"):
-            attention.token_classes([0, 1, 2], [7, 8, 9], decode, answer_start=bad)
-
-
-def test_mass_job_accepts_an_answer_suffix_and_refuses_misplaced_class_4() -> None:
-    ok = attention.mass_job("q0", (1, 2), (3, 4, 5), [0, 2, 3, 4, 4], "p/q0.npz", mode="summary")
-    assert ok.classes == (0, 2, 3, 4, 4)
-    assert attention.mass_job("q0", (1,), (3, 4), [0, 4, 4], "p/q0.npz").classes == (0, 4, 4)
-    for classes, needle in (([4, 3, 3], "prompt token"), ([0, 4, 3], "follows"),
-                            ([0, 3, 5], "outside"), ([0, 3, 2], "other than 3 or 4")):
-        with pytest.raises(ValueError, match=needle):
-            attention.mass_job("q0", (1,), (3, 4), classes, "p/q0.npz")
-
-
-# ------------------------------------------------------------------ npz_put: existing
 
 def test_verification_skips_only_the_size_check_for_an_existing_npz() -> None:
-    s3 = FakeS3()
+    s3 = FakeAws()
     j = job("q0", 5, 3)
-    _store_rank(s3, j, 0)
-    _store_rank(s3, j, 1)
+    store_capture(s3, j)
     npz0, meta0 = attention.rank_keys(j.key, 0)
-    meta = json.loads(s3.objects[meta0])
-    meta["bytes"] += 17                              # the new run's npz would have been larger
-    s3.objects[meta0] = json.dumps(meta).encode()
-    # Without the marker the size mismatch fails the job ...
-    assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="mass") == ([], ["q0"])
-    # ... with it, the stored npz is an earlier run's and only its size is not compared.
-    meta["npz_put"] = "existing"
-    s3.objects[meta0] = json.dumps(meta).encode()
-    assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="mass") == (["q0"], [])
-    # Every other check still applies to that rank: n_tokens ...
-    bad = dict(meta, n_tokens=j.n_tokens + 1)
-    s3.objects[meta0] = json.dumps(bad).encode()
-    assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="mass") == ([], ["q0"])
-    # ... the array content of the sampled rank ...
-    s3.objects[meta0] = json.dumps(meta).encode()
-    s3.objects[npz0] = mass_npz(j.n_tokens, j.query_start, list(j.classes), broken=True)
-    assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="mass") == ([], ["q0"])
-    # ... and the npz must still exist.
+    set_meta(s3, j, 0, bytes=json.loads(s3.objects[meta0])["bytes"] + 17)
+    assert not verify(s3, j)  # a size mismatch fails the job ...
+    set_meta(s3, j, 0, npz_put="existing")
+    assert verify(s3, j)  # ... unless the stored npz is an earlier run's
+    # Every other check still applies to that rank.
+    set_meta(s3, j, 0, n_tokens=j.n_tokens + 1)
+    assert not verify(s3, j)
+    set_meta(s3, j, 0, n_tokens=j.n_tokens)
+    good = s3.objects[npz0]
+    s3.objects[npz0] = edit_npz(good, mass=lambda a: a[:, :-1])
+    assert not verify(s3, j)
     del s3.objects[npz0]
-    assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="mass") == ([], ["q0"])
-    # A different marker value is not the exemption.
-    _store_rank(s3, j, 0, meta={"npz_put": "new"})
-    meta = json.loads(s3.objects[meta0])
-    meta["bytes"] += 1
-    s3.objects[meta0] = json.dumps(meta).encode()
-    assert attention.verify_capture_uploads(s3, "b", [j], 2, mode="mass") == ([], ["q0"])
+    assert not verify(s3, j)
+    s3.objects[npz0] = good
+    assert verify(s3, j)
+    set_meta(s3, j, 0, npz_put="new")  # a different marker value is not the exemption
+    assert not verify(s3, j)

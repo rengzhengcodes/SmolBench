@@ -9,16 +9,15 @@ path to avoid collisions with test-loader module names.
 
 | File | What it's for |
 | --- | --- |
-| `run_fleet.py` | Fleet entry point: arguments, lane selection, dry-run plan. |
+| `run_fleet.py` | Fleet entry point: arguments, lane selection, dry-run plan, lane gates, and resumable state. |
 | `lane_env.py` | Roster, per-lane environment/argv, and required `EC2_*` import order. |
-| `supervisor.py` | Live supervision, gates, restarts, shutdown, and resumable state. |
+| `supervisor.py` | Shared supervision of lanes and shards: launch, poll, restarts, halt, and shutdown. |
 | `policy.py` | Shared reclaim/crash classification, relaunch caps, and backoff. |
 | `fleet_status.py` | Read-only live-instance listing; library and standalone CLI. |
 | `fleet_teardown.py` | Lists or terminates instances left by `run_fleet.py`. |
 | `run_shards.py` | Supervises direct induction shard fleets. |
-| `shards.py` | Supervised shard process, logs, state, and restart counters. |
 
-Keep these files together: sibling loading resolves via `Path(__file__).parent`.
+Keep these files together: they import each other as siblings.
 
 ## scripts/deduction/horn/ -- Horn sweep and calibration drivers
 

@@ -1,8 +1,8 @@
 """Define fleet lanes, their environments, and subprocess commands.
 
-Load the induction driver before ec2 so its dotenv setup precedes ec2's
-environment-derived constants. ``lane_env`` returns a fresh allowlisted
-environment, keeping dry-run offline and lanes isolated.
+Loads the induction driver before `ec2` so its dotenv setup precedes `ec2`'s environment-derived
+constants. `lane_env` returns a fresh allowlisted environment, keeping dry-run offline and lanes
+isolated.
 """
 
 from __future__ import annotations
@@ -12,53 +12,33 @@ import logging
 import os
 import sys
 from dataclasses import dataclass
-from pathlib import Path
-from types import ModuleType
 from typing import Mapping, Optional
 
-_CONFIG_MODULE_NAME = "smolbench_fleet_config"
+from supervisor import DRIVER, VENV_PYTHON
 
-
-def _load_fleet_config() -> ModuleType:
-    # _config provides its own loader; scripts/fleet is not a package.
-    module = sys.modules.get(_CONFIG_MODULE_NAME)
-    if module is None:
-        spec = importlib.util.spec_from_file_location(
-            _CONFIG_MODULE_NAME, Path(__file__).resolve().parent / "_config.py"
-        )
-        sys.modules[_CONFIG_MODULE_NAME] = module = importlib.util.module_from_spec(
-            spec
-        )
-        spec.loader.exec_module(module)
-    return module
-
-
-_config = _load_fleet_config()
+from smolbench.evals.study_config import load_study_config, roster_keys
 
 # Must precede run_study's module-scope logging, which fixes the root handler.
 logging.basicConfig(level=logging.INFO)
 
-REPO_ROOT: Path = Path(__file__).resolve().parents[2]
-VENV_PYTHON: Path = REPO_ROOT / ".venv" / "bin" / "python"
-
-# Load the induction driver by path.
+# Load the induction driver by path: notebooks/ is not a package.
 # Its dotenv setup supplies the allowlisted AWS and cache variables.
-_RUN_STUDY_PATH = REPO_ROOT / "notebooks" / "induction" / "run_study.py"
-run_study = _config.load_module_by_path("induction_run_study", _RUN_STUDY_PATH)
+_spec = importlib.util.spec_from_file_location("induction_run_study", DRIVER)
+run_study = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = run_study
+_spec.loader.exec_module(run_study)
 
-# The cached ec2 import follows run_study's dotenv setup; reuse its hardware tables.
+# This import follows run_study's dotenv setup, which ec2 reads at import time.
 from smolbench.evals.providers.ec2 import (  # noqa: E402
-    _INSTANCE_GPU_COUNTS as _EC2_INSTANCE_GPU_COUNTS,
-)
-from smolbench.evals.providers.ec2 import _INSTANCE_GPU_NAMES as _EC2_INSTANCE_GPU_NAMES
-from smolbench.evals.providers.ec2 import (
     EC2_DEPLOY_SPECS,
     EC2_VLLM_IMAGE,
+    gpu_info,
 )
 
-# Exact constant names and values are pinned by tests/tooling/test_run_fleet.py.
-#: Shared source avoids a second region list.
-DEFAULT_REGIONS = _config.DEFAULT_REGIONS
+STUDY = load_study_config()
+#: Every tier hunts the configured fleet regions, in order. Tier D has no literal
+#: of its own because B200 placement is shifting.
+DEFAULT_REGIONS = ",".join(STUDY.fleet.regions)
 # Alias ec2's resolved image so fleet and provider cannot pin different digests; bump it in ec2.py.
 FLEET_IMAGE = EC2_VLLM_IMAGE
 # V4 runs digest-pinned v0.27.1 because its SM90 serving path uses Marlin MXFP4
@@ -75,196 +55,169 @@ LANE_REQUEST_TIMEOUT_OVERRIDES = {
     "deepseek-v4-pro": "14400",
 }
 
-TIER_INSTANCE_TYPES = {
-    # One GPU count preserves ec2.derive_tp = gcd(attention heads, GPU count)
-    # across reclaims; a tier-A reclaim may therefore wait for 1-GPU g6e capacity.
-    "A": "g6e.4xlarge,g6e.8xlarge",
-    "B": "g6e.12xlarge,g6e.24xlarge",
-    "C": "p5.48xlarge,p5e.48xlarge",
-    # Pro's native-SM100 recipe must run on B200, not p5e/p5en.
-    "D": "p6-b200.48xlarge",
-}
 
+@dataclass(frozen=True)
+class Tier:
+    """One hardware tier and the checkpoints it serves.
 
-def _tier_gpu_pin(tier: str) -> str:
-    """Derive a GPU pin from ec2's hardware tables to catch roster drift.
+    Every type in `instance_types` has one GPU count, preserving
+    `ec2.derive_tp` = gcd(attention heads, GPU count) across reclaims.
 
-    An empty-name pin passes ec2's substring check for any silicon, so tier C's
-    8-GPU pin blocks TP changes but cannot catch numeric-changing H100/H200 substitutions.
-
-    Parameters
-    ----------
-    tier : str
-        Instance-type hunt-list tier.
-
-    Returns
-    -------
-    str
-        EC2 GPU requirement pin.
-
-    Raises
-    ------
-    SystemExit
-        Unmappable or mixed-count hunt list; never ``assert`` under ``python -O``.
+    Attributes:
+        require_gpu: `EC2_REQUIRE_GPU` pin `"<name>:<count>"`; an empty name accepts any silicon.
+        budget_hours: Expected wall clock hours; the monitor alerts past twice that.
     """
-    types = TIER_INSTANCE_TYPES[tier].split(",")
-    unmapped = [
-        t
-        for t in types
-        if t not in _EC2_INSTANCE_GPU_COUNTS
-        or t.split(".", 1)[0] not in _EC2_INSTANCE_GPU_NAMES
-    ]
-    if unmapped:
-        raise SystemExit(
-            f"run_fleet: _tier_gpu_pin: tier {tier!r} hunts instance type(s) "
-            f"{unmapped} that ec2.py's _INSTANCE_GPU_COUNTS/_INSTANCE_GPU_NAMES "
-            "cannot map -- an unmappable hunt list cannot be pinned. Add the "
-            "type(s) to those tables in ec2.py, or drop them from "
-            "TIER_INSTANCE_TYPES."
-        )
-    counts = {_EC2_INSTANCE_GPU_COUNTS[t] for t in types}
-    if len(counts) != 1:
-        raise SystemExit(
-            f"run_fleet: _tier_gpu_pin: tier {tier!r}'s hunt list {types} spans "
-            f"GPU counts {sorted(counts)} -- exactly the tp-changing "
-            "capacity-reclaim defect EC2_REQUIRE_GPU exists to prevent. Narrow "
-            "TIER_INSTANCE_TYPES so every type in one tier shares one GPU count."
-        )
-    count = counts.pop()
-    names = {_EC2_INSTANCE_GPU_NAMES[t.split(".", 1)[0]] for t in types}
-    if len(names) == 1:
-        # A shared name can pin silicon and count.
-        return f"{names.pop().split()[0]}:{count}"
-    # Tier C accepts H100/H200 but requires the shared count.
-    return f":{count}"
+
+    name: str
+    instance_types: str
+    require_gpu: str
+    budget_hours: int
+    members: tuple[str, ...]
 
 
-#: Per-tier GPU pins; a count-only pin allows tier C silicon alternatives.
-TIER_REQUIRE_GPU: dict[str, str] = {
-    tier: _tier_gpu_pin(tier) for tier in TIER_INSTANCE_TYPES
-}
-
-# Tier D uses DEFAULT_REGIONS rather than a literal because B200 placement is shifting.
-TIER_REGIONS = {"D": DEFAULT_REGIONS}
-TIER_BUDGET_HOURS = {"A": 9, "B": 9, "C": 10, "D": 14}
-
-TIER_MEMBERS = {
+TIERS = (
+    # A tier-A reclaim may wait for 1-GPU g6e capacity.
+    Tier(
+        "A",
+        "g6e.4xlarge,g6e.8xlarge",
+        "L40S:1",
+        9,
+        ("nemotron-3-nano-4b", "gemma-4-e2b", "ministral-3-3b"),
+    ),
     # gemma-4-12b needs tier B's four GPUs for tp=4.
-    "A": ("nemotron-3-nano-4b", "gemma-4-e2b", "ministral-3-3b"),
-    "B": (
-        "qwen3.5-27b",
-        "nemotron-3-nano-30b-a3b",
-        "gemma-4-12b",
-        "gemma-4-31b",
-        "glm-4.7-flash",
-        "ministral-3-8b",
-        "ministral-3-14b",
-        "exaone-4.0-32b",
-        "exaone-4.5-33b",
+    Tier(
+        "B",
+        "g6e.12xlarge,g6e.24xlarge",
+        "L40S:4",
+        9,
+        (
+            "qwen3.5-27b",
+            "nemotron-3-nano-30b-a3b",
+            "gemma-4-12b",
+            "gemma-4-31b",
+            "glm-4.7-flash",
+            "ministral-3-8b",
+            "ministral-3-14b",
+            "exaone-4.0-32b",
+            "exaone-4.5-33b",
+        ),
     ),
-    "C": (
-        "qwen3.5-122b-a10b",
-        "qwen3.5-397b-a17b",
-        "nemotron-3-super-120b-a12b",
-        "glm-4.5-air",
-        "k-exaone-236b-a23b",
+    # H100 and H200 both qualify, so this pin blocks TP changes but cannot catch
+    # numeric-changing silicon substitutions.
+    Tier(
+        "C",
+        "p5.48xlarge,p5e.48xlarge",
+        ":8",
+        10,
+        (
+            "qwen3.5-122b-a10b",
+            "qwen3.5-397b-a17b",
+            "nemotron-3-super-120b-a12b",
+            "glm-4.5-air",
+            "k-exaone-236b-a23b",
+        ),
     ),
-    # Flash's SM100 recipe requires tier D's B200 hunt list.
-    "D": ("glm-4.7", "deepseek-v3.1", "deepseek-v4-pro", "deepseek-v4-flash"),
-}
+    # The DeepSeek-V4 native-SM100 recipes must run on B200, not p5e/p5en.
+    Tier(
+        "D",
+        "p6-b200.48xlarge",
+        "B200:8",
+        14,
+        ("glm-4.7", "deepseek-v3.1", "deepseek-v4-pro", "deepseek-v4-flash"),
+    ),
+)
 
 
 @dataclass(frozen=True)
 class Lane:
     """A checkpoint's spec key, analysis tag, and hardware tier.
 
-    ``key`` also names vLLM's ``--served-model-name``; everything else is derived
-    below so a tier constant cannot go stale in a per-lane copy.
+    Attributes:
+        key: Spec key, also passed as vLLM's `--served-model-name`.
     """
 
     key: str
     tag: str
-    tier: str
-
-    @property
-    def instance_types(self) -> str:
-        """Return this lane's allowed EC2 instance types."""
-        return TIER_INSTANCE_TYPES[self.tier]
-
-    @property
-    def regions(self) -> str:
-        """Return this lane's allowed EC2 regions."""
-        return TIER_REGIONS.get(self.tier, DEFAULT_REGIONS)
+    tier: Tier
 
     @property
     def experiment_tag(self) -> str:
-        """Return the shared ``smolbench:experiment`` tag."""
-        return f"{_config.SCALING_TAG_PREFIX}{self.key}"
+        """Return the shared `smolbench:experiment` tag."""
+        return f"{STUDY.fleet.tag_prefix}{self.key}"
 
     @property
     def state_file(self) -> str:
         """Return the state basename used by this lane's EC2 instance.
 
-        The tag's ``scaling-`` and this file's ``scaling_`` prefixes are
-        independent by construction.
+        The tag's `scaling-` and this file's `scaling_` prefixes are independent by construction.
         """
 
         return f".ec2_state_scaling_{self.key}.json"
 
-    @property
-    def budget_hours(self) -> int:
-        """Expected wall-clock hours for this tier; ``supervisor._monitor_tick`` alerts past 2x."""
-        return TIER_BUDGET_HOURS[self.tier]
+
+def _gpu_pin_guard() -> None:
+    """Reject a tier whose GPU pin is not the one ec2's hardware table gives its types.
+
+    A pin names the silicon only where every type shares it. Raises SystemExit
+    instead of asserting because `python -O` strips assertions.
+    """
+    for tier in TIERS:
+        types = tier.instance_types.split(",")
+        gpus = {itype: gpu_info(itype) for itype in types}
+        unmapped = [itype for itype, gpu in gpus.items() if gpu is None]
+        if unmapped:
+            raise SystemExit(
+                f"run_fleet: tier {tier.name!r} hunts instance type(s) {unmapped} that "
+                "ec2.py's _INSTANCE_GPUS cannot map, so it cannot be pinned. Add them "
+                "there, or drop them from TIERS in lane_env.py."
+            )
+        counts = {count for _, count in gpus.values()}
+        if len(counts) != 1:
+            raise SystemExit(
+                f"run_fleet: tier {tier.name!r}'s hunt list {types} spans GPU counts "
+                f"{sorted(counts)}, so a capacity reclaim would change tp. Narrow it "
+                "in lane_env.py until every type shares one GPU count."
+            )
+        names = {name.split()[0] for name, _ in gpus.values()}
+        pin = f"{names.pop() if len(names) == 1 else ''}:{counts.pop()}"
+        if tier.require_gpu != pin:
+            raise SystemExit(
+                f"run_fleet: tier {tier.name!r} pins {tier.require_gpu!r}, but {types} "
+                f"carry {pin!r}. Fix require_gpu in lane_env.py."
+            )
 
 
 def _drift_guard() -> None:
     """Reject tier overlap or drift from the config and deployment roster.
 
-    Raises ``SystemExit``, never ``assert`` because ``python -O`` strips assertions.
+    Raises SystemExit instead of asserting because `python -O` strips assertions.
     """
-    flat = [key for keys in TIER_MEMBERS.values() for key in keys]
-    flat_set = set(flat)
-    if len(flat) != len(flat_set):
-        seen: set[str] = set()
-        dupes: set[str] = set()
-        for key in flat:
-            (dupes if key in seen else seen).add(key)
-        raise SystemExit(
-            f"run_fleet: TIER_MEMBERS lists {sorted(dupes)} in more than one tier -- "
-            "tiers must be pairwise disjoint."
-        )
-
-    roster_key_set = set(_config.ROSTER_KEYS)
-    spec_keys = set(EC2_DEPLOY_SPECS) - {"qwen2.5-1.5b"}
-    problems = []
-    if flat_set != roster_key_set:
-        problems.append(
-            f"TIER_MEMBERS vs the study config's roster differ by "
-            f"{sorted(flat_set.symmetric_difference(roster_key_set))}"
-        )
-    if flat_set != spec_keys:
-        problems.append(
-            "TIER_MEMBERS vs EC2_DEPLOY_SPECS (minus qwen2.5-1.5b) differ by "
-            f"{sorted(flat_set.symmetric_difference(spec_keys))}"
-        )
-    if problems:
-        raise SystemExit(
-            "run_fleet: lane roster drift detected -- " + "; ".join(problems) + ". "
-            "A rung added to (or removed from) EC2_DEPLOY_SPECS or "
-            "smolbench/evals/study_config.toml's [roster] without a matching "
-            "edit to TIER_MEMBERS in this file would silently never run, "
-            "shipping 20 of 21 ladders with no error. Fix TIER_MEMBERS."
-        )
+    members = sorted(key for tier in TIERS for key in tier.members)
+    for source, keys in (
+        ("study_config.toml's [roster]", set(roster_keys())),
+        (
+            "EC2_DEPLOY_SPECS (minus qwen2.5-1.5b)",
+            {*EC2_DEPLOY_SPECS} - {"qwen2.5-1.5b"},
+        ),
+    ):
+        if members != sorted(keys):
+            differing = sorted(keys.symmetric_difference(members))
+            raise SystemExit(
+                f"run_fleet: lane roster drift: TIERS vs {source} differ by "
+                f"{differing or 'a key listed twice in TIERS'}. A rung missing from "
+                "TIERS would silently never run. Fix TIERS in lane_env.py."
+            )
 
 
-# Validate keys before building LANES from ROSTER_TAGS.
+# Validate the tiers before building LANES from the roster tags.
+_gpu_pin_guard()
 _drift_guard()
 
 #: Spec key to validated lane.
 LANES: dict[str, Lane] = {
-    key: Lane(key=key, tag=_config.ROSTER_TAGS[key], tier=tier)
-    for tier, keys in TIER_MEMBERS.items()
-    for key in keys
+    key: Lane(key=key, tag=STUDY.roster.tags[key], tier=tier)
+    for tier in TIERS
+    for key in tier.members
 }
 
 
@@ -294,34 +247,20 @@ PASSTHROUGH_ENV: tuple[str, ...] = (
 
 
 def lane_env(
-    lane: Lane, phase: str, base_env: Optional[Mapping[str, str]] = None
+    lane: Lane, base_env: Optional[Mapping[str, str]] = None
 ) -> dict[str, str]:
     """Build an isolated lane environment.
 
-    Lane image pins override operator exports, which override ec2's default.
-    Always return a new dict and never mutate ``base_env``: across 21 lanes,
-    lane N+1 could otherwise inherit lane N's tag and state file and reattach to
-    the wrong instance.
+    Lane image pins override operator exports, which override `ec2`'s default. Always returns a
+    new dict and never mutates `base_env`: across 21 lanes, lane N+1 could otherwise inherit lane
+    N's tag and state file and reattach to the wrong instance.
 
-    Parameters
-    ----------
-    lane : Lane
-        Lane configuration.
-    phase : str
-        Subprocess phase: induction or shutdown.
-    base_env : Optional[Mapping[str, str]], optional
-        Source environment; ``None`` reads ``os.environ``.
+    Args:
+        base_env: Source environment; None reads `os.environ`.
 
-    Returns
-    -------
-    dict[str, str]
+    Returns:
         Lane subprocess environment.
     """
-    if phase not in ("induction", "shutdown"):
-        raise ValueError(
-            f"lane_env: unknown phase {phase!r}; expected induction/shutdown"
-        )
-
     if base_env is None:
         base_env = os.environ
 
@@ -335,9 +274,9 @@ def lane_env(
             # A private state file prevents cross-lane reattachment.
             "INDUCTION_STATE_FILE": lane.state_file,
             "INDUCTION_MODELS": lane.key,
-            "EC2_INSTANCE_TYPES": lane.instance_types,
-            "EC2_REGIONS": lane.regions,
-            "EC2_REQUIRE_GPU": TIER_REQUIRE_GPU[lane.tier],
+            "EC2_INSTANCE_TYPES": lane.tier.instance_types,
+            "EC2_REGIONS": DEFAULT_REGIONS,
+            "EC2_REQUIRE_GPU": lane.tier.require_gpu,
             # vLLM serves one sequence, so client fan-out only increases latency.
             "EC2_MAX_PARALLEL_REQUESTS": "1",
             "EC2_MAX_LIFETIME_MIN": MAX_LIFETIME_MIN,
@@ -361,37 +300,7 @@ _SHUTDOWN_SNIPPET = (
     "shutdown_instance()"
 )
 
-
-def lane_command(lane: Lane, phase: str) -> list[str]:
-    """Build a lane subprocess command.
-
-    Shutdown requires the lane environment so ``EC2_EXPERIMENT_TAG`` and
-    ``EC2_STATE_FILE`` resolve to this lane's box.
-
-    Parameters
-    ----------
-    lane : Lane
-        Lane configuration.
-    phase : str
-        Subprocess phase.
-
-    Returns
-    -------
-    list[str]
-        Argument vector.
-
-    Raises
-    ------
-    ValueError
-        Phase outside induction or shutdown.
-    """
-    if phase == "induction":
-        return [
-            str(VENV_PYTHON),
-            str(REPO_ROOT / "notebooks" / "induction" / "run_study.py"),
-        ]
-    if phase == "shutdown":
-        return [str(VENV_PYTHON), "-c", _SHUTDOWN_SNIPPET]
-    raise ValueError(
-        f"lane_command: unknown phase {phase!r}; expected induction/shutdown"
-    )
+#: Subprocess commands. Shutdown needs the lane's environment too, so that
+#: ``EC2_EXPERIMENT_TAG`` and ``EC2_STATE_FILE`` resolve to that lane's box.
+INDUCTION_CMD: list[str] = [str(VENV_PYTHON), str(DRIVER)]
+SHUTDOWN_CMD: list[str] = [str(VENV_PYTHON), "-c", _SHUTDOWN_SNIPPET]

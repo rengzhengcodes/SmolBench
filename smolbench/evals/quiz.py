@@ -43,17 +43,7 @@ class ToF(QnA):
     def condition(ans: str) -> bool:
         """Convert a raw response to a boolean.
 
-        Strip nonletters; accept only ``true`` or ``false``.
-
-        Parameters
-        ----------
-        ans : str
-            Raw model response.
-
-        Returns
-        -------
-        bool
-            Parsed true/false answer.
+        Strips non-letters and accepts only ``true`` or ``false``.
         """
         # `isalpha` retains Unicode letters without a maintained charset.
         cleaned_ans = "".join([char for char in ans if char.isalpha()])
@@ -76,19 +66,9 @@ class Numeric(QnA):
 
     @staticmethod
     def condition(ans: str) -> int:
-        """Extract the first response integer.
+        """Extract the first integer from ``ans``.
 
-        First-match handles responses with working.
-
-        Parameters
-        ----------
-        ans : str
-            Raw model response.
-
-        Returns
-        -------
-        int
-            First integer in the response.
+        First-match handles responses that include working.
         """
         m = re.search(r"-?\d+", ans)
         if m is None:
@@ -165,14 +145,9 @@ class Marks:
         return yaml.safe_dump(asdict(self), default_flow_style=False, indent=4)
 
     def dump(self, path: Path) -> None:
-        """Write YAML atomically.
+        """Write YAML atomically to ``path``.
 
         Resume skips require intact existing files.
-
-        Parameters
-        ----------
-        path : Path
-            Destination path for the YAML document.
         """
         tmp = f"{path}.tmp"
         with open(tmp, "w", encoding="utf-8") as file:

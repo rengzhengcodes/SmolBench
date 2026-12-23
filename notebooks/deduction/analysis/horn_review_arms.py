@@ -35,7 +35,7 @@ BELOW_FLOOR = {"ministral-3-8b", "ministral-3-3b"}
 
 
 def bedrock_table(path: Path, rng: random.Random) -> list[str]:
-    """Markdown rows for the Bedrock models, in file order."""
+    """Return Markdown table rows for the Bedrock models, in file order."""
     cells: dict[str, dict[str, dict[int, list[bool]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list))
     )
@@ -60,7 +60,7 @@ def bedrock_table(path: Path, rng: random.Random) -> list[str]:
 
 
 def haiku_tables(cells_path: Path, calib_path: Path) -> list[str]:
-    """Markdown for the Haiku m = 160 arms and the lem calibration ladder."""
+    """Return Markdown tables for the Haiku m = 160 arms and lem calibration ladder."""
     by_arm: dict[str, list[bool]] = defaultdict(list)
     with cells_path.open(newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh):
@@ -79,7 +79,7 @@ def haiku_tables(cells_path: Path, calib_path: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Write ``review_table.md`` next to the cell files."""
+    """Write review_table.md next to the cell files and print it."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--review", type=Path, default=REVIEW)
     a = ap.parse_args(argv)

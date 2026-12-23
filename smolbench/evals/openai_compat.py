@@ -25,28 +25,18 @@ METADATA_TIMEOUT_S: int = 120
 def metadata_get(url: str, api_key: str, *, check_status: bool) -> Any:
     """Fetch a bearer-authenticated metadata JSON body.
 
-    Parameters
-    ----------
-    url : str
-        Metadata endpoint URL.
-    api_key : str
-        Bearer token for the request.
-    check_status : bool
-        True raises before parsing (``list_models``: AWS, EC2).
+    Args:
+        url: Metadata endpoint URL.
+        api_key: Bearer token for the request.
+        check_status: When True, raise before parsing (``list_models``: AWS, EC2).
 
-    Returns
-    -------
-    Any
+    Returns:
         Parsed JSON response body.
 
-    Raises
-    ------
-    requests.exceptions.HTTPError
-        4xx/5xx, when ``check_status`` is True.
-    requests.exceptions.RequestException
-        Connection-level failure, either way.
-    requests.exceptions.JSONDecodeError
-        Non-JSON body, even on a 2xx.
+    Raises:
+        requests.exceptions.HTTPError: On 4xx/5xx when ``check_status`` is True.
+        requests.exceptions.RequestException: On connection-level failure.
+        requests.exceptions.JSONDecodeError: On non-JSON body, even on a 2xx.
     """
     response = requests.get(
         url=url,
@@ -58,48 +48,20 @@ def metadata_get(url: str, api_key: str, *, check_status: bool) -> Any:
     return response.json()
 
 
-def is_retryable_request_error(err: requests.exceptions.RequestException) -> bool:
-    """Classify retryable chat-completions errors.
-
-    Retry 429, 5xx, and non-HTTP failures; other 4xx are permanent.
-
-    Parameters
-    ----------
-    err : requests.exceptions.RequestException
-        Request failure to classify.
-
-    Returns
-    -------
-    bool
-        Whether the request should be retried.
-    """
-    if isinstance(err, requests.exceptions.HTTPError):
-        response = err.response
-        if response is None:
-            return True
-        return response.status_code == 429 or 500 <= response.status_code < 600
-    return True
-
-
 def collect_stream(response: requests.Response) -> Dict[str, Any]:
     """Reassemble SSE into the non-streamed response shape.
 
     Streaming keeps long generations from being dropped during a quiet socket.
 
-    Parameters
-    ----------
-    response : requests.Response
-        An open ``requests.post(..., stream=True)`` response.
+    Args:
+        response: An open ``requests.post(..., stream=True)`` response.
 
-    Returns
-    -------
-    dict
-        Parsed stream containing choices and token usage.
+    Returns:
+        Parsed stream containing choices, token usage, and reported model.
 
-    Raises
-    ------
-    requests.exceptions.ChunkedEncodingError
-        A malformed SSE chunk.
+    Raises:
+        requests.exceptions.ChunkedEncodingError: On a non-UTF-8 SSE line, malformed
+            SSE chunk, or stream ending without ``[DONE]`` or ``finish_reason``.
     """
     content_parts: List[str] = []
     reasoning_parts: List[str] = []
@@ -171,21 +133,6 @@ def collect_stream(response: requests.Response) -> Dict[str, Any]:
     }
 
 
-def _identity_body_model(model: str) -> str:
-    """Default: the caller-facing model id goes in the request body verbatim."""
-    return model
-
-
-def _no_system_prompt(model: str) -> Optional[str]:
-    """Default: no provider-injected system prompt for any model."""
-    return None
-
-
-def _no_extra_headers(model: str) -> Dict[str, str]:
-    """Default: no provider-specific request headers beyond auth/content-type."""
-    return {}
-
-
 def grade(
     quiz: Quiz,
     responses: List[Tuple[str, Optional[str]]],
@@ -194,28 +141,23 @@ def grade(
 ) -> Marks:
     """Grade ``(content, reasoning)`` responses in quiz order.
 
-    Preserve compliance independently of score so malformed correct answers remain visible.
+    Compliance is preserved independently of score so malformed correct answers
+    remain visible.
 
-    Parameters
-    ----------
-    quiz : Quiz
-        Questions whose responses are graded.
-    responses : List[Tuple[str, Optional[str]]]
-        Content and reasoning responses in quiz order.
-    model : str
-        Model whose response parser is selected.
-    log_invalid : bool
-        Log unparseable responses at INFO.
+    Args:
+        quiz: Questions whose responses are graded.
+        responses: Content and reasoning pairs in quiz order.
+        model: Model label stored on the returned ``Marks``.
+        log_invalid: Log unparseable responses at INFO.
 
-    Returns
-    -------
-    Marks
+    Returns:
         Marks for the quiz responses.
     """
     from smolbench.evals.parsing import parse_for
 
     mark_list: List[Mark] = []
     for q, (raw, reasoning) in zip(quiz, responses):
+        score: Optional[int] = None
         try:
             parsed = parse_for(q, raw)
         except Exception as exc:  # noqa: BLE001 -- preserve expensive runs.
@@ -223,42 +165,25 @@ def grade(
                 f"grade: parser raised on a response, marking invalid: "
                 f"{type(exc).__name__}: {exc}"
             )
-            mark_list.append(
-                Mark(
-                    query=q.prompt,
-                    answer=q.answer,
-                    response=raw,
-                    reasoning=reasoning,
-                    score=None,
-                    compliance="parser-error",
-                )
-            )
-            continue
-        if parsed.value is None:
-            if log_invalid:
-                logging.info(
-                    f"unparseable response ({parsed.violation}): {raw[:120]!r}"
-                )
-            mark_list.append(
-                Mark(
-                    query=q.prompt,
-                    answer=q.answer,
-                    response=raw,
-                    reasoning=reasoning,
-                    score=None,
-                    compliance=parsed.violation,
-                )
-            )
-            continue
-        # Avoid treating a future falsy violation label as compliant.
-        compliance = COMPLIANT if parsed.violation is None else parsed.violation
+            compliance = "parser-error"
+        else:
+            if parsed.value is None:
+                if log_invalid:
+                    logging.info(
+                        f"unparseable response ({parsed.violation}): {raw[:120]!r}"
+                    )
+                compliance = parsed.violation
+            else:
+                # Avoid treating a future falsy violation label as compliant.
+                compliance = COMPLIANT if parsed.violation is None else parsed.violation
+                score = int(q.score(parsed.value))
         mark_list.append(
             Mark(
                 query=q.prompt,
                 answer=q.answer,
                 response=raw,
                 reasoning=reasoning,
-                score=int(q.score(parsed.value)),
+                score=score,
                 compliance=compliance,
             )
         )
@@ -266,17 +191,7 @@ def grade(
 
 
 def _render_progress(done: int, total: int, model: str) -> None:
-    """Render the completion progress bar.
-
-    Parameters
-    ----------
-    done : int
-        Number of completed prompts.
-    total : int
-        Total prompts being evaluated.
-    model : str
-        Model name shown in the bar.
-    """
+    """Render the completion progress bar."""
     filled: int = 30 if total == 0 else int(30 * done / total)
     filled_bar: str = "#" * filled + "-" * (30 - filled)
     pct: float = 100.0 if total == 0 else 100.0 * done / total
@@ -325,12 +240,10 @@ class ChatClient:
     connection: Callable[[str], Tuple[str, str]]
     #: Model context window.
     context_length: Callable[[str], int]
-    #: Request-body model id.
-    body_model: Callable[[str], str] = _identity_body_model
-    #: Provider system prompt, keeping user prompts byte-identical.
-    system_prompt: Callable[[str], Optional[str]] = _no_system_prompt
-    #: Extra headers; client auth/content type win on collisions.
-    extra_headers: Callable[[str], Dict[str, str]] = _no_extra_headers
+    #: Request-body model id; by default the caller-facing id.
+    body_model: Callable[[str], str] = lambda model: model
+    #: Provider system prompt, keeping user prompts byte-identical; none by default.
+    system_prompt: Callable[[str], Optional[str]] = lambda model: None
     #: Retry delay.
     retry_backoff_s: int = 60
     #: Short connect timeout so dead endpoints retry promptly.
@@ -344,17 +257,12 @@ class ChatClient:
     on_unreachable: Optional[Callable[[Exception], None]] = None
 
     def _flag(self, suffix: str) -> bool:
-        """Read a call-time boolean environment flag.
+        """Read a call-time boolean environment flag ``{env_prefix}_{suffix}``.
 
-        Parameters
-        ----------
-        suffix : str
-            Suffix appended to ``env_prefix`` to form the environment-variable name.
+        Defaults to ``False`` when unset.
 
-        Returns
-        -------
-        bool
-            The parsed flag value.
+        Raises:
+            ValueError: If the variable value is not a recognized boolean token.
         """
         var = f"{self.env_prefix}_{suffix}"
         raw = os.getenv(var, "0").strip().lower()
@@ -383,38 +291,31 @@ class ChatClient:
     ) -> ChatResult:
         """Query a model and return its complete response.
 
-        Extra arguments cannot override the seed or streaming keys.
+        Extra arguments cannot override the seed or streaming keys. Reads
+        ``{env_prefix}_STREAM_COMPLETIONS``, ``{env_prefix}_INFO``, and
+        ``{env_prefix}_INFO_RESPONSE``.
 
-        Parameters
-        ----------
-        prompt : str
-            User prompt to send.
-        model : str
-            Model to query.
-        seed : int
-            Decoding seed, sent with every request.
-        system : str, optional
-            Extra system message.
-        context_length : int, optional
-            Token budget used to warn when responses approach the limit.
-        extra_args : dict, optional
-            Extra request fields merged before protected seed and stream keys.
-        request_timeout : int, optional
-            Per-request read timeout in seconds, overriding ``read_timeout_s``.
-        max_retries : int, optional
-            Cap on retryable failures (HTTP 429/5xx or connection-level).
+        Args:
+            prompt: User prompt to send.
+            model: Model to query.
+            seed: Decoding seed, sent with every request.
+            system: Extra system message, placed after the provider system prompt.
+            context_length: Token budget used to warn when ``total_tokens`` exceeds
+                the limit or is omitted.
+            extra_args: Extra request fields merged before protected seed and stream keys.
+            request_timeout: Per-request read timeout in seconds, overriding
+                ``read_timeout_s``.
+            max_retries: Cap on retryable failures (HTTP 429/5xx or other
+                ``RequestException`` failures, including timeouts and connection errors).
 
-        Returns
-        -------
-        ChatResult
+        Returns:
             Full chat-completion result.
 
-        Raises
-        ------
-        requests.exceptions.RequestException
-            A non-retryable HTTP error (4xx other than 429).
-        RuntimeError
-            ``max_connection_failures`` consecutive connection-level failures tripped first.
+        Raises:
+            requests.exceptions.RequestException: On a non-retryable HTTP error
+                (4xx other than 429), or when ``max_retries`` is exhausted.
+            RuntimeError: When ``max_connection_failures`` consecutive
+                ``ConnectionError`` failures occur.
         """
         sys_prompt = self.system_prompt(model)
         messages: List[Dict[str, str]] = []
@@ -440,15 +341,13 @@ class ChatClient:
                 # Always release streamed sockets.
                 with requests.post(
                     url=url,
-                    # Client auth/content type win on collisions.
-                    headers=self.extra_headers(model)
-                    | {
+                    headers={
                         "Authorization": f"Bearer {token}",
                         "Content-Type": "application/json",
                     },
                     json=(
                         {"model": self.body_model(model), "messages": messages}
-                        | (extra_args if extra_args else {})
+                        | (extra_args or {})
                         # Preserve seed and streamed usage over caller additions.
                         | {"seed": seed}
                         | (
@@ -481,29 +380,10 @@ class ChatClient:
                 msg = choice["message"]
                 # Usage is absent from some containers.
                 usage = body.get("usage") or {}
-                prompt_tokens: int = int(usage.get("prompt_tokens") or 0)
-                completion_tokens: int = int(usage.get("completion_tokens") or 0)
-                cached_prompt_tokens: int = int(
-                    (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-                )
                 total_tokens: Optional[int] = usage.get("total_tokens")
-                reported_model: str = body.get("model") or model
-                finish_reason: Optional[str] = choice.get("finish_reason")
 
-                if msg["content"] is None:
-                    logging.warning("Body returned none value: \n" f"{body}")
-                    # Retain reasoning from a cap-hit response.
-                    return ChatResult(
-                        content="",
-                        reasoning=msg.get("reasoning_content") or msg.get("reasoning"),
-                        prompt_tokens=prompt_tokens,
-                        completion_tokens=completion_tokens,
-                        cached_prompt_tokens=cached_prompt_tokens,
-                        total_tokens=total_tokens,
-                        model=reported_model,
-                        finish_reason=finish_reason,
-                    )
-                content = msg["content"]
+                # A null content still keeps the reasoning of a cap-hit response.
+                content = msg["content"] or ""
                 reasoning = msg.get("reasoning_content") or msg.get("reasoning")
                 if reasoning is None and "</think>" in content:
                     # Score only the answer when no reasoning channel exists.
@@ -511,7 +391,9 @@ class ChatClient:
                     reasoning = reasoning.removeprefix("<think>").strip()
                     content = content.lstrip()
                 # Paid responses still return for grading after a guard warning.
-                if total_tokens is None:
+                if msg["content"] is None:
+                    logging.warning("Body returned none value: \n" f"{body}")
+                elif total_tokens is None:
                     if context_length:
                         logging.warning(
                             f"{self.name}: response omitted usage.total_tokens; "
@@ -529,17 +411,23 @@ class ChatClient:
                 return ChatResult(
                     content=content,
                     reasoning=reasoning,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    cached_prompt_tokens=cached_prompt_tokens,
+                    prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                    completion_tokens=int(usage.get("completion_tokens") or 0),
+                    cached_prompt_tokens=int(
+                        (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                        or 0
+                    ),
                     total_tokens=total_tokens,
-                    model=reported_model,
-                    finish_reason=finish_reason,
+                    model=body.get("model") or model,
+                    finish_reason=choice.get("finish_reason"),
                 )
 
             except requests.exceptions.RequestException as err:
-                if not is_retryable_request_error(err):
-                    raise
+                # Retry 429, 5xx and non-HTTP failures; other HTTP errors are permanent.
+                if isinstance(err, requests.exceptions.HTTPError) and err.response is not None:
+                    status = err.response.status_code
+                    if status != 429 and not 500 <= status < 600:
+                        raise
                 # ReadTimeouts may be slow generation, not endpoint loss.
                 connection_level = isinstance(err, requests.exceptions.ConnectionError)
                 if self.max_connection_failures is not None and connection_level:
@@ -568,79 +456,6 @@ class ChatClient:
                 )
                 time.sleep(self.retry_backoff_s)
 
-    def query(
-        self,
-        prompt: str,
-        model: str,
-        seed: int,
-        context_length: int = 0,
-        extra_args: Optional[Dict[str, Any]] = None,
-        request_timeout: Optional[int] = None,
-        *,
-        system: Optional[str] = None,
-        max_retries: Optional[int] = None,
-    ) -> Tuple[str, Optional[str]]:
-        """Query a model for content and reasoning.
-
-        Parameters
-        ----------
-        prompt : str
-            User prompt sent to the model.
-        model : str
-            Model to query.
-        seed : int
-            Decoding seed.
-        context_length : int, optional
-            Token-budget guard passed to ``complete()``.
-        extra_args : Optional[Dict[str, Any]], optional
-            Extra request-body arguments passed to ``complete()``.
-        request_timeout : Optional[int], optional
-            Per-request read timeout passed to ``complete()``.
-        system : Optional[str], optional
-            Extra system message passed to ``complete()``.
-        max_retries : Optional[int], optional
-            Retry cap passed to ``complete()``.
-
-        Returns
-        -------
-        Tuple[str, Optional[str]]
-            Content and reasoning.
-        """
-        result = self.complete(
-            prompt,
-            model,
-            seed,
-            system=system,
-            context_length=context_length,
-            extra_args=extra_args,
-            request_timeout=request_timeout,
-            max_retries=max_retries,
-        )
-        return result.content, result.reasoning
-
-    def _indexed_query(
-        self, index: int, *args: Any, **kwargs: Any
-    ) -> Tuple[int, Tuple[str, Optional[str]]]:
-        """Tag a query result with its quiz position.
-
-        The index restores order from unordered parallel results.
-
-        Parameters
-        ----------
-        index : int
-            Question's quiz position.
-        *args : Any
-            Positional arguments forwarded to ``query()``.
-        **kwargs : Any
-            Keyword arguments forwarded to ``query()``.
-
-        Returns
-        -------
-        Tuple[int, Tuple[str, Optional[str]]]
-            The quiz position and ``query()`` result.
-        """
-        return index, self.query(*args, **kwargs)
-
     def evaluate(
         self,
         quiz: Quiz,
@@ -653,27 +468,18 @@ class ChatClient:
     ) -> Marks:
         """Evaluate and grade a model on one quiz.
 
-        Parameters
-        ----------
-        quiz : Quiz
-            Questions to evaluate.
-        model : str
-            Model to query and grade.
-        seed : int
-            Shared decoding seed.
-        extra_args : dict, optional
-            Forwarded to every ``query``, as is ``request_timeout``.
-        max_parallel : int, optional
-            Thread fan-out; defaults to ``{env_prefix}_MAX_PARALLEL_REQUESTS`` (8).
-        request_timeout : Optional[int], optional
-            Per-request timeout forwarded to ``query``.
-        show_progress : bool
-            Print a live "N/total prompted" bar (default True).
+        Args:
+            quiz: Questions to evaluate.
+            model: Model to query and grade.
+            seed: Shared decoding seed.
+            extra_args: Forwarded to every ``complete`` call.
+            max_parallel: Thread fan-out; defaults to
+                ``{env_prefix}_MAX_PARALLEL_REQUESTS`` (8).
+            request_timeout: Per-request read timeout in seconds forwarded to ``complete``.
+            show_progress: Print a live ``N/total prompted`` progress bar.
 
-        Returns
-        -------
-        Marks
-            Marks for every quiz question.
+        Returns:
+            Marks for every quiz question in quiz order.
         """
         ctx_len: int = self.context_length(model)
         total: int = len(quiz)
@@ -681,32 +487,26 @@ class ChatClient:
             1, min(total, max_parallel or self._default_max_parallel())
         )
 
-        # Preserve quiz order after unordered completion.
-        results_by_index: Dict[int, Tuple[str, Optional[str]]] = {}
-        completed: int = 0
-        if show_progress:
-            _render_progress(completed, total, model)
-        stream = Parallel(
-            n_jobs=max_workers, prefer="threads", return_as="generator_unordered"
-        )(
-            delayed(self._indexed_query)(
-                i,
-                q.prompt,
+        def ask(index: int, prompt: str) -> Tuple[int, ChatResult]:
+            return index, self.complete(
+                prompt,
                 model,
                 seed,
-                ctx_len,
+                context_length=ctx_len,
                 extra_args=extra_args,
                 request_timeout=request_timeout,
             )
-            for i, q in enumerate(quiz)
-        )
-        for index, resp in stream:
-            results_by_index[index] = resp
-            completed += 1
+
+        # The index restores quiz order after unordered completion.
+        responses: List[Any] = [None] * total
+        if show_progress:
+            _render_progress(0, total, model)
+        stream = Parallel(
+            n_jobs=max_workers, prefer="threads", return_as="generator_unordered"
+        )(delayed(ask)(i, q.prompt) for i, q in enumerate(quiz))
+        for completed, (index, result) in enumerate(stream, 1):
+            responses[index] = (result.content, result.reasoning)
             if show_progress:
                 _render_progress(completed, total, model)
-        responses: List[Tuple[str, Optional[str]]] = [
-            results_by_index[i] for i in range(total)
-        ]
 
         return grade(quiz, responses, model, log_invalid=self._flag("INFO"))

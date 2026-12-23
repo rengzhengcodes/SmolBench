@@ -36,26 +36,18 @@ load_dotenv(Path(__file__).resolve().parent / "keys.env", verbose=True)
 
 
 def _parse_shard(var: str) -> Optional[tuple[int, int]]:
-    """Read the shard from the environment variable named `var`.
+    """Read a shard pair from the environment variable named `var`.
 
-    The value is ``"index/count"`` (``INDUCTION_SHARD=0/3`` is process 0 of 3);
+    The value is ``"index/count"`` (e.g. ``INDUCTION_SHARD=0/3`` is process 0 of 3);
     only the pair is parsed here. The ``-s<index>of<count>`` tag suffix and the
     per-shard state file are derived from it by the ``Experiment`` facade.
 
-    Parameters
-    ----------
-    var : str
-        Environment variable name to read.
-
-    Returns
-    -------
-    Optional[tuple[int, int]]
+    Returns:
         Shard index and process count, or ``None`` when unset or empty.
 
-    Raises
-    ------
-    SystemExit
-        On an unparseable value or a violated ``count >= 1`` / ``0 <= index < count``.
+    Raises:
+        SystemExit: On an unparseable value, or when ``count < 1`` or ``index`` is
+            outside ``0..count - 1``.
     """
     raw = os.environ.get(var, "").strip()
     if not raw:
@@ -78,22 +70,12 @@ FORCE_RERUN_ALL: str = "all"
 def _parse_force_seeds(raw: str, full_range: range) -> Optional[frozenset[int]]:
     """Parse ``INDUCTION_FORCE_RERUN`` into the set of seeds to re-collect.
 
-    Parameters
-    ----------
-    raw : str
-        Raw ``INDUCTION_FORCE_RERUN`` value.
-    full_range : range
-        Full range of valid seeds.
-
-    Returns
-    -------
-    Optional[frozenset[int]]
+    Returns:
         Seeds to re-collect, or ``None`` when reruns are disabled.
 
-    Raises
-    ------
-    SystemExit
-        On an unparseable value or an out-of-range subrange, never a silent no-op.
+    Raises:
+        SystemExit: On an unparseable value or an out-of-range subrange, never a
+            silent no-op.
     """
     raw = raw.strip()
     if not raw:
@@ -129,18 +111,16 @@ from smolbench.evals.study_config import (
     tag_for,
 )
 from smolbench.evals.tokenization import for_model
-from smolbench.induction._common import (
-    Prompter,
-    RenderedQuery,
-    quizzes_from_prompts,
-)
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import (
     CONDITIONS,
     Condition,
     PeriodicConfig,
+    Prompter,
+    RenderedQuery,
     get_periodic_prompts,
     numeric_count_query_gen,
+    quizzes_from_prompts,
 )
 
 # pylint: enable=wrong-import-position
@@ -164,22 +144,17 @@ if SHARD is not None:
 
 
 def base_experiment_tag() -> str:
-    """Resolve the fleet-exported (or standalone) base tag, rejecting a bare prefix.
+    """Resolve and validate the base experiment tag before appending a lane suffix.
 
-    This is a runtime guard on the process's configuration, not a test: the
-    facade validates the full tag, but a fleet supervisor that exports only its
+    The facade validates the full tag, but a fleet supervisor that exports only its
     ``scaling-`` prefix would pass once the lane suffix is appended, so the base
     is validated on its own before the suffix can hide it.
 
-    Returns
-    -------
-    str
+    Returns:
         ``EC2_EXPERIMENT_TAG`` if set, else the study's ``standalone_tag``.
 
-    Raises
-    ------
-    SystemExit
-        If the base tag is not itself a valid experiment tag.
+    Raises:
+        SystemExit: If the base tag is not itself a valid experiment tag.
     """
     tag = (
         os.environ.get("EC2_EXPERIMENT_TAG") or load_study_config().fleet.standalone_tag
@@ -192,22 +167,16 @@ def base_experiment_tag() -> str:
 
 
 def find_shared_context_limit(lengths: dict[str, int]) -> int:
-    """Return the single context window that every model in `lengths` shares.
+    """Return the single context window shared by every model in `lengths`.
 
-    Parameters
-    ----------
-    lengths : dict[str, int]
-        Mapping of model keys to served context-window lengths.
+    Args:
+        lengths: Mapping of model keys to served context-window lengths.
 
-    Returns
-    -------
-    int
+    Returns:
         The shared context-window length.
 
-    Raises
-    ------
-    SystemExit
-        If `lengths` is empty or holds more than one distinct value.
+    Raises:
+        SystemExit: If `lengths` is empty or holds more than one distinct value.
     """
     if not lengths:
         raise SystemExit(
@@ -283,25 +252,13 @@ RANGE_CLAUSE: str = " 1 through $seq_len"
 
 
 def _zero_template(base: string.Template) -> string.Template:
-    """Derive the zero condition's range-free question from `base`.
+    """Derive the zero condition's range-free question template from `base`.
 
     Uses one source template so the range-free form cannot drift.
 
-    Parameters
-    ----------
-    base : string.Template
-        Template whose range clause is removed.
-
-    Returns
-    -------
-    string.Template
-        The range-free question template.
-
-    Raises
-    ------
-    ValueError
-        If `base` lacks ``RANGE_CLAUSE``, since ``replace`` would silently
-        retain the range.
+    Raises:
+        ValueError: If `base` lacks ``RANGE_CLAUSE``, since ``replace`` would
+            silently retain the range.
     """
     if RANGE_CLAUSE not in base.template:
         raise ValueError(f"RANGE_CLAUSE {RANGE_CLAUSE!r} not found in template.")
@@ -330,25 +287,20 @@ COT_ARGS: dict[str, dict] = {
 def rendered_queries(
     seed: int, model: str, conditions: Optional[Mapping[str, Condition]] = None
 ) -> list[RenderedQuery]:
-    """Render one replicate's queries, every arm of ``conditions`` for each question.
+    """Render one replicate's queries across every arm of `conditions`.
 
     The quiz is fixed so the model is the independent variable.
 
-    Parameters
-    ----------
-    seed : int
-        Replicate seed.
-    model : str
-        Needed because ``noise_intens`` (and the review arm) are padded under this
-        model's tokenizer.
-    conditions : Optional[Mapping[str, Condition]]
-        Arms to render. ``None`` (default) means the module-level ``CONDITIONS``, read
-        at call time; pass ``{**CONDITIONS, **REVIEW_CONDITIONS}`` to add the review arm.
+    Args:
+        model: Needed because ``noise_intens`` (and the review arm) are padded under
+            this model's tokenizer.
+        conditions: Arms to render. ``None`` reads module-level ``CONDITIONS`` at
+            call time; pass ``{**CONDITIONS, **REVIEW_CONDITIONS}`` to add the
+            review arm.
 
-    Returns
-    -------
-    list[RenderedQuery]
-        Queries for every arm of ``conditions`` (the four ``CONDITIONS`` arms by default).
+    Returns:
+        Queries for every arm of `conditions` (the four ``CONDITIONS`` arms by
+        default).
     """
     # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is honoured.
     conditions = CONDITIONS if conditions is None else conditions
@@ -367,22 +319,14 @@ def rendered_queries(
 def make_quizzes(
     seed: int, model: str, conditions: Optional[Mapping[str, Condition]] = None
 ) -> dict[str, tuple]:
-    """Generate one replicate's quizzes, one per arm of ``conditions``.
+    """Generate one replicate's quizzes, one per arm of `conditions`.
 
-    Parameters
-    ----------
-    seed : int
-        Replicate seed.
-    model : str
-        Model for query rendering.
-    conditions : Optional[Mapping[str, Condition]]
-        Arms to build. ``None`` (default) means the module-level ``CONDITIONS``, read at
-        call time; the same mapping goes to rendering and to quiz assembly.
+    Args:
+        conditions: Arms to build. ``None`` reads module-level ``CONDITIONS`` at call
+            time; the same mapping goes to rendering and to quiz assembly.
 
-    Returns
-    -------
-    dict[str, tuple]
-        Quizzes keyed by arm name: the four ``INFO_TYPES`` in that order by default.
+    Returns:
+        Quizzes keyed by arm name (the four ``INFO_TYPES`` in that order by default).
     """
     # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is honoured.
     conditions = CONDITIONS if conditions is None else conditions
@@ -392,19 +336,12 @@ def make_quizzes(
 
 
 def probe_seeds(seeds: range) -> list[int]:
-    """Return the ``PROBE_SEEDS`` evenly spaced seeds to probe, sorted and deduplicated.
+    """Return ``PROBE_SEEDS`` evenly spaced seeds to probe, sorted and deduplicated.
 
     Includes both endpoints; ``PROBE_SEEDS`` must be at least 2.
 
-    Parameters
-    ----------
-    seeds : range
-        Non-empty range from which evenly spaced seeds are selected.
-
-    Returns
-    -------
-    list[int]
-        Evenly spaced seeds in ascending order without duplicates.
+    Args:
+        seeds: Non-empty range to sample from.
     """
     return sorted(
         {seeds[i * (len(seeds) - 1) // (PROBE_SEEDS - 1)] for i in range(PROBE_SEEDS)}
@@ -412,26 +349,16 @@ def probe_seeds(seeds: range) -> list[int]:
 
 
 def completion_budget(model: str, seeds: range) -> int:
-    """Derive the largest completion budget that cannot overflow this model's context.
+    """Derive the largest completion budget that cannot overflow `model`'s context.
 
-    The reserve covers label variation between seed probes.
+    ``TEMPLATE_RESERVE`` covers label variation between seed probes.
 
-    Parameters
-    ----------
-    model : str
-        Model whose completion budget is derived.
-    seeds : range
-        Seed range from which prompt-length probes are selected.
+    Args:
+        seeds: Range from which prompt-length probes are selected.
 
-    Returns
-    -------
-    int
-        One number per model.
-
-    Raises
-    ------
-    SystemExit
-        Below ``MIN_VIABLE_BUDGET``, which would truncate CoT and collect empties.
+    Raises:
+        SystemExit: If the budget falls below ``MIN_VIABLE_BUDGET``, which would
+            truncate CoT and collect empties.
     """
     worst = 0
     for seed in probe_seeds(seeds):
@@ -454,19 +381,9 @@ def completion_budget(model: str, seeds: range) -> int:
 
 
 def request_timeout_seconds(budget: int) -> int:
-    """Return the per-request read timeout, in seconds, that `budget` tokens need.
+    """Return the per-request read timeout in seconds for a `budget`-token completion.
 
-    It is a floor, not a cap, because short retries censor long CoT responses.
-
-    Parameters
-    ----------
-    budget : int
-        Completion-token budget for the request.
-
-    Returns
-    -------
-    int
-        Per-request read timeout in seconds.
+    Acts as a floor, not a cap, because short retries censor long CoT responses.
     """
     return max(REQUEST_TIMEOUT_FLOOR_SECONDS, ceil(budget / MIN_DECODE_TOK_S))
 
@@ -493,7 +410,10 @@ EXPERIMENT = InductionExperiment(
 def selected_models() -> tuple[str, ...]:
     """Return the spec keys to run: ``INDUCTION_MODELS``, or all of ``MODELS``.
 
-    Canonical order keeps lane selection deterministic; invalid selections fail.
+    Preserves canonical ``MODELS`` order so lane selection stays deterministic.
+
+    Raises:
+        SystemExit: If ``INDUCTION_MODELS`` names no keys or includes unknown keys.
     """
     wanted = os.environ.get("INDUCTION_MODELS", "").strip()
     if not wanted:
@@ -514,14 +434,13 @@ def selected_models() -> tuple[str, ...]:
 
 
 def main(argv: Optional[list[str]] = None) -> None:
-    """Warm tokenizers, derive budgets, provision, run, and summarize: the entry point.
+    """Warm tokenizers, derive budgets, provision, run, and summarize.
 
     Provisions only when selected models have outstanding replicates.
 
-    Parameters
-    ----------
-    argv : Optional[list[str]], optional
-        A parameter so a test or notebook cell can call this without a subprocess.
+    Args:
+        argv: CLI arguments, exposed so tests or notebooks can call without a
+            subprocess.
     """
     parser = argparse.ArgumentParser(
         description="Family-ladder scaling induction study driver."

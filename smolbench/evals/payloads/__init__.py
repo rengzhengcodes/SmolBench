@@ -1,23 +1,21 @@
 """Hold the on-instance payloads: control agent, idle watchdog, cloud-init.
 
-The ``.py.txt`` / ``.sh`` assets here ride to EC2 inside cloud-init user-data.
-Nothing on the client imports them as modules; they run under Ubuntu 22.04's
-system python3 (3.10) and bash, so keep them stdlib-only and 3.10-compatible.
-``tests/evals/test_ec2_payloads.py`` is their only pre-launch validation.
+The ``.py.txt`` and ``.sh`` assets ride to EC2 inside cloud-init user-data and
+run under Ubuntu 22.04's system python3 (3.10) and bash; keep them stdlib-only
+and 3.10-compatible. ``tests/evals/test_ec2_payloads.py`` is their only
+pre-launch validation.
 
-They are BYTE-EXACT payloads: every byte ships verbatim, comments included --
-do not reformat them, and keep them LF-only (pinned by ``.gitattributes``). The
-non-``.py`` extension keeps formatters and the import machinery away from a
-production byte contract (the agent also reads required env vars at module
-top, so importing it would raise). EC2's 16 KB user-data cap (before base64)
-binds on the GZIP-COMPRESSED bootstrap (``pack_user_data``); the raw render
-exceeds it.
+Payloads are byte-exact: every byte ships verbatim, comments included. Do not
+reformat them, and keep them LF-only (pinned by ``.gitattributes``). The
+non-``.py`` extension keeps formatters and import machinery away from a
+production byte contract (the agent reads required env vars at module top, so
+importing it raises). EC2's 16 KB user-data cap (before base64) binds on the
+gzip-compressed bootstrap from ``pack_user_data``; the raw render exceeds it.
 
-Assets are read ONCE at import into plain ``str`` constants, so a test can
-``ast.parse()`` them directly and a missing file surfaces at import, not
-mid-provision. The one exception is the attention-capture plugin, which
-:func:`attention_capture_plugin_py` re-reads on every call instead -- see that
-function for why an import-time read would be the wrong trade there.
+Assets are read once at import into plain ``str`` constants so tests can
+``ast.parse()`` them directly and missing files surface at import, not
+mid-provision. The exception is ``attention_capture_plugin_py``, which re-reads
+its file on every call.
 """
 
 import gzip
@@ -74,41 +72,34 @@ def render_user_data(
     s3_cache_uri: str = "",
     vllm_port: int = 8000,
 ) -> str:
-    """Fill every ``@@PLACEHOLDER@@`` in ``USER_DATA_TEMPLATE``; assert completeness.
+    """Fill every ``@@PLACEHOLDER@@`` in ``USER_DATA_TEMPLATE`` and verify completeness.
 
-    Parameters
-    ----------
-    control_token : str
-        Bearer token the control agent (``ec2.EC2_AGENT_PORT``) requires.
-    vllm_api_key : str
-        Bearer token vLLM requires. Both tokens are per-experiment.
-    hf_token : str
-        Token for gated checkpoints; ``""`` is fine (default specs are ungated).
-    idle_timeout_min : int
-        Minutes of inactivity before the on-instance watchdog self-halts.
-    startup_grace_min : int
-        Minutes a loading-but-not-yet-healthy model still counts as activity.
-    max_lifetime_min : int
-        Absolute ``shutdown -h`` backstop, this many minutes after boot.
-    image : str
-        ``docker pull``-able vLLM image reference.
-    s3_cache_uri : str, optional
-        ``s3://bucket/prefix`` model-cache mirror; ``""`` disables it.
-    vllm_port : int, optional
-        Rides in as ``SMOLBENCH_VLLM_PORT``. Default mirrors ``ec2.EC2_VLLM_PORT``
-        (not importable here: ec2 imports this package), so ec2.py passes it.
+    Args:
+        control_token: Per-experiment bearer token the control agent
+            (``ec2.EC2_AGENT_PORT``) requires.
+        vllm_api_key: Per-experiment bearer token vLLM requires.
+        hf_token: Token for gated checkpoints; ``""`` is fine (default specs
+            are ungated).
+        idle_timeout_min: Minutes of inactivity before the watchdog self-halts.
+        startup_grace_min: Minutes a loading-but-unhealthy model counts as
+            activity.
+        max_lifetime_min: Absolute ``shutdown -h`` backstop, in minutes after
+            boot.
+        image: ``docker pull``-able vLLM image reference.
+        s3_cache_uri: ``s3://bucket/prefix`` model-cache mirror; ``""``
+            disables it.
+        vllm_port: Passed as ``SMOLBENCH_VLLM_PORT``. Default mirrors
+            ``ec2.EC2_VLLM_PORT`` (not importable here: ``ec2`` imports this
+            package), so ``ec2.py`` passes it.
 
-    Returns
-    -------
-    str
-        The rendered script; pass it through :func:`pack_user_data` before
+    Returns:
+        Rendered script; pass through ``pack_user_data`` before
         ``RunInstances``' ``UserData``.
 
-    Raises
-    ------
-    AssertionError
-        A heredoc delimiter appears inside an embedded payload script (it would
-        truncate the heredoc early), or an ``@@...@@`` marker survived.
+    Raises:
+        AssertionError: A heredoc delimiter appears inside an embedded payload
+            script (truncating the heredoc early), or an ``@@...@@`` marker
+            survives.
     """
     for payload, delimiter in ((AGENT_PY, "AGENT_EOF"), (WATCHDOG_PY, "WATCHDOG_EOF")):
         # A heredoc terminates at its delimiter, so a script must not contain one.
@@ -133,24 +124,19 @@ def render_user_data(
 
 
 def pack_user_data(rendered: str) -> bytes:
-    """Gzip-compress a rendered cloud-init script for the EC2 size cap (pure).
+    """Gzip-compress a rendered cloud-init script for the EC2 size cap.
 
-    The 16 KB limit (before base64) applies to these COMPRESSED bytes.
-    Compression is transparent on both ends: cloud-init detects the gzip magic
-    and gunzips before running; boto3 base64-encodes ``bytes`` ``UserData``.
+    The 16 KB limit (before base64) applies to these compressed bytes.
+    Compression is transparent: cloud-init detects the gzip magic and gunzips
+    before running, and boto3 base64-encodes ``bytes`` ``UserData``.
 
-    Returns
-    -------
-    bytes
-        UTF-8 then gzip, ready for ``run_instances(UserData=...)``. ``mtime=0``
-        (not gzip's wall-clock default) makes the output byte-reproducible,
-        which is what the byte-stability test in
-        ``tests/evals/test_ec2_payloads.py`` pins.
+    Returns:
+        UTF-8 then gzip bytes ready for ``run_instances(UserData=...)``.
+        ``mtime=0`` makes the output byte-reproducible, as pinned by
+        ``tests/evals/test_ec2_payloads.py``.
 
-    Raises
-    ------
-    AssertionError
-        The compressed result is >= 16 KB.
+    Raises:
+        AssertionError: The compressed result is >= 16 KB.
     """
     packed = gzip.compress(rendered.encode(), mtime=0)
     assert len(packed) < 16384, f"compressed user-data too large: {len(packed)} bytes"
@@ -158,36 +144,26 @@ def pack_user_data(rendered: str) -> bytes:
 
 
 def attention_capture_plugin_py() -> str:
-    """Read the vLLM attention-capture general plugin's source, fresh per call.
+    """Read the vLLM attention-capture plugin source fresh per call.
 
-    The plugin ships to the box inside the control agent's ``/serve`` payload
-    (``files``), which writes it to ``/opt/hf-cache/attn_plugin/smolbench_attn/``
-    -- the container's ``/root/.cache/huggingface/...``. It never rides in
-    cloud-init user-data, so it costs nothing against the 16 KB cap and carries
-    no size ceiling of its own. Unlike the stdlib-only user-data payloads it may
-    import torch: it runs inside the vLLM image.
+    Ships inside the control agent's ``/serve`` payload (``files``), written to
+    ``/opt/hf-cache/attn_plugin/smolbench_attn/`` (the container's
+    ``/root/.cache/huggingface/...``). Never rides in cloud-init user-data, so
+    it has no 16 KB cap or size ceiling and may import ``torch``.
 
-    This asset is deliberately NOT hoisted into a module-level constant like
-    every other one here. It is written and revised independently of this
-    package, while ``smolbench.evals.providers.ec2`` -- and therefore every eval
-    -- imports ``smolbench.evals.payloads``. An import-time read would turn a
-    briefly absent or half-written plugin file into an ImportError for the whole
-    suite; reading inside the function confines that failure to a capture serve,
-    the only caller.
+    Deliberately not hoisted into a module-level constant: it is revised
+    independently while ``smolbench.evals.providers.ec2`` (and every eval)
+    imports this package. Reading per call confines a missing or partial file
+    to a capture serve instead of breaking unrelated imports.
 
-    Returns
-    -------
-    str
-        The plugin source verbatim, LF-only (pinned by ``.gitattributes``);
-        ships as ``attn_plugin/smolbench_attn/__init__.py``.
+    Returns:
+        Plugin source verbatim, LF-only (pinned by ``.gitattributes``); ships
+        as ``attn_plugin/smolbench_attn/__init__.py``.
 
-    Raises
-    ------
-    FileNotFoundError
-        The asset is missing. By design this surfaces at serve time -- raised
-        while the ``/serve`` payload is being built, so no container is ever
-        launched with ``VLLM_PLUGINS`` set and no plugin to load -- rather than
-        at import of an unrelated eval.
+    Raises:
+        FileNotFoundError: The asset is missing. Surfaces while building the
+            ``/serve`` payload so no container launches with ``VLLM_PLUGINS``
+            set and no plugin to load.
     """
     # The filename stays an inline literal on a per-call read: a test walks
     # this module's AST for `_asset("attention_capture_plugin.py.txt")` and

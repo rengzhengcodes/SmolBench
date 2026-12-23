@@ -105,21 +105,15 @@ CAPTION = (
 
 
 def spread_of(sd: float, n: int, spread: str) -> float:
-    """The ``±`` of one cell.
+    """Return the ``±`` spread for one cell.
 
-    Parameters
-    ----------
-    sd : float
-        Sample standard deviation over seeds.
-    n : int
-        Number of seeds.
-    spread : str
-        A ``SPREADS`` key.
+    Args:
+        sd: Sample standard deviation over seeds.
+        n: Number of seeds.
+        spread: A ``SPREADS`` key.
 
-    Returns
-    -------
-    float
-        ``sd``, ``2 * sd`` or the 95% t half-width ``t * sd / sqrt(n)``, with the
+    Returns:
+        ``sd``, ``2 * sd``, or the 95% t half-width ``t * sd / sqrt(n)``, with the
         two-sided t quantile for ``n - 1`` degrees of freedom rounded to three decimals
         (2.045 for 30 seeds).
     """
@@ -133,20 +127,18 @@ def spread_of(sd: float, n: int, spread: str) -> float:
 
 
 def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]:
-    """Per-model cell statistics and deltas, in ladder order.
+    """Compute per-model cell statistics and deltas in ladder order.
 
     Models outside the roster follow the roster, in name order.
 
-    Parameters
-    ----------
-    cells : dict[tuple[str, str], dict[int, float]]
-        ``(model, arm)`` -> ``{seed: accuracy}``, from ``repro.load_cells``.
+    Args:
+        cells: Mapping of ``(model, arm)`` to ``{seed: accuracy}``, from
+            ``repro.load_cells``.
 
-    Returns
-    -------
-    dict[str, dict]
-        Model -> ``{"name", "family", "n", "arms", "deltas"}``; ``arms[arm]`` holds the
-        ``mean``, the ``sd`` and the ``±`` under every other ``SPREADS`` key.
+    Returns:
+        Mapping of model to ``{"name", "family", "n", "arms", "deltas"}``. Each
+        ``arms[arm]`` holds ``mean`` and the ``±`` spread under every ``SPREADS`` key
+        (including ``sd``).
     """
     names = {key: e["name"] for key, e in load_protocol()["models"].items()}
     family = {m: f for f, ms in FAMILIES for m in ms}
@@ -178,35 +170,26 @@ def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]
 
 
 def fmt_delta(points: float) -> str:
-    """One-decimal delta, with a negative wrapped in math mode for the minus sign.
+    """Format a delta to one decimal place, wrapping negatives in math mode.
 
-    Parameters
-    ----------
-    points : float
-        Delta in points.
+    Args:
+        points: Delta in points.
 
-    Returns
-    -------
-    str
-        LaTeX for the cell.
+    Returns:
+        LaTeX string for the cell.
     """
     return f"{points:.1f}" if points >= 0 else f"$-{abs(points):.1f}$"
 
 
 def latex_table(summary: dict[str, dict], spread: str = "sd") -> str:
-    """LaTeX for the paper table with one kind of ``±``.
+    """Render the paper table in LaTeX for one kind of ``±`` spread.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``; every model needs all three arms.
-    spread : str
-        A ``SPREADS`` key.
+    Args:
+        summary: Output of ``summarise``; every model needs all three arms.
+        spread: A ``SPREADS`` key.
 
-    Returns
-    -------
-    str
-        The ``table`` environment.
+    Returns:
+        The LaTeX ``table`` environment.
     """
     rows = []
     previous = None
@@ -244,17 +227,13 @@ def latex_table(summary: dict[str, dict], spread: str = "sd") -> str:
 
 
 def latex_tables(summary: dict[str, dict]) -> str:
-    """``CAPTION_NOTE`` as a comment, then the paper table under every ``SPREADS`` key.
+    """Render ``CAPTION_NOTE`` as a comment, then the LaTeX table for each ``SPREADS`` key.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
+    Args:
+        summary: Output of ``summarise``.
 
-    Returns
-    -------
-    str
-        The contents of ``induction_table.tex``.
+    Returns:
+        Contents of ``induction_table.tex``.
     """
     parts = [f"% {CAPTION_NOTE}\n"]
     parts += [
@@ -265,18 +244,13 @@ def latex_tables(summary: dict[str, dict]) -> str:
 
 
 def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
-    """The paper table in markdown, with the seeds per model.
+    """Render the paper table in markdown, with the seed count per model.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
-    spread : str
-        A ``SPREADS`` key.
+    Args:
+        summary: Output of ``summarise``.
+        spread: A ``SPREADS`` key.
 
-    Returns
-    -------
-    str
+    Returns:
         A markdown table.
     """
     head = "| Model | n | high density | high density + irrelevant | low density | Δ (high − low) | Δ (irrelevant − low) |"
@@ -295,17 +269,13 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
 
 
 def markdown_tables(summary: dict[str, dict]) -> str:
-    """``CAPTION_NOTE``, then the markdown table under every ``SPREADS`` key.
+    """Render ``CAPTION_NOTE``, then the markdown table for each ``SPREADS`` key.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
+    Args:
+        summary: Output of ``summarise``.
 
-    Returns
-    -------
-    str
-        The contents of ``induction_table.md``.
+    Returns:
+        Contents of ``induction_table.md``.
     """
     parts = [f"> {CAPTION_NOTE}\n"]
     parts += [
@@ -316,16 +286,12 @@ def markdown_tables(summary: dict[str, dict]) -> str:
 
 
 def published_mismatches(summary: dict[str, dict]) -> tuple[int, list[str]]:
-    """Compare the printed cells (mean, sd, deltas) with the published table.
+    """Compare printed cells (mean, sd, deltas) with the published table.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
+    Args:
+        summary: Output of ``summarise``.
 
-    Returns
-    -------
-    tuple[int, list[str]]
+    Returns:
         ``(cells compared, one line per cell that differs)``.
     """
     compared, diffs = 0, []
@@ -347,19 +313,14 @@ def published_mismatches(summary: dict[str, dict]) -> tuple[int, list[str]]:
 
 
 def write_outputs(summary: dict[str, dict], out: Path) -> list[Path]:
-    """Write the tables and the JSON summary under ``out``.
+    """Write the LaTeX table, markdown table, and JSON summary under ``out``.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
-    out : Path
-        Output directory, created if missing.
+    Args:
+        summary: Output of ``summarise``.
+        out: Output directory, created if missing.
 
-    Returns
-    -------
-    list[Path]
-        The files written.
+    Returns:
+        The paths of the files written.
     """
     out.mkdir(parents=True, exist_ok=True)
     written = [
@@ -383,15 +344,11 @@ def write_outputs(summary: dict[str, dict], out: Path) -> list[Path]:
 def main(argv: list[str] | None = None) -> int:
     """Check the data, then write and print the tables.
 
-    Parameters
-    ----------
-    argv : list[str] | None
-        Arguments; ``None`` reads ``sys.argv``.
+    Args:
+        argv: Arguments; ``None`` reads ``sys.argv``.
 
-    Returns
-    -------
-    int
-        Exit status: 1 when the data check fails.
+    Returns:
+        Exit status: 1 when the data check fails, 0 otherwise.
     """
     ap = argparse.ArgumentParser(
         description=(__doc__ or "").split("\n\n", maxsplit=1)[0]

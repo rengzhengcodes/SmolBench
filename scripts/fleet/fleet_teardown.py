@@ -1,34 +1,16 @@
 """List or explicitly terminate the scaling study's EC2 fleet.
 
-Deleting state cannot stop billing because ec2.py recovers boxes from their
-``smolbench:experiment`` tags; only termination reclaims them. Re-check each AWS
-tag before termination because callers do not control those values.
+Deleting local state cannot stop billing because `ec2.py` recovers boxes from their
+`smolbench:experiment` tags; only termination reclaims them. Re-checks each AWS tag before
+termination because callers do not control those values.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
-import sys
-from pathlib import Path
-from types import ModuleType
 from typing import Any, Optional
 
-
-def _fleet_status() -> ModuleType:
-    """Load the sibling ``fleet_status.py`` lazily, through `_config`'s loader.
-
-    Bootstrap ``_config`` because it cannot load itself.
-    """
-    name = "smolbench_fleet_config"
-    config = sys.modules.get(name)
-    if config is None:
-        spec = importlib.util.spec_from_file_location(
-            name, Path(__file__).resolve().parent / "_config.py"
-        )
-        sys.modules[name] = config = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(config)
-    return config.load_fleet_module("fleet_status")
+import fleet_status
 
 
 def terminate_fleet(
@@ -36,24 +18,19 @@ def terminate_fleet(
 ) -> list[dict]:
     """Terminate eligible instances and return the terminated rows.
 
-    Parameters
-    ----------
-    rows : list[dict]
-        Rows; tags outside the study prefix are skipped for safety.
-    client_factory : Optional[Any], optional
-        Client factory, or a lazy boto3 client.
+    Skips rows whose `experiment_tag` is outside the study prefix.
 
-    Returns
-    -------
-    list[dict]
-        Terminated rows.
+    Args:
+        client_factory: Client factory, or None for the lazy boto3 client.
+
+    Returns:
+        Terminated row dicts.
     """
-    fleet_status = _fleet_status()
     factory = client_factory or fleet_status._default_client_factory
     terminated: list[dict] = []
     for row in rows:
         tag = row.get("experiment_tag", "")
-        if not tag.startswith(fleet_status._config.SCALING_TAG_PREFIX):
+        if not tag.startswith(fleet_status.FLEET.tag_prefix):
             continue  # Never terminate a row outside the study prefix.
         client = factory(row["region"])
         client.terminate_instances(InstanceIds=[row["instance_id"]])
@@ -62,17 +39,10 @@ def terminate_fleet(
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Print the fleet; terminate only with ``--terminate``.
+    """Print the fleet table and terminate instances only when `--terminate` is passed.
 
-    Parameters
-    ----------
-    argv : Optional[list[str]], optional
-        Command-line arguments.
-
-    Returns
-    -------
-    int
-        One when confirmation is declined; otherwise zero.
+    Returns:
+        1 if confirmation is declined; otherwise 0.
     """
     parser = argparse.ArgumentParser(
         description="Enumerate (and, with --terminate, kill) the scaling study's EC2 fleet."
@@ -89,7 +59,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    fleet_status = _fleet_status()
     rows = fleet_status.fleet_rows()
     print(fleet_status.format_fleet_table(rows))
 

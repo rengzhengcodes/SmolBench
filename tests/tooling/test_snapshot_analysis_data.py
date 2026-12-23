@@ -1,123 +1,51 @@
-"""Offline contract for induction snapshots; no AWS."""
-
 import json
 import sys
-from collections.abc import Callable
-from typing import Any
-
-import pytest
 
 from scripts.results import snapshot_analysis_data as snap
+from tests._paths import NOTEBOOKS
+from tests.fakes import FakeAws
 
 
-class FakeS3:
-    """Record calls and serve listings."""
-
-    def __init__(self, listings: dict[str, list[dict[str, Any]]]) -> None:
-        self.listings = listings
-        self.puts: list = []
-        self.copies: list = []
-        self.listed: list = []
-
-    # -- paginator ------------------------------------------------------
-    def get_paginator(self, name: str) -> "FakeS3":
-        """Serve the fake itself as the list_objects_v2 paginator."""
-        assert name == "list_objects_v2"
-        return self
-
-    def paginate(self, Bucket: str, Prefix: str, **kwargs: Any) -> list[dict[str, Any]]:
-        """Record the listing and return the configured page."""
-        self.listed.append((Bucket, Prefix))
-        return [{"Contents": self.listings.get(Prefix, [])}]
-
-    def copy_object(self, **kwargs: Any) -> None:
-        """Record the copy."""
-        self.copies.append(kwargs)
-
-    def put_object(self, Bucket: str, Key: str, Body: bytes) -> None:
-        """Record the put."""
-        self.puts.append((Bucket, Key, Body))
+def run_snapshot(monkeypatch, fake=None):
+    fake = fake or FakeAws({"induction/glm-4.7/seed=0/intens--x.yaml": b"x" * 10})
+    monkeypatch.setattr(snap, "_s3", lambda: fake)
+    assert snap.main() == 0
+    (key,) = [k for k in fake.objects if k.endswith("MANIFEST.json")]
+    return fake, json.loads(fake.objects[key])
 
 
-@pytest.fixture
-def run_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Callable[..., tuple[FakeS3, dict[str, Any]]]:
-    """Drive `main` against a fake S3 and return (fake, manifest)."""
-
-    def _run(
-        *argv: str, bucket_env: str | None = None
-    ) -> tuple[FakeS3, dict[str, Any]]:
-        if bucket_env is None:
-            monkeypatch.delenv("SMOLBENCH_RESULTS_S3", raising=False)
-        else:
-            monkeypatch.setenv("SMOLBENCH_RESULTS_S3", bucket_env)
-        fake = FakeS3(
-            {
-                "induction/": [
-                    {"Key": "induction/glm-4.7/seed=0/intens--x.yaml", "Size": 10}
-                ],
-            }
-        )
-        # A copy still verifies after its skip check, so the second lookup succeeds.
-        sizes = {"analysis/t/induction/glm-4.7/seed=0/intens--x.yaml": 10}
-        seen: set = set()
-
-        def head_object(Bucket: str, Key: str) -> dict[str, int]:
-            if Key in seen:
-                return {"ContentLength": sizes[Key]}
-            seen.add(Key)
-            raise RuntimeError("absent")
-
-        monkeypatch.setattr(fake, "head_object", head_object, raising=False)
-        monkeypatch.setattr(snap, "_s3", lambda: fake)
-        monkeypatch.setattr(
-            sys, "argv", ["snapshot_analysis_data.py", "--dest", "analysis/t", *argv]
-        )
-        assert snap.main() == 0
-        manifest = json.loads(
-            [body for _b, key, body in fake.puts if key.endswith("MANIFEST.json")][0]
-        )
-        return fake, manifest
-
-    return _run
-
-
-def test_manifest_carries_only_computed_fields(
-    run_snapshot: Callable[..., tuple[FakeS3, dict[str, Any]]],
-) -> None:
-    """Build the provenance pointer from written files."""
-    fake, manifest = run_snapshot()
-    assert set(manifest) == {
-        "snapshot_prefix",
-        "source_bucket",
-        "total_objects",
-        "total_bytes",
-        "copied",
-        "skipped_already_present",
-        "provenance_docs",
-        "per_model",
-        "provenance_keys",
+def test_manifest_and_provenance(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["snapshot_analysis_data.py", "--dest", "analysis/t"])
+    monkeypatch.delenv("SMOLBENCH_RESULTS_S3", raising=False)
+    fake, manifest = run_snapshot(monkeypatch)
+    expected = {
+        "snapshot_prefix": "analysis/t",
+        "source_bucket": "smolbench-results-414266451290",
+        "total_objects": 1,
+        "total_bytes": 10,
+        "copied": 1,
+        "skipped_already_present": 0,
+        "provenance_docs": 1,
+        "per_model": {"induction/glm-4.7": {"objects": 1, "bytes": 10}},
+        "provenance_keys": ["analysis/t/provenance/README.md"],
     }
-    # Compute totals from this run, not constants.
-    assert manifest["total_objects"] == 1 and manifest["total_bytes"] == 10
-    assert manifest["copied"] == 1
-    put_provenance = [key for _b, key, _body in fake.puts if "/provenance/" in key]
-    assert manifest["provenance_keys"] == put_provenance
-    assert manifest["provenance_docs"] == len(put_provenance)
-    assert "analysis/t/provenance/README.md" in put_provenance
+    assert list(manifest.items()) == list(expected.items())
+    assert fake.puts == ["analysis/t/provenance/README.md", "analysis/t/MANIFEST.json"]
+    assert fake.objects["analysis/t/provenance/README.md"] == (NOTEBOOKS / "README.md").read_bytes()
+    assert fake.objects["analysis/t/induction/glm-4.7/seed=0/intens--x.yaml"] == b"x" * 10
+    # a rerun copies nothing; a document missing on disk is not claimed as uploaded
+    monkeypatch.setattr(snap, "PROVENANCE_DOCS", ("notebooks/no-such-file.md",))
+    assert run_snapshot(monkeypatch, fake)[1] == expected | {
+        "copied": 0, "skipped_already_present": 1, "provenance_docs": 0, "provenance_keys": []}
 
 
-def test_the_bucket_follows_smolbench_results_s3(
-    run_snapshot: Callable[..., tuple[FakeS3, dict[str, Any]]],
-) -> None:
-    """Follow redirected results stores so this script is not silently skipped."""
-    fake, manifest = run_snapshot(bucket_env="s3://redirected-bucket/base")
+def test_the_bucket_follows_smolbench_results_s3(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["snapshot_analysis_data.py", "--dest", "analysis/t"])
+    monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://redirected-bucket/base")
+    fake, manifest = run_snapshot(monkeypatch)
     assert manifest["source_bucket"] == "redirected-bucket"
-    assert {b for b, _p in fake.listed} == {"redirected-bucket"}
-    assert {b for b, _k, _body in fake.puts} == {"redirected-bucket"}
-    assert {c["Bucket"] for c in fake.copies} == {"redirected-bucket"}
-    assert {c["CopySource"]["Bucket"] for c in fake.copies} == {"redirected-bucket"}
-    # The documented fallback applies when the environment is unset.
-    _fake2, manifest2 = run_snapshot()
-    assert manifest2["source_bucket"] == "smolbench-results-414266451290"
+    for operation in ("list_objects_v2", "put_object", "copy_object"):
+        assert {c["Bucket"] for c in fake.sent(operation)} == {"redirected-bucket"}
+    assert {c["CopySource"]["Bucket"] for c in fake.sent("copy_object")} == {"redirected-bucket"}
+    monkeypatch.delenv("SMOLBENCH_RESULTS_S3")  # the documented fallback
+    assert run_snapshot(monkeypatch)[1]["source_bucket"] == "smolbench-results-414266451290"

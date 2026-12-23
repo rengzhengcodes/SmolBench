@@ -1,68 +1,48 @@
 """Client half of the vLLM-prefill attention-capture contract, independent of any results store.
 
-The on-box half is ``payloads/attention_capture_plugin.py.txt``; the wire
-contract between the two is ``payloads/ATTENTION_CAPTURE_CONTRACT.md``. This
-module holds everything the client needs to drive it:
+The on-box half is `payloads/attention_capture_plugin.py.txt`; the wire contract is
+`payloads/ATTENTION_CAPTURE_CONTRACT.md`. This module provides:
 
-1. ``Job`` and ``mass_job``: one capture request, i.e. the exact prompt and
-   completion token ids, the self-consistency gate positions, the per-token
-   key classes (``token_classes``) and the stem key its arrays are uploaded
-   under (``rank_keys`` names the real per-rank objects);
-2. ``presign_put``: mints the presigned PUT URLs through which the box uploads
-   straight into the bucket without holding credentials;
-3. ``run_capture_batches``: drives the box's ``/attn`` endpoint in batches,
-   polls ``/status`` (which also feeds the box's idle watchdog), and gates each
-   job twice, once on what the box reported and once on what actually landed in
-   the bucket (``verify_capture_uploads``).
+1. `Job` and `mass_job`: one capture request carrying exact prompt and completion token ids,
+   self-consistency gate positions, per-token key classes (`token_classes`), and the stem key
+   its arrays are uploaded under (`rank_keys` names the per-rank objects).
+2. `presign_put`: mints presigned PUT URLs so the box uploads directly to the bucket without
+   holding credentials.
+3. `run_capture_batches`: drives the box's `/attn` endpoint in batches, polls `/status` (which
+   also feeds the box's idle watchdog), and gates each job on both the box's report and the
+   bucket contents (`verify_capture_uploads`).
 
-Nothing here knows how a caller stores or names its results. The caller
-supplies the token sequences, the keys, an S3 client factory and any manifest
-it wants to keep. The bucket is treated as APPEND-ONLY: a presigned PUT
-silently replaces an existing object, so ``run_capture_batches`` lists every
-job's keys first and never sends a job that already has one (see
-``job_keys_present``). This module never writes to the bucket itself (the box
-uploads) and never deletes.
+Nothing here knows how a caller stores or names its results. The caller supplies token
+sequences, keys, an S3 client factory, and any manifest. The bucket is treated as append-only:
+a presigned PUT silently replaces an existing object, so `run_capture_batches` lists every
+job's keys first and never sends a job that already has one (`job_keys_present`). This module
+never writes to the bucket itself (the box uploads) and never deletes.
 
-One opt-in exception to the skip, ``fill=True``: a run that was cut short (the
-engine died, a rank lost its upload) leaves stems with SOME of their objects.
-Fill mode completes such a stem instead of skipping it, but only when
-``fill_refusal`` finds the existing objects compatible with this run (same mode,
-same capture version, same tensor-parallel degree, no rank outside
-``0 .. tp - 1``). The box then answers a PUT for an object that exists with
-"already stored" (S3's 412 on ``If-None-Match: *``), so nothing is replaced; a
-complete stem is still skipped and nothing here ever overwrites. Mixing a
-refused stem would hand analysis a capture with ranks of two different
-formats, which is a wrong dataset and not a smaller one.
+With `fill=True`, a stem left partially uploaded by an interrupted run is completed instead of
+skipped when `fill_refusal` finds existing objects compatible with this run (same mode,
+capture version, and tensor-parallel degree, with no rank outside `0 .. tp - 1`). Existing
+objects receive S3's 412 on `If-None-Match: *` and are reported as "already stored", so
+nothing is replaced and complete stems are still skipped.
 
-Two capture modes exist, matching the plugin's. ``mode="rows"`` stores full
-softmax rows at chosen positions. ``mode="mass"`` answers the noise-arm
-question (does a RESPONSE token put less mass on the whitespace padding than
-the uniform prediction ``|pad| / d``?) for every response token at once, which
-the ``T x T`` rows cannot (one 40k-token sequence is ~1.8 GB per layer-head).
-The client labels every token with one of four key classes and ships the labels
-in the job; the plugin reduces each row against them on the box and uploads
-``mass`` ``[L, P, H_local, 4]`` plus the row ``entropy``, with
-``P = n_tokens - query_start``. A handful of gate positions still carry full
-rows, so the ``rows @ V`` self-consistency check is the same arithmetic in both
-modes. Rows mode is supported only as far as the data structures and the
-verification checks go; the batch runner defaults to ``"mass"``.
+Three capture modes match the plugin:
 
-``mode="summary"`` is the compact form of mass mode. The job carries the same
-``query_start`` and ``classes``, but the plugin does not keep the per-row
-arrays: it sums the mass-mode per-row statistics over the ``P`` response rows
-on the box and uploads only those sums, each ``[L, H_local]`` (``sum_mass`` is
-``[L, H_local, 4]``), plus the counts of rows where the prompt entropy and the
-pad ratio are defined (``SUMMARY_ARRAYS`` names them all) and the same
-geometry arrays as mass mode. From capture version 4 it also holds
-``SUMMARY_BY_CLASS_ARRAY``, the prompt entropy split by prompt key class
-(``[L, H_local, 3]``). The upload is small enough to keep for every mark, at
-the price that per-row values cannot be recovered afterwards.
+* `mode="rows"`: stores full softmax rows at chosen positions. Supported only through data
+  structures and verification; `run_capture_batches` defaults to `"mass"`.
+* `mode="mass"`: avoids `T x T` rows (~1.8 GB per layer-head at 40k tokens) by labeling every
+  token with one of four key classes in the job. The plugin reduces each response row on the
+  box and uploads `mass` `[L, P, H_local, 4]` and row `entropy`, with
+  `P = n_tokens - query_start`, plus full rows at a few gate positions for the `rows @ V`
+  self-consistency check.
+* `mode="summary"`: takes the same `query_start` and `classes` as mass mode, sums the per-row
+  statistics over the `P` response rows on the box, and uploads `[L, H_local]` sums
+  (`sum_mass` is `[L, H_local, 4]`), counts where prompt entropy and pad ratio are defined
+  (`SUMMARY_ARRAYS`), and the mass-mode geometry arrays. Capture version 4 adds
+  `SUMMARY_BY_CLASS_ARRAY` (`[L, H_local, 3]`) and `SUMMARY_ANSWER_ARRAYS`. Per-row values
+  cannot be recovered afterwards.
 
-Left out on purpose: the HF-transformers replay path, building jobs from
-stored marks (``answer_positions``, ``build_jobs``), and any index or resume
-bookkeeping tied to one results layout. They depend on a results store this
-module deliberately does not import; their replacement is the caller's
-manifest plus the append-only skip above.
+Intentionally omitted: the HF-transformers replay path, building jobs from stored marks
+(`answer_positions`, `build_jobs`), and index or resume bookkeeping tied to one results layout.
+Their replacement is the caller's manifest plus the append-only skip above.
 """
 
 from __future__ import annotations
@@ -223,27 +203,13 @@ _JOB_ID_RE = re.compile(r"^[A-Za-z0-9._=+-]+$")
 
 
 def _check_mode(mode: str) -> str:
-    """Return `mode` unchanged, or refuse a mode neither half of the contract knows.
+    """Return `mode` if it is in `CAPTURE_MODES`, otherwise raise `ValueError`.
 
-    Used by ``run_capture_batches`` and ``verify_capture_uploads`` so the client cannot ship a
-    job file the on-box plugin will reject: its ``_read_job`` raises on any
-    value outside ``CAPTURE_MODES``, and that failure would only surface after
-    a paid serve had already started.
+    Used by `run_capture_batches` and `verify_capture_uploads` so an unknown mode fails on the
+    client instead of in the plugin's `_read_job` after a paid serve has started.
 
-    Parameters
-    ----------
-    mode : str
-        Requested capture mode.
-
-    Returns
-    -------
-    str
-        `mode`, when it is one of ``CAPTURE_MODES``.
-
-    Raises
-    ------
-    ValueError
-        When `mode` is anything else.
+    Raises:
+        ValueError: If `mode` is not in `CAPTURE_MODES`.
     """
     if mode not in CAPTURE_MODES:
         raise ValueError(f"mode must be one of {CAPTURE_MODES}, got {mode!r}")
@@ -281,27 +247,18 @@ class Job:
         return len(self.prompt_token_ids) + len(self.completion_token_ids)
 
     def mass_keys(self) -> Dict[str, Any]:
-        """Return the mass/summary-mode additions to a wire job, or ``{}`` in rows mode.
+        """Return the mass/summary-mode additions to a wire job, or `{}` in rows mode.
 
-        The single definition of the three keys, shared by mass and summary
-        mode (the plugin validates the same three for both). ``run_capture_batches``
-        splices them into each ``/attn`` line, and the plugin's ``_read_job``
-        validates exactly these three against ``n_tokens``, so they must not be
-        spelled out twice and drift.
+        Shared by mass and summary mode so `run_capture_batches` and the plugin's `_read_job`
+        cannot drift. The unguarded `int()` and `list()` conversions ensure a malformed
+        non-rows job fails on the client rather than after a serve has started.
 
-        Returns
-        -------
-        Dict[str, Any]
-            ``{}`` when ``mode == "rows"``; otherwise ``mode`` (this job's own,
-            ``"mass"`` or ``"summary"``), ``query_start`` (int) and ``classes`` (a JSON-serialisable list, not the tuple).
+        Returns:
+            `{}` when `mode == "rows"`; otherwise `mode`, `query_start`, and `classes` as a
+            JSON-serializable list.
 
-        Raises
-        ------
-        TypeError
-            When a mass job carries no ``query_start`` or no ``classes``. Both
-            conversions below are deliberately unguarded: a job that malformed
-            must fail HERE, at the client, rather than ship an empty
-            ``classes`` the plugin only rejects after a serve has been paid for.
+        Raises:
+            TypeError: If a non-rows job has `query_start` or `classes` set to `None`.
         """
         if self.mode == "rows":
             return {}
@@ -313,28 +270,11 @@ class Job:
 
 
 def _longest_whitespace_run(text: str) -> Tuple[int, int]:
-    """Return ``(start, length)`` of the longest run of whitespace CHARACTERS in `text`.
+    """Return `(start, length)` of the longest whitespace run in `text`.
 
-    On a tie the FIRST (leftmost) run wins -- the comparison below is a strict
-    ``>``. A tie is not expected in practice, because the noise arm's padding
-    dwarfs any template whitespace the prompt also carries; the tie-break is
-    pinned anyway rather than left to chance, since one that varied would
-    silently relabel which tokens count as pad from one tokenizer to the next.
-
-    Parameters
-    ----------
-    text : str
-        Any string; may be empty.
-
-    Returns
-    -------
-    Tuple[int, int]
-        Start index and length. ``(0, 0)`` when `text` holds no whitespace at
-        all, so callers can gate on the length without a separate empty case.
-
-    Notes
-    -----
-    Time O(len(text)), space O(1).
+    Ties break to the leftmost run (strict `>`) so pad labels stay deterministic across
+    tokenizers. Returns `(0, 0)` when `text` contains no whitespace. Time O(len(text)),
+    space O(1).
     """
     best_start, best_len = 0, 0
     i, n = 0, len(text)
@@ -360,109 +300,59 @@ def token_classes(
     pad_spans: Optional[Sequence[Tuple[int, int]]] = None,
     answer_start: Optional[int] = None,
 ) -> List[int]:
-    """Label every token of ``prompt + completion`` with its mass-mode key class.
+    """Label every token of `prompt + completion` with its mass-mode class.
 
-    The four classes of the capture contract, per token:
+    Classes per token (four key classes `0..3`, plus optional `ANSWER_CLASS` = 4):
 
-    * ``0`` -- prompt token carrying information: its decoded piece holds at
-      least one non-whitespace character. ``" answer"`` is class 0, not
-      whitespace: a piece that CONTAINS a space still carries a word.
-    * ``1`` -- prompt PAD token. Without `pad_span`: a whitespace-only piece
-      lying inside the prompt's longest whitespace run, when that run is at
-      least ``MIN_PAD_RUN_CHARS`` characters long. This is the noise arm's
-      appended ``pad_unit * n``; the length floor and the longest-run
-      restriction together are what keep an ordinary two-space indent, a
-      newline between chat turns, or a blank line out of the pad class. With
-      `pad_span`: a non-empty piece (whitespace or not) whose character range
-      lies entirely inside `pad_span`, and the whitespace rule is not applied.
-      With `pad_spans`: the same, inside the UNION of the spans (a pad made of
-      many separate pieces, such as lines interleaved with other lines).
-    * ``2`` -- other prompt whitespace or template token: a whitespace-only
-      piece outside the pad (short structural whitespace, or a second
-      whitespace run), and an EMPTY piece -- chat-template specials decode to
-      ``""`` and are structure, not information.
-    * ``3`` -- completion token, reasoning and response alike. No completion id
-      is decoded: its class does not depend on its text.
-    * ``4`` (``ANSWER_CLASS``), only with `answer_start` -- a completion token at
-      index ``answer_start`` or later (the answer after the reasoning). The plugin
-      counts it as class 3 in every key statistic and sums its rows apart.
+    * `0`: prompt token with at least one non-whitespace character (e.g. `" answer"`).
+    * `1`: prompt pad token. Without `pad_span`/`pad_spans`, a whitespace-only piece inside
+      the prompt's longest whitespace run when that run is at least `MIN_PAD_RUN_CHARS`
+      characters long (a whitespace-only token cannot straddle a maximal run boundary). With
+      `pad_span` or `pad_spans`, a non-empty piece whose range lies entirely inside the span
+      or union of spans; a token straddling a boundary takes class `0` or `2`.
+    * `2`: other prompt whitespace-only piece or empty piece (such as chat-template specials).
+    * `3`: completion token, not decoded.
+    * `4` (`ANSWER_CLASS`, only with `answer_start`): completion token at index
+      `answer_start` or later. Counted as class `3` in key statistics and summed apart.
 
-    Without `pad_span` only whitespace-only tokens can be class 1, and a
-    whitespace-only token can never straddle the boundary of a MAXIMAL
-    whitespace run (whitespace on the far side of the boundary would have
-    extended the run), so "inside the run" is a plain span containment with no
-    partial-overlap case to resolve. With `pad_span` the caller states the pad
-    by construction (an arm that pads with non-whitespace text, such as added
-    rule lines), and a token CAN straddle an edge of the span (a merge such as
-    ``".\\n"`` across the last pad character and the text after it): it is not
-    class 1 and takes the class of any other prompt token, 0 or 2 by its piece.
+    Pure and makes one `decode_tokens` call. Time O(len(prompt text)), plus
+    O(S log S + len(prompt) log S) for `S` spans in `pad_spans`; space O(len(prompt) + S).
 
-    Parameters
-    ----------
-    prompt_token_ids : Sequence[int]
-        vLLM's exact prompt ids, in order. May be empty.
-    completion_token_ids : Sequence[int]
-        vLLM's exact completion ids. Only their COUNT is used. May be empty.
-    decode_tokens : Callable
-        Per-token decoder (``Tokenizer.decode_tokens``): given a list of ids it
-        returns one decoded piece per id, same order. The pieces are
-        concatenated to recover the prompt text, and each token's
-        ``[start, end)`` character span comes from the cumulative lengths.
-    pad_span : Optional[Tuple[int, int]], optional
-        Half-open character range ``[start, end)`` of the pad in the text those
-        pieces concatenate to (the decoded prompt text). Default ``None``: the
-        longest-whitespace-run rule decides. Given, it replaces the rule
-        entirely, so a long whitespace run elsewhere in the prompt is not
-        class 1. An empty span (``start == end``) is valid and labels nothing.
-        Must satisfy ``0 <= start <= end <= len(prompt text)``.
-    pad_spans : Optional[Sequence[Tuple[int, int]]], optional
-        Several half-open ranges in the same coordinates as `pad_span`, in any
-        order; they may touch or overlap. Default ``None``. Given, it replaces the
-        rule like `pad_span`, and a token is class 1 when its range lies inside
-        their union, so a token that crosses from one span into an adjacent one
-        is class 1 and one that crosses into text outside every span is not. An
-        empty sequence labels nothing. Each span must satisfy the bounds of
-        `pad_span`. Mutually exclusive with `pad_span`.
-    answer_start : Optional[int], optional
-        Index INTO THE COMPLETION of its first answer token: completion tokens
-        ``answer_start ..`` are class 4, the ones before stay class 3. Default
-        ``None``: every completion token is class 3 (the output is exactly the one of
-        before this parameter existed). ``len(completion_token_ids)`` labels nothing.
-        Must satisfy ``0 <= answer_start <= len(completion_token_ids)``.
+    Args:
+        prompt_token_ids: Exact prompt token ids, in order. May be empty.
+        completion_token_ids: Exact completion token ids; only their count is used.
+        decode_tokens: Returns one decoded piece per input id in the same order. Pieces are
+            concatenated to recover the prompt text and cumulative lengths give `[start, end)`
+            character spans.
+        pad_span: Optional half-open `[start, end)` pad range in the decoded prompt text,
+            replacing the whitespace-run rule. Empty span labels nothing. Must satisfy
+            `0 <= start <= end <= len(prompt text)`. Mutually exclusive with `pad_spans`.
+        pad_spans: Optional sequence of half-open ranges in the same coordinates, in any order;
+            may touch or overlap. Replaces the whitespace-run rule and classifies tokens inside
+            their union. Empty sequence labels nothing. Mutually exclusive with `pad_span`.
+        answer_start: Optional index into `completion_token_ids` of the first answer token
+            (`answer_start ..` get class `4`). Must satisfy
+            `0 <= answer_start <= len(completion_token_ids)`.
 
-    Returns
-    -------
-    List[int]
-        One class in ``0..3`` per token (``0..4`` with `answer_start`), of length
-        ``len(prompt_token_ids) + len(completion_token_ids)``.
+    Returns:
+        Class labels of length `len(prompt_token_ids) + len(completion_token_ids)`, in `0..3`
+        (or `0..4` with `answer_start`).
 
-    Raises
-    ------
-    ValueError
-        When `decode_tokens` does not return exactly one piece per prompt id
-        (the spans, and hence every prompt class, would be misaligned, and the
-        plugin rejects a ``classes`` array that does not cover every token), when
-        `pad_span` or an element of `pad_spans` is not ``0 <= start <= end <=
-        len(prompt text)``, when both `pad_span` and `pad_spans` are given, or when
-        `answer_start` is outside ``0..len(completion_token_ids)``.
+    Raises:
+        ValueError: If `decode_tokens` returns the wrong number of pieces, both `pad_span` and
+            `pad_spans` are provided, any span violates `0 <= start <= end <= len(prompt text)`,
+            or `answer_start` is outside `0..len(completion_token_ids)`.
 
-    Notes
-    -----
-    Pure: no I/O, no globals, no mutation of its arguments. One decoder call.
-    Time O(len(prompt text)), plus O(S log S + len(prompt) log S) for `S` spans in
-    `pad_spans`; space O(len(prompt) + S).
-
-    Examples
-    --------
-    >>> table = {0: "", 1: "Hi", 2: ".", 3: " " * 40, 9: " ok"}
-    >>> token_classes([0, 1, 2, 3], [9], lambda ids: [table[i] for i in ids])
-    [2, 0, 0, 1, 3]
-    >>> pieces = {1: "ab", 2: " ", 3: "cd"}
-    >>> token_classes([1, 2, 3], [], lambda ids: [pieces[i] for i in ids], pad_span=(2, 3))
-    [0, 1, 0]
-    >>> lines = {1: "a\\n", 2: "pad\\n", 3: "b\\n", 4: "pad\\n"}
-    >>> token_classes([1, 2, 3, 4], [], lambda ids: [lines[i] for i in ids], pad_spans=[(2, 6), (8, 12)])
-    [0, 1, 0, 1]
+    Examples:
+        >>> table = {0: "", 1: "Hi", 2: ".", 3: " " * 40, 9: " ok"}
+        >>> token_classes([0, 1, 2, 3], [9], lambda ids: [table[i] for i in ids])
+        [2, 0, 0, 1, 3]
+        >>> pieces = {1: "ab", 2: " ", 3: "cd"}
+        >>> token_classes([1, 2, 3], [], lambda ids: [pieces[i] for i in ids], pad_span=(2, 3))
+        [0, 1, 0]
+        >>> lines = {1: "a\\n", 2: "pad\\n", 3: "b\\n", 4: "pad\\n"}
+        >>> token_classes([1, 2, 3, 4], [], lambda ids: [lines[i] for i in ids], pad_spans=[(2, 6), (8, 12)])
+        [0, 1, 0, 1]
     """
     if pad_span is not None and pad_spans is not None:
         raise ValueError("pass pad_span or pad_spans, not both")
@@ -528,15 +418,13 @@ def token_classes(
 
 
 def _union_of_spans(pad_spans: Sequence[Tuple[int, int]], text_len: int) -> List[Tuple[int, int]]:
-    """Return the union of `pad_spans` as sorted, disjoint, non-touching ``[start, end)`` ranges.
+    """Return sorted, disjoint, non-touching `[start, end)` ranges for `pad_spans`.
 
-    Empty spans are dropped (they label nothing). Spans that touch (``a_end == b_start``)
-    are joined, so a token that crosses their common edge lies inside one range.
+    Drops empty spans and merges touching spans (`a_end == b_start`) so a token crossing their
+    shared edge lies inside one range.
 
-    Raises
-    ------
-    ValueError
-        When a span is not ``0 <= start <= end <= text_len``.
+    Raises:
+        ValueError: If any span violates `0 <= start <= end <= text_len`.
     """
     ordered: List[Tuple[int, int]] = []
     for item in pad_spans:
@@ -559,11 +447,7 @@ def _union_of_spans(pad_spans: Sequence[Tuple[int, int]], text_len: int) -> List
 
 
 def _inside_union(union: Sequence[Tuple[int, int]], start: int, end: int) -> bool:
-    """Return whether ``[start, end)`` lies inside one range of the sorted disjoint `union`.
-
-    Binary search on the range starts: only the last range starting at or before
-    `start` can contain the token, because the ranges neither overlap nor touch.
-    """
+    """Return whether `[start, end)` lies inside one range of the sorted, disjoint `union`."""
     lo, hi = 0, len(union)
     while lo < hi:
         mid = (lo + hi) // 2
@@ -575,41 +459,27 @@ def _inside_union(union: Sequence[Tuple[int, int]], start: int, end: int) -> boo
 
 
 def mass_gate_positions(query_start: int, n_completion: int) -> Tuple[int, ...]:
-    """Return the completion positions whose FULL rows a mass job still captures.
+    """Return completion positions whose full rows a mass job still captures.
 
-    The last token plus one third and two thirds of the way into the
-    completion: three probes across the response, cheap enough that the
-    ``rows @ V`` self-consistency gate costs a few rows instead of ``P`` of
-    them, and spread out so a drift that only appears deep into a long
-    generation is not missed by a gate pinned at the end.
+    Selects the last token plus `MASS_GATE_FRACTIONS` (1/3 and 2/3) of the completion, keeping
+    the `rows @ V` self-consistency gate cheap while probing across long generations.
 
-    Parameters
-    ----------
-    query_start : int
-        First completion index (``len(prompt_token_ids)``).
-    n_completion : int
-        Number of completion tokens; must be at least 1.
+    Args:
+        query_start: First completion index (`len(prompt_token_ids)`).
+        n_completion: Number of completion tokens; must be at least 1.
 
-    Returns
-    -------
-    Tuple[int, ...]
-        Positions, deduplicated and sorted ascending, every one of them inside
-        ``query_start .. query_start + n_completion - 1``. A short completion
-        collapses the fractions onto each other (and onto the last token), so
-        fewer than three come back.
+    Returns:
+        Deduplicated, ascending positions in `query_start .. query_start + n_completion - 1`.
+        Short completions collapse duplicates and yield fewer than three positions.
 
-    Raises
-    ------
-    ValueError
-        When `n_completion` is below 1: with no completion token there is no
-        response row to probe, and ``last`` would point into the prompt.
+    Raises:
+        ValueError: If `n_completion < 1`.
 
-    Examples
-    --------
-    >>> mass_gate_positions(10, 9)
-    (13, 16, 18)
-    >>> mass_gate_positions(10, 1)
-    (10,)
+    Examples:
+        >>> mass_gate_positions(10, 9)
+        (13, 16, 18)
+        >>> mass_gate_positions(10, 1)
+        (10,)
     """
     if n_completion < 1:
         raise ValueError(f"n_completion must be >= 1, got {n_completion}")
@@ -629,58 +499,36 @@ def mass_job(
     *,
     mode: str = "mass",
 ) -> Job:
-    """Build a validated mass- or summary-mode ``Job`` from a sequence and its key classes.
+    """Build a validated mass- or summary-mode `Job` from a sequence and its key classes.
 
-    Both modes take the same job: the sequence, its key classes and the gate
-    positions; they differ only in what the plugin stores. Every validation
-    below applies to both.
+    Runs the same checks as the plugin's `_read_job` so malformed jobs fail on the client
+    before a serve starts. `positions` comes from `mass_gate_positions` and `query_start` is
+    `len(prompt_token_ids)`.
 
-    The gate positions come from ``mass_gate_positions`` and ``query_start`` is
-    ``len(prompt_token_ids)``. Every check the plugin's ``_read_job`` would make
-    on the wire line is made HERE, so a malformed job fails at the client and
-    not after a serve has been paid for.
+    Args:
+        job_id: Unique id matching `^[A-Za-z0-9._=+-]+$`. Doubles as the done-file stem
+            (`<job_id>.r<rank>.json`) and the agent's results key.
+        prompt_token_ids: Exact prompt ids; may be empty.
+        completion_token_ids: Exact completion ids; must be non-empty.
+        classes: One class per token of `prompt + completion` (`token_classes`): prompt in
+            `0..2`, completion `3` optionally followed by answer tokens `4`.
+        key: Bucket key stem for the job's `.npz`; must end in `.npz`.
+        mode: `"mass"` or `"summary"`. `"rows"` is rejected.
 
-    Parameters
-    ----------
-    job_id : str
-        Unique id of the job; must match ``^[A-Za-z0-9._=+-]+$``. The box names
-        its done files ``<job_id>.r<rank>.json`` and the agent keys its results
-        by this id, so it must be a safe filename and JSON key.
-    prompt_token_ids : Sequence[int]
-        The exact prompt ids the model saw. May be empty.
-    completion_token_ids : Sequence[int]
-        The exact completion ids. Must be non-empty.
-    classes : Sequence[int]
-        One key class per token of ``prompt + completion`` (see
-        ``token_classes``): prompt tokens in 0..2, completion tokens 3, optionally
-        followed by answer tokens 4 (a run of 3s, then a run of 4s; either may be empty).
-    key : str
-        Bucket key stem of the job's ``.npz``; must end in ``.npz``.
-    mode : str, optional
-        ``"mass"`` (default) or ``"summary"``; recorded on the job. ``"rows"``
-        is refused: a rows job has no classes.
+    Returns:
+        Frozen `Job` with tuple token-id and class sequences.
 
-    Returns
-    -------
-    Job
-        A frozen job with ``mode=mode``, ``classes`` as a tuple of ints and
-        all id sequences as tuples.
+    Raises:
+        ValueError: If `mode` is not `"mass"` or `"summary"`, `job_id` has disallowed
+            characters, `key` does not end in `.npz`, `completion_token_ids` is empty,
+            `len(classes)` mismatches the sequence length, a class is outside
+            `0..ANSWER_CLASS`, a prompt token has class `3` or `4`, a completion token has a
+            class other than `3` or `4`, or a class-`3` token follows a class-`4` token.
 
-    Raises
-    ------
-    ValueError
-        When `mode` is not ``"mass"`` or ``"summary"``, `job_id` has a
-        character outside the allowed set, `key` does not
-        end in ``.npz``, the completion is empty, ``len(classes)`` differs from
-        the sequence length, a class lies outside ``0..ANSWER_CLASS``, a
-        prompt token has class 3 or 4, a completion token has a class other
-        than 3 or 4, or a class-3 completion token follows a class-4 one.
-
-    Examples
-    --------
-    >>> job = mass_job("q0", [5, 6], [7, 8, 9], [0, 2, 3, 3, 3], "p/q0.npz")
-    >>> job.query_start, job.positions, job.n_tokens
-    (2, (3, 4), 5)
+    Examples:
+        >>> job = mass_job("q0", [5, 6], [7, 8, 9], [0, 2, 3, 3, 3], "p/q0.npz")
+        >>> job.query_start, job.positions, job.n_tokens
+        (2, (3, 4), 5)
     """
     if mode not in ("mass", "summary"):
         raise ValueError(f"mode must be 'mass' or 'summary', got {mode!r}")
@@ -723,68 +571,43 @@ def mass_job(
 
 
 def rank_keys(key: str, rank: int) -> Tuple[str, str]:
-    """Return one tensor-parallel rank's ``(.npz, .json)`` keys for a job.
+    """Return one tensor-parallel rank's `(.npz, .json)` keys for a job stem.
 
-    The capture path uploads once PER RANK (each rank holds its own slice of
-    the heads), so a job's ``key`` -- ``.../q<idx>.npz`` -- is only the stem:
-    rank ``r`` writes ``.../q<idx>.r<r>.npz`` and ``.../q<idx>.r<r>.json``.
-    Every producer and consumer of those names goes through this helper.
+    Each rank holds its own slice of heads and uploads `<stem>.r<rank>.npz` and
+    `<stem>.r<rank>.json`.
 
-    Parameters
-    ----------
-    key : str
-        The job's ``.npz`` stem key (``Job.key``).
-    rank : int
-        Tensor-parallel rank, ``0 .. tp - 1``.
+    Args:
+        key: Job `.npz` stem key (`Job.key`).
+        rank: Tensor-parallel rank in `0 .. tp - 1`.
 
-    Returns
-    -------
-    Tuple[str, str]
-        The rank's array key and its meta key.
-
-    Examples
-    --------
-    >>> rank_keys("p/attn/i--ts/q3.npz", 1)
-    ('p/attn/i--ts/q3.r1.npz', 'p/attn/i--ts/q3.r1.json')
+    Examples:
+        >>> rank_keys("p/attn/i--ts/q3.npz", 1)
+        ('p/attn/i--ts/q3.r1.npz', 'p/attn/i--ts/q3.r1.json')
     """
     stem = key[: -len(".npz")]
     return f"{stem}.r{rank}.npz", f"{stem}.r{rank}.json"
 
 
 def presign_put(client: Any, bucket: str, key: str, content_type: str, ttl_s: int) -> str:
-    """Return a presigned PUT URL for `key` in `bucket` that refuses to replace.
+    """Return a presigned PUT URL for `key` in `bucket` that refuses to overwrite.
 
-    The URL pins the ``Content-Type`` and ``If-None-Match: *``: the box must
-    upload with exactly that type and that header, or S3 refuses the request,
-    and S3 answers 412 when the key already exists instead of overwriting it.
+    Signs `Content-Type` and `If-None-Match: *`, so S3 rejects uploads with a different type
+    or header and returns 412 when the key already exists.
 
-    Parameters
-    ----------
-    client : Any
-        boto3 S3 client (anything with ``generate_presigned_url``). The URL dies
-        with the credential that signs it, so pass a client built from current
-        credentials. It must sign with SigV4
-        (``Config(signature_version="s3v4")``): SigV2 drops ``IfNoneMatch``
-        without an error, which would leave the URL able to overwrite.
-    bucket : str
-        Destination bucket.
-    key : str
-        Destination object key.
-    content_type : str
-        ``Content-Type`` the upload must carry.
-    ttl_s : int
-        URL lifetime in seconds.
+    Args:
+        client: boto3 S3 client built with SigV4 (`Config(signature_version="s3v4")`). SigV2
+            silently drops `IfNoneMatch`, allowing overwrites. The URL dies with the signing
+            credentials.
+        bucket: Destination bucket name.
+        key: Destination object key.
+        content_type: Required `Content-Type` header for the upload.
+        ttl_s: URL lifetime in seconds.
 
-    Returns
-    -------
-    str
-        The presigned URL; its ``X-Amz-SignedHeaders`` lists ``if-none-match``.
+    Returns:
+        Presigned URL whose `X-Amz-SignedHeaders` includes `if-none-match`.
 
-    Raises
-    ------
-    ValueError
-        The minted URL does not sign ``if-none-match`` (the client signs with
-        SigV2), so it would not protect an existing object.
+    Raises:
+        ValueError: If the minted URL does not sign `if-none-match`.
     """
     url = client.generate_presigned_url(
         "put_object",
@@ -809,22 +632,10 @@ def presign_put(client: Any, bucket: str, key: str, content_type: str, ttl_s: in
 
 
 def _check_url_ttl(url_ttl_s: int, batch_timeout_s: int) -> None:
-    """Refuse a presigned-URL lifetime a batch could outlive.
+    """Raise `ValueError` unless `url_ttl_s` strictly exceeds `batch_timeout_s`.
 
-    URLs are minted right before a batch, so a batch allowed to run longer than they live
-    would upload its last (largest) jobs into 403s and lose them silently.
-
-    Parameters
-    ----------
-    url_ttl_s : int
-        Presigned-URL lifetime, in seconds.
-    batch_timeout_s : int
-        Per-batch ceiling, in seconds.
-
-    Raises
-    ------
-    ValueError
-        When ``url_ttl_s <= batch_timeout_s``.
+    URLs are minted right before a batch, so a batch running longer than their lifetime would
+    upload into 403s.
     """
     if url_ttl_s <= batch_timeout_s:
         raise ValueError(
@@ -834,27 +645,19 @@ def _check_url_ttl(url_ttl_s: int, batch_timeout_s: int) -> None:
 
 
 def _check_rows_arrays(arrays: Any, job: Job) -> None:
-    """Raise unless a sampled rows-mode ``.npz`` matches `job`.
+    """Raise unless a sampled rows-mode `.npz` matches `job`.
 
-    The plugin's axis order is ``[L, P, H_local, T]`` -- NOT the HF replay
-    path's ``(L, H, P, T)`` -- so only the number of axes, the last axis and
-    the positions are checked; the head axis is per-rank local and only the
-    tensor-parallel ranks together make up the model's heads.
+    The plugin stores `[L, P, H_local, T]` (not the HF replay path's `(L, H, P, T)`), with a
+    per-rank local head axis, so only rank count, sequence length, and `positions` are checked.
 
-    Parameters
-    ----------
-    arrays : Any
-        The loaded ``NpzFile`` (mapping of name -> array).
-    job : Job
-        The job those arrays claim to answer.
+    Args:
+        arrays: Loaded `NpzFile` mapping.
+        job: Job those arrays claim to answer.
 
-    Raises
-    ------
-    ValueError
-        On a wrong number of axes, a last axis that is not the sequence length,
-        or stored positions that differ from the job's.
-    KeyError
-        When ``rows`` is absent -- e.g. a mass-mode upload checked as rows.
+    Raises:
+        ValueError: If `rows` is not 4-D, its last axis differs from `job.n_tokens`, or stored
+            `positions` differ from `job.positions`.
+        KeyError: If `rows` or `positions` is absent (e.g. a mass-mode upload checked as rows).
     """
     rows = arrays["rows"]
     if rows.ndim != 4:
@@ -866,32 +669,20 @@ def _check_rows_arrays(arrays: Any, job: Job) -> None:
 
 
 def _check_mass_arrays(arrays: Any, job: Job) -> None:
-    """Raise unless a sampled mass-mode ``.npz`` matches `job`.
+    """Raise unless a sampled mass-mode `.npz` matches `job`.
 
-    The enumerated checks ARE the agreed contract with the plugin's owner:
-    ``mass`` is ``[L, P, H_local, 4]`` with ``P = n_tokens - query_start``,
-    ``entropy`` shares its first three axes, and ``classes`` covers every
-    token so the uniform baseline ``n_c(p) / (p + 1)`` is computable offline
-    for every query. Deliberately NOT checked: ``positions``. In mass mode
-    those are only the self-consistency gate probes, not the data's index --
-    the query axis is the full response range, and the plugin is free to gate
-    where it must.
+    Checks `mass` is `[L, P, H_local, N_TOKEN_CLASSES]` with `P = n_tokens - query_start`,
+    `entropy` matches `mass.shape[:3]`, and `classes` covers every token so the uniform
+    baseline `n_c(p) / (p + 1)` is computable offline. `positions` is not checked: in mass
+    mode those are only self-consistency gate probes, not the query index.
 
-    Parameters
-    ----------
-    arrays : Any
-        The loaded ``NpzFile`` (mapping of name -> array).
-    job : Job
-        The job those arrays claim to answer; must carry ``query_start``.
+    Args:
+        arrays: Loaded `NpzFile` mapping.
+        job: Job those arrays claim to answer; must carry `query_start`.
 
-    Raises
-    ------
-    ValueError
-        When the job carries no ``query_start``, or any enumerated shape check
-        fails.
-    KeyError
-        When ``mass``, ``entropy`` or ``classes`` is absent -- e.g. a rows-mode
-        upload checked as mass.
+    Raises:
+        ValueError: If `job.query_start` is `None` or any shape check fails.
+        KeyError: If `mass`, `entropy`, or `classes` is absent (e.g. a rows-mode upload).
     """
     if job.query_start is None:
         raise ValueError(f"job {job.job_id} has no query_start; it is not a mass job")
@@ -915,32 +706,24 @@ def _check_mass_arrays(arrays: Any, job: Job) -> None:
 
 
 def _check_summary_arrays(arrays: Any, job: Job) -> None:
-    """Raise unless a sampled summary-mode ``.npz`` matches `job`.
+    """Raise unless a sampled summary-mode `.npz` matches `job`.
 
-    ``rows`` must equal ``n_tokens - query_start``; ``sum_entropy`` fixes the
-    ``[L, H_local]`` shape and every other per-(layer, head) entry of
-    ``SUMMARY_ARRAYS`` must share it (``sum_mass`` adds a trailing class axis
-    of ``N_TOKEN_CLASSES``); ``classes`` covers every token. An npz whose 0-d
-    ``capture_version`` is 4 or more must also hold every ``SUMMARY_V4_ARRAYS`` entry
-    with the shape ``[L, H_local] + tail`` and a 0-d ``rows_answer`` in ``0..rows``; an
-    older one is checked for those only when it holds them. As in mass mode, ``positions`` is not
-    checked.
+    Checks `rows == n_tokens - query_start`, `sum_entropy` has shape `[L, H_local]`, every
+    other per-(layer, head) entry of `SUMMARY_ARRAYS` matches it (`sum_mass` adds a trailing
+    `N_TOKEN_CLASSES` axis), and `classes` covers every token. When 0-d `capture_version` is
+    `>= 4` (absent defaults to `3`), every `SUMMARY_V4_ARRAYS` entry must be present with
+    shape `[L, H_local] + tail` alongside a 0-d `rows_answer` in `0..rows`; older files are
+    checked for those keys only if present. `positions` is not checked.
 
-    Parameters
-    ----------
-    arrays : Any
-        The loaded ``NpzFile`` (mapping of name -> array).
-    job : Job
-        The job those arrays claim to answer; must carry ``query_start``.
+    Args:
+        arrays: Loaded `NpzFile` mapping.
+        job: Job those arrays claim to answer; must carry `query_start`.
 
-    Raises
-    ------
-    ValueError
-        When the job carries no ``query_start``, or a shape or ``rows`` check
-        fails, or a version-4 npz lacks a ``SUMMARY_V4_ARRAYS`` entry or ``rows_answer``.
-    KeyError
-        When any ``SUMMARY_ARRAYS`` entry or ``classes`` is absent -- e.g. a
-        mass-mode upload checked as summary.
+    Raises:
+        ValueError: If `job.query_start` is `None`, any `rows`, `rows_answer`, or shape check
+            fails, or a version-4+ npz lacks a `SUMMARY_V4_ARRAYS` entry or `rows_answer`.
+        KeyError: If any `SUMMARY_ARRAYS` entry or `classes` is absent (e.g. a mass-mode
+            upload).
     """
     if job.query_start is None:
         raise ValueError(f"job {job.job_id} has no query_start; it is not a summary job")
@@ -992,68 +775,33 @@ def verify_capture_uploads(
 ) -> Tuple[List[str], List[str]]:
     """HEAD every rank's objects and shape-check a sample of the captured arrays.
 
-    Existence alone is not a content gate. Every rank of every job is HEADed
-    against the size its own meta claims and against the job's sequence
-    length; for the first `sample` jobs rank 0's array is additionally
-    downloaded and inspected. A job is verified only when ALL `tp` ranks pass:
-    analysis concatenates the ranks along the head axis, so a missing or
-    truncated shard is a hole in the head dimension, not a smaller dataset.
+    Every rank of every job is HEADed against the size its meta claims and checked against
+    `job.n_tokens`; for the first `sample` jobs, rank 0's `.npz` is downloaded and validated
+    according to `mode`. A job passes only when all `tp` ranks pass, since analysis
+    concatenates ranks along the head axis.
 
-    The HEAD/meta phase is mode-independent. What the sampled array must
-    contain is not: rows mode stores ``rows`` over the answer positions, mass
-    mode stores ``mass``/``entropy``/``classes`` over the whole response,
-    summary mode stores the ``SUMMARY_ARRAYS`` sums over it, so
-    the checks are named per mode rather than inferred from what happens to be
-    in the file.
+    Makes one HEAD and one meta GET per job per rank, plus `sample` `.npz` downloads.
+    Read-only. When a rank's meta has `npz_put == "existing"` (from a fill run completing an
+    earlier stem), `ContentLength == meta["bytes"]` is skipped because `meta["bytes"]` is the
+    size built by the new run; HEAD existence, `n_tokens`, and sampled array checks still run.
 
-    Parameters
-    ----------
-    client : Any
-        boto3 S3 client (anything with ``head_object`` and ``get_object``).
-    bucket : str
-        Bucket holding the uploads.
-    jobs : Sequence[Job]
-        Jobs the box reported as captured. ``Job.key`` is the ``.npz`` stem;
-        the real objects are ``rank_keys(key, rank)``. In mass mode each job's
-        ``query_start`` is what the array's query axis is measured against.
-    tp : int
-        Tensor-parallel degree: how many ranks uploaded per job.
-    sample : int, optional
-        How many arrays to download and inspect (the first `sample` jobs),
-        by default 1.
-    mode : str, optional
-        Which array layout to expect, ``"rows"`` (default), ``"mass"`` or
-        ``"summary"``.
-        Passing the wrong one fails every sampled job, which is the point: the
-        two modes must never certify each other's objects.
+    Args:
+        client: boto3 S3 client with `head_object` and `get_object`.
+        bucket: Bucket holding the uploads.
+        jobs: Jobs reported as captured (`Job.key` is the stem; objects are
+            `rank_keys(key, rank)`). Mass and summary modes measure query axes against
+            `query_start`.
+        tp: Tensor-parallel degree (ranks uploaded per job).
+        sample: Number of leading jobs whose rank-0 array is downloaded and inspected.
+        mode: Expected array layout (`"rows"`, `"mass"`, or `"summary"`). Passing the wrong
+            mode fails every sampled job.
 
-    Returns
-    -------
-    Tuple[List[str], List[str]]
-        Verified job ids and failed job ids (each in input order), taken from
-        ``Job.job_id``. Every failure is logged, never raised.
+    Returns:
+        `(verified_ids, failed_ids)` from `Job.job_id`, each in input order. Per-job failures
+        (including missing keys inside the `.npz`) are logged, never raised.
 
-    Raises
-    ------
-    ValueError
-        When `mode` is not one of ``CAPTURE_MODES``. This one IS raised:
-        it is a programming error about all the jobs at once, not a fault of
-        any one upload.
-
-    Notes
-    -----
-    Network: one HEAD and one GET of the (small) meta per job per rank, plus
-    `sample` downloads of a (large) array. Nothing is mutated. A missing array
-    inside the npz raises ``KeyError`` from ``np.load``'s mapping, which the
-    per-job handler turns into an ordinary logged failure.
-
-    A rank whose meta says ``npz_put == "existing"`` was completed by a fill
-    run: its ``.npz`` was stored by an EARLIER run and the new run's upload was
-    refused, so ``meta["bytes"]`` is the size of the npz the new run built, not
-    of the stored one. For such a rank, and only for it, the
-    ``ContentLength == meta["bytes"]`` comparison is skipped; the HEAD itself
-    (the npz must exist), the ``n_tokens`` check and the sampled array check
-    still run. Any other ``npz_put`` value gets the normal size check.
+    Raises:
+        ValueError: If `mode` is not in `CAPTURE_MODES`.
     """
     import numpy as np
 
@@ -1101,21 +849,10 @@ def verify_capture_uploads(
 
 
 def _capture_rank_records(entry: Any) -> Dict[str, Mapping[str, Any]]:
-    """Return the per-rank done-file bodies inside one ``/status`` results entry.
+    """Return per-rank done-file bodies from one `status["attn"]["results"]` entry.
 
-    The agent keys a job's entry by rank string (``{"0": done-json, ...}``)
-    and may add a top-level ``"error"`` when the job never reached its ranks;
-    that key is not a rank and is dropped here.
-
-    Parameters
-    ----------
-    entry : Any
-        One value of ``status["attn"]["results"]``, or ``None``.
-
-    Returns
-    -------
-    Dict[str, Mapping[str, Any]]
-        Rank string -> done-file body; empty when `entry` is not a mapping.
+    Drops the agent's top-level `"error"` key and non-mapping values; returns `{}` if `entry`
+    is not a mapping.
     """
     if not isinstance(entry, Mapping):
         return {}
@@ -1123,24 +860,17 @@ def _capture_rank_records(entry: Any) -> Dict[str, Mapping[str, Any]]:
 
 
 def capture_job_failure(entry: Any, tp: int) -> Optional[str]:
-    """Return why a reported job failed, or ``None`` when every rank succeeded.
+    """Return why a reported job failed, or `None` when every rank succeeded.
 
-    A job is only as good as its worst rank: analysis concatenates the ranks
-    along the head axis, so a job with a silent rank is not a partial result,
-    it is a wrong one.
+    Analysis concatenates ranks along the head axis, so any missing or failing rank invalidates
+    the job.
 
-    Parameters
-    ----------
-    entry : Any
-        The job's ``status["attn"]["results"]`` entry, or ``None`` when the
-        box never reported it.
-    tp : int
-        Tensor-parallel degree: how many ranks must report.
+    Args:
+        entry: Job entry from `status["attn"]["results"]`, or `None` if unreported.
+        tp: Tensor-parallel degree (ranks that must report).
 
-    Returns
-    -------
-    Optional[str]
-        A human-readable reason, or ``None`` if the job passed.
+    Returns:
+        Human-readable failure reason, or `None` if all ranks succeeded.
     """
     if entry is None:
         return "the box never reported the job"
@@ -1166,38 +896,24 @@ def _poll_attn(
     timeout_s: int,
     label: str,
 ) -> Dict[str, Any]:
-    """Poll ``/status["attn"]`` until the run stops; return the last status body.
+    """Poll `/status["attn"]` until `running` is false and return the final status block.
 
-    The agent sets ``running`` synchronously before it answers ``attn_start``,
-    so the first poll after a start always observes ``True`` -- no "has it
-    begun yet?" grace period is needed, and a ``running`` that is already
-    false means the batch is genuinely over.
+    The agent sets `running` synchronously before replying to `attn_start`, so no startup
+    grace period is needed.
 
-    Parameters
-    ----------
-    ec2 : Any
-        Anything with ``attn_status(state)``; the EC2 provider module is the
-        production one, injected so tests can fake it.
-    state : Dict[str, Any]
-        Provisioned-instance state.
-    poll_s : int
-        Seconds between polls. Each poll also touches the box's
-        ``last_active``, so it must stay well under the idle watchdog window.
-    timeout_s : int
-        Ceiling for the whole batch, measured on ``time.monotonic()`` (immune
-        to a wall-clock step).
-    label : str
-        Batch description used in the timeout message.
+    Args:
+        ec2: Provider object with `attn_status(state)`.
+        state: Provisioned-instance state.
+        poll_s: Seconds between polls. Each poll updates the box's `last_active`, so keep this
+            well under the idle watchdog window.
+        timeout_s: Batch ceiling in seconds, measured on `time.monotonic()`.
+        label: Batch description included in the timeout message.
 
-    Returns
-    -------
-    Dict[str, Any]
-        The final ``attn`` status block (the one with ``running`` false).
+    Returns:
+        Final `attn` status block with `running` false.
 
-    Raises
-    ------
-    TimeoutError
-        When the deadline passes with the run still going.
+    Raises:
+        TimeoutError: If `timeout_s` elapses while the batch is still running.
     """
     deadline = time.monotonic() + timeout_s
     while True:
@@ -1214,31 +930,17 @@ def _poll_attn(
 def job_keys_present(client: Any, bucket: str, job: Job) -> List[str]:
     """Return every key already in `bucket` that belongs to `job`.
 
-    A job's objects are ``<stem>.r<rank>.npz`` and ``<stem>.r<rank>.json``, with
-    ``<stem>`` the job key minus ``.npz``. The listing prefix is ``<stem>.``
-    (dot included), so ``q3.`` never matches ``q30.r0.npz``. It is NOT limited
-    to ranks ``0 .. tp - 1``: a leftover from a run with a different ``tp`` is
-    still an existing key that a new upload must not touch.
+    Lists prefix `<stem>.` (dot included, so `q3.` never matches `q30.r0.npz`), including
+    leftovers from other `tp` degrees. Follows `ContinuationToken` while `IsTruncated`.
+    Read-only.
 
-    Parameters
-    ----------
-    client : Any
-        boto3 S3 client; only ``list_objects_v2`` is used (existence needs no
-        HEAD, and a listing also reveals partial uploads).
-    bucket : str
-        Bucket to look in.
-    job : Job
-        The job whose key stem is listed.
+    Args:
+        client: boto3 S3 client (`list_objects_v2` only).
+        bucket: Bucket to list.
+        job: Job whose `.npz` stem is listed.
 
-    Returns
-    -------
-    List[str]
-        Existing keys in listing order; empty when the job has none.
-
-    Notes
-    -----
-    Follows ``ContinuationToken`` while ``IsTruncated``, so a stem with more
-    than 1000 keys is still listed completely. Read-only.
+    Returns:
+        Existing keys in listing order, or `[]` if none exist.
     """
     prefix = job.key[: -len(".npz")] + "."
     found: List[str] = []
@@ -1262,62 +964,35 @@ def fill_refusal(
     mode: str,
     present: Sequence[str],
 ) -> Optional[str]:
-    """Return why a stem holding the keys `present` must NOT be completed, else ``None``.
+    """Return why a stem holding `present` must not be completed, or `None` if compatible.
 
-    Fill mode (``run_capture_batches(fill=True)``) completes a stem that an
-    earlier run left partly uploaded. That is only sound when the objects that
-    already exist were written by the same kind of capture as the ones this run
-    will add, because analysis concatenates the ranks of a job along the head
-    axis. Checked in this order:
+    Used by `run_capture_batches(fill=True)` to guard completing a partial stem from an
+    earlier run. Checks in order:
 
-    1. a present key outside the expected set (both objects of ranks
-       ``0 .. tp - 1``): a leftover rank from a run with another tensor-parallel
-       degree (message contains ``unexpected``);
-    2. no ``.json`` meta among the expected present keys, so the mode cannot be
-       read (``meta``);
-    3. the lowest-rank present meta is not a JSON object (``meta``);
-    4. that meta's mode differs from `mode` (``mode``), its ``capture_version``
-       differs from ``CAPTURE_VERSIONS[mode]`` (``capture_version``), or its
-       ``tp`` differs from `tp` (``tp``).
+    1. Any key outside `rank_keys(job.key, rank)` for ranks `0 .. tp - 1` (`unexpected`).
+    2. No `.json` meta among the expected present keys (`meta`).
+    3. The lowest-rank present meta is not valid JSON or not a JSON object (`meta`).
+    4. That meta's `mode` differs from `mode` (absent means `"mass"`), its `capture_version`
+       differs from `CAPTURE_VERSIONS[mode]` (absent means `1`), or its `tp` differs from `tp`
+       (absent is refused).
 
-    A meta without ``mode`` is a mass capture and one without
-    ``capture_version`` is version 1: both fields were added after the first
-    captures were written, so their absence dates the object. Every refusal
-    message starts ``"fill refused: "``.
+    Reads only the lowest-rank present meta object. Read-only. Every refusal starts with
+    `"fill refused: "`.
 
-    Parameters
-    ----------
-    client : Any
-        boto3 S3 client; only ``get_object`` is used.
-    bucket : str
-        Bucket holding the stem.
-    job : Job
-        The job about to be completed; ``job.key`` names the stem.
-    tp : int
-        Tensor-parallel degree of this run. At least 1.
-    mode : str
-        The run's capture mode, one of ``CAPTURE_MODES``.
-    present : Sequence[str]
-        Keys that exist under the stem (``job_keys_present``). Non-empty in
-        practice; an empty sequence is refused as having no meta.
+    Args:
+        client: boto3 S3 client (`get_object` only).
+        bucket: Bucket holding the stem.
+        job: Job to complete (`job.key` names the stem).
+        tp: Tensor-parallel degree of this run (at least 1).
+        mode: Capture mode, one of `CAPTURE_MODES`.
+        present: Existing keys under the stem (e.g. from `job_keys_present`). An empty
+            sequence is refused as having no meta.
 
-    Returns
-    -------
-    Optional[str]
-        The refusal reason, or ``None`` when the stem may be completed.
+    Returns:
+        Refusal reason, or `None` when the stem may be completed.
 
-    Raises
-    ------
-    ValueError
-        When `mode` is not one of ``CAPTURE_MODES``.
-
-    Notes
-    -----
-    Reads exactly one meta object (the lowest-rank one present); one meta is
-    enough because the box writes every rank of a run with the same mode,
-    version and ``tp``, and rank-mixing across runs is what check 1 and the
-    per-run version pin are for. A meta that lacks ``tp`` is refused like a
-    differing one: it cannot be shown compatible. Read-only.
+    Raises:
+        ValueError: If `mode` is not in `CAPTURE_MODES`.
     """
     _check_mode(mode)
     # Design: the expected set is built from rank_keys, the one place that
@@ -1357,22 +1032,9 @@ def fill_refusal(
 
 
 def _engine_gone_error(entry: Any) -> Optional[str]:
-    """Return the agent's error string when `entry` carries an engine-gone error, else ``None``.
+    """Return the top-level `"error"` if it matches `ENGINE_GONE_MARKERS`, else `None`.
 
-    Parameters
-    ----------
-    entry : Any
-        One ``status["attn"]["results"]`` value, or ``None`` for a job the
-        agent never reported.
-
-    Returns
-    -------
-    Optional[str]
-        The top-level ``"error"`` string when `entry` is a mapping whose error
-        contains any of ``ENGINE_GONE_MARKERS``; ``None`` otherwise. A per-rank
-        error inside the rank records is not looked at: the agent puts the
-        server's answer at the top level, and a rank's own failure is not the
-        server's.
+    Ignores per-rank errors inside rank records.
     """
     if not isinstance(entry, Mapping):
         return None
@@ -1385,25 +1047,17 @@ def _engine_gone_error(entry: Any) -> Optional[str]:
 def _trailing_engine_errors(
     sent: Mapping[str, Job], results: Mapping[str, Any]
 ) -> List[Tuple[str, str]]:
-    """Return ``(job_id, error)`` for the longest suffix of `sent` where every job has an engine-gone error.
+    """Return `(job_id, error)` for the longest suffix of `sent` with engine-gone errors.
 
-    Parameters
-    ----------
-    sent : Mapping[str, Job]
-        The batch's jobs in SEND order (the order of the ``/attn`` lines).
-    results : Mapping[str, Any]
-        The agent's results; jobs it did not report are simply absent.
+    Walks `sent` in send order rather than `results`, which omits unreported jobs.
 
-    Returns
-    -------
-    List[Tuple[str, str]]
-        The run in send order; empty when the last sent job does not carry an
-        engine-gone error (including when it was never reported).
+    Args:
+        sent: Batch jobs in send order (the order of the `/attn` lines).
+        results: Agent results mapping.
 
-    Notes
-    -----
-    Walked over `sent`, not over `results`: the results dict omits unreported
-    jobs, so its order cannot say which jobs came last.
+    Returns:
+        Matching trailing run in send order, or `[]` if the last sent job lacks an
+        engine-gone error (including when unreported).
     """
     run: List[Tuple[str, str]] = []
     for job_id in reversed(list(sent)):
@@ -1417,10 +1071,10 @@ def _trailing_engine_errors(
 
 @dataclass
 class CaptureResult:
-    """What ``run_capture_batches`` produced, keyed by ``Job.job_id``.
+    """Outcome of `run_capture_batches`, keyed by `Job.job_id`.
 
-    Every job id lands in exactly one of ``verified``, ``failed``,
-    ``skipped_existing`` and ``not_sent``.
+    Every job id lands in exactly one of `verified`, `failed`, `skipped_existing`, and
+    `not_sent`.
     """
 
     #: Jobs that passed both gates (the box's report and the upload check).
@@ -1462,112 +1116,53 @@ def run_capture_batches(
 ) -> CaptureResult:
     """Send `jobs` to a serving capture box in batches and verify what lands in `bucket`.
 
-    Billed: the box is already serving in capture mode (the caller owns that),
-    and each batch is one ``/attn`` call. Jobs are ordered LONGEST SEQUENCE
-    FIRST so a prefill too big for the box's memory fails before the cheap work.
-    Per batch, one fresh S3 client mints the presigned URLs; a job that already
-    has ANY key under its stem is skipped, never sent (unless `fill` is set).
-    After each batch every job is gated on the box's per-rank report
-    (``capture_job_failure``) and then on the bucket
-    (``verify_capture_uploads``). When a batch shows that the vLLM engine died,
-    no further batch is started (see Notes).
+    Each batch is one `/attn` call against an already-serving box, ordered longest sequence
+    first (stable sort) so an OOM prefill fails before cheaper work. Uses a fresh S3 client
+    before each batch (presigning) and after (verification); writes nothing to S3 itself and
+    never deletes. Memory is O(batch) token ids on top of `jobs`.
 
-    Parameters
-    ----------
-    ec2 : Any
-        Anything with ``attn_start(state, payload)`` and ``attn_status(state)``;
-        the provider module ``smolbench.evals.providers.ec2`` is the production
-        one. Not imported here.
-    state : Dict[str, Any]
-        Provisioned-instance state, handed to `ec2` unchanged.
-    served_model_name : str
-        The name the box serves the model under.
-    jobs : Sequence[Job]
-        Jobs to capture. Ids must be unique; every job's ``mode`` must equal
-        `mode`. Not mutated.
-    tp : int
-        Tensor-parallel degree of the box: ranks, hence uploads, per job.
-        At least 1.
-    s3_client_factory : Callable[[], Any]
-        Returns a NEW boto3 S3 client on each call. The client must be built
-        with ``Config(signature_version="s3v4")`` so the presigned URLs sign
-        ``If-None-Match`` (``presign_put`` raises otherwise).
-    bucket : str
-        Destination bucket.
-    mode : str, optional
-        ``"mass"`` (default), ``"summary"`` or ``"rows"``; selects the array
-        checks. Every job must have been built for the same mode.
-    batch_size : int, optional
-        Jobs per ``/attn`` call.
-    url_ttl_s : int, optional
-        Presigned-URL lifetime in seconds; must exceed `batch_timeout_s`.
-    poll_s : int, optional
-        ``/status`` cadence in seconds.
-    batch_timeout_s : int, optional
-        Per-batch ceiling in seconds.
-    fill : bool, optional
-        Complete stems that an earlier run left partly uploaded, by default
-        ``False`` (any existing key skips the job, as before). When ``True`` a
-        job with existing keys is first checked by ``fill_refusal``; a refused
-        stem goes to ``failed`` with the refusal and is not sent. Otherwise a
-        stem holding every expected object (both objects of ranks
-        ``0 .. tp - 1``) goes to ``skipped_existing`` and an incomplete one is
-        sent with presigned URLs for EVERY rank: the box answers the objects
-        that exist with "already stored" and uploads the rest. The serve must
-        have been started with fill enabled (``SMOLBENCH_ATTN_FILL=1``),
-        otherwise the box reports the existing objects as failed uploads.
-    on_engine_death : Callable[[Mapping[str, Any]], None], optional
-        Called once, when the engine is declared dead, with the full
-        ``ec2.attn_full_status(state)`` reply (log tail included), or with
-        ``{"error": "<ExceptionType>: <message>"}`` when that call raised. It
-        runs before the batch's upload verification. An ``Exception`` it raises
-        is logged and swallowed: a hook must never lose the result.
+    After each batch, checks the trailing run of engine-gone errors (`ENGINE_GONE_MARKERS`) in
+    send order. A non-empty run is corroborated with one `ec2.attn_full_status(state)` call;
+    the engine is declared dead if that call raises, `healthy` is not `True`, or `container`
+    is not `"running"`. When dead, the first job in the run fails with
+    `"engine died during this job: "`, the rest with `"engine already dead: "`, and all later
+    batches go to `not_sent` without listing keys or minting URLs. Otherwise every job is
+    gated on `capture_job_failure` and then `verify_capture_uploads`.
 
-    Returns
-    -------
-    CaptureResult
-        Every job id lands in exactly one of ``verified``, ``failed``,
-        ``skipped_existing`` and ``not_sent``; ``gates`` carries the reported
-        gate numbers and ``engine_died`` names the job in flight when the
-        engine died (``None`` otherwise).
+    Args:
+        ec2: Provider object with `attn_start(state, payload)`, `attn_status(state)`, and
+            (on trailing engine errors) `attn_full_status(state)`.
+        state: Provisioned-instance state, passed to `ec2` unchanged.
+        served_model_name: Name the box serves the model under.
+        jobs: Jobs to capture (unique ids, each matching `mode`). Not mutated.
+        tp: Tensor-parallel degree (ranks uploaded per job); at least 1.
+        s3_client_factory: Returns a new SigV4 boto3 S3 client on each call so presigned URLs
+            sign `If-None-Match` (`presign_put` raises otherwise).
+        bucket: Destination bucket.
+        mode: `"mass"`, `"summary"`, or `"rows"`.
+        batch_size: Jobs per `/attn` call.
+        url_ttl_s: Presigned-URL lifetime in seconds; must exceed `batch_timeout_s`.
+        poll_s: `/status` poll interval in seconds.
+        batch_timeout_s: Per-batch ceiling in seconds.
+        fill: If `True`, complete compatible partial stems instead of skipping them. Checks
+            existing keys with `fill_refusal`; refused stems go to `failed` unsent, complete
+            stems go to `skipped_existing`, and incomplete stems are sent with presigned URLs
+            for every rank (requires `SMOLBENCH_ATTN_FILL=1` on the box so existing objects
+            are reported as already stored).
+        on_engine_death: Optional hook called once when the engine is declared dead, before
+            upload verification, with `ec2.attn_full_status(state)` or an `{"error": ...}`
+            dict if the call raised or returned a non-mapping. Exceptions raised by the hook
+            are logged and swallowed.
 
-    Raises
-    ------
-    ValueError
-        When `mode` is unknown, `url_ttl_s` does not exceed `batch_timeout_s`,
-        `tp` or `batch_size` is below 1, a job id repeats, or a job's mode
-        differs from `mode`. All raised before `ec2` or S3 is touched.
-    TimeoutError
-        When a batch outlives `batch_timeout_s`.
+    Returns:
+        `CaptureResult` partitioning all job ids across `verified`, `failed`,
+        `skipped_existing`, and `not_sent`, with reported `gates` and `engine_died`.
 
-    Notes
-    -----
-    Writes nothing to S3 itself (the box uploads through the presigned URLs;
-    the caller writes any manifest) and never deletes. Memory is O(batch) token
-    ids on top of the caller's `jobs`.
-
-    Engine death. The agent runs EVERY job of a batch and never abandons it, so
-    after vLLM's engine dies (a step of a ~87K-token cell outlasting vLLM's step
-    timeout) the rest of the batch is attempted against a dead server: the job
-    in flight reports ``HTTP Error 500`` and each later job a reset, broken pipe
-    or refused connection (``ENGINE_GONE_MARKERS``). The driver sees none of it
-    until the batch ends, so the batch's results are inspected afterwards: the
-    sent jobs are walked in SEND order (not ``results`` order, which omits
-    unreported jobs) and the TRAILING RUN, the longest suffix in which every
-    job carries an engine-gone error, is taken. An engine error followed by a
-    job that did not carry one is never a death, because a dead engine cannot
-    serve the later job; a suffix is the only shape a death can leave. A
-    non-empty run is then corroborated with one ``ec2.attn_full_status(state)``
-    call, since a live engine can also end a batch on a transient connection
-    error. The engine is declared dead when that call raises (stopping is the
-    cheap mistake: the unsent jobs are recorded in ``not_sent`` and can be sent
-    again) or when ``healthy`` is not ``True`` or ``container`` is not
-    ``"running"``. The status is asked ONLY when the run is non-empty. When
-    dead, the first job of the run is failed ``"engine died during this job: "``
-    and the others ``"engine already dead: "`` (the agent attempted them, so
-    they are failures, not ``not_sent``); every job of every later batch goes to
-    ``not_sent`` without listing keys or minting a URL, and the result is
-    returned normally. When not dead, those jobs are gated like any other.
+    Raises:
+        ValueError: Before touching `ec2` or S3, if `mode` is unknown, `url_ttl_s` does not
+            exceed `batch_timeout_s`, `tp` or `batch_size` is below 1, a job id repeats, or a
+            job's mode differs from `mode`.
+        TimeoutError: If a batch outlives `batch_timeout_s`.
     """
     # Phase 1: argument checks, before anything touches the box or the bucket.
     _check_mode(mode)

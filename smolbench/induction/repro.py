@@ -53,27 +53,17 @@ Cells = dict[tuple[str, str], dict[int, float]]
 
 
 def load_protocol() -> dict:
-    """Read the recorded protocol.
-
-    Returns
-    -------
-    dict
-        The contents of ``iclr.json``.
-    """
+    """Read the recorded protocol from ``iclr.json``."""
     return json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
 
 
 def parse_seeds(spec: str) -> list[int]:
     """Expand a seed list such as ``"0-29"`` or ``"0-2,7"``.
 
-    Parameters
-    ----------
-    spec : str
-        Comma-separated seeds and inclusive ``a-b`` ranges.
+    Args:
+        spec: Comma-separated seeds and inclusive ``a-b`` ranges.
 
-    Returns
-    -------
-    list[int]
+    Returns:
         The seeds in the order given.
     """
     seeds: list[int] = []
@@ -86,17 +76,13 @@ def parse_seeds(spec: str) -> list[int]:
 def select_runs(data: Path, arms: tuple[str, ...]) -> dict[tuple[str, int, str], Path]:
     """Find the run that counts for every replicate in a results folder.
 
-    Parameters
-    ----------
-    data : Path
-        Results folder holding ``induction/<model>/seed=<seed>/``.
-    arms : tuple[str, ...]
-        Arms to select; others (such as ``zero``) are skipped.
+    Args:
+        data: Results folder holding ``induction/<model>/seed=<seed>/``.
+        arms: Arms to select; others (such as ``zero``) are skipped.
 
-    Returns
-    -------
-    dict[tuple[str, int, str], Path]
-        ``(model, seed, arm)`` -> the earliest run without a ``.superseded`` marker.
+    Returns:
+        Mapping from ``(model, seed, arm)`` to the earliest run without a ``.superseded``
+        marker.
     """
     root = data / load_protocol()["prefix"]
     runs: dict[tuple[str, int, str], list[str]] = {}
@@ -117,17 +103,12 @@ def select_runs(data: Path, arms: tuple[str, ...]) -> dict[tuple[str, int, str],
 
 
 def seed_digest(runs: dict[str, Path]) -> str:
-    """SHA-256 over the name and bytes of one seed's runs, in arm order.
+    """Compute the SHA-256 hex digest of one seed's runs.
 
-    Parameters
-    ----------
-    runs : dict[str, Path]
-        Arm -> the run selected for it.
+    Hashes the arm name, filename, and bytes of each run in protocol arm order.
 
-    Returns
-    -------
-    str
-        Hex digest.
+    Args:
+        runs: Mapping from arm name to its selected run path.
     """
     h = hashlib.sha256()
     for arm in load_protocol()["arms"]:
@@ -140,14 +121,7 @@ def seed_digest(runs: dict[str, Path]) -> str:
 def check_data(data: Path) -> list[str]:
     """Compare a results folder with the recorded digests.
 
-    Parameters
-    ----------
-    data : Path
-        Results folder to check.
-
-    Returns
-    -------
-    list[str]
+    Returns:
         Problems found; empty when every published replicate is identical.
     """
     proto = load_protocol()
@@ -166,22 +140,13 @@ def check_data(data: Path) -> list[str]:
 
 
 def replicate_accuracy(path: Path) -> float:
-    """Score one replicate: the fraction of its marks with a truthy ``score``.
+    """Score one replicate as the fraction of its marks with a truthy ``score``.
 
-    Parameters
-    ----------
-    path : Path
-        A replicate's result file.
-
-    Returns
-    -------
-    float
+    Returns:
         Accuracy in ``[0, 1]``; a ``null`` score counts as wrong.
 
-    Raises
-    ------
-    ValueError
-        If the file does not hold the protocol's number of marks.
+    Raises:
+        ValueError: If the file does not hold the protocol's number of marks.
     """
     import yaml  # pylint: disable=import-outside-toplevel
 
@@ -196,18 +161,12 @@ def replicate_accuracy(path: Path) -> float:
 def load_cells(data: Path, arms: Optional[tuple[str, ...]] = None) -> Cells:
     """Score every selected replicate in a results folder.
 
-    Parameters
-    ----------
-    data : Path
-        Results folder to score.
-    arms : Optional[tuple[str, ...]]
-        Arms to score. ``None`` means the protocol arms followed by ``REVIEW_ARMS``;
-        a tuple restricts the selection to exactly those arms.
+    Args:
+        arms: Arms to score. ``None`` selects the protocol arms followed by
+            ``REVIEW_ARMS``; a tuple restricts the selection to those arms.
 
-    Returns
-    -------
-    Cells
-        ``(model, arm)`` -> ``{seed: accuracy}``.
+    Returns:
+        Mapping from ``(model, arm)`` to ``{seed: accuracy}``.
     """
     if arms is None:
         arms = (*load_protocol()["arms"], *REVIEW_ARMS)
@@ -218,52 +177,32 @@ def load_cells(data: Path, arms: Optional[tuple[str, ...]] = None) -> Cells:
 
 
 def cell_stats(per_seed: dict[int, float]) -> tuple[float, float]:
-    """Mean and sample standard deviation (ddof = 1) over seeds.
+    """Compute the mean and sample standard deviation (ddof = 1) over seeds.
 
-    Parameters
-    ----------
-    per_seed : dict[int, float]
-        Seed -> replicate accuracy.
+    Args:
+        per_seed: Mapping from seed to replicate accuracy.
 
-    Returns
-    -------
-    tuple[float, float]
-        ``(mean, sd)``; ``sd`` is 0 for a single seed.
+    Returns:
+        ``(mean, sd)``; ``sd`` is 0.0 for a single seed.
     """
     values = list(per_seed.values())
     return statistics.mean(values), statistics.stdev(values) if len(values) > 1 else 0.0
 
 
 def delta(mean_a: float, mean_b: float) -> float:
-    """``a - b`` in points, from the means rounded to three decimals as printed.
+    """Compute ``a - b`` in points from means rounded to three decimals as printed.
 
-    Parameters
-    ----------
-    mean_a : float
-        Mean accuracy of arm ``a``.
-    mean_b : float
-        Mean accuracy of arm ``b``.
-
-    Returns
-    -------
-    float
+    Returns:
         ``100 * (round(mean_a, 3) - round(mean_b, 3))``.
     """
     return 100 * (round(mean_a, 3) - round(mean_b, 3))
 
 
 def report(data: Path) -> str:
-    """Accuracies and deltas per model, next to the published values.
+    """Format accuracies and deltas per model next to the published values.
 
-    Parameters
-    ----------
-    data : Path
-        Results folder to score.
-
-    Returns
-    -------
-    str
-        One block per model found in the folder.
+    Returns:
+        One formatted block per model found in ``data``.
     """
     proto = load_protocol()
     cells = load_cells(data)
@@ -301,19 +240,10 @@ def report(data: Path) -> str:
 
 
 def s3_client(bucket: str, region: Optional[str]) -> Any:
-    """An S3 client: anonymous for the public bucket, signed for any other.
+    """Create a boto3 S3 client, anonymous for the public bucket and signed otherwise.
 
-    Parameters
-    ----------
-    bucket : str
-        Bucket the client will read.
-    region : Optional[str]
-        Bucket region, or ``None`` for boto3's resolution chain.
-
-    Returns
-    -------
-    Any
-        A boto3 S3 client.
+    Args:
+        region: Bucket region, or ``None`` to use boto3's resolution chain.
     """
     import boto3  # pylint: disable=import-outside-toplevel
     from botocore import UNSIGNED  # pylint: disable=import-outside-toplevel
@@ -331,23 +261,15 @@ def fetch(out: Path, bucket: str, prefix: str, client: Any) -> tuple[int, int]:
     """Copy every object under ``<prefix>/induction/`` into ``out``, keeping the key layout.
 
     Files already present with the object's size are skipped, so an interrupted fetch
-    resumes. ``prefix`` is the key root above ``induction/``: empty for the public bucket
-    and for a ``SMOLBENCH_RESULTS_S3`` that names a bucket root.
+    resumes.
 
-    Parameters
-    ----------
-    out : Path
-        Local results folder.
-    bucket : str
-        Source bucket.
-    prefix : str
-        Key root above the ``induction/`` segment, without edge slashes.
-    client : Any
-        A boto3 S3 client for ``bucket``.
+    Args:
+        out: Local results folder.
+        prefix: Key root above ``induction/``, without edge slashes; empty for the public
+            bucket and for a ``SMOLBENCH_RESULTS_S3`` that names a bucket root.
+        client: A boto3 S3 client for ``bucket``.
 
-    Returns
-    -------
-    tuple[int, int]
+    Returns:
         ``(downloaded, skipped)`` object counts.
     """
     study = load_protocol()["prefix"]
@@ -377,18 +299,7 @@ def fetch(out: Path, bucket: str, prefix: str, client: Any) -> tuple[int, int]:
 
 
 def cmd_models(_: argparse.Namespace) -> int:
-    """List the models, their checkpoints and published accuracies.
-
-    Parameters
-    ----------
-    _ : argparse.Namespace
-        Parsed ``models`` arguments (none).
-
-    Returns
-    -------
-    int
-        Exit status.
-    """
+    """List the models, their checkpoints, and published accuracies."""
     proto = load_protocol()
     print(f"{'model':28s} {'intens':>7s} {'noise':>7s} {'extens':>7s}  checkpoint")
     for key, e in proto["models"].items():
@@ -399,18 +310,7 @@ def cmd_models(_: argparse.Namespace) -> int:
 
 
 def cmd_fetch(a: argparse.Namespace) -> int:
-    """Download a results prefix into a local folder.
-
-    Parameters
-    ----------
-    a : argparse.Namespace
-        Parsed ``fetch`` arguments.
-
-    Returns
-    -------
-    int
-        Exit status.
-    """
+    """Download a results prefix into a local folder."""
     proto = load_protocol()
     bucket = a.bucket or proto["bucket"]
     region = a.region or (proto["region"] if bucket == proto["bucket"] else None)
@@ -426,15 +326,8 @@ def cmd_fetch(a: argparse.Namespace) -> int:
 def cmd_check_data(a: argparse.Namespace) -> int:
     """Check a results folder against the recorded digests.
 
-    Parameters
-    ----------
-    a : argparse.Namespace
-        Parsed ``check-data`` arguments.
-
-    Returns
-    -------
-    int
-        Exit status: 1 when any replicate differs.
+    Returns:
+        Exit status: 0 if all replicates match, 1 if any differ or are missing.
     """
     problems = check_data(Path(a.data))
     for p in problems[:20]:
@@ -448,33 +341,18 @@ def cmd_check_data(a: argparse.Namespace) -> int:
 
 
 def cmd_report(a: argparse.Namespace) -> int:
-    """Score a results folder next to the published values.
-
-    Parameters
-    ----------
-    a : argparse.Namespace
-        Parsed ``report`` arguments.
-
-    Returns
-    -------
-    int
-        Exit status.
-    """
+    """Score a results folder next to the published values."""
     print(report(Path(a.data)))
     return 0
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Entry point.
+    """Run the command-line entry point.
 
-    Parameters
-    ----------
-    argv : Optional[list[str]]
-        Arguments; ``None`` reads ``sys.argv``.
+    Args:
+        argv: Arguments; ``None`` reads ``sys.argv``.
 
-    Returns
-    -------
-    int
+    Returns:
         Exit status.
     """
     p = argparse.ArgumentParser(

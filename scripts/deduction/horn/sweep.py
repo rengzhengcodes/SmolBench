@@ -1,25 +1,24 @@
-"""Run Horn-bench rungs against an OpenAI-compatible endpoint, one chat completion per cell.
+"""Run Horn-bench rungs against an OpenAI-compatible endpoint.
 
-Each cell is (rung, arm, theory seed, replicate). The request is the arm's ``system.md``
-as the system message (after any provider system prompt the model's deployment spec
-needs, such as Ministral's ``[THINK]`` instructions) and ``prompt.md`` as the user
-message, sent once with the model's thinking arguments, a sampling temperature and an
-output cap. No tools, no file reading: the served model sees the whole prompt in one
-context. Responses stream by default so a long generation does not hit an idle timeout.
+Each cell is ``(rung, arm, theory seed, replicate)``. The request sends the arm's
+``system.md`` as the system message (after any provider system prompt the deployment
+spec needs, such as Ministral's ``[THINK]`` instructions) and ``prompt.md`` as the user
+message, once, with the model's thinking arguments, a sampling temperature, and an
+output cap. No tools or file reading are exposed. Responses stream by default so long
+generations do not hit an idle timeout.
 
 The answer is the final proof block after any reasoning block is removed
 (``smolbench.deduction.horn.extract``, mode set by ``--scoring``), scored with
-``smolbench.deduction.horn.checker.verify``. A response cut at the
-output cap (``finish_reason == "length"``) scores as ``length``. A cell whose request
-failed, or whose finish reason is neither ``stop`` nor ``length``, is written with verdict
-``exception`` and is retried on the next run.
+``smolbench.deduction.horn.checker.verify``. A response cut at the output cap
+(``finish_reason == "length"``) scores as ``length``. A failed request, or a finish
+reason other than ``stop`` or ``length``, is written with verdict ``exception`` and
+retried on the next run.
 
-Rows append to a JSONL file keyed by (model, rung, arm, seed, replicate); rerunning skips
-cells already scored, so a stopped sweep resumes. The file is locked while a sweep runs.
-The exit status is 1 when any cell is missing or failed.
+Rows append to a JSONL file keyed by ``(model, rung, arm, seed, replicate)``. Rerunning
+skips already-scored cells so a stopped sweep resumes. The file is locked while a sweep
+runs. The exit status is 1 when any cell is missing or failed.
 
-usage::
-
+Example:
     python scripts/deduction/horn/sweep.py --endpoint http://127.0.0.1:8000/v1 \\
         --model qwen3.5-27b --rung-dir <rung> --replicates 3 \\
         --out results/qwen3.5-27b.jsonl
@@ -36,6 +35,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -49,12 +49,10 @@ if str(REPO_ROOT) not in sys.path:
 from smolbench.deduction.horn.extract import (  # noqa: E402
     DEFAULT_SCORING,
     SCORING_MODES,
-    final_proof_block,  # noqa: F401  re-exported for callers and tests
-    strip_reasoning,  # noqa: F401
     verdict_fields,
 )
 from smolbench.deduction.horn.cli import parse_seeds  # noqa: E402
-from smolbench.deduction.horn.render import ARMS, Rendered  # noqa: E402
+from smolbench.deduction.horn.render import ARMS, Rendered, load_arm  # noqa: E402
 from smolbench.deduction.horn.theory import Theory  # noqa: E402
 from smolbench.evals.openai_compat import ChatClient, ChatResult  # noqa: E402
 
@@ -62,14 +60,20 @@ _FINAL_REASONS = ("stop", "length")
 
 
 def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
-    """Chat-template arguments that switch a roster model's thinking on.
+    """Return chat-template arguments that enable a roster model's thinking.
 
     Mirrors ``COT_ARGS`` in ``notebooks/induction/run_study.py``: Ministral needs no
-    toggle (its thinking comes from the provider system prompt, see
-    ``provider_system_prompt``), DeepSeek spells it ``thinking``, the rest take
-    ``enable_thinking`` (Gemma-4 and EXAONE default it off, so ``True`` is load-bearing).
-    ``mode`` is ``auto`` (the roster rule; an unknown key is an error, so a model never
-    runs with thinking silently off), ``on`` (force ``enable_thinking``) or ``off``.
+    toggle because its thinking comes from ``provider_system_prompt``; DeepSeek spells
+    the flag ``thinking``; the remaining roster models take ``enable_thinking``
+    (Gemma-4 and EXAONE default it off, so ``True`` is load-bearing).
+
+    Args:
+        mode: ``"auto"`` applies the roster rule, ``"on"`` forces ``enable_thinking``,
+            and ``"off"`` returns an empty dict.
+
+    Raises:
+        SystemExit: If ``mode`` is ``"auto"`` and ``spec_key`` is not a roster key, so
+            a model never runs with thinking silently disabled.
     """
     if mode == "off":
         return {}
@@ -90,10 +94,11 @@ def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
 
 
 def provider_system_prompt(spec_key: str) -> str | None:
-    """The deployment spec's own system prompt for ``spec_key``.
+    """Return the deployment spec's own system prompt for ``spec_key``.
 
-    Ministral's ``[THINK]`` protocol lives there: the chat template drops its default
-    system message once any system message is sent, so the EC2 provider injects it.
+    Ministral's ``[THINK]`` protocol lives there because the chat template drops its
+    default system message once any system message is sent, so the EC2 provider injects
+    it.
     """
     from smolbench.evals.providers import ec2  # pylint: disable=import-outside-toplevel
 
@@ -119,11 +124,11 @@ class Cell:
 def cells_in(
     rung_dir: Path, arms: list[str], seeds: list[int] | None, reps: int
 ) -> list[Cell]:
-    """Every (arm, seed, replicate) in ``rung_dir`` that has a rendered prompt.
+    """Return every ``(arm, seed, replicate)`` in ``rung_dir`` with a rendered prompt.
 
-    Replicate-major order: every seed's four arms at replicate 0, then
-    replicate 1, then 2. A run cut short therefore leaves one paired
-    observation per seed rather than three replicates of a few seeds.
+    Ordered replicate-major: every seed's requested arms at replicate 0, then
+    replicate 1, and so on. A run cut short therefore leaves one paired observation per
+    seed rather than multiple replicates of a few seeds.
     """
     rung = rung_dir.resolve().name
     out: list[Cell] = []
@@ -144,10 +149,13 @@ def _row_key(row: dict) -> tuple:
 
 
 def lock_rows(out: Path) -> IO[str] | None:
-    """Open ``out`` for appending under an exclusive lock, then drop a torn last line.
+    """Open ``out`` for appending under an exclusive lock and drop a torn last line.
 
-    Returns None when another sweep holds the lock. The torn-line repair runs only
-    after the lock is held, so it can never cut a row that a running sweep is writing.
+    The torn-line repair runs only after the lock is held, so it cannot cut a row that
+    another running sweep is writing.
+
+    Returns:
+        An open file handle, or None when another sweep holds the lock.
     """
     out.parent.mkdir(parents=True, exist_ok=True)
     fh = out.open("a", encoding="utf-8")
@@ -165,7 +173,7 @@ def lock_rows(out: Path) -> IO[str] | None:
 
 
 def done_keys(out: Path) -> set[tuple]:
-    """Keys of rows already scored in ``out``; ``exception`` rows are not done."""
+    """Return keys of rows already scored in ``out``; ``exception`` rows are excluded."""
     keys: set[tuple] = set()
     if not out.exists():
         return keys
@@ -180,14 +188,19 @@ def done_keys(out: Path) -> set[tuple]:
 
 
 def _skip_key(key: tuple) -> tuple:
-    """Rung-agnostic cell key ``(model, arm, seed, rep)``: a skip file may name the same
-    rung differently from ``--rung-dir``."""
+    """Return a rung-agnostic cell key ``(model, arm, seed, rep)``.
+
+    A skip file may name the same rung differently from ``--rung-dir``.
+    """
     return (key[0],) + tuple(key[2:])
 
 
 class SkipSet:
-    """Cells found in other row files for the same rung, compared without the rung name;
-    files are re-read when they change (at most once a minute)."""
+    """Cells found in other row files for the same rung, compared without the rung name.
+
+    Files are re-read when their modification time changes, at most once per
+    ``min_interval_s`` seconds (default 60).
+    """
 
     def __init__(self, paths: list[str], min_interval_s: float = 60.0):
         self.paths = [Path(x) for x in paths]
@@ -228,47 +241,6 @@ class SkipSet:
         return len(self._keys)
 
 
-def load_rendered(cell: Cell) -> tuple[Theory, Rendered]:
-    """Theory and the arm's Rendered (from meta.json, prompt.md and system.md)."""
-    arm_dir = cell.prompt_path.parent
-    theory = Theory.from_json(
-        (arm_dir.parent / "theory.json").read_text(encoding="utf-8")
-    )
-    meta = json.loads((arm_dir / "meta.json").read_text(encoding="utf-8"))
-    rendered = Rendered.from_meta(
-        meta,
-        prompt=cell.prompt_path.read_text(encoding="utf-8"),
-        system=(arm_dir / "system.md").read_text(encoding="utf-8"),
-    )
-    return theory, rendered
-
-
-def score(
-    theory: Theory,
-    rendered: Rendered,
-    result: ChatResult,
-    scoring: str = DEFAULT_SCORING,
-) -> dict:
-    """Verdict fields for one response under ``scoring`` (see ``horn.extract``).
-
-    A finish reason other than stop/length is infrastructure, not the model, and scores
-    ``exception`` so the cell is retried.
-    """
-    if result.finish_reason not in _FINAL_REASONS:
-        return {
-            "answer": "",
-            "verdict": "exception",
-            "steps": 0,
-            "route": "",
-            "reason": f"finish_reason={result.finish_reason!r}",
-            "ignored_lines": 0,
-            "scoring": scoring,
-        }
-    return verdict_fields(
-        theory, rendered, result.content or "", result.finish_reason, scoring
-    )
-
-
 @dataclass(frozen=True)
 class Settings:
     """Request settings shared by every cell of a sweep."""
@@ -283,7 +255,8 @@ class Settings:
     scoring: str = DEFAULT_SCORING
 
 
-def _base_row(cell: Cell, st: Settings, rendered: Rendered | None) -> dict:
+def cell_fields(cell: Cell, st: Settings) -> dict:
+    """Return the fields that identify a row's cell."""
     return {
         "model": st.model,
         "spec_key": st.spec_key,
@@ -291,6 +264,11 @@ def _base_row(cell: Cell, st: Settings, rendered: Rendered | None) -> dict:
         "arm": cell.arm,
         "seed": cell.seed,
         "rep": cell.rep,
+    }
+
+
+def _base_row(cell: Cell, st: Settings, rendered: Rendered | None) -> dict:
+    return cell_fields(cell, st) | {
         "prompt_sha256": hashlib.sha256(cell.prompt_path.read_bytes()).hexdigest()[:16],
         "sampling": st.extra_args,
         "provider_system_prompt": bool(st.system_prompt),
@@ -300,54 +278,91 @@ def _base_row(cell: Cell, st: Settings, rendered: Rendered | None) -> dict:
 
 
 def output_cap(st: Settings, prompt_tokens: int) -> int:
-    """``max_tokens`` for a prompt of ``prompt_tokens`` (cl100k count): the requested cap,
-    cut so that prompt and output fit the served context with a 50% tokenizer margin on
-    the prompt (vLLM rejects a request whose prompt plus ``max_tokens`` exceeds it)."""
+    """Return ``max_tokens`` clamped to fit the served context.
+
+    Uses a 50% tokenizer margin on ``prompt_tokens`` (cl100k count) plus a 1024-token
+    reserve, with a floor of 1024. vLLM rejects a request whose prompt plus
+    ``max_tokens`` exceeds the context length.
+    """
     room = st.context_length - int(1.5 * prompt_tokens) - 1024
     return max(1024, min(int(st.extra_args.get("max_tokens", room)), room))
 
 
-def run_cell(client: ChatClient, cell: Cell, st: Settings) -> dict:
+def score(theory: Theory, rendered: Rendered, result: ChatResult, scoring: str) -> dict:
+    """Return the verdict fields of one response.
+
+    A finish reason other than ``stop`` or ``length``, or none, is an infrastructure
+    failure and scores ``exception`` so the cell is retried.
+    """
+    if result.finish_reason in _FINAL_REASONS:
+        return verdict_fields(theory, rendered, result.content, result.finish_reason, scoring)
+    return {
+        "answer": "",
+        "verdict": "exception",
+        "steps": 0,
+        "route": "",
+        "reason": f"finish_reason={result.finish_reason!r}",
+        "ignored_lines": 0,
+        "scoring": scoring,
+    }
+
+
+def run_cell(
+    client: Any,
+    cell: Cell,
+    st: Settings,
+    base_row: Callable[[Cell, Settings, Rendered | None], dict] = _base_row,
+) -> dict:
     """Send one request and return the scored row.
 
-    A failed request returns an ``exception`` row instead of raising.
+    Args:
+        client: Object implementing ``ChatClient.complete``'s signature.
+        base_row: Builds the row's initial fields; receives None instead of a
+            ``Rendered`` when the arm fails to load.
+
+    Returns:
+        Scored row dictionary. A failed request returns an ``exception`` row instead of
+        raising.
     """
     t0 = time.time()
     rendered: Rendered | None = None
     try:
-        theory, rendered = load_rendered(cell)
+        theory, rendered = load_arm(cell.prompt_path.parent)
+        cap = output_cap(st, rendered.n_tokens)
         result = client.complete(
             rendered.prompt,
             st.model,
             cell.rep,
             system=rendered.system,
             context_length=st.context_length,
-            extra_args=st.extra_args | {"max_tokens": output_cap(st, rendered.n_tokens)},
+            extra_args=st.extra_args | {"max_tokens": cap},
             request_timeout=st.timeout,
             max_retries=st.max_retries,
         )
     except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        return _base_row(cell, st, rendered) | {
+        return base_row(cell, st, rendered) | {
             "verdict": "exception",
             "reason": f"{type(err).__name__}: {str(err)[:500]}",
             "elapsed_s": round(time.time() - t0, 1),
         }
-    row = _base_row(cell, st, rendered) | {
-        "max_tokens_sent": output_cap(st, rendered.n_tokens),
-        "prompt_tokens": result.prompt_tokens,
-        "completion_tokens": result.completion_tokens,
-        "finish_reason": result.finish_reason,
-        "reasoning_chars": len(result.reasoning or ""),
-        "elapsed_s": round(time.time() - t0, 1),
-        "content": result.content,
-        "reasoning": result.reasoning,
-    }
-    row.update(score(theory, rendered, result, st.scoring))
-    return row
+    return (
+        base_row(cell, st, rendered)
+        | {
+            "max_tokens_sent": cap,
+            "prompt_tokens": result.prompt_tokens,
+            "completion_tokens": result.completion_tokens,
+            "finish_reason": result.finish_reason,
+            "reasoning_chars": len(result.reasoning or ""),
+            "elapsed_s": round(time.time() - t0, 1),
+            "content": result.content,
+            "reasoning": result.reasoning,
+        }
+        | score(theory, rendered, result, st.scoring)
+    )
 
 
 def summarize(rows: list[dict]) -> str:
-    """Per-arm pass rate, cap hits, exceptions and mean completion tokens."""
+    """Format per-arm pass rate, cap hits, exceptions, and mean completion tokens."""
     by: dict[str, list[dict]] = {}
     for r in rows:
         by.setdefault(r["arm"], []).append(r)
@@ -372,39 +387,33 @@ def summarize(rows: list[dict]) -> str:
 
 
 def seed_list(spec: str | None) -> list[int] | None:
-    """``--seeds`` as a list (``cli.parse_seeds``), or None for every seed in the rung."""
+    """Parse ``--seeds`` with ``cli.parse_seeds``, or return None for every seed."""
     return parse_seeds(spec) if spec else None
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """CLI options."""
-    ap = argparse.ArgumentParser(
-        description=(__doc__ or "").split("\n\n", maxsplit=1)[0]
-    )
+def add_common_args(ap: argparse.ArgumentParser, *, max_retries: int, concurrency: int) -> None:
+    """Add the CLI options shared by every transport and read by ``run_sweep``."""
+    ap.add_argument("--model", required=True, help="served model name or provider model id")
     ap.add_argument(
-        "--endpoint", required=True, help="base URL, e.g. http://127.0.0.1:8000/v1"
+        "--spec-key", default=None, help="roster key recorded in the rows (default: --model)"
     )
-    ap.add_argument("--api-key", default=os.getenv("HORN_API_KEY", "EMPTY"))
-    ap.add_argument("--model", required=True, help="served model name")
-    ap.add_argument(
-        "--spec-key",
-        default=None,
-        help="roster key for thinking args and the provider system prompt (default: --model)",
-    )
-    ap.add_argument("--thinking", choices=["auto", "on", "off"], default="auto")
     ap.add_argument("--rung-dir", required=True)
     ap.add_argument("--arms", nargs="+", default=list(ARMS), choices=list(ARMS))
     ap.add_argument(
         "--seeds",
+        type=seed_list,
         default=None,
         help="comma list or a-b range; default: every seed in the rung",
     )
     ap.add_argument("--replicates", type=int, default=3)
     ap.add_argument("--max-tokens", type=int, default=32768)
     ap.add_argument("--temperature", type=float, default=0.7)
-    ap.add_argument("--context-length", type=int, default=131072)
-    ap.add_argument("--stream", dest="stream", action="store_true", default=True)
-    ap.add_argument("--no-stream", dest="stream", action="store_false")
+    ap.add_argument(
+        "--context-length",
+        type=int,
+        default=131072,
+        help="prompt + output must fit this; the output cap is cut per cell to make room",
+    )
     ap.add_argument(
         "--timeout",
         type=int,
@@ -414,10 +423,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--max-retries",
         type=int,
-        default=3,
+        default=max_retries,
         help="attempts per cell on retryable errors",
     )
-    ap.add_argument("--concurrency", type=int, default=8)
+    ap.add_argument("--concurrency", type=int, default=concurrency)
     ap.add_argument(
         "--order",
         choices=["forward", "reverse"],
@@ -447,31 +456,45 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="list cells and the request settings, send nothing",
     )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser."""
+    ap = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n\n", maxsplit=1)[0]
+    )
+    ap.add_argument(
+        "--endpoint", required=True, help="base URL, e.g. http://127.0.0.1:8000/v1"
+    )
+    ap.add_argument("--api-key", default=os.getenv("HORN_API_KEY", "EMPTY"))
+    ap.add_argument(
+        "--thinking",
+        choices=["auto", "on", "off"],
+        default="auto",
+        help="auto: the thinking args and provider system prompt of --spec-key",
+    )
+    ap.add_argument("--stream", dest="stream", action="store_true", default=True)
+    ap.add_argument("--no-stream", dest="stream", action="store_false")
+    add_common_args(ap, max_retries=3, concurrency=8)
     return ap
 
 
-def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-locals
-    """CLI entry point; returns 1 when any cell is missing or failed."""
-    a = build_parser().parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
-    )
-    os.environ["HORN_STREAM_COMPLETIONS"] = "1" if a.stream else "0"
+def run_sweep(  # pylint: disable=too-many-locals
+    a: argparse.Namespace,
+    st: Settings,
+    make_client: Callable[[], Any],
+    run_one: Callable[[Any, Cell, Settings], dict] = run_cell,
+) -> int:
+    """Run outstanding cells and append their rows to the output JSONL file.
 
-    spec_key = a.spec_key or a.model
-    extra_args = {"max_tokens": a.max_tokens, "temperature": a.temperature}
-    extra_args.update(thinking_args(spec_key, a.thinking))
-    st = Settings(
-        model=a.model,
-        spec_key=spec_key,
-        extra_args=extra_args,
-        context_length=a.context_length,
-        timeout=a.timeout,
-        max_retries=a.max_retries,
-        system_prompt=provider_system_prompt(spec_key) if a.thinking != "off" else None,
-        scoring=a.scoring,
-    )
+    Args:
+        a: Parsed arguments from ``add_common_args``.
+        make_client: Called once, after the dry-run check.
 
+    Returns:
+        1 when another sweep holds the rows file or any cell is missing or failed,
+        else 0.
+    """
     out = Path(a.out)
     fh = None
     if not a.dry_run:
@@ -479,22 +502,23 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         if fh is None:
             logging.error("%s is locked by another sweep; refusing to run twice", out)
             return 1
-    all_cells = cells_in(Path(a.rung_dir), a.arms, seed_list(a.seeds), a.replicates)
+    all_cells = cells_in(Path(a.rung_dir), a.arms, a.seeds, a.replicates)
     done = done_keys(out)
-    todo = [c for c in all_cells if (a.model,) + c.key not in done]
+    todo = [c for c in all_cells if (st.model,) + c.key not in done]
     if a.order == "reverse":
         todo.reverse()
     skip = SkipSet(a.skip_from) if a.skip_from else None
     if skip is not None:
-        todo = [c for c in todo if (a.model,) + c.key not in skip]
-        logging.info("%s: %d cells found in --skip-from files at start", a.model, len(skip))
+        todo = [c for c in todo if (st.model,) + c.key not in skip]
+        logging.info("%s: %d cells found in --skip-from files at start", st.model, len(skip))
+    n_done_before = len(all_cells) - len(todo)
     logging.info(
         "%s: %d cells, %d done, %d to run (settings %s, provider system prompt: %s)",
-        a.model,
+        st.model,
         len(all_cells),
-        len(all_cells) - len(todo),
+        n_done_before,
         len(todo),
-        extra_args,
+        st.extra_args,
         bool(st.system_prompt),
     )
     if a.dry_run:
@@ -502,51 +526,41 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
             print(asdict(c) | {"prompt_path": str(c.prompt_path)})
         return 0
 
-    endpoint = a.endpoint.rstrip("/")
-    client = ChatClient(
-        name="horn",
-        env_prefix="HORN",
-        connection=lambda _: (f"{endpoint}/chat/completions", a.api_key),
-        context_length=lambda _: a.context_length,
-        system_prompt=lambda _: st.system_prompt,
-        retry_backoff_s=15,
-        read_timeout_s=a.timeout,
-    )
+    client = make_client()
+
+    def _run(cell: Cell) -> dict | None:
+        if skip is not None and (st.model,) + cell.key in skip:
+            return None
+        return run_one(client, cell, st)
+
     rows: list[dict] = []
     skipped = 0
     assert fh is not None
-    with fh:
-        with ThreadPoolExecutor(a.concurrency) as pool:
-            def _run(cell: Cell) -> dict | None:
-                if skip is not None and (a.model,) + cell.key in skip:
-                    return None
-                return run_cell(client, cell, st)
-
-            futs = {pool.submit(_run, c): c for c in todo}
-            skipped = 0
-            for fut in as_completed(futs):
-                c = futs[fut]
-                row = fut.result()
-                if row is None:
-                    skipped += 1
-                    continue
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-                fh.flush()
-                rows.append(row)
-                logging.info(
-                    "%s %s s%d r%d %s (%s, %s out tok)",
-                    c.rung,
-                    c.arm,
-                    c.seed,
-                    c.rep,
-                    row["verdict"],
-                    row.get("finish_reason"),
-                    row.get("completion_tokens", "-"),
-                )
+    with fh, ThreadPoolExecutor(a.concurrency) as pool:
+        futs = {pool.submit(_run, c): c for c in todo}
+        for fut in as_completed(futs):
+            c = futs[fut]
+            row = fut.result()
+            if row is None:
+                skipped += 1
+                continue
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fh.flush()
+            rows.append(row)
+            logging.info(
+                "%s %s s%d r%d %s (%s, %s out tok, %ss)",
+                c.rung,
+                c.arm,
+                c.seed,
+                c.rep,
+                row["verdict"],
+                row.get("finish_reason"),
+                row.get("completion_tokens", "-"),
+                row["elapsed_s"],
+            )
     if rows:
         print(summarize(rows))
     failed = sum(r["verdict"] == "exception" for r in rows)
-    n_done_before = len(all_cells) - len(todo)
     missing = len(todo) - len(rows) - skipped
     if skipped:
         print(f"skipped {skipped} cells found in --skip-from files while running")
@@ -555,6 +569,41 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         f"failed {failed}, missing {missing}"
     )
     return 1 if failed or missing else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the CLI sweep and return 1 when any cell is missing or failed, else 0."""
+    a = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    os.environ["HORN_STREAM_COMPLETIONS"] = "1" if a.stream else "0"
+    spec_key = a.spec_key or a.model
+    st = Settings(
+        model=a.model,
+        spec_key=spec_key,
+        extra_args={"max_tokens": a.max_tokens, "temperature": a.temperature}
+        | thinking_args(spec_key, a.thinking),
+        context_length=a.context_length,
+        timeout=a.timeout,
+        max_retries=a.max_retries,
+        system_prompt=provider_system_prompt(spec_key) if a.thinking != "off" else None,
+        scoring=a.scoring,
+    )
+    endpoint = a.endpoint.rstrip("/")
+    return run_sweep(
+        a,
+        st,
+        lambda: ChatClient(
+            name="horn",
+            env_prefix="HORN",
+            connection=lambda _: (f"{endpoint}/chat/completions", a.api_key),
+            context_length=lambda _: a.context_length,
+            system_prompt=lambda _: st.system_prompt,
+            retry_backoff_s=15,
+            read_timeout_s=a.timeout,
+        ),
+    )
 
 
 if __name__ == "__main__":

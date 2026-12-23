@@ -34,6 +34,14 @@ Tests are grouped by subsystem under test:
 - Import repo anchors from `tests/_paths.py` instead of hand-counting
   `parents[N]`; see that file for why.
 
+## Shared fakes
+
+`tests/fakes.py` holds every fake and helper that more than one test file uses:
+`FakeAws` (S3 over a dict, other AWS operations from scripted replies),
+`CaptureBox` (the attention-capture instance), `CharTokenizer`, synthetic
+captures, stored runs and Horn cells. Fixtures that several files request are in
+`tests/conftest.py`. A new shared helper belongs here, not in a test file.
+
 ## No `__init__.py` in subdirectories
 
 Test module basenames must stay globally unique across all subdirectories

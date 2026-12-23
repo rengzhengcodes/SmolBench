@@ -1,7 +1,7 @@
 # Evaluations
 
-Evaluation infrastructure for OpenAI-compatible providers, AWS Bedrock/SageMaker, and EC2 vLLM.
-Select the call-time provider with `INFERENCE_PROVIDER`; import `query`/`evaluate` from `provider.py`.
+Evaluation infrastructure for OpenAI-compatible providers, AWS Bedrock, and EC2 vLLM.
+Select the call-time provider with `INFERENCE_PROVIDER`; import `complete`/`evaluate` from `provider.py`.
 
 ## Layout
 
@@ -21,14 +21,14 @@ smolbench/evals/
 
 `provider.py` stays outside `providers/` to avoid inverted dependencies. It imports one backend at call time, so importing the package cannot freeze EC2 environment settings. `payloads/` and `study_config.toml` paths are package-data anchors; `.gitattributes` pins `payloads/` to LF bytes.
 
-## Lifecycle correspondence
+## EC2 lifecycle
 
-| Step | EC2 | SageMaker |
-|---|---|---|
-| Provision | `provision_spot_instance` launches, reattaches, or recovers one experiment box. | `provision_endpoint` creates a model, endpoint config, and endpoint. |
-| Serve/swap | `serve_model` swaps vLLM models on the shared box. | Each context-managed endpoint serves one model; there is no swap. |
-| Status check | Agent and vLLM readiness polls cover the box and served model. | `describe_endpoint` is polled until `InService`. |
-| Teardown and idempotency | `shutdown_instance` is explicit; provision is idempotent through reattach and recovery. | The context manager always deletes all three resources; provision is not idempotent. |
+| Step | EC2 |
+|---|---|
+| Provision | `provision_spot_instance` launches, reattaches, or recovers one experiment box. |
+| Serve/swap | `serve_model` swaps vLLM models on the shared box. |
+| Status check | Agent and vLLM readiness polls cover the box and served model. |
+| Teardown and idempotency | `shutdown_instance` is explicit; provision is idempotent through reattach and recovery. |
 
 ## Results store
 
@@ -66,7 +66,7 @@ and the pre-existing `smolbench-ec2-operators` IAM group; it attaches
 `SmolbenchResultsBucketRW` to that group. `--bucket` with `--policy-name` provisions
 another private bucket of the same shape; the rebuttals bucket
 `smolbench-rebuttals-414266451290` (policy `SmolbenchRebuttalsBucketRW`) was created
-this way. EC2 model-cache and SageMaker endpoint setup may
-also create IAM roles, so grant the required IAM permissions or pre-create the roles
-named by `EC2_INSTANCE_ROLE_NAME` and `SAGEMAKER_EXEC_ROLE_NAME`. See the root
+this way. EC2 model-cache setup may
+also create IAM roles, so grant the required IAM permissions or pre-create the role
+named by `EC2_INSTANCE_ROLE_NAME`. See the root
 [README's AWS setup](../../README.md#set-up-aws).

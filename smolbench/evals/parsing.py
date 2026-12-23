@@ -22,6 +22,7 @@ calling it a parse failure would misattribute the finding.
 """
 
 import ast
+import operator
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -120,49 +121,34 @@ _TERMINAL_ANSWER_INT = re.compile(
 
 @dataclass(frozen=True)
 class ParseResult:
-    """One response's extracted answer plus its contract compliance.
+    """Extracted answer and contract compliance for one response.
 
-    ``value`` is None when nothing could be extracted; ``violation`` is None when
-    the response obeyed the contract exactly, else one of the labels above.
+    Attributes:
+        value: Extracted answer, or None when nothing could be extracted.
+        violation: Module violation label, or None when the response obeyed the
+            contract exactly.
     """
 
     value: Optional[Answer]
     violation: Optional[str]
 
-    @property
-    def compliant(self) -> bool:
-        """Whether the response obeyed the prompt's output contract."""
-        return self.violation is None
-
-    @property
-    def recovered(self) -> bool:
-        """Whether an answer was extracted despite a contract violation."""
-        return self.value is not None and self.violation is not None
-
 
 def is_degenerate(text: str) -> bool:
-    """Return whether `text` is repetition collapse rather than an answer.
+    """Return whether ``text`` is repetition collapse rather than an answer.
 
-    Structural, not pattern-based: a long stretch drawn from a tiny alphabet is
-    degenerate whatever it repeats. The three tests cover collapse from the
-    start, collapse after a genuine prefix (the TAIL check), and phrase-level
-    collapse despite a broad character alphabet (the WORD checks);
-    misclassifying these would attribute a condition failure to the completion
-    budget (`TRUNCATED`) or the parser (`MULTIPLE_VALUES`).
+    Uses structural alphabet and vocabulary checks rather than exact-repeat regexes.
+    Covers character-level collapse (from the start or after a genuine prefix via the
+    tail check) and phrase-level collapse despite a broad character alphabet (the word
+    checks). Misclassifying these would attribute a condition failure to ``TRUNCATED``
+    or ``MULTIPLE_VALUES``.
     """
     stripped = text.strip()
     if not stripped:
         return False
+    # A long response collapsed from the start necessarily has a collapsed tail.
     if (
         len(stripped) >= _DEGENERATE_MIN_LEN
-        and len(set(stripped)) <= _DEGENERATE_ALPHABET
-    ):
-        return True
-    tail = stripped[-_DEGENERATE_TAIL:]
-    if (
-        len(stripped) >= _DEGENERATE_MIN_LEN
-        and len(tail) >= _DEGENERATE_TAIL
-        and len(set(tail)) <= _DEGENERATE_ALPHABET
+        and len(set(stripped[-_DEGENERATE_TAIL:])) <= _DEGENERATE_ALPHABET
     ):
         return True
     # Phrase-level looping: a long stretch drawing on a handful of words.
@@ -182,25 +168,31 @@ def is_degenerate(text: str) -> bool:
 
 #: Characters a bare arithmetic expression may contain.
 _ARITHMETIC_ONLY = re.compile(r"[\d\s+\-*/().]+")
-#: AST nodes `_eval_arithmetic` will evaluate. Pow is deliberately excluded --
+#: Operators `_eval_arithmetic` will apply. Pow is deliberately excluded --
 #: ``9**9**9`` is a denial-of-service, not an answer.
-_ARITHMETIC_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
+_BINARY_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+}
+_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 
 
 def _eval_arithmetic(text: str) -> Optional[int]:
-    """Evaluate a bare arithmetic expression (``"2520/2"`` -> 1260), or None.
+    """Evaluate a bare arithmetic expression (e.g. ``"2520/2"`` -> 1260), or None.
 
-    Walks a validated AST instead of calling ``eval``, honoring only numeric
-    literals and `_ARITHMETIC_BINOPS`, so a hostile response cannot run code.
-    Deliberately not a third-party evaluator (simpleeval, asteval): those
-    accept a far wider surface (pow, names, comprehensions) than the "one
-    integer" contract wants, and the repo keeps runtime dependencies minimal.
+    Walks a validated AST instead of calling ``eval``, honoring only numeric literals,
+    ``_BINARY_OPS``, and ``_UNARY_OPS`` so a hostile response cannot run code. Avoids
+    third-party evaluators (``simpleeval``, ``asteval``) because they accept a wider
+    surface (pow, names, comprehensions) than needed and runtime dependencies stay
+    minimal.
 
-    Returns
-    -------
-    int or None
-        None for a malformed expression, division by zero, or a non-integral
-        result (2520/2 = 1260.0 counts as integral).
+    Returns:
+        Integer value, or None for a malformed expression, division by zero, or a
+        non-integral result (``2520/2 = 1260.0`` counts as integral).
     """
     if not _ARITHMETIC_ONLY.fullmatch(text) or not any(c.isdigit() for c in text):
         return None
@@ -210,30 +202,17 @@ def _eval_arithmetic(text: str) -> Optional[int]:
         return None
 
     def evaluate(node):
-        if isinstance(node, ast.Expression):
-            return evaluate(node.body)
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
             return node.value
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-            operand = evaluate(node.operand)
-            return operand if isinstance(node.op, ast.UAdd) else -operand
-        if isinstance(node, ast.BinOp) and isinstance(node.op, _ARITHMETIC_BINOPS):
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+            return _UNARY_OPS[type(node.op)](evaluate(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in _BINARY_OPS:
             left, right = evaluate(node.left), evaluate(node.right)
-            if isinstance(node.op, ast.Add):
-                return left + right
-            if isinstance(node.op, ast.Sub):
-                return left - right
-            if isinstance(node.op, ast.Mult):
-                return left * right
-            if isinstance(node.op, ast.Mod):
-                return left % right
-            if right == 0:
-                raise ZeroDivisionError
-            return left / right if isinstance(node.op, ast.Div) else left // right
+            return _BINARY_OPS[type(node.op)](left, right)
         raise ValueError("unsupported expression")
 
     try:
-        value = evaluate(tree)
+        value = evaluate(tree.body)
     except (ValueError, ZeroDivisionError, OverflowError, TypeError):
         return None
     if isinstance(value, float) and not value.is_integer():
@@ -242,18 +221,12 @@ def _eval_arithmetic(text: str) -> Optional[int]:
 
 
 def _safe_int(digits: str) -> Optional[int]:
-    """Convert `digits` to int, or return None past `_MAX_ANSWER_DIGITS`.
+    """Convert ``digits`` to int, or return None past ``_MAX_ANSWER_DIGITS``.
 
-    Python raises ValueError on int/str conversion beyond 4,300 digits, so an
-    unguarded ``int()`` would crash grading; the length guard prevents that.
+    Python raises ``ValueError`` on int/str conversion beyond 4,300 digits; the length
+    guard prevents crashing grading.
     """
-    stripped = digits.lstrip("-")
-    if len(stripped) > _MAX_ANSWER_DIGITS:
-        return None
-    try:
-        return int(digits)
-    except ValueError:  # pragma: no cover -- length check already covers it
-        return None
+    return int(digits) if len(digits.lstrip("-")) <= _MAX_ANSWER_DIGITS else None
 
 
 def _preamble(text: str) -> Optional[str]:
@@ -262,11 +235,10 @@ def _preamble(text: str) -> Optional[str]:
 
 
 def parse_tof(text: str) -> ParseResult:
-    """Extract a True/False verdict, and classify contract compliance.
+    """Extract a True/False verdict and classify contract compliance.
 
-    The contract is "exactly one of these two strings and nothing else", so
-    anything beyond a bare ``True``/``False`` is a violation even when the verdict
-    is still recovered.
+    The contract demands exactly ``True`` or ``False`` and nothing else, so any extra
+    material is reported as a violation even when the verdict is recovered.
     """
     if not text or not text.strip():
         return ParseResult(None, EMPTY)
@@ -313,11 +285,11 @@ def parse_tof(text: str) -> ParseResult:
 
 
 def parse_numeric(text: str) -> ParseResult:
-    """Extract an integer answer, and classify contract compliance.
+    """Extract an integer answer and classify contract compliance.
 
-    The contract is "exactly one integer and nothing else", so prose, markup, or
-    a worked calculation around the number are all violations. The worked
-    calculation is the dangerous case: the first integer is an operand.
+    The contract demands one integer and nothing else, so prose, markup, or a worked
+    calculation around the number are violations. Worked calculations are dangerous
+    because the first integer is an operand.
     """
     if not text or not text.strip():
         return ParseResult(None, EMPTY)
@@ -370,10 +342,10 @@ def parse_numeric(text: str) -> ParseResult:
 
 
 def parse_for(question: QnA, text: str) -> ParseResult:
-    """Parse `text` with the extractor matching `question`'s answer type.
+    """Parse ``text`` with the extractor matching ``question``'s answer type.
 
-    A QnA subclass this module does not special-case falls back to the
-    question's own strict ``condition`` rather than being mis-parsed.
+    A ``QnA`` subclass this module does not special-case falls back to the question's
+    own strict ``condition`` rather than being mis-parsed.
     """
     if isinstance(question, ToF):
         return parse_tof(text)

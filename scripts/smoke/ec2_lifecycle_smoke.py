@@ -1,10 +1,10 @@
 """Run a staged live smoke test of the smolbench EC2 provider.
 
-Invoke as ``ec2_lifecycle_smoke.py <step>``. The provisioning code reads its
-most provisioning configuration at IMPORT time, so EC2_INSTANCE_TYPES,
-EC2_REGIONS, EC2_ROOT_VOLUME_GB and EC2_IDLE_TIMEOUT_MIN must be set in the
-environment before the script starts; EC2_EXPERIMENT_TAG and EC2_STATE_FILE
-are read at call time, but every step shares one, so set them up front too.
+Invoke as ``ec2_lifecycle_smoke.py <step>``. Most provisioning configuration is read
+at import time, so EC2_INSTANCE_TYPES, EC2_REGIONS, EC2_ROOT_VOLUME_GB, and
+EC2_IDLE_TIMEOUT_MIN must be set in the environment before the script starts.
+EC2_EXPERIMENT_TAG and EC2_STATE_FILE are read at call time, but every step shares
+one, so set them up front too.
 """
 import json
 import os

@@ -16,7 +16,7 @@
 #                                              rendered into analysis tags;
 #                                              [study] -> the collection
 #                                              constants every report imports)
-#   - notebooks/_power_common.py             ([analysis] -> SEED, ALPHA,
+#   - notebooks/induction/analysis/study_design.py ([analysis] -> SEED, ALPHA,
 #                                              POWER_TARGETS, EQUIVALENCE_DELTAS)
 #
 # This file is the audit surface for the above: written to be read by a
@@ -114,7 +114,7 @@ base_seed = 0
 # Replicates are the sampling unit; more harmonics would change the task.
 n_harmonics = 9
 
-# Analysis-wide statistical knobs, read once by notebooks/_power_common.py.
+# Analysis-wide statistical knobs, read once by notebooks/induction/analysis/study_design.py.
 [analysis]
 # Fixed so every simulation and permutation stream is reproducible.
 seed = 0

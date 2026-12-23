@@ -15,7 +15,7 @@ must find (the chain length `m`).
 
 ## 2. The theory
 
-`theory.generate(seed, m, height, n_extra, depths)` builds one theory. Every name is a
+`theory.generate(seed, m, height, n_extra)` builds one theory. Every name is a
 pseudo-word drawn from the seed, so nothing can be recalled from training.
 
 | element | definition |

@@ -26,7 +26,6 @@ import importlib.util
 import json
 import os
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -46,15 +45,14 @@ CONVERSE_IDS = {
     "deepseek-v3.1": "deepseek.v3-v1:0",
     "nemotron-3-super-120b-a12b": "nvidia.nemotron-super-3-120b",
 }
-# Ids on bedrock-mantle, from the notebook's probes.
-MANTLE_IDS = {
-    "deepseek-v3.1": "deepseek.v3.1",
-    "nemotron-3-super-120b-a12b": "nvidia.nemotron-super-3-120b",
-}
 
 
 def run_probe(a: argparse.Namespace) -> list[dict]:
-    """Run the outstanding cells and return every row of the label's file."""
+    """Run outstanding probe cells and return every row of the label's file.
+
+    Clears AWS_BEARER_TOKEN_BEDROCK and mints a fresh token for the target region.
+    Writes rows to results/cap_probe/<label>.jsonl and uploads to S3 when --push is set.
+    """
     sweep = bt.load_sweep()
     seeds = sweep.seed_list(a.seeds)
     # The digest check needs the four paper arms, so they are rendered with the probe's arm.
@@ -70,9 +68,8 @@ def run_probe(a: argparse.Namespace) -> list[dict]:
     os.environ.pop("AWS_BEARER_TOKEN_BEDROCK", None)
     bt.mint_token(a.region)
     if a.transport == "mantle":
-        model = replace(bt.TRIO[a.model], bedrock_id=MANTLE_IDS[a.model])
         bt.run_horn(
-            model, a.region, REASONING, rung, seeds, 1, concurrency=4, out=out, arms=(a.arm,),
+            bt.TRIO[a.model], a.region, REASONING, rung, seeds, 1, concurrency=4, out=out, arms=(a.arm,),
             max_tokens=a.max_tokens,
         )  # fmt: skip
     else:
@@ -97,7 +94,7 @@ def run_probe(a: argparse.Namespace) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point; prints one line per cell."""
+    """Parse CLI arguments, run the probe, and print one line per cell."""
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
     ap.add_argument("--transport", choices=("mantle", "converse"), required=True)
     ap.add_argument("--region", required=True)

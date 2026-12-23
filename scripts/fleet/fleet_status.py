@@ -1,37 +1,19 @@
 """List the scaling study's live EC2 fleet without changing it.
 
-Importing needs no AWS SDK because boto3 is loaded only when a client is made.
+Needs no AWS SDK on import because `boto3` is loaded only when a client is created.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import logging
-import sys
 from datetime import datetime, timezone
-from pathlib import Path
-from types import ModuleType
 from typing import Any, Callable, Optional, Sequence
 
-_CONFIG_MODULE_NAME = "smolbench_fleet_config"
+from smolbench.evals.study_config import load_study_config
 
-
-def _load_fleet_config() -> ModuleType:
-    # Bootstrap by path because scripts/fleet is not a package.
-    module = sys.modules.get(_CONFIG_MODULE_NAME)
-    if module is None:
-        spec = importlib.util.spec_from_file_location(
-            _CONFIG_MODULE_NAME, Path(__file__).resolve().parent / "_config.py"
-        )
-        sys.modules[_CONFIG_MODULE_NAME] = module = importlib.util.module_from_spec(
-            spec
-        )
-        spec.loader.exec_module(module)
-    return module
-
-
-_config = _load_fleet_config()
+#: Configured regions and tag prefix, shared so listing matches launched instances.
+FLEET = load_study_config().fleet
 
 
 def _default_client_factory(region: str) -> Any:
@@ -42,28 +24,22 @@ def _default_client_factory(region: str) -> Any:
 
 
 def fleet_rows(
-    regions: Sequence[str] = _config.REGION_TUPLE,
-    tag_prefix: str = _config.SCALING_TAG_PREFIX,
+    regions: Sequence[str] = FLEET.regions,
+    tag_prefix: str = FLEET.tag_prefix,
     client_factory: Optional[Callable[[str], Any]] = None,
 ) -> list[dict]:
     """List every running or pending EC2 instance tagged for this study.
 
-    Apply and re-check the tag prefix so another experiment cannot leak in.
-    Failed regions are logged and skipped.
+    Applies and re-checks the tag prefix so another experiment cannot leak in. Failed regions are
+    logged and skipped.
 
-    Parameters
-    ----------
-    regions : Sequence[str], optional
-        Regions to query.
-    tag_prefix : str, optional
-        Required experiment-tag prefix.
-    client_factory : Optional[Callable[[str], Any]], optional
-        Client factory, or the lazy default.
+    Args:
+        client_factory: Client factory, or None for the lazy default.
 
-    Returns
-    -------
-    list[dict]
-        Rows with exactly region/experiment_tag/lane/instance_id/instance_type/availability_zone/state/launch_time/age_hours, as ``format_fleet_table`` requires.
+    Returns:
+        Row dicts with keys `region`, `experiment_tag`, `lane`, `instance_id`, `instance_type`,
+        `availability_zone`, `state`, `launch_time`, and `age_hours` as `format_fleet_table`
+        requires.
     """
     rows: list[dict] = []
     now = datetime.now(timezone.utc)
@@ -115,23 +91,15 @@ def fleet_rows(
 
 
 def format_fleet_table(rows: Sequence[dict]) -> str:
-    """Render `rows` (as returned by `fleet_rows`) as a fixed-width text table.
+    """Render `rows` from `fleet_rows` as a fixed-width text table.
 
-    Empty rows render an explicit message so operators can distinguish them
-    from a broken query.
+    Empty rows render an explicit message so operators can distinguish them from a broken query.
 
-    Parameters
-    ----------
-    rows : Sequence[dict]
-        Rows from ``fleet_rows``.
-
-    Returns
-    -------
-    str
-        Fixed-width table.
+    Returns:
+        Fixed-width table text.
     """
     if not rows:
-        return f"fleet_status: no {_config.SCALING_TAG_PREFIX}* instances found in any region.\n"
+        return f"fleet_status: no {FLEET.tag_prefix}* instances found in any region.\n"
 
     columns = (
         "lane",
@@ -167,7 +135,7 @@ def format_fleet_table(rows: Sequence[dict]) -> str:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Print the live fleet table; always returns ``0``. No flags."""
+    """Print the live fleet table; accepts no flags and always returns 0."""
     parser = argparse.ArgumentParser(
         description="Read-only listing of the scaling study's live EC2 fleet."
     )

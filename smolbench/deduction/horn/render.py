@@ -1,46 +1,43 @@
 """Render a theory into one arm's prompt.
 
-The four arms
--------------
-``lem``   the lemma library: chain lemmas and open alternatives, in master order.
-``both``  the library and every lemma's derivation tree (the axioms), in master
-          order: every added line is a true rule on a derivation of the goal.
-``pad``   ``lem`` with each axiom's slot filled by a lorem-ipsum line of the same
-          token count, so every lemma sits where it sits in ``both`` and the
-          prompt has ``both``'s tokens and lines.
-``disc``  ``both`` with every tree's leaves (the lemma's body atoms) renamed to
-          fresh predicates that are never facts. The trees keep their shape,
-          their same-head root rules and their token counts, but no tree can be
-          entered from the facts.
+The four default arms:
+    lem: The lemma library (chain lemmas and open alternatives) in master order.
+    both: The library and every lemma's derivation tree (the axioms) in master order,
+        so every added line is a true rule on a derivation of the goal.
+    pad: ``lem`` with each axiom's slot filled by a lorem-ipsum line of the same token
+        count, keeping every lemma in ``both``'s position with matching tokens and
+        lines.
+    disc: ``both`` with every tree's leaves (the lemma's body atoms) renamed to fresh
+        predicates that are never facts. Trees keep their shape, same-head root rules,
+        and token counts, but cannot be entered from the facts.
 
-Review arms (``REVIEW_ARMS``; not in the default ladder)
---------------------------------------------------------
-Each changes only what ``both``'s tree slots hold. A tree touches the rest of
-the theory at its leaves (the lemma's body atoms) and its root head (the
-lemma's head); its internal predicates are private to it.
+Review arms (``REVIEW_ARMS``, not in the default ladder) change only what ``both``'s
+tree slots hold. A tree touches the rest of the theory at its leaves (the lemma's body
+atoms) and its root head (the lemma's head); internal predicates are private to it:
+    fwd: ``both`` with every tree's root head renamed to a fresh predicate, so each
+        tree fires from the facts but derives nothing another rule uses.
+    tjunk: ``both`` with leaves and root head renamed: the same tree shapes, connected
+        to nothing.
+    rep: ``lem`` with each tree slot holding a copy of its own lemma: the same proof
+        graph, each lemma shown ``1 + |tree|`` times.
+    marked-lemma: ``both`` with every lemma line tagged ``[lemma]`` and one line
+        stating that a proof using only ``[lemma]`` rules exists.
 
-``fwd``          ``both`` with every tree's root head renamed to a fresh
-                 predicate: each tree fires from the facts but derives nothing
-                 any other rule uses (the mirror of ``disc``).
-``tjunk``        ``both`` with leaves and root head renamed: the same tree
-                 shapes, connected to nothing.
-``rep``          ``lem`` with each tree slot holding a copy of its own lemma:
-                 the same proof graph, each lemma shown ``1 + |tree|`` times.
-``marked-lemma`` ``both`` with every lemma line tagged ``[lemma]`` and one line
-                 stating that a proof using only ``[lemma]`` rules exists.
-
-Rules are listed without ids; a proof step names a rule by its content (the
-derived atom and the ``from`` atoms). ``Rendered.ids`` maps the display index
-``R<n>`` (line order) to the rule key for the checker's bookkeeping, and
-``Rendered.extra_rules`` holds the rules of ``disc``, ``fwd`` and ``tjunk``,
-which are not theory rules.
+Rules are listed without IDs; a proof step names a rule by its content (the derived
+atom and the ``from`` atoms). ``Rendered.ids`` maps display index ``R<n>`` (line order)
+to the rule key for checker bookkeeping, and ``Rendered.extra_rules`` holds the rules
+of ``disc``, ``fwd``, and ``tjunk``, which are not theory rules.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
+import json
 import random
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from .theory import Rule, Theory, _Names
 
@@ -49,8 +46,9 @@ ARMS = ("lem", "pad", "disc", "both")
 #: Control arms added for the ICLR 2027 review round; rendered on request only.
 REVIEW_ARMS = ("fwd", "tjunk", "rep", "marked-lemma")
 ALL_ARMS = ARMS + REVIEW_ARMS
-#: Arms whose tree slots hold renamed tree rules.
-RENAMED_ARMS = frozenset({"disc", "fwd", "tjunk"})
+#: Arms whose tree slots hold renamed tree rules, with the salt of each arm's names. The
+#: salts decide the rendered bytes.
+_RENAME_SALTS = {"disc": 3, "fwd": 5, "tjunk": 7}
 #: Arms in which the trees can be used to reach the goal.
 USABLE_TREE_ARMS = frozenset({"both", "marked-lemma"})
 
@@ -66,7 +64,7 @@ SYSTEM = (
 
 
 class Tokenizer:
-    """``tiktoken`` cl100k counts, else ``len // 4``."""
+    """Token counter using ``tiktoken`` cl100k_base, falling back to ``len // 4``."""
 
     def __init__(self) -> None:
         try:
@@ -77,21 +75,21 @@ class Tokenizer:
             self._enc = None
 
     def count(self, s: str) -> int:
-        """Token count of ``s``."""
+        """Return the token count of ``s``."""
         if self._enc is None:
             return len(s) // 4
         return len(self._enc.encode(s))
 
 
 def check_arm(arm: str) -> str:
-    """``arm`` if it is one of ``ALL_ARMS``; raises otherwise."""
+    """Return ``arm`` if it is in ``ALL_ARMS``; otherwise raise ``ValueError``."""
     if arm not in ALL_ARMS:
         raise ValueError(f"bad arm {arm!r}; the arms are {', '.join(ALL_ARMS)}")
     return arm
 
 
 def arm_keys(theory: Theory, arm: str) -> tuple[list[str], set[str]]:
-    """Rule keys shown by ``arm`` in master order, and the keys whose slots are filled."""
+    """Return rule keys shown by ``arm`` in master order and keys whose slots are filled."""
     check_arm(arm)
     lemmas = {r.key for r in theory.lemmas()}
     trees = set(theory.tree_keys())
@@ -107,7 +105,7 @@ def arm_keys(theory: Theory, arm: str) -> tuple[list[str], set[str]]:
 
 @dataclass
 class Rendered:
-    """One prompt and what the checker needs to score answers to it."""
+    """Rendered prompt and metadata the checker needs to score answers."""
 
     arm: str
     seed: int
@@ -125,11 +123,22 @@ class Rendered:
 
     @classmethod
     def from_meta(cls, meta: dict, prompt: str = "", system: str = "") -> Rendered:
-        """Rebuild from a ``meta.json`` dict; keys that are not fields are ignored."""
+        """Rebuild from a ``meta.json`` dict, ignoring keys that are not fields."""
         names = {f.name for f in dataclasses.fields(cls)} - {"prompt", "system"}
         kw = {k: v for k, v in meta.items() if k in names}
         kw["facts"] = tuple(kw["facts"])
         return cls(prompt=prompt, system=system, **kw)
+
+
+def load_arm(arm_dir: Path) -> tuple[Theory, Rendered]:
+    """Load the theory and ``Rendered`` from ``<rung>/s<seed>/<arm>`` (``cli.write_seed``)."""
+    theory = Theory.from_json((arm_dir.parent / "theory.json").read_text(encoding="utf-8"))
+    rendered = Rendered.from_meta(
+        json.loads((arm_dir / "meta.json").read_text(encoding="utf-8")),
+        prompt=(arm_dir / "prompt.md").read_text(encoding="utf-8"),
+        system=(arm_dir / "system.md").read_text(encoding="utf-8"),
+    )
+    return theory, rendered
 
 
 _LOREM = (
@@ -143,11 +152,13 @@ _LOREM = (
 
 
 def _filler_line(tok: Tokenizer, target: int, salt: int) -> str:
-    """One line of lorem text costing ``target`` tokens (binary search on words).
+    """Return a line of lorem text costing ``target`` tokens via binary search on words.
 
-    Prose filler keeps characters per token close to a rule line's, so the
-    padded prompt is matched under other tokenizers too. ``salt`` rotates the
-    start word so lines differ.
+    Prose filler keeps characters per token close to a rule line's, so the padded
+    prompt stays matched under other tokenizers.
+
+    Args:
+        salt: Rotates the starting word so lines differ.
     """
     if target <= 0:
         return ""
@@ -167,65 +178,42 @@ def _filler_line(tok: Tokenizer, target: int, salt: int) -> str:
     return build(lo)
 
 
-def _fresh_names(theory: Theory, salt: int) -> _Names:
-    """Pseudo-word generator that never returns a name already used by ``theory``."""
-    names = _Names(random.Random(theory.seed * 104729 + salt))
+def _tree_renamer(theory: Theory, arm: str, tok: Tokenizer) -> Callable[[Rule], Rule]:
+    """Return a function mapping an axiom to the rule ``arm`` shows in its slot.
+
+    ``disc`` and ``tjunk`` rename leaf predicates (the lemma's body atoms) so the tree
+    cannot be entered from the facts. ``fwd`` and ``tjunk`` rename the root head (the
+    lemma's head) so the tree derives nothing on a path to the goal. Renames are per
+    tree and token-matched; internal predicates are private to the tree and kept. Call
+    the returned function in master order because names are drawn as needed.
+    """
+    names = _Names(random.Random(theory.seed * 104729 + _RENAME_SALTS[arm]))
     for r in theory.rules.values():
         names.used.update((r.head, *r.body))
-    names.used.update(theory.facts)
-    names.used.add(theory.constant)
-    return names
+    names.used.update(theory.facts, (theory.constant,))
 
-
-def _fresh_like(
-    pred: str, tok: Tokenizer, names: _Names, cache: dict[tuple[int, str], str], key: tuple[int, str]
-) -> str:
-    """A fresh word costing as many tokens as ``pred`` in ``pred(x)``, memoized on ``key``."""
-    if key not in cache:
+    @functools.cache
+    def fresh(_link: int, pred: str) -> str:
+        """Return the renamed predicate for ``pred`` in one tree (best of 40 draws)."""
         want = tok.count(f"{pred}(x)")
-        best, best_gap = None, 10**9
-        for _ in range(40):
-            w = names.word()
-            gap = abs(tok.count(f"{w}(x)") - want)
-            if gap < best_gap:
-                best, best_gap = w, gap
-                if gap == 0:
-                    break
-        cache[key] = best or names.word()
-    return cache[key]
+        draws: list[tuple[int, str]] = []
+        while len(draws) < 40 and not (draws and draws[-1][0] == 0):
+            word = names.word()
+            draws.append((abs(tok.count(f"{word}(x)") - want), word))
+        return min(draws, key=lambda d: d[0])[1]
 
+    def rename(slot: Rule) -> Rule:
+        leaves = () if arm == "fwd" else theory.library[slot.link - 1].body
+        body = tuple(fresh(slot.link, b) if b in leaves else b for b in slot.body)
+        new_head = slot.depth == 0 and arm != "disc"
+        head = fresh(slot.link, slot.head) if new_head else slot.head
+        return Rule(f"{arm}.{slot.key}", head, body, arm, slot.link, slot.depth)
 
-def _renamed_rule(
-    slot: Rule,
-    arm: str,
-    theory: Theory,
-    tok: Tokenizer,
-    names: _Names,
-    cache: dict[tuple[int, str], str],
-) -> Rule:
-    """``slot`` (an axiom) as ``arm`` shows it.
-
-    ``disc`` and ``tjunk`` rename the leaf predicates (the lemma's body atoms),
-    so the tree cannot be entered from the facts. ``fwd`` and ``tjunk`` rename
-    the root head (the lemma's head), so the tree derives nothing on a path to
-    the goal. Renames are per tree and token-matched; internal predicates are
-    private to the tree and kept.
-    """
-    lemma = theory.library[slot.link - 1]
-    body, head = slot.body, slot.head
-    if arm in ("disc", "tjunk"):
-        leaves = set(lemma.body)
-        body = tuple(
-            _fresh_like(b, tok, names, cache, (slot.link, b)) if b in leaves else b
-            for b in body
-        )
-    if arm in ("fwd", "tjunk") and slot.depth == 0:
-        head = _fresh_like(head, tok, names, cache, (slot.link, "^" + head))
-    return Rule(f"{arm}.{slot.key}", head, body, arm, slot.link, slot.depth)
+    return rename
 
 
 def _fact_lines(theory: Theory) -> list[str]:
-    """Fact atoms, shuffled once per seed."""
+    """Return fact atoms shuffled once per seed."""
     atoms = theory.fact_atoms()
     random.Random(theory.seed * 7919 + 1).shuffle(atoms)
     return atoms
@@ -236,10 +224,7 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
     tok = tok or Tokenizer()
     shown, padded = arm_keys(theory, arm)
     extra: list[Rule] = []
-    # disc keeps its September salt so its renames reproduce; fwd/tjunk get their own.
-    salt = {"disc": 3, "fwd": 5, "tjunk": 7}.get(arm)
-    names = _fresh_names(theory, salt) if salt is not None else None
-    cache: dict[tuple[int, str], str] = {}
+    rename = _tree_renamer(theory, arm, tok) if arm in _RENAME_SALTS else None
     c = theory.constant
     tag = LEMMA_TAG if arm == "marked-lemma" else ""
     head = [
@@ -262,10 +247,9 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
     for key in shown:
         rule = theory.rules[key]
         if key in padded:
-            if arm in RENAMED_ARMS and names is not None:
-                dr = _renamed_rule(rule, arm, theory, tok, names, cache)
-                extra.append(dr)
-                block = dr.text()
+            if rename:
+                extra.append(rename(rule))
+                block = extra[-1].text()
                 n += 1
             elif arm == "rep":
                 block = theory.rules[Theory.lemma_key(rule.link)].text()

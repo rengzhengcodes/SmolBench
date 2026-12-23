@@ -7,7 +7,7 @@ import functools
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AbstractSet, Callable, Dict, Mapping, Optional, Sequence
+from typing import AbstractSet, Callable, Dict, Iterator, Mapping, Optional, Sequence
 
 from smolbench.evals import Marks, Quiz, provider, results_store
 from smolbench.evals.results_store import (
@@ -43,54 +43,25 @@ class ReplicateHarness:
         """Return the cached store for consistent environment resolution."""
         return resolve_store(self.results_dir, self.prefix)
 
-    def _address(
-        self, model: Optional[str], tag: str, info: str, seed: int
-    ) -> ReplicateAddress:
-        """Build one replicate address.
-
-        ``model=None`` permits tag-only reads.
-
-        Parameters
-        ----------
-        model : Optional[str]
-            Model name, or None for a tag-only read.
-        tag : str
-            Archetype tag in the store address.
-        info : str
-            Information type in the store address.
-        seed : int
-            Replicate seed in the store address.
-
-        Returns
-        -------
-        ReplicateAddress
-            The store address.
-        """
-        return ReplicateAddress(tag=tag, info=info, seed=seed, model=model)
+    def _outstanding(self, model: str, seed: int) -> Iterator[str]:
+        """Yield `seed`'s information types still to run; a forced seed yields all."""
+        forced = seed in (self.force_seeds or ())
+        tag: str = self.archetype_tags[model]
+        for info in self.info_types:
+            if forced or not self.store.exists(
+                ReplicateAddress(tag=tag, info=info, seed=seed, model=model)
+            ):
+                yield info
 
     def has_outstanding(self, model: str) -> bool:
-        """Return whether `model` has outstanding work.
+        """Return whether ``model`` has outstanding work.
 
         Forced seeds remain outstanding to replace stored runs.
-
-        Parameters
-        ----------
-        model : str
-            Model whose replicate addresses are checked.
-
-        Returns
-        -------
-        bool
-            Whether any replicate still needs evaluation.
         """
-        forced = self.force_seeds or frozenset()
-        if any(seed in forced for seed in self.seeds):
-            return True
-        tag: str = self.archetype_tags[model]
-        return any(
-            not self.store.exists(self._address(model, tag, info, seed))
+        # A forced seed anywhere settles it before any store listing.
+        return any(seed in (self.force_seeds or ()) for seed in self.seeds) or any(
+            next(self._outstanding(model, seed), None) is not None
             for seed in self.seeds
-            for info in self.info_types
         )
 
     def run_replicates(
@@ -101,47 +72,29 @@ class ReplicateHarness:
         request_timeout: Optional[int] = None,
         server_config: Optional[Mapping] = None,
     ) -> None:
-        """Run `model`'s outstanding replicates.
+        """Run ``model``'s outstanding replicates.
 
-        Forced seeds write their replacement before retiring the run it supersedes.
+        Forced seeds write their replacement before retiring the run it
+        supersedes (on S3; local stores supersede before collecting).
 
-        Parameters
-        ----------
-        model : str
-            Model whose outstanding replicates are collected.
-        extra_args : Optional[dict], optional
-            Extra arguments forwarded to ``evaluate()``.
-        max_parallel : Optional[int], optional
-            Maximum parallel requests forwarded to ``evaluate()``.
-        request_timeout : Optional[int], optional
-            Per-request read timeout forwarded to ``evaluate()``.
-        server_config : Optional[Mapping], optional
-            Server configuration persisted with each replicate.
+        Args:
+            extra_args: Extra arguments forwarded to ``evaluate()``.
+            max_parallel: Maximum parallel requests forwarded to ``evaluate()``.
+            request_timeout: Per-request read timeout forwarded to ``evaluate()``.
+            server_config: Server configuration persisted with each replicate.
         """
         tag: str = self.archetype_tags[model]
         logging.info(f"run_replicates: {model} -> {self.store.describe()}")
-        eval_kwargs: dict = {}
-        if extra_args is not None:
-            eval_kwargs["extra_args"] = extra_args
-        if max_parallel is not None:
-            eval_kwargs["max_parallel"] = max_parallel
-        if request_timeout is not None:
-            eval_kwargs["request_timeout"] = request_timeout
         forced = self.force_seeds or frozenset()
         for seed in self.seeds:
-            outstanding = [
-                info
-                for info in self.info_types
-                if seed in forced
-                or not self.store.exists(self._address(model, tag, info, seed))
-            ]
+            outstanding = list(self._outstanding(model, seed))
             if not outstanding:
                 continue
             reason = f"force_seeds: re-collecting seed={seed}"
             retiring: Dict[str, list] = {}
             if seed in forced:
                 for info in outstanding:
-                    addr = self._address(model, tag, info, seed)
+                    addr = ReplicateAddress(tag=tag, info=info, seed=seed, model=model)
                     if isinstance(self.store, S3ResultsStore):
                         # S3 runs are immutable and ``exists`` is marker-blind, so
                         # retiring before a failed recollect would strand the seed:
@@ -155,7 +108,14 @@ class ReplicateHarness:
             run_ts = utcnow()
             quizzes = self.make_quizzes(seed, model)
             combined: list = [q for info in outstanding for q in quizzes[info]]
-            pooled: Marks = provider.evaluate(combined, model, seed, **eval_kwargs)
+            pooled: Marks = provider.evaluate(
+                combined,
+                model,
+                seed,
+                extra_args=extra_args,
+                max_parallel=max_parallel,
+                request_timeout=request_timeout,
+            )
             start: int = 0
             for info in outstanding:
                 n: int = len(quizzes[info])
@@ -166,11 +126,9 @@ class ReplicateHarness:
                     server_config=dict(server_config) if server_config else None,
                 )
                 start += n
-                addr = self._address(model, tag, info, seed)
+                addr = ReplicateAddress(tag=tag, info=info, seed=seed, model=model)
                 self.store.dump_marks(marks, addr, run_ts)
                 for stamp in retiring.get(info, ()):  # S3 only
-                    # The S3 supersede signature takes the stamp.
-                    # pylint: disable-next=too-many-function-args
                     self.store.supersede(addr, stamp, reason)
                 logging.info(
                     f"{tag}/{info} seed={seed}: "
@@ -181,11 +139,6 @@ class ReplicateHarness:
         """Print totals over stored seeds.
 
         S3 totals use each seed's earliest run.
-
-        Parameters
-        ----------
-        model : str
-            Model whose stored replicates are summarized.
         """
         tag: str = self.archetype_tags[model]
         for info in self.info_types:
@@ -193,7 +146,9 @@ class ReplicateHarness:
             owned = set(self.seeds)
             seeds = [s for s in self.store.list_seeds(model, tag, info) if s in owned]
             for seed in seeds:
-                marks = self.store.load_marks(self._address(model, tag, info, seed))
+                marks = self.store.load_marks(
+                    ReplicateAddress(tag=tag, info=info, seed=seed, model=model)
+                )
                 correct += marks.correct
                 incorrect += marks.incorrect
                 invalid += marks.invalid
@@ -208,7 +163,9 @@ class ReplicateHarness:
     def sync_down(self) -> int:
         """Sync the S3 log into the local layout.
 
-        Raises RuntimeError for a non-S3 store and ValueError for an escaping path.
+        Raises:
+            RuntimeError: For a non-S3 store.
+            ValueError: For an escaping path.
         """
         return results_store.sync_down(
             self.results_dir, self.archetype_tags, self.prefix

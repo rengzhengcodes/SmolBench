@@ -15,6 +15,7 @@ import pytest
 
 from smolbench.evals.tokenization import Tokenizer
 from tests._paths import NOTEBOOKS
+from tests.fakes import FakeAws, attention_replay, raiser
 
 
 def import_run_study(
@@ -262,8 +263,44 @@ def no_real_aws_in_rebuttal_tests(request: pytest.FixtureRequest, monkeypatch: p
 def stub_server() -> Iterator[StubServer]:
     """Start and stop the shared stub server."""
     server = StubServer()
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield server
     server.shutdown()
     thread.join(timeout=5)
+
+
+@pytest.fixture
+def fake_s3(monkeypatch: pytest.MonkeyPatch) -> FakeAws:
+    """Route ``_aws.fresh_client`` to an in-memory, append-only bucket."""
+    from smolbench.evals import _aws
+
+    client = FakeAws(append_only=True)
+    monkeypatch.setattr(_aws, "fresh_client", client.fresh)
+    return client
+
+
+@pytest.fixture(scope="module")
+def run_study() -> ModuleType:
+    """The induction driver, imported once per test file without leaking its environment."""
+    module, exc, _env = import_run_study("induction_run_study")
+    assert exc is None, exc
+    assert isinstance(module, ModuleType)
+    return module
+
+
+@pytest.fixture
+def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every way of reaching EC2 or a real AWS client fail the test.
+
+    ``audit_existing`` imports the provider module for its static tables (the plan needs
+    them), so the import cannot be blocked; what must never happen is a call that
+    provisions, serves, talks to or terminates a box, or builds a real client.
+    """
+    from smolbench.evals.providers import ec2
+
+    refuse = raiser(AssertionError("audit_existing reached EC2 or built a real AWS client"))
+    for name in ("provision_spot_instance", "serve_model", "shutdown_instance", "attn_start", "attn_status"):
+        monkeypatch.setattr(ec2, name, refuse)
+    monkeypatch.setattr(attention_replay(), "_default_s3_factory", refuse)
+    monkeypatch.setattr("boto3.session.Session", refuse)

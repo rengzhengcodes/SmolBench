@@ -9,6 +9,8 @@ and 9000 admit only the caller's /32 and require a per-experiment token.
 """
 
 import contextlib
+import dataclasses
+import functools
 import gzip
 import json
 import logging
@@ -20,7 +22,17 @@ import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, NoReturn, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    NoReturn,
+    Optional,
+    Tuple,
+    TypeVar,
+)
 
 import requests
 
@@ -31,26 +43,25 @@ from smolbench.evals.payloads import pack_user_data, render_user_data
 from smolbench.evals.results_store import parse_s3_uri, repo_root
 from smolbench.evals.study_config import load_study_config
 
+#: Return type of a call wrapped by `_best_effort`.
+_T = TypeVar("_T")
+
+
+def _csv(text: str) -> Tuple[str, ...]:
+    """Split a comma-separated setting, dropping blanks and repeats."""
+    return tuple(dict.fromkeys(t.strip() for t in text.split(",") if t.strip()))
+
+
 AWS_REGION: str = os.getenv("AWS_REGION", "us-east-1")
 # Hunt each type across regions before trying the next; unavailable offerings are filtered.
-EC2_INSTANCE_TYPES: Tuple[str, ...] = tuple(
-    dict.fromkeys(
-        t.strip()
-        for t in os.getenv("EC2_INSTANCE_TYPES", "p5e.48xlarge,p5.48xlarge").split(",")
-        if t.strip()
-    )
+EC2_INSTANCE_TYPES: Tuple[str, ...] = _csv(
+    os.getenv("EC2_INSTANCE_TYPES", "p5e.48xlarge,p5.48xlarge")
 )
 # Share the study region list to prevent roster/config drift.
 _DEFAULT_REGIONS: str = ",".join(
     dict.fromkeys((AWS_REGION, *load_study_config().fleet.regions))
 )
-EC2_REGIONS: Tuple[str, ...] = tuple(
-    dict.fromkeys(
-        r.strip()
-        for r in os.getenv("EC2_REGIONS", _DEFAULT_REGIONS).split(",")
-        if r.strip()
-    )
-)
+EC2_REGIONS: Tuple[str, ...] = _csv(os.getenv("EC2_REGIONS", _DEFAULT_REGIONS))
 # Cache weights on instance-store NVMe to avoid gp3's 1000 MB/s ceiling. Root
 # holds OS and image only; on a type with no instance store the cache falls
 # back here and 300 GB is too small (deepseek-v4-pro is ~865 GB).
@@ -79,10 +90,8 @@ EC2_AGENT_PORT: int = 9000
 def experiment_tag() -> str:
     """Return the ``EC2_EXPERIMENT_TAG`` naming this process's instance, read at call time.
 
-    Returns
-    -------
-    str
-        Tag used for reattach, recovery and termination; defaults to
+    Returns:
+        Tag used for reattach, recovery, and termination; defaults to
         ``periodic-induction``.
     """
     return os.getenv("EC2_EXPERIMENT_TAG", "periodic-induction")
@@ -159,7 +168,7 @@ EC2_INSTANCE_ROLE_NAME: str = os.getenv("EC2_INSTANCE_ROLE_NAME", "smolbench-ec2
 # EC2_INFERENCE_BASE_URL / EC2_VLLM_API_KEY bypass the state file and point
 # the inference path at any OpenAI-compatible server (the StubServer in
 # tests/conftest.py). They are read at call time, in
-# _base_url/_api_key/_connection, not here; so are EC2_INFO and
+# _endpoint, not here; so are EC2_INFO and
 # EC2_INFO_RESPONSE (verbose logging), by the shared ChatClient.
 
 # Each spec key is ``--served-model-name``; prefix caching is off everywhere
@@ -200,342 +209,6 @@ MINISTRAL_THINK_SYSTEM: str = (
     "response to the user.[/THINK]Here, provide a self-contained response."
 )
 
-EC2_DEPLOY_SPECS: Dict[str, DeploySpec] = {
-    # Smoke-test entry: exercises the full lifecycle on a cheap single-GPU
-    # spot instance (g6.2xlarge / g5.2xlarge) for well under a dollar. 32768
-    # is the checkpoint's native window.
-    "qwen2.5-1.5b": {
-        "hf_model_id": "Qwen/Qwen2.5-1.5B-Instruct",
-        "tp": 1,
-        "max_model_len": 32768,
-        "vllm_args": [
-            "--revision",
-            "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
-            "--tokenizer-revision",
-            "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
-        ],
-    },
-    # -- Qwen3.5 (Alibaba, CN): 27B dense / 122B-A10B / 397B-A17B (official FP8) --
-    "qwen3.5-27b": {
-        "hf_model_id": "Qwen/Qwen3.5-27B",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "qwen3",
-            "--language-model-only",
-            "--revision",
-            "fc05daec18b0a78c049392ed2e771dde82bdf654",
-            "--tokenizer-revision",
-            "fc05daec18b0a78c049392ed2e771dde82bdf654",
-        ],
-    },
-    "qwen3.5-122b-a10b": {
-        "hf_model_id": "Qwen/Qwen3.5-122B-A10B",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "qwen3",
-            "--language-model-only",
-            "--revision",
-            "dc4d348443bc740c68e2d77492492c11606384d5",
-            "--tokenizer-revision",
-            "dc4d348443bc740c68e2d77492492c11606384d5",
-        ],
-    },
-    "qwen3.5-397b-a17b": {
-        "hf_model_id": "Qwen/Qwen3.5-397B-A17B-FP8",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "qwen3",
-            "--language-model-only",
-            "--revision",
-            "ea5b4f81096f3901c91dea97f81324302495781d",
-            "--tokenizer-revision",
-            "ea5b4f81096f3901c91dea97f81324302495781d",
-        ],
-    },
-    # -- Nemotron 3 (NVIDIA, US): Nano-4B / Nano-30B-A3B / Super-120B-A12B, all BF16 --
-    "nemotron-3-nano-4b": {
-        "hf_model_id": "nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16",
-        "tp": 1,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--revision",
-            "dfaf35de3e30f1867dd8dbc38a7fc9fb52d3914f",
-            "--tokenizer-revision",
-            "dfaf35de3e30f1867dd8dbc38a7fc9fb52d3914f",
-        ],
-    },
-    "nemotron-3-nano-30b-a3b": {
-        "hf_model_id": "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--revision",
-            "2d59de1cbd51c0adf384eb906b766d1aee0e0517",
-            "--tokenizer-revision",
-            "2d59de1cbd51c0adf384eb906b766d1aee0e0517",
-        ],
-    },
-    "nemotron-3-super-120b-a12b": {
-        "hf_model_id": "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--revision",
-            "d51eab0d1f979ebc26b546e634a04f450d99158e",
-            "--tokenizer-revision",
-            "d51eab0d1f979ebc26b546e634a04f450d99158e",
-        ],
-    },
-    # -- Gemma 4 (Google, US): E2B / 12B / 31B instruction-tuned --
-    "gemma-4-e2b": {
-        "hf_model_id": "google/gemma-4-E2B-it",
-        "tp": 1,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "gemma4",
-            "--language-model-only",
-            "--revision",
-            "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
-            "--tokenizer-revision",
-            "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
-        ],
-    },
-    # tp=4: gemma-4-12b is a TIER B lane (see lane_env.TIER_MEMBERS), and
-    # tier B's hunt list is ALL 4-GPU (g6e.12xlarge, g6e.24xlarge -- see
-    # lane_env.TIER_INSTANCE_TYPES), which is what provides the 4x L40S box:
-    # a 12B model with ~95k-token thinking budgets on ONE L40S hit the read
-    # timeout on long arms. 16 attention heads and 8 KV heads shard cleanly
-    # across 4; tp=4 does require that 4-GPU box, which tier B's hunt list
-    # guarantees (tier A hunts no 4-GPU box, see lane_env.TIER_INSTANCE_TYPES).
-    "gemma-4-12b": {
-        "hf_model_id": "google/gemma-4-12B-it",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "gemma4",
-            "--language-model-only",
-            "--revision",
-            "707f0a3b8a3c7ad586ed01e27eafbad8a27dd0f7",
-            "--tokenizer-revision",
-            "707f0a3b8a3c7ad586ed01e27eafbad8a27dd0f7",
-        ],
-    },
-    "gemma-4-31b": {
-        "hf_model_id": "google/gemma-4-31B-it",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "gemma4",
-            "--language-model-only",
-            "--revision",
-            "842da3794eaa0b77d5f08bae87a17459d91ff475",
-            "--tokenizer-revision",
-            "842da3794eaa0b77d5f08bae87a17459d91ff475",
-        ],
-    },
-    # -- GLM-4.x (Zhipu/Z.ai, CN): 4.7-Flash / 4.5-Air / 4.7 (cross-generation, flagged) --
-    "glm-4.7-flash": {
-        "hf_model_id": "zai-org/GLM-4.7-Flash",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "glm47",
-            "--revision",
-            "7dd20894a642a0aa287e9827cb1a1f7f91386b67",
-            "--tokenizer-revision",
-            "7dd20894a642a0aa287e9827cb1a1f7f91386b67",
-        ],
-    },
-    "glm-4.5-air": {
-        "hf_model_id": "zai-org/GLM-4.5-Air",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "glm45",
-            "--revision",
-            "a24ceef6ce4f3536971efe9b778bdaa1bab18daa",
-            "--tokenizer-revision",
-            "a24ceef6ce4f3536971efe9b778bdaa1bab18daa",
-        ],
-    },
-    "glm-4.7": {
-        "hf_model_id": "zai-org/GLM-4.7",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "glm47",
-            "--revision",
-            "602d01efcdd332c5238ca4bcede555defbe83eb7",
-            "--tokenizer-revision",
-            "602d01efcdd332c5238ca4bcede555defbe83eb7",
-        ],
-    },
-    # -- Ministral-3 Reasoning 2512 (Mistral, FR): 3B / 8B / 14B --
-    "ministral-3-3b": {
-        "hf_model_id": "mistralai/Ministral-3-3B-Reasoning-2512",
-        "tp": 1,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "mistral",
-            "--language-model-only",
-            "--revision",
-            "4a36357c811bf511a7b625d132e12f22408aac91",
-            "--tokenizer-revision",
-            "4a36357c811bf511a7b625d132e12f22408aac91",
-        ],
-        "system_prompt": MINISTRAL_THINK_SYSTEM,
-    },
-    "ministral-3-8b": {
-        "hf_model_id": "mistralai/Ministral-3-8B-Reasoning-2512",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "mistral",
-            "--language-model-only",
-            "--revision",
-            "81eaece1948f3875421d9a45bc55487d10e2d894",
-            "--tokenizer-revision",
-            "81eaece1948f3875421d9a45bc55487d10e2d894",
-        ],
-        "system_prompt": MINISTRAL_THINK_SYSTEM,
-    },
-    "ministral-3-14b": {
-        "hf_model_id": "mistralai/Ministral-3-14B-Reasoning-2512",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "mistral",
-            "--language-model-only",
-            "--revision",
-            "51f9210f3cd20f3452a80d5819d15dc61cc50630",
-            "--tokenizer-revision",
-            "51f9210f3cd20f3452a80d5819d15dc61cc50630",
-        ],
-        "system_prompt": MINISTRAL_THINK_SYSTEM,
-    },
-    # -- EXAONE (LG AI Research, KR): 4.0-32B / 4.5-33B / K-EXAONE-236B-A23B (cross-gen, flagged) --
-    "exaone-4.0-32b": {
-        "hf_model_id": "LGAI-EXAONE/EXAONE-4.0-32B",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--revision",
-            "a1d54d1c148c30881ed27e035b650da489b51b92",
-            "--tokenizer-revision",
-            "a1d54d1c148c30881ed27e035b650da489b51b92",
-        ],
-    },
-    "exaone-4.5-33b": {
-        "hf_model_id": "LGAI-EXAONE/EXAONE-4.5-33B",
-        "tp": 4,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--language-model-only",
-            "--revision",
-            "570aa4b15a4f45ba1133072b45f50198f6e3b4fd",
-            "--tokenizer-revision",
-            "570aa4b15a4f45ba1133072b45f50198f6e3b4fd",
-        ],
-    },
-    "k-exaone-236b-a23b": {
-        "hf_model_id": "LGAI-EXAONE/K-EXAONE-236B-A23B",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--gpu-memory-utilization",
-            "0.92",
-            "--revision",
-            "61e6d578eb102b578e5704e2916ac841df9eca0a",
-            "--tokenizer-revision",
-            "61e6d578eb102b578e5704e2916ac841df9eca0a",
-        ],
-    },
-    # -- DeepSeek (CN): V4-Flash / V3.1 / V4-Pro (cross-gen, flagged; V4 = inline template) --
-    # SM90 hazard: on p5/p5e/p5en this spec MUST carry the Marlin W4A16 MXFP4
-    # pin, so do NOT serve this marlin-less arg set there -- it is SM100/B200
-    # only (FLASHMLA_SPARSE_DSV4 accepts major in [9,10]; fp8_ds_mla KV).
-    # Memory: Flash weights are 160 GB. --disable-custom-all-reduce stays.
-    "deepseek-v4-flash": {
-        "hf_model_id": "deepseek-ai/DeepSeek-V4-Flash",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "deepseek_v4",
-            "--chat-template",
-            DSV4_CHAT_TEMPLATE,
-            "--tokenizer-mode",
-            "deepseek_v4",
-            "--attention-backend",
-            "FLASHMLA_SPARSE_DSV4",
-            "--kv-cache-dtype",
-            "fp8_ds_mla",
-            "--block-size",
-            "256",
-            "--disable-custom-all-reduce",
-            "--revision",
-            "60d8d70770c6776ff598c94bb586a859a38244f1",
-            "--tokenizer-revision",
-            "60d8d70770c6776ff598c94bb586a859a38244f1",
-        ],
-    },
-    "deepseek-v3.1": {
-        "hf_model_id": "deepseek-ai/DeepSeek-V3.1",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--revision",
-            "c0781d039fb7a1ba2abc4add0bdc293e92d2b8db",
-            "--tokenizer-revision",
-            "c0781d039fb7a1ba2abc4add0bdc293e92d2b8db",
-        ],
-    },
-    # Pro targets p6-b200 (SM100) only. Native MXFP4 expert path (no Marlin
-    # pin); gmu 0.93 for the 865 GB checkpoint on 1128 GB of VRAM.
-    # Do NOT serve this marlin-less spec on p5/p5e/p5en -- SM90 needs the pin.
-    "deepseek-v4-pro": {
-        "hf_model_id": "deepseek-ai/DeepSeek-V4-Pro",
-        "tp": 8,
-        "max_model_len": 131072,
-        "vllm_args": [
-            "--reasoning-parser",
-            "deepseek_v4",
-            "--chat-template",
-            DSV4_CHAT_TEMPLATE,
-            "--tokenizer-mode",
-            "deepseek_v4",
-            "--attention-backend",
-            "FLASHMLA_SPARSE_DSV4",
-            "--kv-cache-dtype",
-            "fp8_ds_mla",
-            "--block-size",
-            "256",
-            "--disable-custom-all-reduce",
-            "--gpu-memory-utilization",
-            "0.93",
-            "--revision",
-            "b5968e9190ef611bbf34a7229255be88a0e937c1",
-            "--tokenizer-revision",
-            "b5968e9190ef611bbf34a7229255be88a0e937c1",
-        ],
-    },
-}
-
 #: vLLM args certified deterministic within one process. Results generated
 #: under this bundle are NOT comparable with stock-config data. The four
 #: flags were never attributed individually: relax any one of them only
@@ -550,110 +223,200 @@ DETERMINISM_ARGS: List[str] = [
     "0",
 ]
 
-for _spec_key, _spec in EC2_DEPLOY_SPECS.items():
-    _args = list(_spec.get("vllm_args") or [])
-    assert "--enable-prefix-caching" not in _args, _spec_key
-    assert not (
-        {a for a in DETERMINISM_ARGS if a.startswith("--")} & set(_args)
-    ), _spec_key
+#: Flags no roster row may carry. The determinism bundle is appended to every
+#: spec, and prefix caching would contradict it. A capture serve appends its own
+#: ``--max-num-batched-tokens``, and with ``--kv-sharing-fast-prefill`` KV-shared
+#: layers would skip the query positions the capture plugin records.
+_RESERVED_FLAGS = frozenset(a for a in DETERMINISM_ARGS if a.startswith("--")) | {
+    "--enable-prefix-caching",
+    "--kv-sharing-fast-prefill",
+    "--max-num-batched-tokens",
+}
+
+
+def _spec(
+    hf_model_id: str,
+    tp: int,
+    revision: str,
+    *args: str,
+    max_model_len: int = 131072,
+    system_prompt: Optional[str] = None,
+) -> DeploySpec:
+    """Build one deploy spec; ``args`` are the checkpoint's own vLLM flags.
+
+    The result is stamped into stored results, so argument order is part of the
+    contract: ``args``, the pinned revision, the GPU share, and the determinism
+    bundle.
+
+    Raises:
+        ValueError: ``args`` contains a flag from ``_RESERVED_FLAGS``.
+    """
+    if clash := _RESERVED_FLAGS.intersection(args):
+        raise ValueError(f"{hf_model_id}: a deploy spec may not carry {sorted(clash)}")
+    vllm_args = [*args, "--revision", revision, "--tokenizer-revision", revision]
     # Make the KV budget a function of the spec, not of free VRAM at
     # profiling time (which varies with whatever else the box was doing).
     # 0.92 equals vLLM's default AT THE PINNED BUILD
     # (vllm/config/cache.py:69 at 8efa13b70), made explicit here.
     # deepseek-v4-pro keeps 0.93 for its larger footprint.
-    if "--gpu-memory-utilization" not in _args:
-        _args += ["--gpu-memory-utilization", "0.92"]
-    _spec["vllm_args"] = _args + DETERMINISM_ARGS
+    if "--gpu-memory-utilization" not in args:
+        vllm_args += ["--gpu-memory-utilization", "0.92"]
+    spec: DeploySpec = {
+        "hf_model_id": hf_model_id,
+        "tp": tp,
+        "max_model_len": max_model_len,
+        "vllm_args": vllm_args + DETERMINISM_ARGS,
+    }
+    if system_prompt is not None:
+        spec["system_prompt"] = system_prompt
+    return spec
 
-#: ``num_attention_heads`` per family-ladder checkpoint, copied from each
-#: model's config.json (test_deploy_specs drift-pins this map against the
-#: vendored config.json rows in tests/fixtures/roster_configs.json). Models
-#: absent here (the qwen2.5-1.5b canary) fall back to their spec's static
-#: ``tp`` in derive_tp.
-MODEL_ATTENTION_HEADS = {
-    "deepseek-v3.1": 128,
-    "deepseek-v4-flash": 64,
-    "deepseek-v4-pro": 128,
-    "exaone-4.0-32b": 40,
-    "exaone-4.5-33b": 40,
-    "gemma-4-12b": 16,
-    "gemma-4-31b": 32,
-    "gemma-4-e2b": 8,
-    "glm-4.5-air": 96,
-    "glm-4.7": 96,
-    "glm-4.7-flash": 20,
-    "k-exaone-236b-a23b": 64,
-    "ministral-3-14b": 32,
-    "ministral-3-3b": 32,
-    "ministral-3-8b": 32,
-    "nemotron-3-nano-30b-a3b": 32,
-    "nemotron-3-nano-4b": 40,
-    "nemotron-3-super-120b-a12b": 32,
-    "qwen3.5-122b-a10b": 32,
-    "qwen3.5-27b": 24,
-    "qwen3.5-397b-a17b": 32,
+
+# fmt: off
+_QWEN3 = ("--reasoning-parser", "qwen3", "--language-model-only")
+_GEMMA4 = ("--reasoning-parser", "gemma4", "--language-model-only")
+_MISTRAL = ("--reasoning-parser", "mistral", "--language-model-only")
+_DSV4 = (
+    "--reasoning-parser", "deepseek_v4", "--chat-template", DSV4_CHAT_TEMPLATE,
+    "--tokenizer-mode", "deepseek_v4", "--attention-backend", "FLASHMLA_SPARSE_DSV4",
+    "--kv-cache-dtype", "fp8_ds_mla", "--block-size", "256", "--disable-custom-all-reduce",
+)
+
+#: One row per model: key, ``num_attention_heads`` from the checkpoint's
+#: config.json (None: `derive_tp` uses the spec's static ``tp``), deploy spec.
+_ROSTER: Tuple[Tuple[str, Optional[int], DeploySpec], ...] = (
+    # Smoke-test entry: exercises the full lifecycle on a cheap single-GPU
+    # spot instance (g6.2xlarge / g5.2xlarge) for well under a dollar. 32768
+    # is the checkpoint's native window.
+    ("qwen2.5-1.5b", None, _spec(
+        "Qwen/Qwen2.5-1.5B-Instruct", 1, "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+        max_model_len=32768)),
+    # -- Qwen3.5 (Alibaba, CN): 27B dense / 122B-A10B / 397B-A17B (official FP8) --
+    ("qwen3.5-27b", 24, _spec(
+        "Qwen/Qwen3.5-27B", 4, "fc05daec18b0a78c049392ed2e771dde82bdf654",
+        *_QWEN3)),
+    ("qwen3.5-122b-a10b", 32, _spec(
+        "Qwen/Qwen3.5-122B-A10B", 8, "dc4d348443bc740c68e2d77492492c11606384d5",
+        *_QWEN3)),
+    ("qwen3.5-397b-a17b", 32, _spec(
+        "Qwen/Qwen3.5-397B-A17B-FP8", 8, "ea5b4f81096f3901c91dea97f81324302495781d",
+        *_QWEN3)),
+    # -- Nemotron 3 (NVIDIA, US): Nano-4B / Nano-30B-A3B / Super-120B-A12B, all BF16 --
+    ("nemotron-3-nano-4b", 40, _spec(
+        "nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16", 1, "dfaf35de3e30f1867dd8dbc38a7fc9fb52d3914f")),
+    ("nemotron-3-nano-30b-a3b", 32, _spec(
+        "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", 4, "2d59de1cbd51c0adf384eb906b766d1aee0e0517")),
+    ("nemotron-3-super-120b-a12b", 32, _spec(
+        "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16", 8, "d51eab0d1f979ebc26b546e634a04f450d99158e")),
+    # -- Gemma 4 (Google, US): E2B / 12B / 31B instruction-tuned --
+    ("gemma-4-e2b", 8, _spec(
+        "google/gemma-4-E2B-it", 1, "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
+        *_GEMMA4)),
+    # tp=4: gemma-4-12b is a tier B lane (TIERS in scripts/fleet/lane_env.py), and
+    # tier B's hunt list is ALL 4-GPU: on ONE L40S its ~95k-token thinking budgets
+    # hit the read timeout on long arms.
+    ("gemma-4-12b", 16, _spec(
+        "google/gemma-4-12B-it", 4, "707f0a3b8a3c7ad586ed01e27eafbad8a27dd0f7",
+        *_GEMMA4)),
+    ("gemma-4-31b", 32, _spec(
+        "google/gemma-4-31B-it", 4, "842da3794eaa0b77d5f08bae87a17459d91ff475",
+        *_GEMMA4)),
+    # -- GLM-4.x (Zhipu/Z.ai, CN): 4.7-Flash / 4.5-Air / 4.7 (cross-generation, flagged) --
+    ("glm-4.7-flash", 20, _spec(
+        "zai-org/GLM-4.7-Flash", 4, "7dd20894a642a0aa287e9827cb1a1f7f91386b67",
+        "--reasoning-parser", "glm47")),
+    ("glm-4.5-air", 96, _spec(
+        "zai-org/GLM-4.5-Air", 8, "a24ceef6ce4f3536971efe9b778bdaa1bab18daa",
+        "--reasoning-parser", "glm45")),
+    ("glm-4.7", 96, _spec(
+        "zai-org/GLM-4.7", 8, "602d01efcdd332c5238ca4bcede555defbe83eb7",
+        "--reasoning-parser", "glm47")),
+    # -- Ministral-3 Reasoning 2512 (Mistral, FR): 3B / 8B / 14B --
+    ("ministral-3-3b", 32, _spec(
+        "mistralai/Ministral-3-3B-Reasoning-2512", 1, "4a36357c811bf511a7b625d132e12f22408aac91",
+        *_MISTRAL, system_prompt=MINISTRAL_THINK_SYSTEM)),
+    ("ministral-3-8b", 32, _spec(
+        "mistralai/Ministral-3-8B-Reasoning-2512", 4, "81eaece1948f3875421d9a45bc55487d10e2d894",
+        *_MISTRAL, system_prompt=MINISTRAL_THINK_SYSTEM)),
+    ("ministral-3-14b", 32, _spec(
+        "mistralai/Ministral-3-14B-Reasoning-2512", 4, "51f9210f3cd20f3452a80d5819d15dc61cc50630",
+        *_MISTRAL, system_prompt=MINISTRAL_THINK_SYSTEM)),
+    # -- EXAONE (LG AI Research, KR): 4.0-32B / 4.5-33B / K-EXAONE-236B-A23B (cross-gen, flagged) --
+    ("exaone-4.0-32b", 40, _spec(
+        "LGAI-EXAONE/EXAONE-4.0-32B", 4, "a1d54d1c148c30881ed27e035b650da489b51b92")),
+    ("exaone-4.5-33b", 40, _spec(
+        "LGAI-EXAONE/EXAONE-4.5-33B", 4, "570aa4b15a4f45ba1133072b45f50198f6e3b4fd",
+        "--language-model-only")),
+    ("k-exaone-236b-a23b", 64, _spec(
+        "LGAI-EXAONE/K-EXAONE-236B-A23B", 8, "61e6d578eb102b578e5704e2916ac841df9eca0a",
+        "--gpu-memory-utilization", "0.92")),
+    # -- DeepSeek (CN): V4-Flash / V3.1 / V4-Pro (cross-gen, flagged; V4 = inline template) --
+    # SM90 hazard: on p5/p5e/p5en this spec MUST carry the Marlin W4A16 MXFP4
+    # pin, so do NOT serve this marlin-less arg set there -- it is SM100/B200
+    # only (FLASHMLA_SPARSE_DSV4 accepts major in [9,10]; fp8_ds_mla KV).
+    # Memory: Flash weights are 160 GB. --disable-custom-all-reduce stays.
+    ("deepseek-v4-flash", 64, _spec(
+        "deepseek-ai/DeepSeek-V4-Flash", 8, "60d8d70770c6776ff598c94bb586a859a38244f1",
+        *_DSV4)),
+    ("deepseek-v3.1", 128, _spec(
+        "deepseek-ai/DeepSeek-V3.1", 8, "c0781d039fb7a1ba2abc4add0bdc293e92d2b8db")),
+    # Pro targets p6-b200 (SM100) only. Native MXFP4 expert path (no Marlin
+    # pin); gmu 0.93 for the 865 GB checkpoint on 1128 GB of VRAM.
+    # Do NOT serve this marlin-less spec on p5/p5e/p5en -- SM90 needs the pin.
+    ("deepseek-v4-pro", 128, _spec(
+        "deepseek-ai/DeepSeek-V4-Pro", 8, "b5968e9190ef611bbf34a7229255be88a0e937c1",
+        *_DSV4, "--gpu-memory-utilization", "0.93")),
+)
+# fmt: on
+EC2_DEPLOY_SPECS: Dict[str, DeploySpec] = {key: spec for key, _, spec in _ROSTER}
+MODEL_ATTENTION_HEADS: Dict[str, int] = {
+    key: heads for key, heads, _ in _ROSTER if heads
 }
 
-#: GPU count per instance type this provider hunts. For an unknown type,
-#: `derive_tp` falls back to the spec's static ``tp`` instead of guessing.
-_INSTANCE_GPU_COUNTS = {
-    "g6e.xlarge": 1,
-    "g6e.2xlarge": 1,
-    "g6e.4xlarge": 1,
-    "g6e.8xlarge": 1,
-    "g6e.16xlarge": 1,
-    "g6e.12xlarge": 4,
-    "g6e.24xlarge": 4,
-    "g6e.48xlarge": 8,
-    # g7 = RTX PRO 4500 (32GB), g7e = RTX PRO 6000 (96GB); both SM120,
-    # PCIe-only. Counts verified via describe-instance-types -- the 12xlarge
-    # sizes carry TWO GPUs, unlike g6e's four. Map a family fully or not at
-    # all (see derive_tp's fallback warning for what a half-mapped family
-    # does to a lane).
-    "g7.2xlarge": 1,
-    "g7.4xlarge": 1,
-    "g7.8xlarge": 1,
-    "g7.12xlarge": 2,
-    "g7.24xlarge": 4,
-    "g7.48xlarge": 8,
-    "g7e.2xlarge": 1,
-    "g7e.4xlarge": 1,
-    "g7e.8xlarge": 1,
-    "g7e.12xlarge": 2,
-    "g7e.24xlarge": 4,
-    "g7e.48xlarge": 8,
-    "p4d.24xlarge": 8,
-    "p5.4xlarge": 1,
-    "p5.48xlarge": 8,
-    "p5e.48xlarge": 8,
-    "p5en.48xlarge": 8,
-    "p6-b200.48xlarge": 8,
-    "p6-b300.48xlarge": 8,
+#: GPU name and memory, then GPU count per size, for each instance FAMILY this
+#: provider hunts (the type prefix before the size dot; p6 families keep their
+#: full hyphenated prefix). Map every size of a family or none: an unknown type
+#: makes `derive_tp` fall back to the spec's static ``tp`` instead of guessing.
+# fmt: off
+_INSTANCE_GPUS: Dict[str, Tuple[str, Dict[str, int]]] = {
+    "g6e": ("L40S 48GB", {"xlarge": 1, "2xlarge": 1, "4xlarge": 1, "8xlarge": 1, "16xlarge": 1,
+                          "12xlarge": 4, "24xlarge": 4, "48xlarge": 8}),
+    # Both g7 families are SM120, PCIe-only. Counts verified via
+    # describe-instance-types: the 12xlarge sizes carry TWO GPUs, unlike g6e's four.
+    "g7": ("RTX PRO 4500 32GB", {"2xlarge": 1, "4xlarge": 1, "8xlarge": 1,
+                                 "12xlarge": 2, "24xlarge": 4, "48xlarge": 8}),
+    "g7e": ("RTX PRO 6000 96GB", {"2xlarge": 1, "4xlarge": 1, "8xlarge": 1,
+                                  "12xlarge": 2, "24xlarge": 4, "48xlarge": 8}),
+    "p4d": ("A100 40GB", {"24xlarge": 8}),
+    "p5": ("H100 80GB", {"4xlarge": 1, "48xlarge": 8}),
+    "p5e": ("H200 141GB", {"48xlarge": 8}),
+    "p5en": ("H200 141GB", {"48xlarge": 8}),
+    "p6-b200": ("B200 180GB", {"48xlarge": 8}),
+    "p6-b300": ("B300 288GB", {"48xlarge": 8}),
 }
+# fmt: on
+
+
+def gpu_info(instance_type: str) -> Optional[Tuple[str, int]]:
+    """Return ``(GPU name, GPU count)`` for an instance type, or None when it is not mapped."""
+    family, _, size = instance_type.partition(".")
+    name, sizes = _INSTANCE_GPUS.get(family, ("", {}))
+    return (name, sizes[size]) if size in sizes else None
 
 
 def derive_tp(model: str, instance_type: str, spec: Dict[str, Any]) -> int:
-    """Return the tensor-parallel degree (>= 1) for `model` on the box that landed.
+    """Return the tensor-parallel degree (>= 1) for `model` on the landed box.
 
-    Uses the largest attention-head divisor of the landed GPU count.
+    Uses the largest common divisor of the model's attention-head count and the
+    landed GPU count, falling back to ``spec["tp"]`` (default 1) when either is
+    unknown.
 
-    Parameters
-    ----------
-    model : str
-        Model whose attention-head count is considered.
-    instance_type : str
-        Landed EC2 instance type whose GPU count is considered.
-    spec : Dict[str, Any]
-        Deploy spec providing fallback tensor parallelism.
-
-    Returns
-    -------
-    int
-        Tensor-parallel degree for the landed instance.
+    Args:
+        spec: Deploy spec providing fallback tensor parallelism.
     """
     heads = MODEL_ATTENTION_HEADS.get(model)
-    gpus = _INSTANCE_GPU_COUNTS.get(instance_type)
-    if heads is None or gpus is None:
+    gpu = gpu_info(instance_type)
+    if heads is None or gpu is None:
         if heads is not None and instance_type:
             # The dangerous fallback: if a lane's hunt spans mapped AND
             # unmapped types, the spec tp used here differs from the derived
@@ -661,11 +424,12 @@ def derive_tp(model: str, instance_type: str, spec: Dict[str, Any]) -> int:
             # loudly and get the gap mapped.
             logging.warning(
                 f"derive_tp: instance type {instance_type!r} not in "
-                f"_INSTANCE_GPU_COUNTS; falling back to spec tp="
+                f"_INSTANCE_GPUS; falling back to spec tp="
                 f"{spec.get('tp', 1)} for {model!r} -- add the type's GPU "
                 "count to keep tp derivation consistent across a lane"
             )
         return spec.get("tp", 1)
+    gpus = gpu[1]
     tp = max(1, math.gcd(heads, gpus))
     if tp < gpus:
         # Correct but wasteful: head divisibility strands GPUs (20 heads on an
@@ -677,23 +441,6 @@ def derive_tp(model: str, instance_type: str, spec: Dict[str, Any]) -> int:
             f"{gpus - tp} GPUs will sit idle"
         )
     return tp
-
-
-#: GPU marketing name and memory per instance FAMILY (the type prefix before
-#: the size dot; p6 families keep their full hyphenated prefix). Purely
-#: descriptive: ``server_config`` uses it so a result file names its silicon
-#: without the reader needing this module's type tables.
-_INSTANCE_GPU_NAMES = {
-    "g6e": "L40S 48GB",
-    "g7": "RTX PRO 4500 32GB",
-    "g7e": "RTX PRO 6000 96GB",
-    "p4d": "A100 40GB",
-    "p5": "H100 80GB",
-    "p5e": "H200 141GB",
-    "p5en": "H200 141GB",
-    "p6-b200": "B200 180GB",
-    "p6-b300": "B300 288GB",
-}
 
 
 #: Optional hardware pin, ``"<gpu-name-substring>:<count>"`` (e.g.
@@ -721,31 +468,23 @@ def _assert_required_gpu(state: Dict[str, Any], model: str) -> None:
 
     Runs before swapping so mismatched hardware produces no rows.
 
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Saved instance state.
-    model : str
-        Model being served.
-
-    Raises
-    ------
-    RuntimeError
-        The GPU pin does not match the landed instance hardware.
+    Raises:
+        RuntimeError: The instance type is not in ``_INSTANCE_GPUS`` or does
+            not match the GPU pin.
     """
     if not EC2_REQUIRE_GPU:
         return
     want_name, _, want_count = EC2_REQUIRE_GPU.partition(":")
     itype = str(state.get("instance_type") or "")
-    got_count = _INSTANCE_GPU_COUNTS.get(itype)
-    got_name = _INSTANCE_GPU_NAMES.get(itype.split(".", 1)[0])
-    if got_name is None or got_count is None:
+    gpu = gpu_info(itype)
+    if gpu is None:
         raise RuntimeError(
             f"EC2_REQUIRE_GPU={EC2_REQUIRE_GPU!r} is set but instance type "
-            f"{itype!r} is not in this module's GPU tables, so its silicon "
-            "cannot be checked. Add it to _INSTANCE_GPU_COUNTS/_NAMES or drop "
+            f"{itype!r} is not in this module's GPU table, so its silicon "
+            "cannot be checked. Add it to _INSTANCE_GPUS or drop "
             "the pin -- refusing to serve unverified hardware."
         )
+    got_name, got_count = gpu
     if want_name.strip() not in got_name or (
         want_count and got_count != int(want_count)
     ):
@@ -766,183 +505,132 @@ def _assert_required_gpu(state: Dict[str, Any], model: str) -> None:
 _SERVER_CONFIG_PROBE_TIMEOUT_S: int = 5
 
 
+def _best_effort(call: Callable[[], _T]) -> Optional[_T]:
+    """Return ``call()``, or None when it raises: provenance must never crash a lane."""
+    try:
+        return call()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _vllm_get(ip: str, vllm_api_key: str, path: str) -> requests.Response:
+    """GET one vLLM path with the bearer token; raise on a non-2xx answer."""
+    response = requests.get(
+        f"http://{ip}:{EC2_VLLM_PORT}{path}",
+        headers={"Authorization": f"Bearer {vllm_api_key}"},
+        timeout=_SERVER_CONFIG_PROBE_TIMEOUT_S,
+    )
+    if not response.ok:
+        raise RuntimeError(f"vLLM GET {path} was refused")
+    return response
+
+
 def _fetch_vllm_version(ip: str, vllm_api_key: str) -> Optional[str]:
     """Return the ``version`` string from vLLM's ``GET /version``, or None."""
-    try:
-        r = requests.get(
-            f"http://{ip}:{EC2_VLLM_PORT}/version",
-            headers={"Authorization": f"Bearer {vllm_api_key}"},
-            timeout=_SERVER_CONFIG_PROBE_TIMEOUT_S,
-        )
-        return r.json().get("version") if r.ok else None
-    except Exception:  # noqa: BLE001 -- best-effort provenance, never raises
-        return None
+    return _best_effort(
+        lambda: _vllm_get(ip, vllm_api_key, "/version").json().get("version")
+    )
 
 
 def _fetch_vllm_cache_config(ip: str, vllm_api_key: str) -> Optional[List[str]]:
     """Return the raw Prometheus line(s) mentioning ``cache_config_info``, or None.
 
     Raw lines survive changing vLLM metric labels.
-
-    Parameters
-    ----------
-    ip : str
-        VLLM server IP address.
-    vllm_api_key : str
-        Bearer token for vLLM requests.
-
-    Returns
-    -------
-    Optional[List[str]]
-        Raw matching Prometheus lines, or None.
     """
-    try:
-        r = requests.get(
-            f"http://{ip}:{EC2_VLLM_PORT}/metrics",
-            headers={"Authorization": f"Bearer {vllm_api_key}"},
-            timeout=_SERVER_CONFIG_PROBE_TIMEOUT_S,
-        )
-        if not r.ok:
-            return None
-        lines = [
+    lines = _best_effort(
+        lambda: [
             line
-            for line in r.text.splitlines()
+            for line in _vllm_get(ip, vllm_api_key, "/metrics").text.splitlines()
             if "cache_config_info" in line and not line.startswith("#")
         ]
-        return lines or None
-    except Exception:  # noqa: BLE001
-        return None
+    )
+    return lines or None
 
 
 def _fetch_agent_fingerprint(
     state: Dict[str, Any],
 ) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]]]:
-    """Return (``/status``'s ``"fingerprint"``, attention-backend log lines).
+    """Return ``/status``'s ``"fingerprint"`` and attention-backend log lines.
 
-    Best-effort probes use no retries; backend logs are a moving ``log_tail`` window.
-
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Saved instance state for the control-agent request.
-
-    Returns
-    -------
-    Tuple[Optional[Dict[str, Any]], Optional[List[str]]]
-        Agent fingerprint and attention-backend log lines, each possibly None.
+    Best-effort probes use no retries; backend logs come from a moving
+    ``log_tail`` window. Each element is None if unavailable.
     """
-    try:
-        status = _agent(
-            state,
-            "GET",
-            "/status",
-            timeout=_SERVER_CONFIG_PROBE_TIMEOUT_S,
-            connect_retries=0,
-        )
-    except Exception:  # noqa: BLE001
+    timeout = _SERVER_CONFIG_PROBE_TIMEOUT_S
+    status = _best_effort(
+        lambda: _agent(state, "GET", "/status", timeout=timeout, connect_retries=0)
+    )
+    if status is None:
         return None, None
-    backend_lines: Optional[List[str]] = None
-    try:
-        tail = status.get("log_tail") or ""
-        hits = [
-            ln.strip()
-            for ln in tail.splitlines()
-            if "attention backend" in ln.lower() or "attn_backend" in ln.lower()
+    backend_lines = _best_effort(
+        lambda: [
+            line.strip()
+            for line in (status.get("log_tail") or "").splitlines()
+            if "attention backend" in line.lower() or "attn_backend" in line.lower()
         ]
-        backend_lines = hits or None
-    except Exception:  # noqa: BLE001
-        backend_lines = None
-    return status.get("fingerprint"), backend_lines
+    )
+    return status.get("fingerprint"), backend_lines or None
 
 
 def server_config(model: str) -> Optional[Dict[str, Any]]:
     """Return a serving-stack snapshot for `model`, for result provenance.
 
-    Read state inside ``serve_model`` so provenance matches the serving box.
-
-    Parameters
-    ----------
-    model : str
-        Model whose serving configuration is captured.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        None only when the state-file read itself raised.
-
-    Notes
-    -----
-    Never raises because provenance must not crash a lane.
+    Call inside ``serve_model`` so provenance matches the serving box. Never
+    raises because provenance must not crash a lane; returns None if snapshot
+    assembly raises an exception. Missing or unreadable state files yield a
+    snapshot with None fields rather than None.
     """
     try:
         state = _load_state() or {}
         spec = EC2_DEPLOY_SPECS.get(model, {})
         itype = state.get("instance_type") or ""
-        gpus = _INSTANCE_GPU_COUNTS.get(itype)
-        name = _INSTANCE_GPU_NAMES.get(itype.split(".", 1)[0])
-
+        gpu = gpu_info(itype)
         # The ACTUAL launched argv, not the (possibly since-edited) spec --
         # see serve_model's "last_serve" stash. Trusted only when it names
         # THIS model, so a previous swap on the same box is never
         # misattributed.
-        last_serve = state.get("last_serve") or {}
-        last_serve_matches = bool(state) and last_serve.get("model") == model
-        vllm_args = last_serve.get("vllm_args") if last_serve_matches else None
-        max_model_len = last_serve.get("max_model_len") if last_serve_matches else None
-        served_at = last_serve.get("served_at") if last_serve_matches else None
+        served = state.get("last_serve") or {}
+        if served.get("model") != model:
+            served = {}
 
         # Live probes are attempted only with enough state to reach the box
         # at all; otherwise short-circuit to None without a doomed call.
         ip = state.get("public_ip")
         vllm_key = state.get("vllm_api_key")
-        vllm_version = _fetch_vllm_version(ip, vllm_key) if ip and vllm_key else None
-        vllm_cache_config = (
-            _fetch_vllm_cache_config(ip, vllm_key) if ip and vllm_key else None
-        )
-        agent_fp, attention_backend = (
-            _fetch_agent_fingerprint(state) if ip else (None, None)
-        )
-        vllm_image_digest = None
-        if agent_fp:
-            digests = agent_fp.get("image_repo_digests")
-            if digests:
-                vllm_image_digest = digests[0]
-
-        # Guarded individually, not just by the function-wide except below:
-        # both parse an env var, and a malformed override (e.g.
-        # EC2_STREAM_COMPLETIONS=maybe) must degrade only THIS
-        # field to None, not blank the whole already-computed snapshot.
-        try:
-            max_parallel_requests = _CLIENT._default_max_parallel()
-        except Exception:  # noqa: BLE001
-            max_parallel_requests = None
-        try:
-            stream = _CLIENT._flag("STREAM_COMPLETIONS")
-        except Exception:  # noqa: BLE001
-            stream = None
+        vllm_version = vllm_cache_config = agent_fp = attention_backend = None
+        if ip and vllm_key:
+            vllm_version = _fetch_vllm_version(ip, vllm_key)
+            vllm_cache_config = _fetch_vllm_cache_config(ip, vllm_key)
+        if ip:
+            agent_fp, attention_backend = _fetch_agent_fingerprint(state)
 
         return {
             "instance_type": itype or None,
-            "gpu": f"{gpus}x {name}" if gpus and name else None,
+            "gpu": f"{gpu[1]}x {gpu[0]}" if gpu else None,
             # From last_serve like its siblings, never re-derived live: a
             # reattach onto a different instance type or a spec edit would
             # otherwise stamp a tp the completions never ran under.
-            "tp": last_serve.get("tp") if last_serve_matches else None,
+            "tp": served.get("tp"),
             "region": state.get("region"),
             "availability_zone": state.get("availability_zone"),
             "instance_id": state.get("instance_id"),
             "vllm_image": EC2_VLLM_IMAGE,
             "hf_model_id": spec.get("hf_model_id"),
-            "vllm_args": vllm_args,
-            "max_model_len": max_model_len,
-            "served_at": served_at,
+            "vllm_args": served.get("vllm_args"),
+            "max_model_len": served.get("max_model_len"),
+            "served_at": served.get("served_at"),
             "vllm_version": vllm_version,
             "vllm_cache_config": vllm_cache_config,
             "attention_backend_log": attention_backend,
             "agent_fingerprint": agent_fp,
-            "vllm_image_digest": vllm_image_digest,
-            "max_parallel_requests": max_parallel_requests,
-            "stream": stream,
+            "vllm_image_digest": ((agent_fp or {}).get("image_repo_digests") or [None])[
+                0
+            ],
+            # Guarded individually, not just by the function-wide except below:
+            # both parse an env var, and a malformed override (e.g.
+            # EC2_STREAM_COMPLETIONS=maybe) must degrade only THIS
+            # field to None, not blank the whole already-computed snapshot.
+            "max_parallel_requests": _best_effort(_CLIENT._default_max_parallel),
+            "stream": _best_effort(lambda: _CLIENT._flag("STREAM_COMPLETIONS")),
         }
     except Exception:  # noqa: BLE001 -- see Notes: provenance never crashes a lane
         logging.warning(
@@ -973,10 +661,6 @@ _AGENT_PROGRESS_EVERY_N_POLLS: int = 6
 # _wait_model_ready: /status re-poll cadence while a model loads (the
 # checkpoint download dominates; see the function's docstring).
 _MODEL_READY_POLL_S: int = 15
-# _ensure_instance_profile: IAM is eventually consistent, so a just-created
-# role/instance-profile is not immediately usable by RunInstances; this is
-# empirically enough slack for that propagation to catch up.
-_IAM_PROPAGATION_SLEEP_S: int = 12
 # list_models(): inherits openai_compat.METADATA_TIMEOUT_S through
 # metadata_get's default parameter.
 
@@ -1003,11 +687,6 @@ def _save_state(state: Dict[str, Any]) -> None:
     """Write the state file, owner-only from the moment it is created.
 
     ``os.open`` prevents a write-before-chmod window for stored secrets.
-
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Instance identity and secrets to persist.
     """
     path = _state_path()
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -1019,10 +698,9 @@ def _save_state(state: Dict[str, Any]) -> None:
 def _clear_state(instance_id: Optional[str] = None) -> None:
     """Remove the local state file, unless another instance has claimed it.
 
-    Parameters
-    ----------
-    instance_id : Optional[str]
-        The instance being torn down.
+    Args:
+        instance_id: Instance being torn down; if given, only removes the file
+            when it records this instance.
     """
     try:
         if instance_id is not None:
@@ -1051,23 +729,20 @@ def _require_state() -> Dict[str, Any]:
     return state
 
 
-def _base_url() -> str:
-    """Return the OpenAI-compatible base URL, resolved at call time.
+def _endpoint() -> Tuple[str, str]:
+    """Return the OpenAI-compatible base URL and the vLLM token, from ONE state snapshot.
 
-    The IP exists only after provisioning; environment override wins.
+    Resolved at call time, because the IP exists only after provisioning. The
+    ``EC2_INFERENCE_BASE_URL`` and ``EC2_VLLM_API_KEY`` overrides win, and
+    empty-string values (blanked keys.env lines) count as unset.
     """
-    override = os.getenv("EC2_INFERENCE_BASE_URL")
-    if override:
-        return override.rstrip("/")
-    return f"http://{_require_state()['public_ip']}:{EC2_VLLM_PORT}/v1"
-
-
-def _api_key() -> str:
-    """Return the vLLM bearer token at call time: ``EC2_VLLM_API_KEY``, else the state file."""
-    override = os.getenv("EC2_VLLM_API_KEY")
-    if override:
-        return override
-    return _require_state()["vllm_api_key"]
+    base = os.getenv("EC2_INFERENCE_BASE_URL")
+    key = os.getenv("EC2_VLLM_API_KEY")
+    if not base or not key:
+        state = _require_state()
+        base = base or f"http://{state['public_ip']}:{EC2_VLLM_PORT}/v1"
+        key = key or state["vllm_api_key"]
+    return base.rstrip("/"), key
 
 
 # ---------------------------------------------------------------------------
@@ -1076,19 +751,10 @@ def _api_key() -> str:
 
 
 def get_model_context_length(model: str) -> int:
-    """Return the served context window: the spec's ``max_model_len``.
+    """Return the served context window from the spec's ``max_model_len``.
 
-    Specless models use ``EC2_CONTEXT_LENGTH``.
-
-    Parameters
-    ----------
-    model : str
-        Model whose deployment spec is consulted.
-
-    Returns
-    -------
-    int
-        Served context window.
+    Models without a deploy spec (or without ``max_model_len``) use
+    ``EC2_CONTEXT_LENGTH``.
     """
     spec = EC2_DEPLOY_SPECS.get(model)
     if spec and "max_model_len" in spec:
@@ -1099,17 +765,11 @@ def get_model_context_length(model: str) -> int:
 def list_models(model: str = "") -> List[str]:
     """Return the ``data[].id`` values from vLLM's ``GET /v1/models``.
 
-    Parameters
-    ----------
-    model : str
-        Accepted and IGNORED.
-
-    Returns
-    -------
-    List[str]
-        Served model identifiers.
+    Args:
+        model: Accepted and ignored.
     """
-    response = metadata_get(f"{_base_url()}/models", _api_key(), check_status=True)
+    base, key = _endpoint()
+    response = metadata_get(f"{base}/models", key, check_status=True)
     return [m["id"] for m in response.get("data", [])]
 
 
@@ -1118,13 +778,11 @@ def _raise_endpoint_unreachable(err: Exception) -> NoReturn:
 
     Distinguishes, best-effort via lazy boto3, the two common causes: the spot
     instance was interrupted/terminated, or the caller's public IP changed so
-    the security group blocks them. It must also work with no AWS credentials,
-    so every boto3 problem degrades to the generic message.
+    the security group blocks them. Works without AWS credentials by degrading
+    any boto3 error to the generic message.
 
-    Parameters
-    ----------
-    err : Exception
-        Last connection failure.
+    Args:
+        err: Last connection failure, chained as the exception cause.
     """
     state = _load_state()
     detail = "no state file; EC2_INFERENCE_BASE_URL override in use?"
@@ -1136,9 +794,9 @@ def _raise_endpoint_unreachable(err: Exception) -> NoReturn:
                 "Reservations"
             ]
             instances = reservations[0]["Instances"] if reservations else []
-            # Not _instance_state (see its Notes): a raw ClientError must reach
+            # Not _describe_instance: a raw ClientError must reach
             # the `except Exception` below and keep the generic detail.
-            inst_state = instances[0]["State"]["Name"] if instances else "absent"
+            inst_state = _state_name(instances[0] if instances else None)
             if inst_state not in ("pending", "running"):
                 raise RuntimeError(
                     f"EC2 spot instance {state['instance_id']} is {inst_state} -- likely a "
@@ -1160,50 +818,14 @@ def _raise_endpoint_unreachable(err: Exception) -> NoReturn:
 
 
 def _connection(model: str) -> Tuple[str, str]:
-    """Return the chat URL and the vLLM token, from ONE state snapshot.
+    """Return the chat-completions URL and vLLM token from one state snapshot.
 
     ``ChatClient.connection`` calls this once per request attempt, so a spot
     instance re-provisioned mid-retry-loop is picked up on the next attempt,
     and the URL and token can never come from two different state versions.
-
-    Parameters
-    ----------
-    model : str
-        Model requested by the client.
-
-    Returns
-    -------
-    Tuple[str, str]
-        Chat-completions URL and vLLM bearer token.
     """
-    base = os.getenv("EC2_INFERENCE_BASE_URL")
-    key = os.getenv("EC2_VLLM_API_KEY")
-    # Empty-string env values (blanked keys.env lines) count as unset, like
-    # the truthiness checks in _base_url/_api_key.
-    if not base or not key:
-        state = _require_state()
-        base = base or f"http://{state['public_ip']}:{EC2_VLLM_PORT}/v1"
-        key = key or state["vllm_api_key"]
-    return f"{base.rstrip('/')}/chat/completions", key
-
-
-def _system_prompt(model: str) -> Optional[str]:
-    """Return the spec-level system prompt (e.g. ``MINISTRAL_THINK_SYSTEM``), or None.
-
-    Injecting it at the provider layer keeps the notebook's user prompts
-    byte-identical across archetypes.
-
-    Parameters
-    ----------
-    model : str
-        Model whose deployment spec is consulted.
-
-    Returns
-    -------
-    Optional[str]
-        Spec-level system prompt, or None.
-    """
-    return EC2_DEPLOY_SPECS.get(model, {}).get("system_prompt")
+    base, key = _endpoint()
+    return f"{base}/chat/completions", key
 
 
 _CLIENT = ChatClient(
@@ -1211,7 +833,9 @@ _CLIENT = ChatClient(
     env_prefix="EC2",
     connection=_connection,
     context_length=get_model_context_length,
-    system_prompt=_system_prompt,
+    # Injecting the spec-level prompt here keeps the notebook's user prompts
+    # byte-identical across archetypes.
+    system_prompt=lambda model: EC2_DEPLOY_SPECS.get(model, {}).get("system_prompt"),
     retry_backoff_s=EC2_RETRY_BACKOFF_SECONDS,
     # (connect, read): a short connect fails fast on a dead box, a long read
     # covers genuine long CoT generations (see the constants' comments).
@@ -1225,11 +849,10 @@ _CLIENT = ChatClient(
     on_unreachable=_raise_endpoint_unreachable,
 )
 
-# The provider-facing API; see ChatClient.query/complete/evaluate. The
+# The provider-facing API; see ChatClient.complete/evaluate. The
 # plain-text <think> splitting that Nemotron-3 and EXAONE need (this study
 # serves neither with a server-side reasoning parser) lives in the shared
 # client, so every provider handles it identically.
-query = _CLIENT.query
 complete = _CLIENT.complete
 evaluate = _CLIENT.evaluate
 
@@ -1273,16 +896,6 @@ def _ec2_client(region: str) -> Any:
     Every EC2 call site in this module goes through this local name, never
     ``_aws.fresh_client`` directly, so ``tests/evals/test_ec2_provision.py``'s
     ``monkeypatch.setattr(ec2, "_ec2_client", ...)`` intercepts all of them.
-
-    Parameters
-    ----------
-    region : str
-        AWS region for the client.
-
-    Returns
-    -------
-    Any
-        Fresh EC2 client.
     """
     return _aws.fresh_client("ec2", region)
 
@@ -1355,15 +968,19 @@ def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
     from botocore.exceptions import ClientError
 
     ec2 = _ec2_client(region)
-    groups = ec2.describe_security_groups(
-        Filters=[
-            {"Name": "group-name", "Values": [EC2_SECURITY_GROUP_NAME]},
-            {"Name": "vpc-id", "Values": [vpc_id]},
-        ]
-    )["SecurityGroups"]
-    if groups:
-        group_id = groups[0]["GroupId"]
-    else:
+
+    def find() -> Optional[str]:
+        """Return the group's id, None when it does not exist (or is not visible yet)."""
+        groups = ec2.describe_security_groups(
+            Filters=[
+                {"Name": "group-name", "Values": [EC2_SECURITY_GROUP_NAME]},
+                {"Name": "vpc-id", "Values": [vpc_id]},
+            ]
+        )["SecurityGroups"]
+        return groups[0]["GroupId"] if groups else None
+
+    group_id = find()
+    if group_id is None:
         try:
             group_id = ec2.create_security_group(
                 GroupName=EC2_SECURITY_GROUP_NAME,
@@ -1373,12 +990,9 @@ def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
         except ClientError as err:
             if _error_code(err) != "InvalidGroup.Duplicate":  # racing another run
                 raise
-            group_id = ec2.describe_security_groups(
-                Filters=[
-                    {"Name": "group-name", "Values": [EC2_SECURITY_GROUP_NAME]},
-                    {"Name": "vpc-id", "Values": [vpc_id]},
-                ]
-            )["SecurityGroups"][0]["GroupId"]
+            group_id = find()
+            if group_id is None:  # the racer's group is not visible yet
+                raise
     _authorize_ingress(region, group_id, ip)
     return group_id
 
@@ -1423,29 +1037,6 @@ def _ensure_bucket(bucket: str, region: str) -> None:
     logging.info(f"_ensure_bucket: created s3://{bucket} in {region}")
 
 
-def _ensure_instance_profile(bucket: str) -> str:
-    """Return the instance-profile name for the model cache, and create it if absent.
-
-    Wraps ``_aws.ensure_instance_profile`` with this module's
-    ``EC2_INSTANCE_ROLE_NAME`` / ``_IAM_PROPAGATION_SLEEP_S``. The role grants
-    read/write scoped to the cache bucket plus SSM core, which doubles as the
-    break-glass shell for a box with no SSH key.
-
-    Parameters
-    ----------
-    bucket : str
-        Model-cache bucket name.
-
-    Returns
-    -------
-    str
-        Instance-profile name.
-    """
-    return _aws.ensure_instance_profile(
-        EC2_INSTANCE_ROLE_NAME, bucket, _IAM_PROPAGATION_SLEEP_S
-    )
-
-
 def _find_tagged_instance() -> Optional[Tuple[str, Dict[str, Any]]]:
     """Find a live instance tagged for this experiment across EC2_REGIONS."""
     for region in EC2_REGIONS:
@@ -1469,23 +1060,10 @@ def _decode_user_data(raw: bytes) -> str:
     code change that provisioned it. Both exceptions below land in
     ``_recover_state_from_instance``'s best-effort ``except Exception``.
 
-    Parameters
-    ----------
-    raw : bytes
-        Already-base64-decoded instance user data.
-
-    Returns
-    -------
-    str
-        Rendered user-data script.
-
-    Raises
-    ------
-    UnicodeDecodeError
-        `raw` is neither valid gzip nor valid UTF-8 text.
-    EOFError
-        `raw` is gzip-magic-prefixed but truncated (the magic matches, so the
-        BadGzipFile plain-text fallback is not taken).
+    Raises:
+        UnicodeDecodeError: ``raw`` is neither valid gzip nor valid UTF-8 text.
+        EOFError: ``raw`` is gzip-magic-prefixed but truncated (the magic matches,
+            so the ``BadGzipFile`` plain-text fallback is not taken).
     """
     try:
         return gzip.decompress(raw).decode()
@@ -1499,22 +1077,10 @@ def _recover_state_from_instance(
     """Rebuild the state dict for a live instance whose state file was lost.
 
     The per-experiment secrets ride in the instance's user-data (the
-    ``/etc/smolbench/env`` heredoc), so DescribeInstanceAttribute recovers them
-    -- the in-account visibility the security model already accepts. Returns
-    None when the user-data will not parse (a foreign or older-format
+    ``/etc/smolbench/env`` heredoc), so ``DescribeInstanceAttribute`` recovers
+    them -- the in-account visibility the security model already accepts.
+    Returns None when the user-data will not parse (a foreign or older-format
     instance), leaving the caller to refuse reuse.
-
-    Parameters
-    ----------
-    region : str
-        AWS region containing the instance.
-    instance : Dict[str, Any]
-        Live EC2 instance record.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        Rebuilt state dict, or None when its user data cannot be parsed.
     """
     import base64
 
@@ -1575,18 +1141,6 @@ def _describe_instance(region: str, instance_id: str) -> Optional[Dict[str, Any]
     (``InvalidInstanceID.NotFound``, raised once a terminated instance's record
     expires, typically ~an hour after termination). Callers needing only the
     state Name should use ``_instance_state``.
-
-    Parameters
-    ----------
-    region : str
-        AWS region containing the instance.
-    instance_id : str
-        EC2 instance ID.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        DescribeInstances record, or None.
     """
     from botocore.exceptions import ClientError
 
@@ -1598,59 +1152,27 @@ def _describe_instance(region: str, instance_id: str) -> Optional[Dict[str, Any]
         if _error_code(err) == "InvalidInstanceID.NotFound":
             return None
         raise
-    for reservation in reservations:
-        for instance in reservation["Instances"]:
-            return instance
-    return None
+    return next((i for r in reservations for i in r["Instances"]), None)
 
 
-def _instance_state(region: str, instance_id: str) -> str:
-    """Return an instance's EC2 ``State.Name``, or "absent" when it is gone.
-
-    One DescribeInstances call via ``_describe_instance``; "absent" also
-    covers ``InvalidInstanceID.NotFound`` (aged out), which is swallowed.
-
-    Notes
-    -----
-    Sites needing another field from the same describe result
-    (``_wait_public_ip``, ``_reattach_existing_instance``) deliberately skip
-    this helper to avoid a second DescribeInstances call;
-    ``_raise_endpoint_unreachable`` skips it because it wants the raw
-    ClientError, not "absent".
-
-    Parameters
-    ----------
-    region : str
-        AWS region containing the instance.
-    instance_id : str
-        EC2 instance ID.
-
-    Returns
-    -------
-    str
-        EC2 state name, or "absent".
-    """
-    instance = _describe_instance(region, instance_id)
+def _state_name(instance: Optional[Dict[str, Any]]) -> str:
+    """Return an instance record's EC2 ``State.Name``, or "absent" when there is no record."""
     return (instance or {}).get("State", {}).get("Name", "absent")
 
 
+def _instance_state(region: str, instance_id: str) -> str:
+    """Return an instance's EC2 state name; "absent" also covers one aged out of the API."""
+    return _state_name(_describe_instance(region, instance_id))
+
+
 def _try_launch(region: str, kwargs: Dict[str, Any]) -> str:
-    """Call run_instances, with a fallback for spot rejecting the shutdown behavior.
+    """Call ``run_instances``, with a fallback for spot rejecting the shutdown behavior.
 
     One-time spot instances terminate on OS shutdown regardless, so asking for
-    InstanceInitiatedShutdownBehavior=terminate is belt-and-braces; some API
+    ``InstanceInitiatedShutdownBehavior=terminate`` is belt-and-braces; some API
     paths reject the combination, and this then retries without it.
 
-    Parameters
-    ----------
-    region : str
-        AWS region for the launch.
-    kwargs : Dict[str, Any]
-        Arguments passed to EC2 RunInstances.
-
-    Returns
-    -------
-    str
+    Returns:
         Launched EC2 instance ID.
     """
     from botocore.exceptions import ClientError
@@ -1679,26 +1201,17 @@ def _wait_public_ip(
 ) -> str:
     """Poll DescribeInstances (via ``_aws.poll_until``) for a public IPv4.
 
-    Parameters
-    ----------
-    region : str
-        AWS region containing the instance.
-    instance_id : str
-        EC2 instance ID.
-    timeout_s : int, optional
-        Polling timeout in seconds.
+    Args:
+        timeout_s: Polling timeout in seconds.
 
-    Returns
-    -------
-    str
+    Returns:
         Public IPv4 address.
 
-    Raises
-    ------
-    RuntimeError
-        The instance went ``shutting-down``/``terminated`` before ever getting an IP.
-    TimeoutError
-        No public IP within ``timeout_s`` (default ``_WAIT_IP_TIMEOUT_S``).
+    Raises:
+        RuntimeError: The instance went ``shutting-down``, ``terminated``, or
+            stayed ``absent`` for ``_ABSENT_STREAK_LIMIT`` consecutive polls
+            before getting an IP.
+        TimeoutError: No public IP within ``timeout_s``.
     """
 
     absent_streak = 0
@@ -1706,9 +1219,7 @@ def _wait_public_ip(
     def check() -> Optional[str]:
         nonlocal absent_streak
         instance = _describe_instance(region, instance_id)
-        # Not _instance_state: PublicIpAddress is read from the SAME result
-        # below (see _instance_state's Notes).
-        inst_state = (instance or {}).get("State", {}).get("Name", "absent")
+        inst_state = _state_name(instance)
         if inst_state == "absent":
             # Eventual consistency: a just-launched instance can be invisible
             # for seconds; a reclaimed one stays "terminated" for ~an hour.
@@ -1743,24 +1254,14 @@ def _agent(
 ) -> Dict[str, Any]:
     """Make one authenticated control-agent call; raise with the body on failure.
 
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Needs ``public_ip`` and ``control_token``.
-    method : str
-        HTTP method for the agent request.
-    path : str
-        Agent endpoint path.
-    payload : Optional[Dict[str, Any]], optional
-        JSON request body.
-    timeout : int, optional
-        Request timeout in seconds.
-    connect_retries : int
-        Extra attempts, 15s apart, on CONNECT-level failures only.
+    Args:
+        state: Needs ``public_ip`` and ``control_token``.
+        payload: JSON request body.
+        timeout: Request timeout in seconds.
+        connect_retries: Extra attempts, 15s apart, on connect-level failures
+            only.
 
-    Returns
-    -------
-    Dict[str, Any]
+    Returns:
         Parsed JSON response body.
     """
     for attempt in range(connect_retries + 1):
@@ -1794,19 +1295,15 @@ def _wait_agent(
     DescribeInstances that the instance is alive, so a spot reclaim during
     boot fails fast instead of burning the whole budget.
 
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Needs ``public_ip``, ``control_token``, ``region``, ``instance_id``.
-    timeout_min : int, optional
-        Agent readiness deadline in minutes.
+    Args:
+        state: Needs ``public_ip``, ``control_token``, ``region``, and
+            ``instance_id``.
+        timeout_min: Agent readiness deadline in minutes.
 
-    Raises
-    ------
-    RuntimeError
-        The liveness check found the instance no longer ``pending``/``running``.
-    TimeoutError
-        The agent never answered within ``timeout_min``.
+    Raises:
+        RuntimeError: The liveness check found the instance no longer
+            ``pending`` or ``running``.
+        TimeoutError: The agent never answered within ``timeout_min``.
     """
     from botocore.exceptions import ClientError
 
@@ -1856,32 +1353,58 @@ def _wait_agent(
     )
 
 
-def _attach(
-    state: Dict[str, Any], instance: Dict[str, Any], my_ip: str, how: str
-) -> Dict[str, Any]:
-    """Shared attach tail for both reattach/recovery branches.
+def _adopt_existing(my_ip: str) -> Optional[Dict[str, Any]]:
+    """Reuse this experiment's live instance, or return None when there is none.
 
-    Authorize ingress for `my_ip`, refresh and persist ``public_ip``, block
-    until the agent answers, log. One implementation so the attach protocol
-    cannot drift between the state-file and tag-recovery paths (which path
-    runs depends only on whether the local state file survived).
+    The state file is tried first; a missing or corrupt one is normal, and one
+    that records a dead instance is cleared. Otherwise a live instance tagged
+    ``smolbench:experiment=experiment_tag()`` carries its own secrets in its
+    user-data (see ``_recover_state_from_instance``), so state is rebuilt from
+    the instance rather than stranding a $30-45/h box. Either way: authorize
+    ingress for ``my_ip``, refresh and persist ``public_ip``, and block until
+    the agent answers.
 
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        State rebuilt or loaded for the instance.
-    instance : Dict[str, Any]
-        EC2 instance record.
-    my_ip : str
-        Caller's public IP address.
-    how : str
-        Attach-path label for logging.
+    Returns:
+        The refreshed, already-saved state dict, or None.
 
-    Returns
-    -------
-    Dict[str, Any]
-        Refreshed and persisted state dict.
+    Raises:
+        RuntimeError: A live tagged instance has unusable control-agent user
+            data.
     """
+    state, how = _load_state(), "reattached to"
+    if state is not None:
+        instance = _describe_instance(state["region"], state["instance_id"])
+        inst_state = _state_name(instance)
+        if inst_state not in ("pending", "running"):
+            logging.info(
+                f"provision_spot_instance: stale state ({state['instance_id']} is {inst_state}); relaunching."
+            )
+            _clear_state()
+            state = None
+    if state is None:
+        found = _find_tagged_instance()
+        if found is None:
+            return None
+        region, instance = found
+        state, how = (
+            _recover_state_from_instance(region, instance),
+            "recovered (from its user-data)",
+        )
+        if state is None:
+            name = next(
+                (t["Value"] for t in instance.get("Tags", []) if t["Key"] == "Name"),
+                "?",
+            )
+            raise RuntimeError(
+                f"Found live instance {instance['InstanceId']} (Name={name}, "
+                f"{instance.get('InstanceType', '?')} @ {region}, launched "
+                f"{instance.get('LaunchTime', '?')}) tagged "
+                f"smolbench:experiment={experiment_tag()}, but no local state file, and its "
+                "user-data could not be parsed for the control token, so it cannot be "
+                "reused. If it is someone else's run (or a test) wait for it to "
+                "finish/self-terminate; otherwise run shutdown_instance() to terminate it, "
+                "then provision again."
+            )
     region = state["region"]
     _authorize_ingress(region, state["security_group_id"], my_ip)
     state["public_ip"] = instance.get("PublicIpAddress") or _wait_public_ip(
@@ -1896,108 +1419,15 @@ def _attach(
     return state
 
 
-def _reattach_existing_instance(my_ip: str) -> Optional[Dict[str, Any]]:
-    """Run ``provision_spot_instance`` branch 1: reuse the state-file instance.
-
-    Safe to call unconditionally: a missing or corrupt state file is a normal
-    "nothing to reattach to" outcome, not an error. On reattach it
-    re-authorizes the security group for `my_ip`, refreshes and persists
-    ``public_ip``, and blocks until the agent answers; a dead recorded
-    instance clears the stale state file so the next strategy starts clean.
-
-    Parameters
-    ----------
-    my_ip : str
-        Caller's public IP address.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        Refreshed state when the recorded instance is still running.
-    """
-    state = _load_state()
-    if state is None:
-        return None
-    instance = _describe_instance(state["region"], state["instance_id"])
-    # Not _instance_state: `instance` is reused for PublicIpAddress below
-    # (see _instance_state's Notes).
-    inst_state = (instance or {}).get("State", {}).get("Name", "absent")
-    if inst_state in ("pending", "running"):
-        return _attach(state, instance, my_ip, "reattached to")
-    logging.info(
-        f"provision_spot_instance: stale state ({state['instance_id']} is {inst_state}); relaunching."
-    )
-    _clear_state()
-    return None
-
-
-def _recover_tagged_instance(my_ip: str) -> Optional[Dict[str, Any]]:
-    """Run ``provision_spot_instance`` branch 2: recover a live tagged instance.
-
-    Runs only after branch 1 finds nothing, covering a lost state file: an
-    instance tagged ``smolbench:experiment=experiment_tag()`` carries its own
-    secrets in its user-data (see ``_recover_state_from_instance``), so state
-    is rebuilt from the instance rather than stranding a $30-45/h box. Same
-    side effects as ``_reattach_existing_instance``.
-
-    Parameters
-    ----------
-    my_ip : str
-        Caller's public IP address.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        The recovered, already-saved state dict, or None when no tagged instance exists.
-
-    Raises
-    ------
-    RuntimeError
-        A live tagged instance has unusable control-agent user data.
-    """
-    found = _find_tagged_instance()
-    if found is None:
-        return None
-    region, instance = found
-    state = _recover_state_from_instance(region, instance)
-    if state is not None:
-        return _attach(state, instance, my_ip, "recovered (from its user-data)")
-    name = next(
-        (t["Value"] for t in instance.get("Tags", []) if t["Key"] == "Name"), "?"
-    )
-    raise RuntimeError(
-        f"Found live instance {instance['InstanceId']} (Name={name}, "
-        f"{instance.get('InstanceType', '?')} @ {region}, launched "
-        f"{instance.get('LaunchTime', '?')}) tagged "
-        f"smolbench:experiment={experiment_tag()}, but no local state file, and its "
-        "user-data could not be parsed for the control token, so it cannot be "
-        "reused. If it is someone else's run (or a test) wait for it to "
-        "finish/self-terminate; otherwise run shutdown_instance() to terminate it, "
-        "then provision again."
-    )
-
-
 def _spot_price_map(
     region: str, instance_types: List[str]
 ) -> Dict[Tuple[str, str], float]:
-    """Return ``{(instance_type, az): usd_per_hour}`` for `region`, ``{}`` on failure.
+    """Return ``{(instance_type, az): usd_per_hour}`` for ``region``, ``{}`` on failure.
 
     The newest observation wins (``describe_spot_price_history`` returns rows
-    newest-first). STRICTLY best-effort: any API failure returns ``{}`` and the
+    newest-first). Strictly best-effort: any API failure returns ``{}`` and the
     capacity hunt degrades to price-blind, because pricing must never cost a
     lane its box.
-
-    Parameters
-    ----------
-    region : str
-        AWS region to query.
-    instance_types : List[str]
-        Instance types whose prices are requested.
-
-    Returns
-    -------
-    Dict[Tuple[str, str], float]
-        Mapping of instance type and availability zone to hourly price.
     """
     try:
         resp = _ec2_client(region).describe_spot_price_history(
@@ -2017,15 +1447,46 @@ def _spot_price_map(
         return {}
 
 
+class _RegionResources(NamedTuple):
+    """What a launch needs from one region, looked up once per provision."""
+
+    #: ``(subnet id, availability zone)`` pairs of the default VPC.
+    subnets: List[Tuple[str, str]]
+    ami: str
+    root_device: str
+    group_id: str
+
+
+def _region_resources(
+    region: str, my_ip: str, az: Optional[str] = None
+) -> Optional[_RegionResources]:
+    """Resolve one region's launch resources, creating its security group if absent.
+
+    Args:
+        my_ip: Caller's public IP, admitted by the security group.
+        az: Keep only this availability zone's subnets; None keeps all.
+
+    Returns:
+        The resources; None when the default VPC has no such subnet, and then
+        nothing was looked up or created beyond the subnets.
+    """
+    vpc_id, subnets = _default_vpc_subnets(region)
+    if az is not None:
+        subnets = [pair for pair in subnets if pair[1] == az]
+    if vpc_id is None or not subnets:
+        return None
+    return _RegionResources(
+        subnets, *_resolve_ami(region), _ensure_security_group(region, vpc_id, my_ip)
+    )
+
+
 def _run_instances_kwargs(
-    ami: str,
+    resources: _RegionResources,
     instance_type: str,
     subnet_id: str,
-    group_id: str,
-    root_device: str,
+    *,
     volume_gb: int,
     user_data: bytes,
-    key_name: str,
     iam_profile: Optional[str],
     capacity_reservation_id: Optional[str] = None,
     max_price: Optional[str] = None,
@@ -2033,46 +1494,27 @@ def _run_instances_kwargs(
     """Build the ``run_instances`` kwargs for one launch attempt.
 
     Pure and side-effect-free (no AWS calls). Describes a one-time Spot
-    instance with InstanceInitiatedShutdownBehavior=terminate (``_try_launch``
-    retries without it when an API path rejects the combination), a single ENI
-    with a public IP in the experiment's security group, and a gp3 root volume
-    tuned from ``EC2_ROOT_VOLUME_*``. Per-attempt values are parameters;
-    experiment-wide ones (root-volume throughput/IOPS, the experiment tag)
-    come from the module-level ``EC2_*`` constants.
+    instance with ``InstanceInitiatedShutdownBehavior=terminate``
+    (``_try_launch`` retries without it when an API path rejects the
+    combination), a single ENI with a public IP in the experiment's security
+    group, and a gp3 root volume tuned from ``EC2_ROOT_VOLUME_*``. Per-attempt
+    values are parameters; experiment-wide ones (root-volume throughput/IOPS,
+    the experiment tag, the optional SSH key pair, and ``EC2_MARKET``) come
+    from module-level settings.
 
-    Parameters
-    ----------
-    ami : str
-        AMI for the launched instance.
-    instance_type : str
-        EC2 instance type to launch.
-    subnet_id : str
-        Pins the AZ for this attempt.
-    group_id : str
-        Security group for the instance network interface.
-    root_device : str
-        Root block-device name.
-    volume_gb : int
-        Root volume size, in GiB.
-    user_data : bytes
-        Gzip-compressed cloud-init script (``payloads.pack_user_data``).
-    key_name : str
-        EC2 key pair for SSH debugging; ``""`` omits ``KeyName`` entirely.
-    iam_profile : Optional[str]
-        Instance profile for the S3 model cache.
-    capacity_reservation_id : Optional[str]
-        Purchased EC2 Capacity Block id.
-    max_price : Optional[str]
-        Spot bid ceiling in USD/hour as the API's string; ``None`` omits
-        MaxPrice, leaving EC2's on-demand-price ceiling.
-
-    Returns
-    -------
-    Dict[str, Any]
-        Keyword arguments for ``run_instances``.
+    Args:
+        subnet_id: Pins the AZ for this attempt.
+        volume_gb: Root volume size in GiB.
+        user_data: Gzip-compressed cloud-init script
+            (``payloads.pack_user_data``).
+        iam_profile: Instance profile for the S3 model cache.
+        capacity_reservation_id: Purchased EC2 Capacity Block ID; overrides
+            ``EC2_MARKET`` with ``capacity-block``.
+        max_price: Spot bid ceiling in USD/hour as the API's string; None omits
+            ``MaxPrice``, leaving EC2's on-demand-price ceiling.
     """
     kwargs: Dict[str, Any] = {
-        "ImageId": ami,
+        "ImageId": resources.ami,
         "InstanceType": instance_type,
         "MinCount": 1,
         "MaxCount": 1,
@@ -2090,14 +1532,14 @@ def _run_instances_kwargs(
             {
                 "DeviceIndex": 0,
                 "SubnetId": subnet_id,
-                "Groups": [group_id],
+                "Groups": [resources.group_id],
                 "AssociatePublicIpAddress": True,
                 "DeleteOnTermination": True,
             }
         ],
         "BlockDeviceMappings": [
             {
-                "DeviceName": root_device,
+                "DeviceName": resources.root_device,
                 "Ebs": {
                     "VolumeSize": volume_gb,
                     "VolumeType": "gp3",
@@ -2134,8 +1576,8 @@ def _run_instances_kwargs(
         kwargs.pop("InstanceMarketOptions", None)
     elif max_price:
         kwargs["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] = max_price
-    if key_name:
-        kwargs["KeyName"] = key_name
+    if EC2_KEY_NAME:
+        kwargs["KeyName"] = EC2_KEY_NAME
     if iam_profile:
         kwargs["IamInstanceProfile"] = {"Name": iam_profile}
     return kwargs
@@ -2149,41 +1591,30 @@ def _launch_fresh(
     max_lifetime_min: int,
     my_ip: str,
 ) -> Dict[str, Any]:
-    """Run ``provision_spot_instance`` branch 3: hunt capacity and launch fresh.
+    """Launch a new instance into a capacity block or by hunting Spot capacity.
 
-    Runs only after branches 1 and 2 find nothing. Generates fresh
-    per-experiment secrets (control token, vLLM API key), optionally
-    provisions the S3 model-cache bucket/instance-profile, renders the
-    cloud-init user-data once, then hunts Spot capacity TYPE-MAJOR: every
-    region (and every default-VPC subnet/AZ within it) for the first instance
-    type before falling back to the next. Per-region resources (AMI, security
-    group, subnets) are resolved once and cached via ``region_info``. Every
-    argument arrives already defaulted from the matching ``EC2_*`` constant.
+    Runs only when ``_adopt_existing`` finds nothing to reuse. Generates fresh
+    per-experiment secrets (control token, vLLM API key), optionally provisions
+    the S3 model-cache bucket and instance profile, renders the cloud-init
+    user-data once, then hunts capacity type-major: every region (and every
+    default-VPC subnet/AZ within it) for the first instance type before falling
+    back to the next. Per-region resources (AMI, security group, subnets) are
+    resolved once and cached. Every argument arrives already defaulted from the
+    matching ``EC2_*`` constant.
 
-    Parameters
-    ----------
-    instance_types : Tuple[str, ...]
-        Instance types to try in priority order.
-    regions : Tuple[str, ...]
-        Regions to search for capacity.
-    volume_gb : int
-        Root volume size, in GiB.
-    idle_timeout_min : int
-        Watchdog budget in minutes.
-    max_lifetime_min : int
-        Boot-scheduled-halt budget in minutes.
-    my_ip : str
-        Caller's public IP, resolved ONCE by the caller.
+    Args:
+        instance_types: Instance types to try in priority order.
+        volume_gb: Root volume size in GiB.
+        idle_timeout_min: Watchdog budget in minutes.
+        max_lifetime_min: Boot-scheduled-halt budget in minutes.
+        my_ip: Caller's public IP, resolved once by the caller.
 
-    Returns
-    -------
-    Dict[str, Any]
+    Returns:
         The new instance's state dict.
 
-    Raises
-    ------
-    RuntimeError
-        No ``(instance_type, region)`` combination yielded capacity.
+    Raises:
+        RuntimeError: No ``(instance_type, region)`` combination yielded
+            capacity.
     """
     control_token = secrets.token_urlsafe(32)
     vllm_api_key = secrets.token_urlsafe(32)
@@ -2205,7 +1636,9 @@ def _launch_fresh(
         except ValueError as err:
             raise ValueError(f"EC2_S3_MODEL_CACHE: {err}") from None
         _ensure_bucket(bucket, EC2_S3_CACHE_REGION)
-        iam_profile = _ensure_instance_profile(bucket)
+        # IAM is eventually consistent: 12 s is empirically enough for a
+        # just-created role or profile to become usable by RunInstances.
+        iam_profile = _aws.ensure_instance_profile(EC2_INSTANCE_ROLE_NAME, bucket, 12)
         logging.info(
             f"provision_spot_instance: S3 model cache at {EC2_S3_MODEL_CACHE} "
             f"(instance profile {iam_profile})"
@@ -2230,6 +1663,45 @@ def _launch_fresh(
         ClientError,  # lazy: keep the inference path boto3-free
     )
 
+    request = functools.partial(
+        _run_instances_kwargs,
+        volume_gb=volume_gb,
+        user_data=user_data,
+        iam_profile=iam_profile,
+    )
+
+    def launched(
+        instance_id: str,
+        region: str,
+        az: str,
+        instance_type: str,
+        resources: _RegionResources,
+        **reservation: str,
+    ) -> Dict[str, Any]:
+        """Record a launched instance, wait for its agent, and return its state."""
+        public_ip = _wait_public_ip(region, instance_id)
+        state = {
+            "instance_id": instance_id,
+            "region": region,
+            "availability_zone": az,
+            "instance_type": instance_type,
+            "public_ip": public_ip,
+            "security_group_id": resources.group_id,
+            "control_token": control_token,
+            "vllm_api_key": vllm_api_key,
+            "idle_timeout_min": idle_timeout_min,
+            "s3_cache": EC2_S3_MODEL_CACHE,
+            **reservation,
+            "launched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        _save_state(state)
+        logging.info(
+            f"provision_spot_instance: launched {instance_id} "
+            f"({instance_type} @ {az}, {public_ip}); waiting for its agent ..."
+        )
+        _wait_agent(state)
+        return state
+
     # A purchased Capacity Block short-circuits the Spot hunt entirely: it
     # fixes region, AZ and instance type. Read at call time, not at import,
     # so the supervisor can set it per launch.
@@ -2252,53 +1724,26 @@ def _launch_fresh(
                 f"{cr['State']!r}, not active yet; starts {cr.get('StartDate')})"
             )
         cb_type, cb_az = cr["InstanceType"], cr["AvailabilityZone"]
-        vpc_id, subnets = _default_vpc_subnets(cb_region)
-        subnet_id = next((s for s, az in subnets or [] if az == cb_az), None)
-        if vpc_id is None or subnet_id is None:
+        resources = _region_resources(cb_region, my_ip, cb_az)
+        if resources is None:
             raise RuntimeError(
                 f"no default-VPC subnet in {cb_az} for capacity block {cb_id}"
             )
-        ami, root_device = _resolve_ami(cb_region)
-        group_id = _ensure_security_group(cb_region, vpc_id, my_ip)
-        kwargs = _run_instances_kwargs(
-            ami=ami,
-            instance_type=cb_type,
-            subnet_id=subnet_id,
-            group_id=group_id,
-            root_device=root_device,
-            volume_gb=volume_gb,
-            user_data=user_data,
-            key_name=EC2_KEY_NAME,
-            iam_profile=iam_profile,
-            capacity_reservation_id=cb_id,
-        )
         logging.info(
             f"provision_spot_instance: launching {cb_type} into capacity block "
             f"{cb_id} @ {cb_az} (no Spot hunt)"
         )
+        subnet_id = resources.subnets[0][0]
+        kwargs = request(resources, cb_type, subnet_id, capacity_reservation_id=cb_id)
         instance_id = _try_launch(cb_region, kwargs)
-        public_ip = _wait_public_ip(cb_region, instance_id)
-        state = {
-            "instance_id": instance_id,
-            "region": cb_region,
-            "availability_zone": cb_az,
-            "instance_type": cb_type,
-            "public_ip": public_ip,
-            "security_group_id": group_id,
-            "control_token": control_token,
-            "vllm_api_key": vllm_api_key,
-            "idle_timeout_min": idle_timeout_min,
-            "s3_cache": EC2_S3_MODEL_CACHE,
-            "capacity_reservation_id": cb_id,
-            "launched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        _save_state(state)
-        logging.info(
-            f"provision_spot_instance: launched {instance_id} "
-            f"({cb_type} @ {cb_az}, {public_ip}); waiting for its agent ..."
+        return launched(
+            instance_id,
+            cb_region,
+            cb_az,
+            cb_type,
+            resources,
+            capacity_reservation_id=cb_id,
         )
-        _wait_agent(state)
-        return state
 
     # Price the whole hunt space up front (one best-effort call per region; {}
     # on failure = price-blind). Each type's cap = EC2_SPOT_BID_MULTIPLIER x
@@ -2333,26 +1778,16 @@ def _launch_fresh(
                     "price, the maximum EC2 allows."
                 )
 
-    region_info: Dict[str, Optional[Dict[str, Any]]] = {}  # cached per-region lookups
+    region_info: Dict[str, Optional[_RegionResources]] = {}  # cached per-region lookups
     attempts: List[str] = []
     for instance_type in instance_types:
         for region in regions:
             if region not in region_info:
-                vpc_id, subnets = _default_vpc_subnets(region)
-                if vpc_id is None or not subnets:
-                    region_info[region] = None
+                region_info[region] = _region_resources(region, my_ip)
+                if region_info[region] is None:
                     attempts.append(f"{region}: no default VPC/subnets")
-                    continue
-                ami, root_device = _resolve_ami(region)
-                group_id = _ensure_security_group(region, vpc_id, my_ip)
-                region_info[region] = {
-                    "subnets": subnets,
-                    "ami": ami,
-                    "root_device": root_device,
-                    "group_id": group_id,
-                }
-            info = region_info[region]
-            if info is None:
+            resources = region_info[region]
+            if resources is None:
                 continue
             if not _offers_instance_type(region, instance_type):
                 attempts.append(f"{instance_type} @ {region}: not offered")
@@ -2361,23 +1796,17 @@ def _launch_fresh(
             # the priced ones (inf sorts last and the sort is stable).
             region_prices = spot_prices.get(region, {})
             subnets_by_price = sorted(
-                info["subnets"],
+                resources.subnets,
                 key=lambda pair, _rp=region_prices, _it=instance_type: _rp.get(
                     (_it, pair[1]), float("inf")
                 ),
             )
             for subnet_id, az in subnets_by_price:
-                kwargs = _run_instances_kwargs(
-                    ami=info["ami"],
-                    instance_type=instance_type,
-                    subnet_id=subnet_id,
-                    group_id=info["group_id"],
-                    root_device=info["root_device"],
-                    volume_gb=volume_gb,
-                    user_data=user_data,
-                    key_name=EC2_KEY_NAME,
-                    iam_profile=iam_profile,
-                    max_price=type_caps.get(instance_type),
+                kwargs = request(
+                    resources,
+                    instance_type,
+                    subnet_id,
+                    max_price=type_caps[instance_type],
                 )
                 try:
                     logging.info(
@@ -2396,28 +1825,7 @@ def _launch_fresh(
                     if code in _CAPACITY_ERROR_CODES:
                         continue
                     raise
-
-                public_ip = _wait_public_ip(region, instance_id)
-                state = {
-                    "instance_id": instance_id,
-                    "region": region,
-                    "availability_zone": az,
-                    "instance_type": instance_type,
-                    "public_ip": public_ip,
-                    "security_group_id": info["group_id"],
-                    "control_token": control_token,
-                    "vllm_api_key": vllm_api_key,
-                    "idle_timeout_min": idle_timeout_min,
-                    "s3_cache": EC2_S3_MODEL_CACHE,
-                    "launched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                }
-                _save_state(state)
-                logging.info(
-                    f"provision_spot_instance: launched {instance_id} "
-                    f"({instance_type} @ {az}, {public_ip}); waiting for its agent ..."
-                )
-                _wait_agent(state)
-                return state
+                return launched(instance_id, region, az, instance_type, resources)
 
     raise RuntimeError(
         "No spot capacity for any (instance type, region) combination:\n  "
@@ -2436,31 +1844,21 @@ def provision_spot_instance(
     """Provision (or reattach to) the experiment's EC2 spot instance.
 
     Idempotent, so re-running the cell after a kernel restart is safe. Tries,
-    in order, ``_reattach_existing_instance`` (state-file box; re-authorizes
-    the security group for the caller's CURRENT IP), ``_recover_tagged_instance``
-    (state file lost, live tagged instance) and ``_launch_fresh`` (type-major
-    capacity hunt). Each argument defaults to the matching ``EC2_*`` constant.
+    in order, ``_adopt_existing`` (state-file box, else a live tagged one;
+    re-authorizes the security group for the caller's current IP) and
+    ``_launch_fresh`` (type-major capacity hunt). Each argument defaults to the
+    matching ``EC2_*`` constant.
 
     When ``EC2_CAPACITY_RESERVATION`` is set the reservation is authoritative:
-    a live instance OUTSIDE that block is TERMINATED rather than reused, since
+    a live instance outside that block is terminated rather than reused, since
     reuse would bill Spot on top of the already-paid block.
 
-    Parameters
-    ----------
-    instance_types : Optional[Tuple[str, ...]], optional
-        Instance types to try.
-    regions : Optional[Tuple[str, ...]], optional
-        AWS regions to try.
-    volume_gb : Optional[int], optional
-        Root-volume size in GiB.
-    idle_timeout_min : Optional[int], optional
-        Idle watchdog timeout in minutes.
-    max_lifetime_min : Optional[int], optional
-        Maximum instance lifetime in minutes.
+    Args:
+        volume_gb: Root-volume size in GiB.
+        idle_timeout_min: Idle watchdog timeout in minutes.
+        max_lifetime_min: Maximum instance lifetime in minutes.
 
-    Returns
-    -------
-    Dict[str, Any]
+    Returns:
         State for the launched instance, persisted to ``EC2_STATE_FILE``.
     """
     instance_types = tuple(instance_types or EC2_INSTANCE_TYPES)
@@ -2471,13 +1869,7 @@ def provision_spot_instance(
 
     my_ip = _my_public_ip()
     cb_id = os.getenv("EC2_CAPACITY_RESERVATION", "")
-
-    # 1) Reattach to the instance in the state file when it is still alive.
-    state = _reattach_existing_instance(my_ip)
-    if state is None:
-        # 2) State file lost, live tagged instance: rebuild state from its
-        #    user-data (see _recover_tagged_instance).
-        state = _recover_tagged_instance(my_ip)
+    state = _adopt_existing(my_ip)
     if state is not None:
         if not cb_id or state.get("capacity_reservation_id") == cb_id:
             return state
@@ -2489,8 +1881,6 @@ def provision_spot_instance(
         # wait=False: the block's capacity is independent of the dying box,
         # and a waiter timeout must not kill the whole provision.
         shutdown_instance(wait=False)
-
-    # 3) Fresh launch.
     return _launch_fresh(
         instance_types, regions, volume_gb, idle_timeout_min, max_lifetime_min, my_ip
     )
@@ -2502,17 +1892,11 @@ def _wait_model_ready(
     """Poll the agent until vLLM answers /health for ``model``.
 
     First-time serves are dominated by the checkpoint download (hundreds of
-    GB); cached swaps take minutes. On timeout the error reports the LAST
+    GB); cached swaps take minutes. On timeout the error reports the last
     polled ``container`` state and ``log_tail``.
 
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Saved instance state for control-agent polling.
-    model : str
-        Model expected to become healthy.
-    timeout_min : int, optional
-        Readiness timeout in minutes.
+    Args:
+        timeout_min: Readiness timeout in minutes.
     """
     last_status: Dict[str, Any] = {}
     consec_failures = 0
@@ -2590,6 +1974,165 @@ DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S: int = 3600
 MIN_CAPTURE_EXECUTE_TIMEOUT_S: int = 300
 
 
+@dataclasses.dataclass(frozen=True)
+class CaptureSettings:
+    """Optional settings of one capture serve; every default leaves the serve's own value.
+
+    Raises:
+        ValueError: A field has an invalid type or value (a ``bool`` is never a
+            number here).
+    """
+
+    #: ``VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS``, the seconds vLLM allows one model
+    #: step: an int >= ``MIN_CAPTURE_EXECUTE_TIMEOUT_S``. None means
+    #: ``DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S``.
+    execute_model_timeout_s: Optional[int] = None
+    #: ``SMOLBENCH_ATTN_GATE_TOL``, in (0, 1). None leaves the plugin's own default.
+    gate_tol: Optional[float] = None
+    #: ``SMOLBENCH_ATTN_FILL=1``: the plugin completes partially stored captures.
+    fill: bool = False
+    #: Replaces the spec's ``--gpu-memory-utilization``, in (0, 1).
+    gpu_memory_utilization: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        timeout = self.execute_model_timeout_s
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, int)
+            or timeout < MIN_CAPTURE_EXECUTE_TIMEOUT_S
+        ):
+            raise ValueError(
+                "execute_model_timeout_s must be an int >= "
+                f"{MIN_CAPTURE_EXECUTE_TIMEOUT_S}, got {timeout!r}"
+            )
+        if not isinstance(self.fill, bool):
+            raise ValueError(f"fill must be a bool, got {self.fill!r}")
+        for name in ("gate_tol", "gpu_memory_utilization"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, numbers.Real)
+                or not 0 < value < 1  # also refuses NaN and infinity
+            ):
+                raise ValueError(
+                    f"{name} must be a finite number in (0, 1), got {value!r}"
+                )
+
+    def apply(self, payload: Dict[str, Any], context_overridden: bool = False) -> None:
+        """Turn a generation ``/serve`` payload into a capture one, in place.
+
+        The study's own args stay identical to the generation serve, so the two
+        differ only by the batched-token ceiling, the GPU share, ``env`` and ``files``.
+        ``_spec`` already refuses the flags checked here, but a spec added to
+        ``EC2_DEPLOY_SPECS`` as a plain dict, or changed after import, never went
+        through it, and a wrong flag corrupts the capture without an error.
+
+        Args:
+            context_overridden: Whether the payload's ``max_model_len`` replaces
+                the spec's; a spec's own batched-token ceiling must then equal it.
+
+        Raises:
+            ValueError: The args carry ``--kv-sharing-fast-prefill``, lack
+                ``--no-enable-prefix-caching``, or carry a
+                ``--max-num-batched-tokens`` that does not fit the context.
+        """
+        # Lazy import: capture-off callers never touch the plugin asset, and
+        # an import-time read would turn a missing asset into an ImportError
+        # for every eval.
+        from smolbench.evals.payloads import attention_capture_plugin_py
+
+        model, max_len = payload["served_model_name"], payload["max_model_len"]
+        vllm_args = payload["vllm_args"]
+        if "--kv-sharing-fast-prefill" in vllm_args:
+            raise ValueError(
+                f"{model!r}: --kv-sharing-fast-prefill cannot be combined with attention "
+                "capture: KV-shared layers would skip the query positions the plugin "
+                "captures."
+            )
+        # Prefix caching would split Nemotron-H's single prefill into two
+        # forwards, which the capture hook would record as two sequences.
+        if "--no-enable-prefix-caching" not in vllm_args:
+            raise ValueError(
+                f"{model!r}: attention capture requires --no-enable-prefix-caching: "
+                "a prefix-cache hit splits one prefill into two forwards, recorded "
+                "as two sequences."
+            )
+        # Each flag is added only when absent: a repeated one is at best noise to
+        # vLLM's argument parser.
+        if "--enforce-eager" not in vllm_args:
+            vllm_args.append("--enforce-eager")
+        if "--max-num-batched-tokens" in vllm_args:
+            present = int(vllm_args[vllm_args.index("--max-num-batched-tokens") + 1])
+            if context_overridden and present != max_len:
+                # The spec's flag is not rewritten, so a mismatch is the caller's to resolve.
+                raise ValueError(
+                    f"{model!r}: --max-num-batched-tokens {present} differs from the "
+                    f"overridden max_model_len {max_len}; the ceiling must equal it."
+                )
+            if present < max_len:
+                raise ValueError(
+                    f"{model!r}: --max-num-batched-tokens {present} is below "
+                    f"max_model_len {max_len}; attention capture needs one "
+                    "un-chunked prefill."
+                )
+        else:
+            vllm_args += ["--max-num-batched-tokens", str(max_len)]
+        if self.gpu_memory_utilization is not None:
+            # Replace the spec's own value, never repeat the flag.
+            share = str(float(self.gpu_memory_utilization))
+            if "--gpu-memory-utilization" in vllm_args:
+                vllm_args[vllm_args.index("--gpu-memory-utilization") + 1] = share
+            else:
+                vllm_args += ["--gpu-memory-utilization", share]
+        # Container-side paths. The agent resolves `files` relpaths against
+        # its /opt/hf-cache, which is bind-mounted at the container's
+        # /root/.cache/huggingface -- one tree, two names -- so what the
+        # client writes as "attn_plugin/..." vLLM reads as
+        # "/root/.cache/huggingface/attn_plugin/...".
+        payload["env"] = {
+            "PYTHONPATH": "/root/.cache/huggingface/attn_plugin",
+            "VLLM_PLUGINS": "smolbench_attn",
+            "SMOLBENCH_ATTN_DIR": "/root/.cache/huggingface/attn",
+            # The plugin stamps this into every meta json, so an uploaded
+            # capture names its own checkpoint instead of relying on the
+            # reader to trust the S3 key it was filed under.
+            "SMOLBENCH_ATTN_MODEL": model,
+            # Design: one long prefill (a ~87K-token cell takes about 300 s
+            # inside a single forward) outlasts vLLM's default step bound with
+            # tensor parallelism, and vLLM then kills the engine. Always set,
+            # so no capture serve runs on the default.
+            "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": str(
+                self.execute_model_timeout_s or DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S
+            ),
+        }
+        if self.gate_tol is not None:
+            # repr(float) round-trips exactly (0.05 -> "0.05").
+            payload["env"]["SMOLBENCH_ATTN_GATE_TOL"] = repr(float(self.gate_tol))
+        if self.fill:
+            # Design: fill is a serve-wide env var, not a per-job field. The
+            # agent copies only a fixed set of job keys into the plugin's
+            # current.json, and the agent ships in user-data, which is at its
+            # size budget, so a new job key is not possible.
+            payload["env"]["SMOLBENCH_ATTN_FILL"] = "1"
+        dist_info = "attn_plugin/smolbench_attn-0.1.dist-info"
+        payload["files"] = {
+            # Read HERE, at serve time, not at import.
+            "attn_plugin/smolbench_attn/__init__.py": attention_capture_plugin_py(),
+            # The hand-written dist-info IS the discovery mechanism:
+            # importlib.metadata finds distributions by scanning sys.path, so
+            # a *.dist-info beside the package on PYTHONPATH is enough for
+            # vLLM to see the vllm.general_plugins entry point in every
+            # process it starts -- the tensor-parallel workers included,
+            # which matters because each rank captures its own heads.
+            f"{dist_info}/METADATA": (
+                "Metadata-Version: 2.1\nName: smolbench-attn\nVersion: 0.1\n"
+            ),
+            f"{dist_info}/entry_points.txt": (
+                "[vllm.general_plugins]\nsmolbench_attn = smolbench_attn:register\n"
+            ),
+        }
+
+
 @contextlib.contextmanager
 def serve_model(
     model: str,
@@ -2607,85 +2150,56 @@ def serve_model(
 
     Swaps the serving container (removing the previous model's), waits until
     the OpenAI endpoint is healthy on ``model``, then yields it. Exit tears
-    NOTHING down (see the module docstring).
+    nothing down (see the module docstring).
 
-    Parameters
-    ----------
-    model : str
-        Model to serve for the context body.
-    timeout_min : Optional[int]
-        Health-wait budget; None means ``EC2_SERVE_TIMEOUT_MIN``.
-    force : bool
-        Whether to replace a healthy serving process for ``model``.
-    capture : bool
-        Serve the SAME checkpoint for attention capture rather than for
-        generation: the spec's own args plus ``--enforce-eager`` and
-        ``--max-num-batched-tokens <max_model_len>`` (each appended only when
-        the spec does not already carry it; every spec already carries
-        ``--enforce-eager`` through ``DETERMINISM_ARGS``), the capture
-        plugin's environment, and the plugin package in the payload's
-        ``files``. Eager mode is needed because the plugin wraps
-        ``Attention.forward`` with tensor math and file IO, which cannot live
-        inside vLLM's fullgraph compile. The batched-token ceiling must cover
-        the full context because one un-chunked prefill is what puts a whole
-        sequence's queries and keys into a single ``Attention.forward``;
-        chunked prefill would split them and no complete softmax row would
-        exist. The payload differs from the generation one, so the
-        already-serving fast path (which compares the whole payload) swaps the
-        container in both directions between the two serves of one checkpoint.
-    max_model_len : Optional[int]
-        Context length for THIS serve only, replacing the spec's (the
-        ``EC2_DEPLOY_SPECS`` entry is not modified). ``None`` changes nothing.
-        Must be an ``int`` (not ``bool``) with
-        ``0 < max_model_len <= spec max_model_len``. With ``capture=True`` the
-        appended ``--max-num-batched-tokens`` equals it. The already-serving fast
-        path compares the whole payload, so a different context swaps the
-        container.
-    execute_model_timeout_s : Optional[int]
-        Keyword-only, capture-only. Value of ``VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS``
-        (seconds vLLM allows one model step). ``None`` means
-        ``DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S``. Must be an ``int`` (not ``bool``)
-        ``>= MIN_CAPTURE_EXECUTE_TIMEOUT_S``.
-    gate_tol : Optional[float]
-        Keyword-only, capture-only. Sets ``SMOLBENCH_ATTN_GATE_TOL``, the
-        plugin's gate tolerance. ``None`` leaves the plugin's own default. Must
-        be a finite real number (not ``bool``) in the open interval (0, 1).
-    fill : bool
-        Keyword-only, capture-only. ``True`` sets ``SMOLBENCH_ATTN_FILL=1``, which
-        puts the plugin in fill mode (completes partially stored captures).
-        Must be exactly a ``bool``.
-    gpu_memory_utilization : Optional[float]
-        Keyword-only, capture-only. Replaces the value of the spec's
-        ``--gpu-memory-utilization`` in this payload copy (appended when the
-        spec has no such flag). Same range rules as ``gate_tol``.
+    Args:
+        timeout_min: Health-wait budget in minutes; None means
+            ``EC2_SERVE_TIMEOUT_MIN``.
+        force: Whether to replace a healthy serving process for ``model``.
+        capture: Serve the same checkpoint for attention capture rather than for
+            generation: the spec's own args plus ``--enforce-eager`` and
+            ``--max-num-batched-tokens <max_model_len>`` (each only when absent;
+            every spec already carries the first through ``DETERMINISM_ARGS``),
+            the capture plugin's environment, and the plugin package in the
+            payload's ``files``. Eager mode is needed because the plugin wraps
+            ``Attention.forward`` with tensor math and file IO, which cannot
+            live inside vLLM's fullgraph compile. The batched-token ceiling must
+            cover the full context because one un-chunked prefill is what puts
+            a whole sequence's queries and keys into a single
+            ``Attention.forward``; chunked prefill would split them and no
+            complete softmax row would exist. The payload differs from the
+            generation one, so the already-serving fast path (which compares
+            the whole payload) swaps the container in both directions between
+            the two serves of one checkpoint.
+        max_model_len: Context length for this serve only, replacing the spec's
+            (the ``EC2_DEPLOY_SPECS`` entry is not modified). None changes
+            nothing. Must be an ``int`` (not ``bool``) with
+            ``0 < max_model_len <= spec max_model_len``. With ``capture=True``
+            the appended ``--max-num-batched-tokens`` equals it. The
+            already-serving fast path compares the whole payload, so a
+            different context swaps the container.
+        execute_model_timeout_s: Capture-only, as are the three below; each is the
+            ``CaptureSettings`` field of the same name.
+        gate_tol: The plugin's gate tolerance.
+        fill: Whether the plugin completes partially stored captures.
+        gpu_memory_utilization: Replaces the spec's GPU memory share.
 
-    Yields
-    ------
-    str
+    Yields:
         Served model identifier.
 
-    Raises
-    ------
-    KeyError
-        ``model`` has no ``EC2_DEPLOY_SPECS`` entry.
-    FileNotFoundError
-        ``capture=True`` and the plugin asset is missing. Raised while the
-        payload is built, before ``/serve`` is posted, so the box is never
-        left running vLLM with ``VLLM_PLUGINS`` set and no plugin to load.
-    ValueError
-        ``capture=True`` and the spec carries ``--kv-sharing-fast-prefill``
-        (KV-shared layers would skip the captured query positions), or
-        carries a ``--max-num-batched-tokens`` below ``max_model_len``
-        (chunked prefill), or does not carry ``--no-enable-prefix-caching``.
-        ``max_model_len`` is not an int in ``(0, spec max_model_len]``, or
-        (with ``capture=True``) the spec carries a ``--max-num-batched-tokens``
-        different from it.
-        Any of ``execute_model_timeout_s``, ``gate_tol``, ``fill`` or
-        ``gpu_memory_utilization`` is given with ``capture=False``, or has an
-        invalid type or value (see Parameters). Raised before any state or
-        agent access.
-    RuntimeError
-        The instance became healthy serving something else.
+    Raises:
+        KeyError: ``model`` has no ``EC2_DEPLOY_SPECS`` entry.
+        FileNotFoundError: ``capture=True`` and the plugin asset is missing.
+            Raised while the payload is built, before ``/serve`` is posted, so
+            the box is never left running vLLM with ``VLLM_PLUGINS`` set and no
+            plugin to load.
+        ValueError: ``max_model_len`` is not an int in
+            ``(0, spec max_model_len]``, a capture setting has an invalid type
+            or value, or one is given with ``capture=False``; raised before any
+            state or agent access. Or, with ``capture=True``, the spec's args do
+            not fit a capture (see ``CaptureSettings.apply``); raised before
+            ``/serve`` is posted.
+        RuntimeError: The instance became healthy serving something else.
     """
     spec = EC2_DEPLOY_SPECS.get(model)
     if spec is None:
@@ -2705,41 +2219,22 @@ def serve_model(
                 f"{model!r}: max_model_len must be an int with 0 < max_model_len <= "
                 f"{ceiling}, got {max_model_len!r}"
             )
-    # Capture-only settings: validated here too, so a bad value posts nothing.
     given = {
-        "execute_model_timeout_s": execute_model_timeout_s is not None,
-        "gate_tol": gate_tol is not None,
-        "fill": fill is not False,
-        "gpu_memory_utilization": gpu_memory_utilization is not None,
+        "execute_model_timeout_s": execute_model_timeout_s,
+        "gate_tol": gate_tol,
+        "fill": fill,
+        "gpu_memory_utilization": gpu_memory_utilization,
     }
     if not capture:
-        for name, is_given in given.items():
-            if is_given:
-                raise ValueError(f"{model!r}: {name} is capture-only; pass capture=True")
-    if execute_model_timeout_s is not None and (
-        isinstance(execute_model_timeout_s, bool)
-        or not isinstance(execute_model_timeout_s, int)
-        or execute_model_timeout_s < MIN_CAPTURE_EXECUTE_TIMEOUT_S
-    ):
-        raise ValueError(
-            f"{model!r}: execute_model_timeout_s must be an int >= "
-            f"{MIN_CAPTURE_EXECUTE_TIMEOUT_S}, got {execute_model_timeout_s!r}"
-        )
-    if not isinstance(fill, bool):
-        raise ValueError(f"{model!r}: fill must be a bool, got {fill!r}")
-    for name, value in (
-        ("gate_tol", gate_tol),
-        ("gpu_memory_utilization", gpu_memory_utilization),
-    ):
-        if value is not None and (
-            isinstance(value, bool)
-            or not isinstance(value, numbers.Real)
-            or not math.isfinite(value)
-            or not 0 < value < 1
-        ):
-            raise ValueError(
-                f"{model!r}: {name} must be a finite number in (0, 1), got {value!r}"
-            )
+        for setting in dataclasses.fields(CaptureSettings):
+            if given[setting.name] is not setting.default:
+                raise ValueError(
+                    f"{model!r}: {setting.name} is capture-only; pass capture=True"
+                )
+    try:
+        settings = CaptureSettings(**given)
+    except ValueError as err:
+        raise ValueError(f"{model!r}: {err}") from None
     state = _require_state()
     # BEFORE the swap: a mismatched box must not generate one row.
     _assert_required_gpu(state, model)
@@ -2762,110 +2257,7 @@ def serve_model(
         # _serve).
         serve_payload["adapters"] = [dict(a) for a in spec["adapters"]]
     if capture:
-        # Lazy import: capture-off callers never touch the plugin asset, and
-        # an import-time read would turn a missing asset into an ImportError
-        # for every eval.
-        from smolbench.evals.payloads import attention_capture_plugin_py
-
-        vllm_args = serve_payload["vllm_args"]
-        if "--kv-sharing-fast-prefill" in vllm_args:
-            raise ValueError(
-                f"{model!r}: --kv-sharing-fast-prefill cannot be combined with attention "
-                "capture: KV-shared layers would skip the query positions the plugin "
-                "captures."
-            )
-        # Prefix caching would split Nemotron-H's single prefill into two
-        # forwards, which the capture hook would record as two sequences.
-        if "--no-enable-prefix-caching" not in vllm_args:
-            raise ValueError(
-                f"{model!r}: attention capture requires --no-enable-prefix-caching: "
-                "a prefix-cache hit splits one prefill into two forwards, recorded "
-                "as two sequences."
-            )
-        max_len = serve_payload["max_model_len"]
-        # Container-side paths. The agent resolves `files` relpaths against
-        # its /opt/hf-cache, which is bind-mounted at the container's
-        # /root/.cache/huggingface -- one tree, two names -- so what the
-        # client writes as "attn_plugin/..." vLLM reads as
-        # "/root/.cache/huggingface/attn_plugin/...".
-        plugin_dir = "/root/.cache/huggingface/attn_plugin"
-        dist_info = "attn_plugin/smolbench_attn-0.1.dist-info"
-        # Appended, never substituted: the study's own args stay identical to
-        # the generation serve, so the two differ only by what is added here
-        # plus the env and files below. Each flag is added only when absent:
-        # DETERMINISM_ARGS already puts --enforce-eager on every spec, and a
-        # repeated flag is at best noise to vLLM's argument parser.
-        if "--enforce-eager" not in vllm_args:
-            vllm_args.append("--enforce-eager")
-        if "--max-num-batched-tokens" in vllm_args:
-            at = vllm_args.index("--max-num-batched-tokens")
-            present = int(vllm_args[at + 1])
-            if max_model_len is not None and present != max_len:
-                # The ceiling must equal the overridden context; the spec's flag
-                # is not rewritten, so a mismatch is the caller's to resolve.
-                raise ValueError(
-                    f"{model!r}: --max-num-batched-tokens {present} differs from the "
-                    f"overridden max_model_len {max_len}; the ceiling must equal it."
-                )
-            if present < max_len:
-                raise ValueError(
-                    f"{model!r}: --max-num-batched-tokens {present} is below "
-                    f"max_model_len {max_len}; attention capture needs one "
-                    "un-chunked prefill."
-                )
-        else:
-            vllm_args += ["--max-num-batched-tokens", str(max_len)]
-        serve_payload["env"] = {
-            "PYTHONPATH": plugin_dir,
-            "VLLM_PLUGINS": "smolbench_attn",
-            "SMOLBENCH_ATTN_DIR": "/root/.cache/huggingface/attn",
-            # The plugin stamps this into every meta json, so an uploaded
-            # capture names its own checkpoint instead of relying on the
-            # reader to trust the S3 key it was filed under.
-            "SMOLBENCH_ATTN_MODEL": model,
-            # Design: one long prefill (a ~87K-token cell takes about 300 s
-            # inside a single forward) outlasts vLLM's default step bound with
-            # tensor parallelism, and vLLM then kills the engine. Always set,
-            # so no capture serve runs on the default.
-            "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": str(
-                DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S
-                if execute_model_timeout_s is None
-                else execute_model_timeout_s
-            ),
-        }
-        if gate_tol is not None:
-            # repr(float) round-trips exactly (0.05 -> "0.05").
-            serve_payload["env"]["SMOLBENCH_ATTN_GATE_TOL"] = repr(float(gate_tol))
-        if fill is True:
-            # Design: fill is a serve-wide env var, not a per-job field. The
-            # agent copies only a fixed set of job keys into the plugin's
-            # current.json, and the agent ships in user-data, which is at its
-            # size budget, so a new job key is not possible.
-            serve_payload["env"]["SMOLBENCH_ATTN_FILL"] = "1"
-        if gpu_memory_utilization is not None:
-            # Every spec carries the flag already (appended at import); replace
-            # its value in this payload copy so the flag never appears twice.
-            share = str(float(gpu_memory_utilization))
-            if "--gpu-memory-utilization" in vllm_args:
-                vllm_args[vllm_args.index("--gpu-memory-utilization") + 1] = share
-            else:
-                vllm_args += ["--gpu-memory-utilization", share]
-        serve_payload["files"] = {
-            # Read HERE, at serve time, not at import.
-            "attn_plugin/smolbench_attn/__init__.py": attention_capture_plugin_py(),
-            # The hand-written dist-info IS the discovery mechanism:
-            # importlib.metadata finds distributions by scanning sys.path, so
-            # a *.dist-info beside the package on PYTHONPATH is enough for
-            # vLLM to see the vllm.general_plugins entry point in every
-            # process it starts -- the tensor-parallel workers included,
-            # which matters because each rank captures its own heads.
-            f"{dist_info}/METADATA": (
-                "Metadata-Version: 2.1\nName: smolbench-attn\nVersion: 0.1\n"
-            ),
-            f"{dist_info}/entry_points.txt": (
-                "[vllm.general_plugins]\nsmolbench_attn = smolbench_attn:register\n"
-            ),
-        }
+        settings.apply(serve_payload, context_overridden=max_model_len is not None)
     if not force:
         # Decide BEFORE yielding: the yield must sit outside this try, or an
         # exception raised by the with-body would be swallowed here and the
@@ -2931,7 +2323,7 @@ def serve_model(
         }
         _save_state(current)
         state = current
-    logging.info(f"serve_model: {model!r} is up at {_base_url()}")
+    logging.info(f"serve_model: {model!r} is up at {_endpoint()[0]}")
     if state.get("s3_cache"):
         # Weights are complete on disk, so refresh the S3 mirror in the
         # background (a fast no-op when S3 already has them) and the next
@@ -2964,38 +2356,30 @@ def agent_status() -> Dict[str, Any]:
 def attn_start(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
     """Hand the box one batch of attention-capture jobs; return the agent's reply.
 
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Instance state (needs ``public_ip`` and ``control_token``). Taken as an
-        argument rather than resolved from the state file the way
-        :func:`agent_status` does, because the caller already holds the state
-        of the box it provisioned and served for capture; re-reading the file
-        could retarget a replacement instance mid-run.
-    payload : Dict[str, Any]
-        The ``/attn`` body: ``served_model_name``, ``tp`` and ``jobs``, each
-        job carrying its prompt/completion token ids, the positions to capture
-        and its presigned PUT URLs. Sent verbatim.
-
-    Returns
-    -------
-    Dict[str, Any]
-        The parsed agent response. ``/attn`` answers as soon as the background
-        trigger loop starts, so a reply means "accepted", not "finished": poll
-        :func:`attn_status` for progress.
-
-    Raises
-    ------
-    RuntimeError
-        The agent answered non-2xx (``_agent`` includes the body).
-    requests.exceptions.RequestException
-        The box stayed unreachable through ``_agent``'s connect retries.
-
-    Notes
-    -----
     The 600 s timeout is long because the body carries a whole batch of
     token-id sequences (tens of MB), so the upload alone can outlast a default
     timeout on a slow uplink.
+
+    Args:
+        state: Instance state (needs ``public_ip`` and ``control_token``).
+            Taken as an argument rather than resolved from the state file like
+            ``agent_status``, because the caller already holds the state of the
+            box it provisioned and served for capture; re-reading the file
+            could retarget a replacement instance mid-run.
+        payload: The ``/attn`` body: ``served_model_name``, ``tp``, and
+            ``jobs``, each job carrying its prompt/completion token ids, the
+            positions to capture, and its presigned PUT URLs. Sent verbatim.
+
+    Returns:
+        The parsed agent response. ``/attn`` answers as soon as the background
+        trigger loop starts, so a reply means "accepted", not "finished": poll
+        ``attn_status`` for progress.
+
+    Raises:
+        RuntimeError: The agent answered non-2xx (``_agent`` includes the
+            body).
+        requests.exceptions.RequestException: The box stayed unreachable
+            through ``_agent``'s connect retries.
     """
     return _agent(state, "POST", "/attn", payload, timeout=600)
 
@@ -3003,34 +2387,27 @@ def attn_start(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]
 def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
     """Return the ``attn`` block of the box's ``/status``, or ``{}`` when absent.
 
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Instance state, passed explicitly for the same reason as in
-        :func:`attn_start`.
-
-    Returns
-    -------
-    Dict[str, Any]
-        The agent's capture progress (``running``, ``total``, ``done``,
-        ``current``, ``results``, ``error``), or ``{}`` when the box reports
-        no such block: an older agent, or one never given a capture batch. A
-        missing block is a normal state, so callers can poll before, during
-        and after a run alike.
-
-    Raises
-    ------
-    RuntimeError
-        The agent answered non-2xx (``_agent`` includes the body).
-    requests.exceptions.RequestException
-        The box stayed unreachable through ``_agent``'s connect retries.
-
-    Notes
-    -----
     Every authenticated agent request touches the box's ``last_active``, so
     polling this also feeds the idle watchdog. Keep the poll cadence well
     inside the idle window during a long capture, or the box halts under its
     own run.
+
+    Args:
+        state: Instance state, passed explicitly for the same reason as in
+            ``attn_start``.
+
+    Returns:
+        The agent's capture progress (``running``, ``total``, ``done``,
+        ``current``, ``results``, ``error``), or ``{}`` when the box reports no
+        such block (an older agent, or one never given a capture batch). A
+        missing block is normal, so callers can poll before, during, and after
+        a run alike.
+
+    Raises:
+        RuntimeError: The agent answered non-2xx (``_agent`` includes the
+            body).
+        requests.exceptions.RequestException: The box stayed unreachable
+            through ``_agent``'s connect retries.
     """
     # ``or {}`` rather than ``.get("attn", {})``: an agent that reports an
     # explicit null must read the same as one that omits the key.
@@ -3040,34 +2417,27 @@ def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
 def attn_full_status(state: Dict[str, Any]) -> Dict[str, Any]:
     """Return the agent's complete ``/status`` reply, not only its ``attn`` block.
 
-    Parameters
-    ----------
-    state : Dict[str, Any]
-        Instance state, passed explicitly for the same reason as in
-        :func:`attn_start`: the caller holds the state of the box it
-        provisioned, and re-reading the state file could retarget a
-        replacement instance.
+    Every authenticated agent request touches the box's ``last_active``, so
+    this call also feeds the idle watchdog, like ``attn_status``. It does not
+    call ``_require_state``.
 
-    Returns
-    -------
-    Dict[str, Any]
+    Args:
+        state: Instance state, passed explicitly for the same reason as in
+            ``attn_start``: the caller holds the state of the box it
+            provisioned, and re-reading the state file could retarget a
+            replacement instance.
+
+    Returns:
         The reply unchanged: ``healthy``, ``container``, ``attn``,
-        ``log_tail`` and ``serve_log_tail``. After a capture batch the caller
+        ``log_tail``, and ``serve_log_tail``. After a capture batch the caller
         reads ``healthy`` and ``container`` to confirm that the engine died,
         and saves ``log_tail`` as the evidence.
 
-    Raises
-    ------
-    RuntimeError
-        The agent answered non-2xx (``_agent`` includes the body).
-    requests.exceptions.RequestException
-        The box stayed unreachable through ``_agent``'s connect retries.
-
-    Notes
-    -----
-    Every authenticated agent request touches the box's ``last_active``, so
-    this call also feeds the idle watchdog, like :func:`attn_status`. It does
-    not call ``_require_state``.
+    Raises:
+        RuntimeError: The agent answered non-2xx (``_agent`` includes the
+            body).
+        requests.exceptions.RequestException: The box stayed unreachable
+            through ``_agent``'s connect retries.
     """
     return _agent(state, "GET", "/status", timeout=60, connect_retries=4)
 
@@ -3078,15 +2448,13 @@ def shutdown_instance(wait: bool = True) -> None:
     Resolves the target from the state file, falling back to the
     ``smolbench:experiment`` tag (so a lost state file still terminates the
     box). Asks the agent for an OS-level shutdown first (graceful for docker),
-    then authoritatively calls TerminateInstances -- instance, EBS volume
-    (DeleteOnTermination) and any served model die with it. The security group
-    is deliberately left behind: it is free, and EC2 will not delete it while
-    the instance's network interface lingers anyway.
+    then authoritatively calls ``TerminateInstances`` -- instance, EBS volume
+    (``DeleteOnTermination``), and any served model die with it. The security
+    group is deliberately left behind: it is free, and EC2 will not delete it
+    while the instance's network interface lingers anyway.
 
-    Parameters
-    ----------
-    wait : bool
-        Block on the ``instance_terminated`` waiter.
+    Args:
+        wait: Block on the ``instance_terminated`` waiter.
     """
     state = _load_state()
     region: Optional[str] = None

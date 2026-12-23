@@ -37,20 +37,8 @@ def parse_s3_uri(uri: str) -> tuple[str, str]:
     Central parsing keeps readers and writers on the same prefix; surrounding env whitespace is
     stripped by ``resolve_store``, but URI segments may not contain whitespace.
 
-    Parameters
-    ----------
-    uri : str
-        S3 URI to parse.
-
-    Returns
-    -------
-    tuple[str, str]
-        Bucket and base prefix.
-
-    Raises
-    ------
-    ValueError
-        On a missing ``"s3://"`` scheme or an empty/whitespace-bearing segment.
+    Raises:
+        ValueError: On a missing ``"s3://"`` scheme or an empty or whitespace-bearing segment.
     """
     if not uri.startswith("s3://"):
         raise ValueError(f"S3 URI {uri!r} is malformed: must start with 's3://'")
@@ -72,56 +60,31 @@ def parse_s3_uri(uri: str) -> tuple[str, str]:
     return bucket, base_prefix
 
 
-#: The project's study bucket -- the fallback used only when
-#: ``SMOLBENCH_RESULTS_S3`` is unset (see `resolve_results_location`). Read
-#: from the committed ``[results]`` section of ``study_config.toml``; tools
-#: import this name, and the TOML is the only place the value is written.
-DEFAULT_RESULTS_BUCKET: str = load_study_config().results.bucket
-
-
 def resolve_results_location() -> tuple[str, str]:
-    """Resolve the ``(bucket, base_prefix)`` a TOOL should target for S3 results.
+    """Resolve the S3 ``(bucket, base_prefix)`` for tools that address the bucket directly.
 
-    Reads ``SMOLBENCH_RESULTS_S3`` at CALL time (never a module constant --
-    same rationale as :func:`resolve_store`: a notebook runs
-    ``load_dotenv(keys.env)`` AFTER ``import smolbench``), stripped exactly as
-    :func:`resolve_store` strips it.
+    Reads and strips ``SMOLBENCH_RESULTS_S3`` at call time (not import time, since notebooks run
+    ``load_dotenv`` after importing smolbench). Tools without a ``results_dir`` (provisioners,
+    auditors, snapshot exporters) use this instead of ``resolve_store``, which also handles
+    local-store and offline-test hermeticity fallbacks.
 
-    Returns
-    -------
-    tuple[str, str]
-        ``(bucket, base_prefix)``. `base_prefix` is ``""`` for a bucket-only
-        URI (or when the env var is unset) and never carries a leading or
-        trailing ``"/"`` (see :func:`parse_s3_uri`). Unset, empty, or
-        whitespace-only ``SMOLBENCH_RESULTS_S3`` yields
-        the committed ``[results]`` ``(bucket, base_prefix)`` from
-        ``study_config.toml``, logged at INFO so the fallback is never silent.
+    Returns:
+        ``(bucket, base_prefix)`` with ``base_prefix`` empty for a bucket-only URI and without
+        leading or trailing slashes. Unset, empty, or whitespace-only ``SMOLBENCH_RESULTS_S3``
+        falls back to ``default_results_uri()`` (the committed ``[results]`` config from
+        ``study_config.toml``), logged at INFO.
 
-    Raises
-    ------
-    ValueError
-        Propagated from :func:`parse_s3_uri` when ``SMOLBENCH_RESULTS_S3`` is
-        set but malformed. NOT swallowed and NOT downgraded to the default:
-        mirroring `resolve_store`'s step-2 rationale, a typo'd URI must fail
-        loudly rather than silently provision or audit the WRONG bucket.
-
-    Notes
-    -----
-    For TOOLS that need the bucket/prefix pair directly -- a bucket
-    provisioner, a completeness auditor, a snapshot exporter -- none of which
-    hold or need a ``results_dir``. Code that needs a working
-    :class:`ResultsStore` must still go through :func:`resolve_store`, which
-    additionally handles the local-store and offline-test hermeticity cases
-    (neither of which applies to a tool addressing the bucket itself).
+    Raises:
+        ValueError: Propagated from ``parse_s3_uri`` when ``SMOLBENCH_RESULTS_S3`` is set but
+            malformed; fails loudly instead of falling back to the wrong bucket.
     """
     uri = os.environ.get("SMOLBENCH_RESULTS_S3", "").strip()
     if not uri:
-        results = load_study_config().results
+        uri = default_results_uri()
         logging.info(
             "resolve_results_location: SMOLBENCH_RESULTS_S3 is unset/empty; "
-            f"falling back to the committed study bucket ({results.bucket!r})."
+            f"falling back to the committed study results ({uri!r})."
         )
-        return results.bucket, results.base_prefix
     return parse_s3_uri(uri)
 
 
@@ -144,16 +107,6 @@ def format_run_ts(when: datetime) -> str:
     ``when`` must already be UTC because the literal ``"Z"`` is not converted. Microseconds
     are carried because this stamp is a run's only identity: two writes to one address within
     a second would otherwise share a key, and ``put_object`` would overwrite rather than log.
-
-    Parameters
-    ----------
-    when : datetime
-        UTC datetime to format.
-
-    Returns
-    -------
-    str
-        Formatted UTC timestamp.
     """
     return when.strftime("%Y%m%dT%H%M%S.%fZ")
 
@@ -164,17 +117,9 @@ def experiment_name(results_dir: Path, prefix: str = "") -> str:
     Notebook result paths use the notebook name; the repository root maps to ``""`` rather
     than ``"."``.
 
-    Parameters
-    ----------
-    results_dir : Path
-        Results directory under ``repo_root()``.
-    prefix : str, optional
-        Optional prefix folded into the experiment directory name.
-
-    Returns
-    -------
-    str
-        Experiment segment for an S3 log key.
+    Args:
+        results_dir: Results directory under ``repo_root()``.
+        prefix: Optional prefix folded into the experiment segment (trailing ``"_"`` stripped).
     """
     rel = results_dir.resolve().relative_to(repo_root())
     parts = rel.parts
@@ -207,98 +152,59 @@ class ResultsStore(abc.ABC):
 
     @abc.abstractmethod
     def exists(self, addr: ReplicateAddress) -> bool:
-        """Return whether a replicate result is already stored at `addr`.
+        """Return whether a replicate result is already stored at ``addr``.
 
         S3 counts superseded runs so resume checks do not re-bill them; backend failures propagate.
-
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate address to check.
-
-        Returns
-        -------
-        bool
-            Whether a replicate result is already stored.
         """
 
     @abc.abstractmethod
     def dump_marks(
         self, marks: Marks, addr: ReplicateAddress, run_ts: datetime
     ) -> None:
-        """Persist `marks` for `addr`, stamped with `run_ts`.
+        """Persist ``marks`` for ``addr``, stamped with ``run_ts``.
 
-        No existence check; a caller wanting resume-skip calls ``exists`` first.
-
-        Parameters
-        ----------
-        marks : Marks
-            Replicate result to persist.
-        addr : ReplicateAddress
-            Destination replicate address.
-        run_ts : datetime
-            Collection timestamp recorded for this replicate run.
+        Performs no existence check; a caller wanting resume-skip calls ``exists`` first.
         """
 
     @abc.abstractmethod
     def load_marks(self, addr: ReplicateAddress) -> Marks:
-        """Deserialize the replicate result stored/logged at `addr`.
+        """Deserialize the replicate result stored or logged at ``addr``.
 
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate address to load.
+        Returns:
+            The single local file, or on S3 the earliest surviving logged run.
 
-        Returns
-        -------
-        Marks
-            The single local file, or on S3 the earliest logged run.
-
-        Raises
-        ------
-        FileNotFoundError
-            When nothing is stored/logged for `addr` (S3 names the missing prefix).
+        Raises:
+            FileNotFoundError: When no surviving result exists for ``addr`` (S3 names the
+                missing prefix).
         """
 
     @abc.abstractmethod
     def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
-        """List every seed with at least one surviving stored/logged replicate.
+        """List every seed with at least one surviving stored or logged replicate.
 
         Superseded-only seeds are omitted so a listing is always loadable; ``exists`` is the
         marker-blind resume check.
 
-        Parameters
-        ----------
-        model : Optional[str]
-            The S3 key dimension; None yields [].
-        tag : str
-            The local key dimension.
-        info : str
-            Condition information dimension.
+        Args:
+            model: S3 key dimension; ``None`` yields ``[]``.
+            tag: Local key dimension.
+            info: Condition information dimension.
 
-        Returns
-        -------
-        list[int]
-            A sorted, distinct list (a seed re-collected many times counts once).
+        Returns:
+            Sorted, distinct seed values (a seed re-collected many times counts once).
         """
 
     @abc.abstractmethod
     def supersede_all(self, addr: ReplicateAddress, reason: str) -> int:
-        """Retire every currently-surviving run stored/logged at `addr`.
+        """Retire every currently surviving run stored or logged at ``addr``.
 
         S3 writes markers rather than changing immutable runs; local storage renames files.
 
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Address whose surviving runs are retired.
-        reason : str
-            Freeform operator-facing text naming why the retirement happened.
+        Args:
+            reason: Freeform operator-facing text describing why the retirement happened.
 
-        Returns
-        -------
-        int
-            How many runs were retired.
+        Returns:
+            Number of retired runs.
         """
 
     @abc.abstractmethod
@@ -319,86 +225,36 @@ class LocalResultsStore(ResultsStore):
         return f"{self.prefix}{tag}_{info}"
 
     def path(self, addr: ReplicateAddress) -> Path:
-        """Return the replicate file for `addr`.
+        """Return the replicate file path for ``addr``.
 
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate to locate.
-
-        Returns
-        -------
-        Path
+        Returns:
             ``{root}/{prefix}{tag}_{info}/rep_{seed}.yaml``.
         """
         return self.root / self._dirname(addr.tag, addr.info) / f"rep_{addr.seed}.yaml"
 
     def exists(self, addr: ReplicateAddress) -> bool:
-        """Return whether the local result file exists.
-
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate address to check.
-
-        Returns
-        -------
-        bool
-            Whether the local result file exists.
-        """
+        """Return whether the local result file exists."""
         return self.path(addr).exists()
 
     def dump_marks(
         self, marks: Marks, addr: ReplicateAddress, run_ts: datetime
     ) -> None:
-        """Persist marks in the local layout; ``run_ts`` is unused.
-
-        Parameters
-        ----------
-        marks : Marks
-            Replicate result to persist.
-        addr : ReplicateAddress
-            Destination replicate address.
-        run_ts : datetime
-            Collection timestamp ignored by the local store.
-        """
+        """Persist marks in the local layout; ``run_ts`` is unused."""
         path = self.path(addr)
         path.parent.mkdir(parents=True, exist_ok=True)
         marks.dump(path)
 
     def load_marks(self, addr: ReplicateAddress) -> Marks:
-        """Load local marks.
-
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate address to load.
-
-        Returns
-        -------
-        Marks
-            Deserialized local result.
-        """
+        """Load local marks for ``addr``."""
         return Marks.load(self.path(addr))
 
     def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
-        """List seeds from local ``rep_*.yaml`` files.
+        """List sorted seeds from local ``rep_*.yaml`` files.
 
         Malformed and superseded filenames fail integer parsing and are skipped.
 
-        Parameters
-        ----------
-        model : Optional[str]
-            Ignored by the local store.
-        tag : str
-            Local key dimension.
-        info : str
-            Condition information dimension.
-
-        Returns
-        -------
-        list[int]
-            Sorted seed values from local replicate filenames.
+        Args:
+            model: Ignored by the local store.
         """
         dirpath = self.root / self._dirname(tag, info)
         seeds: set[int] = set()
@@ -410,86 +266,41 @@ class LocalResultsStore(ResultsStore):
                 continue
         return sorted(seeds)
 
-    def supersede(self, addr: ReplicateAddress, reason: str) -> Optional[Path]:
-        """Retire a local run by renaming it to an ignored filename.
+    def supersede_all(self, addr: ReplicateAddress, reason: str) -> int:
+        """Retire the local run by renaming it to an ignored filename.
 
-        Same-second supersedes share a destination, preserving the one-file-per-address layout;
-        the bytes survive on disk, so an operator can restore them by renaming back.
+        Same-microsecond supersedes share a destination, preserving the one-file-per-address
+        layout; the bytes survive on disk, so an operator can restore them by renaming back.
 
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Address of the stored run to retire.
-        reason : str
-            Logged only, at INFO level.
+        Args:
+            reason: Logged only, at INFO level.
 
-        Returns
-        -------
-        Optional[Path]
-            Renamed file's new path.
+        Returns:
+            Number of retired local runs: zero or one.
         """
         path = self.path(addr)
         if not path.exists():
-            return None
+            return 0
         retired = path.with_name(
             f"{path.stem}{LOCAL_SUPERSEDED_INFIX}{format_run_ts(utcnow())}.yaml"
         )
         os.replace(path, retired)
-        logging.info(f"LocalResultsStore.supersede: {path} -> {retired} ({reason})")
-        return retired
-
-    def supersede_all(self, addr: ReplicateAddress, reason: str) -> int:
-        """Retire the local run and return zero or one.
-
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Address whose local run is retired.
-        reason : str
-            Operator-facing retirement reason.
-
-        Returns
-        -------
-        int
-            Number of retired local runs.
-        """
-        return 1 if self.supersede(addr, reason) is not None else 0
+        logging.info(f"LocalResultsStore.supersede_all: {path} -> {retired} ({reason})")
+        return 1
 
     def describe(self) -> str:
         """See ``ResultsStore.describe``."""
         return str(self.root)
 
 
-def _parse_log_entry(rel: str) -> Optional[tuple[int, str, str]]:
-    """Parse an S3 key remainder into ``(seed, info, run_ts)``, or ``None``.
+#: One replicate's logged runs ``{run_ts: (key, etag)}`` and its supersession-marker stamps.
+_Cell = tuple[dict[str, tuple[str, Optional[str]]], set[str]]
 
-    S3 listings are untrusted, so non-matching keys are skipped.
 
-    Parameters
-    ----------
-    rel : str
-        Key remainder with its leading log prefix removed.
-
-    Returns
-    -------
-    Optional[tuple[int, str, str]]
-        Parsed seed, info, and run timestamp, or None.
-    """
-    parts = rel.split("/")
-    if len(parts) != 2:
-        return None
-    seed_part, filename = parts
-    if not seed_part.startswith("seed=") or not filename.endswith(".yaml"):
-        return None
-    try:
-        seed = int(seed_part[len("seed=") :])
-    except ValueError:
-        return None
-    stem = filename[: -len(".yaml")]
-    info, sep, run_ts = stem.partition("--")
-    if not sep:
-        return None
-    return seed, info, run_ts
+def _survivors(cell: _Cell) -> list[str]:
+    """Return ascending run stamps without sibling supersession markers."""
+    runs, markers = cell
+    return sorted(runs.keys() - markers)
 
 
 @dataclass(frozen=True)
@@ -543,16 +354,6 @@ class S3ResultsStore(ResultsStore):
         """Return whether an S3 run exists; ``None`` model returns ``False``.
 
         Listing avoids treating credential failures as absence.
-
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate address to check.
-
-        Returns
-        -------
-        bool
-            Whether any logged run exists.
         """
         if addr.model is None:
             return False
@@ -568,16 +369,9 @@ class S3ResultsStore(ResultsStore):
     ) -> None:
         """Write marks under a timestamped S3 key.
 
-        A ``None`` model is refused because immutable logs cannot correct a bad key.
-
-        Parameters
-        ----------
-        marks : Marks
-            Replicate result to persist.
-        addr : ReplicateAddress
-            Destination replicate address.
-        run_ts : datetime
-            Timestamp embedded in the logged key.
+        Raises:
+            ValueError: When ``addr.model`` is ``None``, because immutable logs cannot correct a
+                bad key.
         """
         if addr.model is None:
             # model=None is the READ-only tag-lookup shape; the append-only
@@ -596,76 +390,77 @@ class S3ResultsStore(ResultsStore):
             Bucket=self.bucket, Key=key, Body=marks.dumps().encode()
         )
 
-    def _list_run_partition(self, addr: ReplicateAddress) -> "tuple[list[str], int]":
-        """List run stamps and supersession markers in one traversal.
+    def _scan(self, model: Optional[str], narrow: str = "") -> dict[tuple[int, str], _Cell]:
+        """List one model's log in a single traversal, the only reader of its key layout.
 
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate address whose run partition is listed.
+        Selection happens after the traversal, so every marker shares the runs' snapshot. S3
+        listings are untrusted: keys other than ``seed=<int>/<info>--<run_ts>`` plus ``.yaml``
+        or the marker suffix are skipped.
 
-        Returns
-        -------
-        tuple[list[str], int]
-            ``(survivor_run_ts, marker_count)``: survivors sorted ascending.
+        Args:
+            narrow: Further listing prefix below the model prefix.
+
+        Returns:
+            ``{(seed, info): (runs, marker_stamps)}``; a stray marker gives empty ``runs``.
         """
-        prefix = self._info_prefix(addr.model, addr.seed, addr.info)
-        client = self._client()
-        paginator = client.get_paginator("list_objects_v2")
-        marker_stamps: set[str] = set()
-        run_stamps: list[str] = []
-        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+        model_prefix = f"{self.log_prefix}/{model}/"
+        paginator = self._client().get_paginator("list_objects_v2")
+        cells: dict[tuple[int, str], _Cell] = {}
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=model_prefix + narrow):
             for obj in page.get("Contents", []):
-                rest = obj["Key"][len(prefix) :]
-                if rest.endswith(S3_SUPERSEDED_SUFFIX):
-                    marker_stamps.add(rest[: -len(S3_SUPERSEDED_SUFFIX)])
-                elif rest.endswith(".yaml"):
-                    run_stamps.append(rest[: -len(".yaml")])
-        survivors = sorted(ts for ts in run_stamps if ts not in marker_stamps)
-        return survivors, len(marker_stamps)
+                key = obj["Key"]
+                rel = key[len(model_prefix) :]
+                marker = rel.endswith(S3_SUPERSEDED_SUFFIX)
+                if marker:
+                    rel = rel[: -len(S3_SUPERSEDED_SUFFIX)] + ".yaml"
+                parts = rel.split("/")
+                if len(parts) != 2:
+                    continue
+                seed_part, filename = parts
+                if not seed_part.startswith("seed=") or not filename.endswith(".yaml"):
+                    continue
+                try:
+                    seed = int(seed_part[len("seed=") :])
+                except ValueError:
+                    continue
+                # The last "--" ends the info name: a stamp never holds one, an arm may.
+                info, sep, run_ts = filename[: -len(".yaml")].rpartition("--")
+                if not sep:
+                    continue
+                runs, markers = cells.setdefault((seed, info), ({}, set()))
+                if marker:
+                    markers.add(run_ts)
+                else:
+                    runs.setdefault(run_ts, (key, obj.get("ETag")))
+        return cells
+
+    def _cell(self, addr: ReplicateAddress) -> _Cell:
+        """Scan only `addr`'s own runs and markers."""
+        cells = self._scan(addr.model, f"seed={addr.seed}/{addr.info}--")
+        return cells.get((addr.seed, addr.info), ({}, set()))
 
     def list_runs(self, addr: ReplicateAddress) -> "list[str]":
-        """Return ascending run stamps without sibling supersession markers.
-
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate address whose surviving runs are listed.
-
-        Returns
-        -------
-        list[str]
-            Surviving run timestamps in ascending order.
-        """
-        survivors, _marker_count = self._list_run_partition(addr)
-        return survivors
+        """Return ascending run stamps without sibling supersession markers."""
+        return _survivors(self._cell(addr))
 
     def load_marks(self, addr: ReplicateAddress) -> Marks:
         """Load the earliest surviving S3 run.
 
-        Missing survivors report whether markers retired prior runs.
-
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Replicate address to load.
-
-        Returns
-        -------
-        Marks
-            Deserialized earliest surviving logged result.
+        Raises:
+            FileNotFoundError: When no surviving run exists; notes if markers retired prior runs.
         """
         prefix = self._info_prefix(addr.model, addr.seed, addr.info)
-        survivors, marker_count = self._list_run_partition(addr)
+        runs, markers = self._cell(addr)
+        survivors = _survivors((runs, markers))
         if not survivors:
-            if marker_count:
+            if markers:
                 raise FileNotFoundError(
                     f"no surviving logged run under s3://{self.bucket}/{prefix} "
-                    f"-- {marker_count} logged run(s) there were superseded "
+                    f"-- {len(markers)} logged run(s) there were superseded "
                     "and never replaced"
                 )
             raise FileNotFoundError(f"no logged run under s3://{self.bucket}/{prefix}")
-        earliest_key = prefix + survivors[0] + ".yaml"
+        earliest_key, _etag = runs[survivors[0]]
         obj = self._client().get_object(Bucket=self.bucket, Key=earliest_key)
         return Marks.loads(obj["Body"].read().decode())
 
@@ -674,19 +469,15 @@ class S3ResultsStore(ResultsStore):
 
         The run stamp need not exist; a stray marker is harmless.
 
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Address of the logged run to retire.
-        run_ts : str
-            The fixed-width stamp exactly as it appears in the run's key, not a `datetime`.
-        reason : str
-            Freeform operator-facing text stored in the marker body.
+        Args:
+            run_ts: Fixed-width stamp exactly as it appears in the run's key, not a ``datetime``.
+            reason: Freeform operator-facing text stored in the marker body.
 
-        Returns
-        -------
-        str
+        Returns:
             Key of the written supersession marker.
+
+        Raises:
+            ValueError: When ``addr.model`` is ``None``.
         """
         if addr.model is None:
             raise ValueError(
@@ -708,16 +499,10 @@ class S3ResultsStore(ResultsStore):
     def supersede_all(self, addr: ReplicateAddress, reason: str) -> int:
         """Retire every surviving S3 run; repeated calls return zero.
 
-        Parameters
-        ----------
-        addr : ReplicateAddress
-            Address whose surviving runs are retired.
-        reason : str
-            Operator-facing retirement reason.
+        Args:
+            reason: Operator-facing retirement reason.
 
-        Returns
-        -------
-        int
+        Returns:
             Number of retired logged runs.
         """
         survivors = self.list_runs(addr)
@@ -732,45 +517,18 @@ class S3ResultsStore(ResultsStore):
         next, and ``load_marks`` has nothing to serve there. Resume checks stay marker-blind
         through ``exists``.
 
-        Parameters
-        ----------
-        model : Optional[str]
-            S3 model key dimension; None returns an empty list.
-        tag : str
-            Unused on this backend.
-        info : str
-            Condition information dimension.
+        Args:
+            tag: Unused on this backend.
 
-        Returns
-        -------
-        list[int]
-            Sorted seed values with logged entries for `info`.
+        Returns:
+            Sorted seed values with surviving logged entries for ``info``.
         """
         if model is None:
             return []
-        client = self._client()
-        paginator = client.get_paginator("list_objects_v2")
-        list_prefix = f"{self.log_prefix}/{model}/"
-        # Select after traversal so every marker shares the listing snapshot.
-        run_stamps: dict[int, set[str]] = {}
-        marker_stamps: dict[int, set[str]] = {}
-        for page in paginator.paginate(Bucket=self.bucket, Prefix=list_prefix):
-            for obj in page.get("Contents", []):
-                rel = obj["Key"][len(list_prefix) :]
-                stamps = run_stamps
-                if rel.endswith(S3_SUPERSEDED_SUFFIX):
-                    rel = rel[: -len(S3_SUPERSEDED_SUFFIX)] + ".yaml"
-                    stamps = marker_stamps
-                parsed = _parse_log_entry(rel)
-                if parsed is None:
-                    continue
-                seed, entry_info, run_ts = parsed
-                if entry_info == info:
-                    stamps.setdefault(seed, set()).add(run_ts)
         return sorted(
             seed
-            for seed, runs in run_stamps.items()
-            if runs - marker_stamps.get(seed, set())
+            for (seed, entry_info), cell in self._scan(model).items()
+            if entry_info == info and _survivors(cell)
         )
 
     def describe(self) -> str:
@@ -781,21 +539,14 @@ class S3ResultsStore(ResultsStore):
 def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
     """Resolve the local or S3 store for ``results_dir``.
 
-    Validate an S3 URI before the hermetic local fallback so typos do not silently lose results.
-    Configured regions apply only to the project's bucket.
-    Read at call time, not import: a notebook runs ``load_dotenv`` after importing smolbench.
+    Validates ``SMOLBENCH_RESULTS_S3`` before the hermetic local fallback so typos do not
+    silently lose results. Configured regions apply only to the project's bucket. Environment
+    variables (``SMOLBENCH_RESULTS_S3``, ``SMOLBENCH_RESULTS_S3_REGION``, ``AWS_REGION``) are
+    read at call time, not import: notebooks run ``load_dotenv`` after importing smolbench.
 
-    Parameters
-    ----------
-    results_dir : Path
-        Need not exist -- resolved non-strictly.
-    prefix : str, optional
-        Becomes `LocalResultsStore.prefix`, or folds into `S3ResultsStore.experiment`.
-
-    Returns
-    -------
-    ResultsStore
-        Local or S3 results store for the experiment.
+    Args:
+        results_dir: Need not exist; resolved non-strictly.
+        prefix: Becomes ``LocalResultsStore.prefix``, or folds into ``S3ResultsStore.experiment``.
     """
     uri = os.environ.get("SMOLBENCH_RESULTS_S3", "").strip()
     if not uri:
@@ -829,48 +580,15 @@ def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
     )
 
 
-def _etag_md5(etag: Optional[str]) -> Optional[str]:
-    """Extract a single-part object MD5 from an S3 ``ETag`` value.
-
-    Parameters
-    ----------
-    etag : Optional[str]
-        S3 ETag value.
-
-    Returns
-    -------
-    Optional[str]
-        Unquoted hex digest iff `etag` is a single-part upload's whole-object MD5.
-    """
-    if not etag:
-        return None
-    unquoted = etag.strip('"')
-    if "-" in unquoted:
-        return None
-    return unquoted
-
-
 def _resolve_download_path(resolved_dir: Path, rel: str, key: str) -> Path:
     """Join an untrusted S3-derived path under ``resolved_dir``.
 
-    Parameters
-    ----------
-    resolved_dir : Path
-        Resolved local results directory.
-    rel : str
-        Destination path relative to `resolved_dir`.
-    key : str
-        S3 key being downloaded.
+    Args:
+        rel: Destination path relative to ``resolved_dir``.
+        key: S3 key being downloaded, named in errors.
 
-    Returns
-    -------
-    Path
-        Validated destination path.
-
-    Raises
-    ------
-    ValueError
-        Naming `key` when the destination equals or lies outside `resolved_dir`.
+    Raises:
+        ValueError: When the destination equals or lies outside ``resolved_dir``.
     """
     candidate = (resolved_dir / rel).resolve()
     if candidate == resolved_dir or not candidate.is_relative_to(resolved_dir):
@@ -884,24 +602,21 @@ def _resolve_download_path(resolved_dir: Path, rel: str, key: str) -> Path:
 def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> int:
     """Copy earliest surviving S3 runs into the local analysis layout.
 
-    Selection must match ``load_marks``; collect markers and candidates in one listing to use a
-    consistent snapshot. Skip only matching single-part ETag MD5s, since size can match regrades.
-    One-way and destructive: overwrites local files and never touches the log, so a local-only
+    Selects as ``load_marks`` does, from one listing per model. Skips only matching single-part
+    ETag MD5s, since size can match regrades. One-way and destructive: overwrites local files,
+    removes local copies of superseded-only runs, and never touches the log, so a local-only
     regrade is silently destroyed.
 
-    Parameters
-    ----------
-    results_dir : Path
-        Local directory receiving downloaded logs.
-    tags : Mapping[str, str]
-        ``{model: tag}`` (an experiment's `archetype_tags`).
-    prefix : str, optional
-        Forwarded to :func:`experiment_name`, and used in each local directory name.
+    Args:
+        tags: ``{model: tag}`` mapping (an experiment's ``archetype_tags``).
+        prefix: Forwarded to ``experiment_name`` and used in each local directory name.
 
-    Returns
-    -------
-    int
+    Returns:
         Count of objects actually downloaded, excluding those skipped as identical.
+
+    Raises:
+        RuntimeError: When ``SMOLBENCH_RESULTS_S3`` is unset/empty or ``results_dir`` resolves to
+            a local store.
     """
     store = resolve_store(results_dir, prefix)
     if not isinstance(store, S3ResultsStore):
@@ -920,65 +635,27 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
 
     resolved_dir = results_dir.resolve()
     client = store._client()
-    paginator = client.get_paginator("list_objects_v2")
     downloaded = 0
     skipped = 0
     for model, tag in tags.items():
-        list_prefix = f"{store.log_prefix}/{model}/"
-        # Select after traversal so every marker shares the listing snapshot.
-        superseded: dict[tuple[int, str], set[str]] = {}
-        # Retain candidates until every marker is known.
-        candidates: dict[tuple[int, str], list[tuple[str, str, object]]] = {}
-        for page in paginator.paginate(Bucket=store.bucket, Prefix=list_prefix):
-            for obj in page.get("Contents", []):
-                key = obj["Key"]
-                if key.endswith(S3_SUPERSEDED_SUFFIX):
-                    rel = key[len(list_prefix) : -len(S3_SUPERSEDED_SUFFIX)] + ".yaml"
-                    parsed = _parse_log_entry(rel)
-                    if parsed is None:
-                        continue
-                    seed, info, run_ts = parsed
-                    superseded.setdefault((seed, info), set()).add(run_ts)
-                    continue
-                if key.endswith("/"):
-                    continue
-                parsed = _parse_log_entry(key[len(list_prefix) :])
-                if parsed is None:
-                    continue
-                seed, info, run_ts = parsed
-                candidates.setdefault((seed, info), []).append(
-                    (run_ts, key, obj.get("ETag"))
-                )
-
-        # Must match ``load_marks`` selection.
-        earliest: dict[tuple[int, str], tuple[str, str, object]] = {}
-        for seed_info, rows in candidates.items():
-            marker_stamps = superseded.get(seed_info, ())
-            surviving = [row for row in rows if row[0] not in marker_stamps]
-            if surviving:
-                earliest[seed_info] = min(surviving, key=lambda row: row[0])
-            elif marker_stamps:
-                # Remove the local copy of a run the log no longer serves.
-                seed, info = seed_info
-                stale = _resolve_download_path(
-                    resolved_dir, f"{prefix}{tag}_{info}/rep_{seed}.yaml", "superseded"
-                )
-                stale.unlink(missing_ok=True)
-
-        for (seed, info), (_run_ts, key, etag) in earliest.items():
-            local_rel = f"{prefix}{tag}_{info}/rep_{seed}.yaml"
+        for (seed, info), (runs, markers) in store._scan(model).items():
+            if not runs:
+                continue  # A stray marker retires nothing, so the local file stays.
+            survivors = _survivors((runs, markers))
+            key, etag = runs[survivors[0] if survivors else min(runs)]
             # Validate before filesystem changes.
-            local_path = _resolve_download_path(resolved_dir, local_rel, key)
-            etag_md5 = _etag_md5(etag)
-            if (
-                local_path.exists()
-                and etag_md5 is not None
-                # Cache check, not security; FIPS permits this flag.
-                and etag_md5
-                == hashlib.md5(
-                    local_path.read_bytes(), usedforsecurity=False
-                ).hexdigest()
-            ):
+            local_path = _resolve_download_path(
+                resolved_dir, f"{prefix}{tag}_{info}/rep_{seed}.yaml", key
+            )
+            if not survivors:
+                # Remove the local copy of a run the log no longer serves.
+                local_path.unlink(missing_ok=True)
+                continue
+            # A multipart ETag contains "-", so it never equals a digest. Cache check, not
+            # security; FIPS permits this flag.
+            if local_path.exists() and (etag or "").strip('"') == hashlib.md5(
+                local_path.read_bytes(), usedforsecurity=False
+            ).hexdigest():
                 skipped += 1
                 continue
             local_path.parent.mkdir(parents=True, exist_ok=True)
@@ -999,17 +676,10 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the S3-to-local sync CLI.
 
-    Repeated ``--tag MODEL=TAG`` values split at the first ``"="``; later model entries replace
-    earlier ones.
+    Repeated ``--tag MODEL=TAG`` values split at the first ``"="``; later entries for the same
+    model replace earlier ones.
 
-    Parameters
-    ----------
-    argv : Sequence[str] | None, optional
-        Command-line arguments passed to the parser.
-
-    Returns
-    -------
-    int
+    Returns:
         CLI status code.
     """
     import argparse

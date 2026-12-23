@@ -30,43 +30,33 @@ class Experiment:
 
     Frozen configuration prevents mid-run changes.
 
-    Parameters
-    ----------
-    notebook_dir : str
-        Notebook directory containing the experiment's results.
-    archetype_tags : Mapping[str, str]
-        Mapping from model names to result-directory tags.
-    make_quizzes : Callable[[int, str], Dict[str, Quiz]]
-        Factory creating quizzes for a seed and model.
-    info_types : Tuple[str, ...]
-        Study-specific information arms in serialization order; no default.
-    n_replicates : int, optional
-        Number of replicate seeds.
-    base_seed : int, optional
-        First replicate seed; defaults to 0.
-    prefix : str, optional
-        Result-directory namespace prefix.
-    state_file : str, optional
-        Repo-relative EC2 state-file name; defaults to
-        ``.ec2_state_<experiment_tag>.json`` so distinct experiments never
-        reattach to each other's instance. Tags are restricted to a
-        filename-safe charset.
-    experiment_tag : str, optional
-        Explicit tag, else the driver's exported ``EC2_EXPERIMENT_TAG``, else
-        the study's standalone tag; sharded experiments get a
-        ``-s<index>of<count>`` suffix if not already present, so shards never
-        share an instance. Resolved and frozen at construction.
-    shard : Tuple[int, int], optional
-        ``(index, count)`` stride for disjoint shard seed subsets; concurrent
-        shards get distinct ``experiment_tag`` values and derived state files.
-    force_seeds : frozenset[int], optional
-        Seeds to collect despite resume skipping them.
+    Attributes:
+        notebook_dir: Notebook directory containing the experiment's results.
+        archetype_tags: Mapping from model names to result-directory tags;
+            copied at construction so it does not alias a caller mapping.
+        make_quizzes: Factory creating quizzes for a seed and model.
+        info_types: Study-specific information arms in serialization order;
+            no default.
+        n_replicates: Number of replicate seeds.
+        base_seed: First replicate seed.
+        prefix: Result-directory namespace prefix.
+        state_file: Repo-relative EC2 state-file name; defaults to
+            ``.ec2_state_<experiment_tag>.json`` so distinct experiments never
+            reattach to each other's instance. Tags are restricted to a
+            filename-safe charset.
+        experiment_tag: Explicit tag, else the driver's exported
+            ``EC2_EXPERIMENT_TAG``, else the study's standalone tag. Sharded
+            experiments get a ``-s<index>of<count>`` suffix if not already
+            present, so shards never share an instance. Resolved and frozen at
+            construction.
+        shard: ``(index, count)`` stride for disjoint shard seed subsets;
+            concurrent shards get distinct ``experiment_tag`` values and derived
+            state files.
+        force_seeds: Seeds to collect despite resume skipping them.
 
-    Raises
-    ------
-    ValueError
-        If ``state_file`` is blank, ``experiment_tag`` is unsafe (see
-        ``validate_experiment_tag``), or shard bounds are invalid.
+    Raises:
+        ValueError: If ``state_file`` is blank, ``experiment_tag`` is unsafe
+            (see ``validate_experiment_tag``), or shard bounds are invalid.
     """
 
     notebook_dir: str
@@ -117,10 +107,8 @@ class Experiment:
 
         Striding balances shard sizes.
 
-        Returns
-        -------
-        Tuple[int, ...]
-            This shard's seeds, ``base_seed + r`` strided by the shard.
+        Returns:
+            Seeds ``base_seed + r`` strided by ``shard``.
         """
         every = tuple(self.base_seed + r for r in range(self.n_replicates))
         if self.shard is None:
@@ -132,9 +120,7 @@ class Experiment:
     def results_dir(self) -> Path:
         """Return the repo-rooted results directory, never cwd-relative.
 
-        Returns
-        -------
-        Path
+        Returns:
             ``repo_root()/notebooks/<notebook_dir>/results``.
         """
         return repo_root() / "notebooks" / self.notebook_dir / "results"
@@ -144,11 +130,6 @@ class Experiment:
         """Return the cached :class:`ReplicateHarness`.
 
         ``cached_property`` writes ``__dict__`` despite dataclass freezing.
-
-        Returns
-        -------
-        ReplicateHarness
-            Harness configured for this experiment's seeds and result store.
         """
         return ReplicateHarness(
             results_dir=self.results_dir,
@@ -184,9 +165,7 @@ class Experiment:
         ``EC2_*`` provisioning knobs are process-global; consolidation is
         tracked in issue #19.
 
-        Returns
-        -------
-        ModuleType
+        Returns:
             The ``smolbench.evals.providers.ec2`` module.
         """
         self._apply_env()
@@ -197,16 +176,14 @@ class Experiment:
     def provision(self) -> Dict[str, Any]:
         """Provision or reattach to this experiment's EC2 spot instance.
 
-        This is a billed AWS call. Print the receipt so it remains visible
+        This is a billed AWS call. Prints the receipt so it remains visible
         regardless of logging configuration.
 
-        Returns
-        -------
-        Dict[str, Any]
+        Returns:
             EC2 instance state as persisted to ``EC2_STATE_FILE``:
             ``instance_id``, ``region``, ``availability_zone``,
             ``instance_type``, ``public_ip``, ``security_group_id``, and the
-            secrets ``control_token`` / ``vllm_api_key`` — do not log the dict.
+            secrets ``control_token`` and ``vllm_api_key``. Do not log the dict.
         """
         ec2 = self._ec2()
         state = ec2.provision_spot_instance()
@@ -228,22 +205,17 @@ class Experiment:
 
         Resuming is safe because serving and collection are idempotent.
 
-        Parameters
-        ----------
-        model : str
-            Must be a key of both ``archetype_tags`` and ``ec2.EC2_DEPLOY_SPECS``.
-        extra_args : Optional[dict[str, Any]], optional
-            Arguments forwarded to ``run_replicates``.
-        max_parallel : Optional[int], optional
-            Maximum parallel requests forwarded to ``run_replicates``.
-        request_timeout : int, optional
-            Request timeout; CoT archetypes need a longer budget.
+        Args:
+            model: Key of both ``archetype_tags`` and ``ec2.EC2_DEPLOY_SPECS``.
+            extra_args: Arguments forwarded to ``run_replicates``.
+            max_parallel: Maximum parallel requests forwarded to
+                ``run_replicates``.
+            request_timeout: Request timeout; CoT archetypes need a longer
+                budget.
 
-        Raises
-        ------
-        KeyError
-            If ``model`` is not a key of ``archetype_tags`` or
-            ``EC2_DEPLOY_SPECS``.
+        Raises:
+            KeyError: If ``model`` is not a key of ``archetype_tags`` or
+                ``EC2_DEPLOY_SPECS``.
         """
         ec2 = self._ec2()
         # Avoid a billed model load when resume has nothing outstanding.
@@ -253,7 +225,6 @@ class Experiment:
             )
             return
 
-        # ``run_replicates`` omits ``None`` evaluation arguments.
         with ec2.serve_model(model):
             self.harness.run_replicates(
                 model,
@@ -269,15 +240,11 @@ class Experiment:
 
         Reads may use S3 but do not invoke EC2 or inference.
 
-        Parameters
-        ----------
-        model : str
-            Key of ``archetype_tags``.
+        Args:
+            model: Key of ``archetype_tags``.
 
-        Raises
-        ------
-        KeyError
-            ``model`` is not a key of ``archetype_tags``.
+        Raises:
+            KeyError: If ``model`` is not a key of ``archetype_tags``.
         """
         self.harness.summarize(model)
 
@@ -286,15 +253,11 @@ class Experiment:
 
         Reads S3 only; no EC2 or inference calls.
 
-        Returns
-        -------
-        int
+        Returns:
             Number of result files written locally.
 
-        Raises
-        ------
-        RuntimeError
-            If the store is not S3-backed.
+        Raises:
+            RuntimeError: If the store is not S3-backed.
         """
         return self.harness.sync_down()
 
@@ -302,11 +265,6 @@ class Experiment:
         """Return the provisioned instance's control-agent status.
 
         This billed AWS call diagnoses lifecycle problems without serving.
-
-        Returns
-        -------
-        Dict[str, Any]
-            Control-agent status payload from the provisioned instance.
         """
         ec2 = self._ec2()
         return ec2.agent_status()
@@ -324,20 +282,16 @@ class Experiment:
 def validate_experiment_tag(tag: str, lane: Optional[str]) -> None:
     """Raise for an unsafe experiment lifecycle tag.
 
-    Reject empty, filename-unsafe, and bare fleet-prefix tags because recovery
+    Rejects empty, filename-unsafe, and bare fleet-prefix tags because recovery
     and teardown operate by tag.
 
-    Parameters
-    ----------
-    tag : str
-        Experiment tag to validate.
-    lane : str, optional
-        Optional lane suffix already appended to ``tag``.
+    Args:
+        tag: Experiment tag to validate.
+        lane: Optional lane suffix already appended to ``tag``.
 
-    Raises
-    ------
-    ValueError
-        If ``tag`` is unsafe (charset, length, emptiness, bare prefix).
+    Raises:
+        ValueError: If ``tag`` is unsafe (charset, length, emptiness, bare
+            prefix).
     """
     # Validate the study identity rather than its lane suffix.
     base = tag

@@ -18,20 +18,11 @@ class Tokenizer(Protocol):
     name: str
 
     def count(self, text: str) -> int:
-        """Count tokens in `text`.
+        """Count tokens in ``text``.
 
-        Must exclude special/BOS tokens: both compared prompts get the same chat-template wrap
-        downstream, so an inconsistent offset becomes an off-by-N in the match.
-
-        Parameters
-        ----------
-        text : str
-            Text to tokenize.
-
-        Returns
-        -------
-        int
-            Token count of `text`.
+        Excludes special/BOS tokens because both compared prompts get the same
+        chat-template wrap downstream, so an inconsistent offset becomes an
+        off-by-N in the match.
         """
         raise NotImplementedError
 
@@ -42,38 +33,30 @@ class HFTokenizer:
     def __init__(self, name: str, tokenizer: Any) -> None:
         """Wrap a constructed ``tokenizers.Tokenizer``.
 
-        Parameters
-        ----------
-        name : str
-            Name of the wrapped tokenizer.
-        tokenizer : Any
-            Duck-typed on ``encode(text, add_special_tokens=False).ids``.
+        Args:
+            name: Name of the wrapped tokenizer.
+            tokenizer: Duck-typed on ``encode(text, add_special_tokens=False)``
+                (``.ids`` and ``.offsets``), ``decode``, and ``token_to_id``.
         """
         self.name = name
         self._tokenizer = tokenizer
 
     @classmethod
     def from_repo(cls, repo_id: str, revision: str | None = None) -> "HFTokenizer":
-        """Load and cache `repo_id`'s tokenizer.
+        """Load ``repo_id``'s tokenizer from HuggingFace Hub.
 
-        Disable embedded truncation and padding because they would miscount prompts.
+        Disables embedded truncation and padding because they would miscount
+        prompts. Files are downloaded via ``hf_hub_download``; instances are
+        not cached here.
 
-        Parameters
-        ----------
-        repo_id : str
-            HuggingFace repository containing ``tokenizer.json``.
-        revision : str | None, optional
-            Git revision to fetch; ``None`` uses the repository default.
+        Args:
+            repo_id: HuggingFace repository containing ``tokenizer.json``.
+            revision: Git revision to fetch; ``None`` uses the repository
+                default.
 
-        Returns
-        -------
-        HFTokenizer
-            Loaded tokenizer wrapper with truncation and padding disabled.
-
-        Raises
-        ------
-        RuntimeError
-            If the repository does not provide a usable ``tokenizer.json``.
+        Raises:
+            RuntimeError: If the repository does not provide a usable
+                ``tokenizer.json``.
         """
         try:
             from huggingface_hub import hf_hub_download
@@ -107,16 +90,9 @@ class HFTokenizer:
         return len(self._tokenizer.encode(text, add_special_tokens=False).ids)
 
     def decode_tokens(self, ids: "list[int]") -> "list[str]":
-        """Return the text of each token id in `ids`, one string per id.
+        """Return the text of each token id in ``ids``, one string per id.
 
-        Parameters
-        ----------
-        ids : list[int]
-            Token ids to decode.
-
-        Returns
-        -------
-        list[str]
+        Returns:
             One decoded string per id, special tokens included.
         """
         return [
@@ -124,55 +100,31 @@ class HFTokenizer:
         ]
 
     def encode_ids(self, text: str) -> "list[int]":
-        """Return the exact token ids of `text`, adding no special tokens.
+        """Return the exact token ids of ``text``, adding no special tokens.
 
         For callers that rebuild a token sequence from text that already
         contains the chat template's special-token strings.
-
-        Parameters
-        ----------
-        text : str
-            Text to encode.
-
-        Returns
-        -------
-        list[int]
-            Token ids under this checkpoint's tokenizer.
         """
         return list(self._tokenizer.encode(text, add_special_tokens=False).ids)
 
     def encode_offsets(self, text: str) -> "list[tuple[int, int]]":
-        """Return each token's character span in `text`, adding no special tokens.
+        """Return each token's character span in ``text``, adding no special tokens.
 
-        Offsets are character (not byte) positions into `text`, so a token that
-        covers only part of a multi-byte character still has a well-defined
+        Offsets are character (not byte) positions into ``text``, so a token
+        that covers only part of a multi-byte character still has a well-defined
         span; decoding such a token alone would not.
 
-        Parameters
-        ----------
-        text : str
-            Text to encode.
-
-        Returns
-        -------
-        list[tuple[int, int]]
-            One ``(start, end)`` pair per id of ``encode_ids(text)``, same
-            order.
+        Returns:
+            One ``(start, end)`` pair per id of ``encode_ids(text)``, in the
+            same order.
         """
         return list(self._tokenizer.encode(text, add_special_tokens=False).offsets)
 
     def token_to_id(self, token: str) -> "int | None":
-        """Return the id of the vocabulary entry `token`, or None if absent.
+        """Return the id of the vocabulary entry ``token``, or None if absent.
 
-        Parameters
-        ----------
-        token : str
-            Exact vocabulary string, for example a special-token string.
-
-        Returns
-        -------
-        int | None
-            The id, or None when `token` is not in the vocabulary.
+        Args:
+            token: Exact vocabulary string, for example a special-token string.
         """
         return self._tokenizer.token_to_id(token)
 
@@ -214,19 +166,12 @@ def _pinned_revision(spec: Mapping[str, Any]) -> str | None:
 
 @functools.lru_cache(maxsize=None)
 def for_model(model: str) -> Tokenizer:
-    """Return the tokenizer for served alias `model`.
+    """Return the tokenizer for served alias ``model``.
 
-    Import ``ec2`` lazily so environment-derived settings are not frozen early.
+    Imports ``ec2`` lazily so environment-derived settings are not frozen early.
 
-    Parameters
-    ----------
-    model : str
-        A key of ``ec2.EC2_DEPLOY_SPECS``.
-
-    Returns
-    -------
-    Tokenizer
-        The tokenizer for the served checkpoint.
+    Args:
+        model: A key of ``ec2.EC2_DEPLOY_SPECS``.
     """
     from smolbench.evals.providers import ec2
 
@@ -267,20 +212,15 @@ _MAX_MATCH_ITERATIONS: int = 32
 def choose_whitespace_unit(tokenizer: Tokenizer) -> str:
     """Pick a near-one-token whitespace pad atom.
 
-    Parameters
-    ----------
-    tokenizer : Tokenizer
-        Tokenizer whose merge table is probed.
+    Args:
+        tokenizer: Tokenizer whose merge table is probed.
 
-    Returns
-    -------
-    str
+    Returns:
         The qualifying whitespace pad atom.
 
-    Raises
-    ------
-    ValueError
-        No candidate whitespace unit passed the tokenization checks.
+    Raises:
+        ValueError: If no candidate whitespace unit passes the tokenization
+            checks.
     """
     for unit in WHITESPACE_UNITS:
         if all(
@@ -303,26 +243,19 @@ def token_matched_noise_prompt(
     tokenizer: Tokenizer,
     unit: Optional[str] = None,
 ) -> str:
-    """Render `context` with whitespace to an exact token count.
+    """Render ``context`` with whitespace to an exact token count.
 
-    Padding only grows prompts; unreachable targets raise to preserve the length control.
+    Padding only grows prompts; unreachable targets raise to preserve the
+    length control.
 
-    Parameters
-    ----------
-    render : Callable[[str], str]
-        Called repeatedly, so it must be cheap and deterministic.
-    context : str
-        Context to pad with whitespace.
-    target_tokens : int
-        Exact token count for the rendered prompt.
-    tokenizer : Tokenizer
-        Must be the model under test's.
-    unit : str | None
-        Defaults to :func:`choose_whitespace_unit`'s pick.
+    Args:
+        render: Called repeatedly, so it must be cheap and deterministic.
+        context: Context to pad with whitespace.
+        target_tokens: Exact token count for the rendered prompt.
+        tokenizer: Must be the model under test's tokenizer.
+        unit: Defaults to :func:`choose_whitespace_unit`'s pick.
 
-    Returns
-    -------
-    str
+    Returns:
         Rendered prompt with exact target token count.
     """
     base: str = render(context)

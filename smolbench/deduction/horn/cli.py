@@ -28,20 +28,34 @@ DEFAULT_HEIGHT = 2
 
 
 def parse_seeds(spec: str) -> list[int]:
-    """Seeds from a comma list of numbers and ``a-b`` ranges, e.g. ``100-129,200``."""
+    """Parse seeds from a comma list of numbers and inclusive a-b ranges.
+
+    Duplicates are removed while preserving first occurrence.
+
+    Raises:
+        argparse.ArgumentTypeError: If spec is malformed or a range is inverted.
+    """
     out: list[int] = []
     for part in spec.split(","):
-        if "-" in part:
-            a, b = part.split("-")
-            out += list(range(int(a), int(b) + 1))
-        else:
-            out.append(int(part))
-    return out
+        lo, sep, hi = part.partition("-")
+        try:
+            first, last = int(lo), int(hi if sep else lo)
+        except ValueError:
+            first, last = 0, -1
+        if last < first:
+            raise argparse.ArgumentTypeError(
+                f"bad seed list {spec!r}: {part!r} is neither a seed nor a range such as 100-129"
+            )
+        out += range(first, last + 1)
+    return list(dict.fromkeys(out))
 
 
 def build_theory(seed: int, m: int, height: int = 2, alt_per_lemma: int = 5) -> Theory:
-    """The rung's theory for ``seed``: ``m`` chain lemmas, ``alt_per_lemma * m`` open
-    alternatives, every tree at depth ``height``."""
+    """Build the rung theory for a seed.
+
+    Contains m chain lemmas and alt_per_lemma * m open alternatives, with every
+    derivation tree at depth height.
+    """
     if m < 1 or alt_per_lemma < 0:
         raise ValueError("need m >= 1 and alt_per_lemma >= 0")
     th = generate(seed, m=m, height=height, n_extra=alt_per_lemma * m)
@@ -50,7 +64,13 @@ def build_theory(seed: int, m: int, height: int = 2, alt_per_lemma: int = 5) -> 
 
 
 def write_seed(out: Path, theory: Theory, arms: list[str], tok: Tokenizer) -> list[dict]:
-    """Render and certify ``arms`` of ``theory`` under ``out/s<seed>``."""
+    """Render and certify arms of theory under out/s<seed>.
+
+    Writes theory.json and <arm>/{prompt.md,system.md,meta.json} for each arm.
+
+    Raises:
+        RuntimeError: If an existing theory.json differs or certification fails.
+    """
     sd = out / f"s{theory.seed:04d}"
     sd.mkdir(parents=True, exist_ok=True)
     tj = sd / "theory.json"
@@ -95,10 +115,10 @@ def write_seed(out: Path, theory: Theory, arms: list[str], tok: Tokenizer) -> li
 
 
 def cmd_render(a: argparse.Namespace) -> int:
-    """Render every seed and arm; print a per-arm summary."""
+    """Render every seed and arm and print a per-arm summary."""
     tok = Tokenizer()
     rows: list[dict] = []
-    for seed in parse_seeds(a.seeds):
+    for seed in a.seeds:
         th = build_theory(seed, a.m, a.height, a.alt_per_lemma)
         rows += write_seed(Path(a.out), th, a.arms, tok)
     by_arm: dict[str, list[dict]] = {}
@@ -118,21 +138,26 @@ def cmd_render(a: argparse.Namespace) -> int:
 
 
 def cmd_check(a: argparse.Namespace) -> int:
-    """Verify an answer file against a rendered arm directory."""
+    """Verify an answer file against a rendered arm directory and print the JSON result.
+
+    Reads only ``theory.json`` and ``meta.json``; the prompt files may be absent.
+    """
     ad = Path(a.arm_dir)
     theory = Theory.from_json((ad.parent / "theory.json").read_text(encoding="utf-8"))
-    meta = json.loads((ad / "meta.json").read_text(encoding="utf-8"))
-    v = verify(theory, Rendered.from_meta(meta), Path(a.answer).read_text(encoding="utf-8"))
+    rendered = Rendered.from_meta(json.loads((ad / "meta.json").read_text(encoding="utf-8")))
+    v = verify(theory, rendered, Path(a.answer).read_text(encoding="utf-8"))
     print(json.dumps(asdict(v), ensure_ascii=False, indent=1))
     return 0 if v.verdict == "success" else 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point."""
+    """Parse CLI arguments and run the selected subcommand."""
     p = argparse.ArgumentParser(prog="horn")
     sub = p.add_subparsers(dest="cmd", required=True)
     pr = sub.add_parser("render")
-    pr.add_argument("--seeds", default="100-129", help="comma list or a-b ranges")
+    pr.add_argument(
+        "--seeds", type=parse_seeds, default="100-129", help="comma list or a-b ranges"
+    )
     pr.add_argument("--m", type=int, default=12, help="chain length")
     pr.add_argument(
         "--height", type=int, default=DEFAULT_HEIGHT, help="derivation tree depth (>= 2)"

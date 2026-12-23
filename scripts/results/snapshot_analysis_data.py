@@ -34,19 +34,8 @@ def _s3() -> Any:
 def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, str, str, int]]:
     """Return ``(leg, model, source_key, size)`` per induction object.
 
-    Exclude `SKIP_SUBSTRINGS`. Keep `bucket` parameterized for redirects.
-
-    Parameters
-    ----------
-    client : Any
-        S3 client.
-    bucket : str
-        Study-object bucket.
-
-    Returns
-    -------
-    List[Tuple[str, str, str, int]]
-        Leg, model, source key, and size tuples.
+    Excludes ``SKIP_SUBSTRINGS`` and stray objects directly under
+    ``induction/``. Keeps ``bucket`` parameterized for redirects.
     """
     out: List[Tuple[str, str, str, int]] = []
     paginator = client.get_paginator("list_objects_v2")
@@ -65,32 +54,15 @@ def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, str, str, i
 
 
 def copy_one(client: Any, bucket: str, src_key: str, dest_key: str, size: int) -> str:
-    """Copy one object server-side within `bucket`, and verify its size.
+    """Copy one object server-side within ``bucket`` and verify its size.
 
-    Skip an existing destination only when its size matches the source.
+    Skips an existing destination only when its size matches ``size``.
 
-    Parameters
-    ----------
-    client : Any
-        S3 client.
-    bucket : str
-        Source and destination bucket.
-    src_key : str
-        Source key.
-    dest_key : str
-        Destination key.
-    size : int
-        Expected source size.
-
-    Returns
-    -------
-    str
+    Returns:
         ``"skipped"`` or ``"copied"``.
 
-    Raises
-    ------
-    RuntimeError
-        Copied size differs from source.
+    Raises:
+        RuntimeError: If the copied size differs from ``size``.
     """
     try:
         head = client.head_object(Bucket=bucket, Key=dest_key)

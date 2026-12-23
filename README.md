@@ -58,8 +58,6 @@ The code provisions these resources on first use when your credentials permit it
 - Only when `EC2_S3_MODEL_CACHE` is set, the code creates the cache bucket if absent
   and the `smolbench-ec2-role` role/profile (`EC2_INSTANCE_ROLE_NAME`). The role gets
   list/read/write access to that cache bucket and `AmazonSSMManagedInstanceCore`.
-- On SageMaker endpoint provisioning, the code creates `smolbench-sm-exec-role`
-  (`SAGEMAKER_EXEC_ROLE_NAME`) and attaches `AmazonSageMakerFullAccess`.
 - The AMI is resolved from the public Deep Learning AMI SSM parameter configured by
   `EC2_AMI_SSM_PARAM`.
 
@@ -69,10 +67,9 @@ What you set up yourself:
    chain is used with fresh sessions/clients, so updated credentials files apply on the
    next operation. First-time role creation needs `iam:CreateRole`,
    `iam:AttachRolePolicy`, `iam:PutRolePolicy`, `iam:CreateInstanceProfile`, and
-   `iam:AddRoleToInstanceProfile`; the existing SageMaker-role path also calls
-   `iam:GetRole`. For the EC2 model-cache path, `AccessDenied` on `iam:CreateRole`
-   makes the code assume the role/profile already exist; that fallback does not apply
-   to SageMaker role creation. Allow these EC2 actions:
+   `iam:AddRoleToInstanceProfile`. For the EC2 model-cache path, `AccessDenied` on
+   `iam:CreateRole` makes the code assume the role/profile already exist. Allow these
+   EC2 actions:
    `ec2:DescribeInstances`, `ec2:DescribeSecurityGroups`, `ec2:DescribeVpcs`,
    `ec2:DescribeSubnets`, `ec2:DescribeSpotPriceHistory`,
    `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeInstanceAttribute`,
@@ -83,8 +80,7 @@ What you set up yourself:
    `iam:PassRole` on `EC2_INSTANCE_ROLE_NAME` when the model cache is enabled. Results
    storage needs `s3:ListBucket`, `s3:GetObject`, and `s3:PutObject` on your results
    bucket (`ListBucket` on the bucket, `GetObject` and `PutObject` on its objects).
-   SageMaker endpoint creation also needs `iam:PassRole` on
-   `SAGEMAKER_EXEC_ROLE_NAME`. If the optional cache bucket must be created, the
+   If the optional cache bucket must be created, the
    caller also needs `s3:CreateBucket`; its `HeadBucket` check uses `s3:ListBucket`.
 2. **Networking.** Keep a default VPC with at least one subnet in every region you
    hunt. The provisioner looks up only the default VPC and its subnets; a region without
@@ -94,9 +90,7 @@ What you set up yourself:
    vCPU quota of at least 192, or the On-Demand quota when `EC2_MARKET=on-demand`.
    The default regions come from `[fleet].regions` in
    `smolbench/evals/study_config.toml` with `AWS_REGION` prepended; override them with
-   `EC2_REGIONS`. For SageMaker endpoints, request Service Quota for the selected
-   endpoint instance type (`ml.g5.2xlarge` or `ml.p5.48xlarge`) in the target region;
-   multi-GPU endpoint quotas default to zero.
+   `EC2_REGIONS`.
 4. **Results bucket.** Create your own S3 bucket with Block Public Access enabled and
    versioning enabled, or run
    `.venv/bin/python scripts/results/provision_results_bucket.py`.

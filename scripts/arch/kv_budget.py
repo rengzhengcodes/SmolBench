@@ -1,8 +1,9 @@
 """KV-cache sizing for the family-ladder roster.
 
-Account for layer mix, sharing, latent KV, and tp replication. ``main`` prints
+Accounts for layer mix, sharing, latent KV, and tp replication. ``main`` prints
 per-model KV GB at ``--ctx``: naive (every layer full KV heads), actual (after
 layer mix, shared and latent KV), and at the deployment spec's tp.
+
     kv_budget.py [--ctx 131072]
 """
 
@@ -12,7 +13,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 _HERE = Path(__file__).resolve().parent
 _CONFIGS = _HERE / "arch_configs_raw.json"
@@ -23,6 +24,9 @@ DEFAULT_CTX = 131072
 # NemotronH's per-layer alphabet: 'M' Mamba-2 has constant state, '-'/'E'
 # (MLP/MoE) carry no attention block -- neither holds KV.
 _HYBRID_KINDS = {"*": "full", "M": "linear", "-": "none", "E": "none"}
+
+# HF ``layer_types`` entries that are not full attention.
+_LAYER_TYPES = {"sliding_attention": "sliding", "linear_attention": "linear"}
 
 # Kinds that allocate no ctx-proportional KV cache.
 _NO_KV = ("linear", "none")
@@ -41,97 +45,57 @@ def _text_config(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _layer_mix(cfg: Dict[str, Any]) -> List[str]:
-    """Return each layer's mixer kind: 'full' | 'sliding' | 'linear' | 'none'.
+    """Return each layer's mixer kind: ``'full'``, ``'sliding'``, ``'linear'``, or ``'none'``.
 
-    Parameters
-    ----------
-    cfg : Dict[str, Any]
-        Layer-mix fields.
-
-    Returns
-    -------
-    List[str]
-        Per-layer mixer kinds.
+    Raises:
+        ValueError: If ``hybrid_override_pattern`` has the wrong length or
+            contains unknown symbols.
     """
     n_layers = cfg["num_hidden_layers"]
     pattern = cfg.get("hybrid_override_pattern")
     if isinstance(pattern, str) and pattern:
         # Exact key: Nemotron-3-Super also ships ``mtp_hybrid_override_pattern``
         # ('*E'), which describes the unloaded MTP head, not the served stack.
-        if len(pattern) != n_layers:
-            raise ValueError(
-                f"hybrid_override_pattern is {len(pattern)} chars, "
-                f"num_hidden_layers is {n_layers}"
-            )
         unknown = set(pattern) - set(_HYBRID_KINDS)
-        if unknown:
+        if len(pattern) != n_layers or unknown:
             raise ValueError(
-                f"unknown hybrid_override_pattern symbols: {sorted(unknown)}"
+                f"hybrid_override_pattern is {len(pattern)} chars for {n_layers} "
+                f"layers, unknown symbols {sorted(unknown)}"
             )
         return [_HYBRID_KINDS[ch] for ch in pattern]
     layer_types = cfg.get("layer_types")
     if isinstance(layer_types, list) and layer_types:
-        kinds = []
-        for t in layer_types:
-            if t == "sliding_attention":
-                kinds.append("sliding")
-            elif t == "linear_attention":
-                kinds.append("linear")
-            else:
-                kinds.append("full")
-        return kinds
-    pattern = cfg.get("sliding_window_pattern")
+        return [_LAYER_TYPES.get(t, "full") for t in layer_types]
+    pattern = cfg.get("sliding_window_pattern")  # EXAONE: "LLLG", repeated over the layers
     if isinstance(pattern, str) and pattern:
-        return [
-            "sliding" if pattern[i % len(pattern)] == "L" else "full"
-            for i in range(n_layers)
-        ]
-    # A bare ``sliding_window`` with neither mix field is deliberately ignored:
+        return ["sliding" if pattern[i % len(pattern)] == "L" else "full" for i in range(n_layers)]
+    # A bare ``sliding_window`` without a mix field is deliberately ignored:
     # DeepSeek-V4 carries ``sliding_window=128`` as CSA/HCA scaffolding while
     # keeping full-length KV; applying it would undersize the box and OOM it.
     return ["full"] * n_layers
 
 
 def _kv_layers(cfg: Dict[str, Any]) -> List[str]:
-    """`_layer_mix` with cross-layer KV sharing applied: the KV-allocating mix.
+    """Return ``_layer_mix`` restricted to layers that allocate a KV cache.
 
     The last ``num_kv_shared_layers`` layers read an earlier layer's cache and
     allocate none of their own; Gemma-4-E2B shares layers 15-34 of 35.
-
-    Parameters
-    ----------
-    cfg : Dict[str, Any]
-        KV-sharing fields.
-
-    Returns
-    -------
-    List[str]
-        Per-layer cache-allocating mixer kinds.
     """
     kinds = _layer_mix(cfg)
-    shared = cfg.get("num_kv_shared_layers") or 0
-    if shared:
-        first_shared = len(kinds) - shared
-        kinds = [k if i < first_shared else "none" for i, k in enumerate(kinds)]
-    return kinds
+    owning = max(0, len(kinds) - (cfg.get("num_kv_shared_layers") or 0))
+    return [k for k in kinds[:owning] if k not in _NO_KV]
 
 
-def _layer_kv_shape(cfg: Dict[str, Any], kind: str) -> Tuple[int, int]:
-    """Return ``(kv_heads, head_dim)`` for one layer of mixer `kind`.
+def _layer_kv_shape(
+    cfg: Dict[str, Any], kind: Optional[str] = None
+) -> Tuple[int, int]:
+    """Return ``(kv_heads, head_dim)`` for one layer of mixer ``kind``.
 
-    Global layers use their own head geometry; null global heads fall back.
+    Global layers use their own head geometry; null global heads fall back to
+    ``num_key_value_heads`` or ``num_attention_heads``.
 
-    Parameters
-    ----------
-    cfg : Dict[str, Any]
-        KV-head dimensions.
-    kind : str
-        Layer mixer kind.
-
-    Returns
-    -------
-    Tuple[int, int]
-        KV heads and head dimension.
+    Args:
+        kind: Layer mixer kind; ``None`` uses the model-level geometry.
     """
     n_heads = cfg["num_attention_heads"]
     n_kv = cfg.get("num_key_value_heads") or n_heads
@@ -142,94 +106,66 @@ def _layer_kv_shape(cfg: Dict[str, Any], kind: str) -> Tuple[int, int]:
     return n_kv, head_dim
 
 
-def _is_shared_latent(cfg: Dict[str, Any]) -> bool:
-    """Return whether `cfg` describes DeepSeek-V4's shared-latent KV cache.
+def _latent(cfg: Dict[str, Any]) -> Optional[Tuple[str, int]]:
+    """Return ``(note, width)`` for a one-row-per-token KV cache, else ``None``.
 
-    Cache one ``head_dim + qk_rope_head_dim``-wide row per token per layer,
-    shared by K and V with no per-head replication. Match label or structure so
-    renamed releases retain the arithmetic; exclude ``kv_lora_rank`` as ordinary MLA.
-
-    Parameters
-    ----------
-    cfg : Dict[str, Any]
-        Configuration to classify.
-
-    Returns
-    -------
-    bool
-        Whether the cache is shared-latent.
+    Both forms cache one ``width``-wide row per token per layer with no per-head
+    replication. MLA is flagged by ``kv_lora_rank``. DeepSeek-V4's shared latent
+    (K=V, ``head_dim + qk_rope_head_dim`` wide) is matched by label or structure
+    so renamed releases retain the arithmetic.
     """
-    if cfg.get("model_type") == "deepseek_v4":
-        return True
-    return (
-        cfg.get("num_key_value_heads") == 1
-        and cfg.get("qk_rope_head_dim") is not None
-        and cfg.get("kv_lora_rank") is None
-    )
+    rope = cfg.get("qk_rope_head_dim", 0)
+    if cfg.get("kv_lora_rank") is not None:
+        return "MLA", cfg["kv_lora_rank"] + rope
+    if cfg.get("model_type") == "deepseek_v4" or (
+        cfg.get("num_key_value_heads") == 1 and cfg.get("qk_rope_head_dim") is not None
+    ):
+        return "shared latent (K=V)", _layer_kv_shape(cfg)[1] + rope
+    return None
 
 
 def kv_bytes(cfg: Dict[str, Any], ctx: int, tp: int = 1, naive: bool = False) -> int:
-    """Total KV-cache bytes for one sequence of `ctx` tokens, over all layers and tp shards.
+    """Return total KV-cache bytes for one sequence of ``ctx`` tokens.
 
-    Parameters
-    ----------
-    cfg : Dict[str, Any]
-        Cache geometry.
-    ctx : int
-        Sequence length.
-    tp : int, optional
-        Apply replication per layer because Gemma-4 blocks have different KV-head counts; it can only raise the tp=1 total.
-    naive : bool, optional
-        Use full-context GQA at model-level geometry.
+    Sums over all layers and tensor-parallel shards.
 
-    Returns
-    -------
-    int
-        Cache bytes.
+    Args:
+        ctx: Sequence length in tokens.
+        tp: Tensor-parallel degree. Applied per layer because Gemma-4 blocks have
+            different KV-head counts; can only raise the ``tp=1`` total.
+        naive: If ``True``, use full-context GQA at model-level geometry.
     """
     n_layers = cfg["num_hidden_layers"]
-    n_heads = cfg["num_attention_heads"]
-    n_kv = cfg.get("num_key_value_heads") or n_heads
-    head_dim = cfg.get("head_dim") or cfg["hidden_size"] // n_heads
-    mla = cfg.get("kv_lora_rank") is not None and not naive
-
-    if mla:
-        # One shared latent per token; no per-head KV, no replication.
-        per_token = (cfg["kv_lora_rank"] + cfg.get("qk_rope_head_dim", 0)) * BYTES_BF16
-        return per_token * ctx * n_layers
-
-    if _is_shared_latent(cfg) and not naive:
+    latent = None if naive else _latent(cfg)
+    if latent:
         # One row per token per layer, shared by K and V: no ``2 *``, and no tp
         # replication since a shard isn't "a per-head copy" here.
-        per_token = (head_dim + cfg.get("qk_rope_head_dim", 0)) * BYTES_BF16
-        return per_token * ctx * n_layers
-
-    if naive:
-        per_token_full = 2 * n_kv * head_dim * BYTES_BF16
-        return int(per_token_full * ctx * n_layers * max(1, tp / n_kv))
+        return latent[1] * BYTES_BF16 * ctx * n_layers
 
     window = cfg.get("sliding_window")
     total = 0.0
-    for kind in _kv_layers(cfg):
-        if kind in _NO_KV:
-            continue
+    # (mixer kind, layers it stands for): naive bills every layer as one model-level block.
+    blocks = [(None, n_layers)] if naive else [(k, 1) for k in _kv_layers(cfg)]
+    for kind, count in blocks:
         kv_heads, dim = _layer_kv_shape(cfg, kind)
         eff_ctx = min(ctx, window) if (kind == "sliding" and window) else ctx
         per_token = 2 * kv_heads * dim * BYTES_BF16
-        total += per_token * eff_ctx * max(1, tp / kv_heads)
+        total += per_token * eff_ctx * count * max(1, tp / kv_heads)
     return int(total)
 
 
 def _replication(cfg: Dict[str, Any], tp: int) -> float:
-    """Largest per-layer KV-head replication factor at `tp` (1.0 if none, MLA and shared-latent included)."""
-    if cfg.get("kv_lora_rank") is not None or _is_shared_latent(cfg):
+    """Return the largest per-layer KV-head replication factor at ``tp``.
+
+    Returns ``1.0`` if there is no replication, including MLA and shared-latent
+    caches.
+    """
+    if _latent(cfg):
         return 1.0
-    factors = [
-        max(1, tp / _layer_kv_shape(cfg, kind)[0])
-        for kind in _kv_layers(cfg)
-        if kind not in _NO_KV
-    ]
-    return max(factors, default=1.0)
+    return max(
+        (max(1, tp / _layer_kv_shape(cfg, kind)[0]) for kind in _kv_layers(cfg)),
+        default=1.0,
+    )
 
 
 def main() -> None:
@@ -250,23 +186,17 @@ def main() -> None:
         naive = kv_bytes(cfg, args.ctx, tp=1, naive=True) / gib
         actual = kv_bytes(cfg, args.ctx, tp=1) / gib
         at_tp = kv_bytes(cfg, args.ctx, tp=tp) / gib
-        notes = []
-        if cfg.get("kv_lora_rank") is not None:
-            notes.append("MLA")
-        elif _is_shared_latent(cfg):
-            notes.append("shared latent (K=V)")
+        latent = _latent(cfg)
+        notes = [latent[0]] if latent else []
         mix = _layer_mix(cfg)
-        if "sliding" in mix:
-            notes.append(
-                f"{mix.count('sliding')}/{len(mix)} sliding@{cfg.get('sliding_window')}"
-            )
-        if "linear" in mix:
-            notes.append(f"{mix.count('linear')}/{len(mix)} linear")
-        if "none" in mix:
-            notes.append(f"{mix.count('none')}/{len(mix)} MLP-only")
-        shared = cfg.get("num_kv_shared_layers") or 0
-        if shared:
-            notes.append(f"{shared}/{len(mix)} KV-shared")
+        # Layers out of ``len(mix)`` with each property, in print order.
+        counts = {
+            f"sliding@{cfg.get('sliding_window')}": mix.count("sliding"),
+            "linear": mix.count("linear"),
+            "MLP-only": mix.count("none"),
+            "KV-shared": cfg.get("num_kv_shared_layers") or 0,
+        }
+        notes += [f"{n}/{len(mix)} {label}" for label, n in counts.items() if n]
         replication = _replication(cfg, tp)
         if replication > 1:
             notes.append(f"KV heads replicate x{replication:g} at tp={tp}")

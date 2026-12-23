@@ -30,7 +30,7 @@ from smolbench.deduction.horn.repro import check_data  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Verify the data, then write the outputs of every script under each scoring mode."""
+    """Verify the data folder against MANIFEST.json and run all figure scripts."""
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
     ap.add_argument("--data", type=Path, required=True, help="the released results folder")
     ap.add_argument("--out", type=Path, default=horn_results.OUT)

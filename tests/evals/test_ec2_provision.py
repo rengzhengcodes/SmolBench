@@ -1,9 +1,8 @@
 """Offline tests for ec2.py's provisioning helpers, server_config and live probes."""
 
-import re
+import gzip
 from contextlib import nullcontext
 from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,169 +10,238 @@ from botocore.exceptions import ClientError, WaiterError
 
 from smolbench.evals.payloads import pack_user_data
 from smolbench.evals.providers import ec2
+from tests.fakes import FakeAws, client_error, raiser
 
-_ABSENT = object()
 _SPOT = {"SpotInstanceType": "one-time", "InstanceInterruptionBehavior": "terminate"}
 _BLOCK = {"MarketType": "capacity-block"}
 _TARGET = {"CapacityReservationTarget": {"CapacityReservationId": "cr-0abc"}}
-_IMO = "InstanceMarketOptions"
+_IMO, _CRS = "InstanceMarketOptions", "CapacityReservationSpecification"
+_SHUTDOWN = "InstanceInitiatedShutdownBehavior"
+_SCRIPT = "#!/bin/bash\necho hi\n"
 
 
-def _raiser(exc):
-    def raise_it(*args, **kwargs):
-        raise exc
-
-    return raise_it
+_RESOURCES = ec2._RegionResources(subnets=[("subnet-abc123", "us-east-2c")], ami="ami-0123456789abcdef0",
+                                  root_device="/dev/sda1", group_id="sg-def456")
 
 
 def _base_kwargs(**overrides):
-    kwargs = dict(ami="ami-0123456789abcdef0", instance_type="p5e.48xlarge", volume_gb=300,
-                  subnet_id="subnet-abc123", group_id="sg-def456", root_device="/dev/sda1",
-                  user_data=b"#!/bin/bash\necho hi\n", key_name="", iam_profile=None)
-    kwargs.update(overrides)
-    return ec2._run_instances_kwargs(**kwargs)
+    kwargs = dict(resources=_RESOURCES, instance_type="p5e.48xlarge", subnet_id="subnet-abc123",
+                  volume_gb=300, user_data=_SCRIPT.encode(), iam_profile=None)
+    return ec2._run_instances_kwargs(**(kwargs | overrides))
 
 
 def test_run_instances_kwargs_matches_pinned_shape(monkeypatch):
-    # EC2_MARKET is an import-time module global: pin it, never read the ambient env.
-    monkeypatch.setattr(ec2, "EC2_MARKET", "spot")
-    assert _base_kwargs() == {
-        "ImageId": "ami-0123456789abcdef0",
-        "InstanceType": "p5e.48xlarge",
-        "MinCount": 1, "MaxCount": 1,
-        "InstanceMarketOptions": {"MarketType": "spot", "SpotOptions": dict(_SPOT)},
-        "InstanceInitiatedShutdownBehavior": "terminate",
-        "NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": "subnet-abc123",
-                               "Groups": ["sg-def456"], "AssociatePublicIpAddress": True,
-                               "DeleteOnTermination": True}],
+    for name, value in (("EC2_MARKET", "spot"), ("EC2_KEY_NAME", "")):
+        monkeypatch.setattr(ec2, name, value)  # import-time globals: never read the ambient env
+    tag = ec2.experiment_tag()
+    pinned = {
+        "ImageId": "ami-0123456789abcdef0", "InstanceType": "p5e.48xlarge", "MinCount": 1, "MaxCount": 1,
+        _IMO: {"MarketType": "spot", "SpotOptions": _SPOT}, _SHUTDOWN: "terminate",
+        "NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": "subnet-abc123", "Groups": ["sg-def456"],
+                               "AssociatePublicIpAddress": True, "DeleteOnTermination": True}],
         "BlockDeviceMappings": [{"DeviceName": "/dev/sda1", "Ebs": {
             "VolumeSize": 300, "VolumeType": "gp3", "DeleteOnTermination": True,
             "Throughput": ec2.EC2_ROOT_VOLUME_THROUGHPUT, "Iops": ec2.EC2_ROOT_VOLUME_IOPS}}],
         "TagSpecifications": [{"ResourceType": "instance", "Tags": [
-            {"Key": "smolbench:experiment", "Value": ec2.experiment_tag()},
-            {"Key": "Name", "Value": f"smolbench-{ec2.experiment_tag()}"}]}],
-        "UserData": b"#!/bin/bash\necho hi\n",
+            {"Key": "smolbench:experiment", "Value": tag}, {"Key": "Name", "Value": f"smolbench-{tag}"}]}],
+        "UserData": _SCRIPT.encode(),
     }
-    # No MarketType="on-demand" exists: absence is how the API expresses it.
+    assert _base_kwargs() == pinned
     spot = _base_kwargs(max_price="12.34")
+    # No MarketType="on-demand" exists: absence is how the API expresses it.
     monkeypatch.setattr(ec2, "EC2_MARKET", "on-demand")
-    assert {k: v for k, v in spot.items() if k != _IMO} == _base_kwargs(max_price="12.34")
+    on_demand = _base_kwargs(max_price="12.34")
+    assert on_demand == {k: v for k, v in pinned.items() if k != _IMO}
+    assert on_demand == {k: v for k, v in spot.items() if k != _IMO}
 
 
-def test_experiment_tag_reads_environment_at_call_time(monkeypatch):
-    """Pin that experiment_tag reflects environment changes without reimporting."""
-    monkeypatch.setenv("EC2_EXPERIMENT_TAG", "first-tag")
-    assert ec2.experiment_tag() == "first-tag"
-    monkeypatch.setenv("EC2_EXPERIMENT_TAG", "second-tag")
-    assert ec2.experiment_tag() == "second-tag"
-
-
-@pytest.mark.parametrize(
-    "market,overrides,expected",
-    [
-        ("spot", {}, {"KeyName": _ABSENT, "IamInstanceProfile": _ABSENT,
-                      "CapacityReservationSpecification": _ABSENT,
-                      _IMO: {"MarketType": "spot", "SpotOptions": _SPOT}}),
-        ("spot", {"key_name": "k", "iam_profile": "role"},
-         {"KeyName": "k", "IamInstanceProfile": {"Name": "role"}}),
-        ("spot", {"capacity_reservation_id": "cr-0abc"},
-         {_IMO: _BLOCK, "CapacityReservationSpecification": _TARGET,
-          "InstanceInitiatedShutdownBehavior": "terminate", "MinCount": 1, "MaxCount": 1}),
-        ("spot", {"max_price": "25.19"},
-         {_IMO: {"MarketType": "spot", "SpotOptions": dict(_SPOT, MaxPrice="25.19")}}),
-        ("spot", {"capacity_reservation_id": "cr-0abc", "max_price": "25.19"}, {_IMO: _BLOCK}),
-        ("on-demand", {"max_price": "12.34"},
-         {_IMO: _ABSENT, "InstanceInitiatedShutdownBehavior": "terminate"}),
-        ("on-demand", {"capacity_reservation_id": "cr-0abc"},
-         {_IMO: _BLOCK, "CapacityReservationSpecification": _TARGET}),
-    ],
-)
+@pytest.mark.parametrize("market,overrides,expected", [
+    ("spot", {"iam_profile": "role"},
+     {"KeyName": "k", "IamInstanceProfile": {"Name": "role"}}),
+    ("spot", {"capacity_reservation_id": "cr-0abc"},
+     {_IMO: _BLOCK, _CRS: _TARGET, _SHUTDOWN: "terminate", "MinCount": 1, "MaxCount": 1}),
+    ("spot", {"max_price": "25.19"},
+     {_IMO: {"MarketType": "spot", "SpotOptions": dict(_SPOT, MaxPrice="25.19")}}),
+    ("spot", {"capacity_reservation_id": "cr-0abc", "max_price": "25.19"}, {_IMO: _BLOCK}),
+    ("on-demand", {"capacity_reservation_id": "cr-0abc"}, {_IMO: _BLOCK, _CRS: _TARGET}),
+])
 def test_run_instances_kwargs_variants(monkeypatch, market, overrides, expected):
     monkeypatch.setattr(ec2, "EC2_MARKET", market)
+    monkeypatch.setattr(ec2, "EC2_KEY_NAME", "k")
     kwargs = _base_kwargs(**overrides)
-    assert {k: kwargs.get(k, _ABSENT) for k in expected} == expected
+    assert {k: kwargs[k] for k in expected} == expected
+
+
+def test_experiment_tag_reads_the_environment_at_call_time(monkeypatch):
+    for tag in ("first-tag", "second-tag"):
+        monkeypatch.setenv("EC2_EXPERIMENT_TAG", tag)
+        assert ec2.experiment_tag() == tag
+
+
+_GROUP = {"SecurityGroups": [{"GroupId": "sg-1"}]}
+
+
+def _launch_replies(az):
+    """What a launch asks AWS, in a region whose default VPC has one subnet, in ``az``."""
+    return {
+        "describe_capacity_reservations": {"CapacityReservations": [
+            {"State": "active", "InstanceType": "p5.48xlarge", "AvailabilityZone": "us-east-2b"}]},
+        "describe_vpcs": {"Vpcs": [{"VpcId": "vpc-1"}]},
+        "describe_subnets": {"Subnets": [{"SubnetId": "subnet-1", "AvailabilityZone": az}]},
+        "get_parameter": {"Parameter": {"Value": "ami-1"}},
+        "describe_images": {"Images": [{"RootDeviceName": "/dev/sda1"}]},
+        "describe_security_groups": _GROUP, "authorize_security_group_ingress": None,
+        "run_instances": {"Instances": [{"InstanceId": "i-new"}]},
+        "describe_instances": {"Reservations": [{"Instances": [_RUNNING]}]},
+    }
+
+
+@pytest.fixture
+def block_launch(fake_s3, monkeypatch, tmp_path):
+    """Launch into capacity block cr-0abc, in us-east-2b; the one agent call is stubbed."""
+    env = {"EC2_CAPACITY_RESERVATION": "cr-0abc", "EC2_CAPACITY_RESERVATION_REGION": "us-east-2",
+           "EC2_STATE_FILE": str(tmp_path / "state.json"), "HF_TOKEN": "hf-stub"}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(ec2, "EC2_S3_MODEL_CACHE", "")
+    monkeypatch.setattr(ec2, "_wait_agent", lambda state: None)
+    return lambda: ec2._launch_fresh(("g6.xlarge",), ("us-west-2",), 300, 30, 1440, "203.0.113.7")
+
+
+def test_a_capacity_block_launch_fits_the_block_and_packs_its_user_data(fake_s3, block_launch):
+    fake_s3.replies.update(_launch_replies("us-east-2b"))
+    state = block_launch()
+    (request,) = fake_s3.sent("run_instances")
+    assert request["InstanceType"] == "p5.48xlarge" and request[_IMO] == _BLOCK and request[_CRS] == _TARGET
+    assert request["NetworkInterfaces"][0]["SubnetId"] == "subnet-1"
+    assert request["ImageId"] == "ami-1" and request["NetworkInterfaces"][0]["Groups"] == ["sg-1"]
+    # The raw render exceeds EC2's 16 KB cap, so the compression is load-bearing.
+    assert request["UserData"][:2] == b"\x1f\x8b" and len(request["UserData"]) < 16384
+    script = gzip.decompress(request["UserData"]).decode()
+    assert len(script) > 16384 and state["control_token"] in script and state["vllm_api_key"] in script
+    assert ec2._load_state() == state
+    assert state["instance_id"] == "i-new" and state["capacity_reservation_id"] == "cr-0abc"
+    assert (state["region"], state["availability_zone"]) == ("us-east-2", "us-east-2b")
+    assert {kw["region"] for kw in fake_s3.sent("fresh_client")} == {"us-east-2"}  # no Spot hunt
+
+
+def test_a_block_without_a_subnet_fails_before_anything_is_looked_up_or_created(fake_s3, block_launch):
+    fake_s3.replies.update(_launch_replies("us-east-2a"))  # the region has a subnet, the block's AZ none
+    with pytest.raises(RuntimeError, match="^no default-VPC subnet in us-east-2b for capacity block cr-0abc$"):
+        block_launch()
+    asked = [name for name, _ in fake_s3.calls if name != "fresh_client"]
+    assert asked == ["describe_capacity_reservations", "describe_vpcs", "describe_subnets"]
+
+
+def test_a_block_that_is_not_active_yet_reads_as_a_capacity_error(fake_s3, block_launch):
+    """The supervisor retries on this wording, at its slow no-capacity cadence."""
+    replies = _launch_replies("us-east-2b")
+    replies["describe_capacity_reservations"]["CapacityReservations"][0]["State"] = "scheduled"
+    fake_s3.replies.update(replies)
+    with pytest.raises(RuntimeError, match="^InsufficientInstanceCapacity .capacity block cr-0abc is 'scheduled'"):
+        block_launch()
+    assert not fake_s3.sent("run_instances")
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_a_security_group_lost_to_a_racing_run_is_found_again_or_fails(fake_s3, visible):
+    """The racer's group may not be visible yet; ``None`` must never reach the ingress call."""
+    listings = iter([{"SecurityGroups": []}, _GROUP if visible else {"SecurityGroups": []}])
+    fake_s3.replies.update(
+        describe_security_groups=lambda **_kw: next(listings), authorize_security_group_ingress=None,
+        create_security_group=client_error("InvalidGroup.Duplicate", "CreateSecurityGroup"))
+    with nullcontext() if visible else pytest.raises(ClientError, match="InvalidGroup.Duplicate"):
+        assert ec2._ensure_security_group("us-east-2", "vpc-1", "203.0.113.7") == "sg-1"
+    ingress = [(kw["GroupId"], kw["IpPermissions"][0]["FromPort"])
+               for kw in fake_s3.sent("authorize_security_group_ingress")]
+    assert ingress == ([("sg-1", 8000), ("sg-1", 9000)] if visible else [])
 
 
 def test_decode_user_data_round_trips():
-    """gzip decodes; uncompressed plain text also decodes; garbage raises."""
-    rendered = "#!/bin/bash\necho hi\n"
-    assert ec2._decode_user_data(pack_user_data(rendered)) == rendered
-    assert ec2._decode_user_data(rendered.encode()) == rendered
+    assert ec2._decode_user_data(pack_user_data(_SCRIPT)) == _SCRIPT
+    assert ec2._decode_user_data(_SCRIPT.encode()) == _SCRIPT
     with pytest.raises(UnicodeDecodeError):
         ec2._decode_user_data(b"\xff\xfe\x00\x01not-gzip-not-utf8")
 
 
-@pytest.mark.parametrize(
-    "describe_return,expected",
-    [(None, "absent"), ({}, "absent"), ({"State": {"Name": "running"}}, "running")],
-)
-def test_instance_state(monkeypatch, describe_return, expected):
-    monkeypatch.setattr(ec2, "_describe_instance", lambda region, iid: describe_return)
-    assert ec2._instance_state("eu-west-1", "i-abc") == expected
+_CACHE_BUCKET = "smolbench-model-cache-414266451290"
+_NEW_BUCKET = {"Bucket": "some-new-bucket",
+               "CreateBucketConfiguration": {"LocationConstraint": "us-west-2"}}
 
 
-@pytest.mark.parametrize(
-    "code,account,bucket,raises,created",
-    [
-        ("403", "414266451290", "smolbench-model-cache-414266451290", False, []),
-        ("403", "999999999999", "smolbench-model-cache-414266451290", True, []),
-        ("404", "414266451290", "some-new-bucket", False,
-         [{"Bucket": "some-new-bucket",
-           "CreateBucketConfiguration": {"LocationConstraint": "us-west-2"}}]),
-    ],
-)
-def test_ensure_bucket(monkeypatch, code, account, bucket, raises, created):
-    made = []
-    err = ClientError({"Error": {"Code": code, "Message": ""}}, "HeadBucket")
-    clients = {"s3": SimpleNamespace(head_bucket=_raiser(err),
-                                     create_bucket=lambda **kw: made.append(kw)),
-               "sts": SimpleNamespace(get_caller_identity=lambda: {"Account": account})}
-    monkeypatch.setattr(ec2._aws, "fresh_client", lambda service, region: clients[service])
+@pytest.mark.parametrize("code,account,bucket,raises,created", [
+    ("403", "414266451290", _CACHE_BUCKET, False, []),
+    ("403", "999999999999", _CACHE_BUCKET, True, []),
+    ("404", "414266451290", "some-new-bucket", False, [_NEW_BUCKET]),
+])
+def test_ensure_bucket(fake_s3, code, account, bucket, raises, created):
+    fake_s3.replies.update(head_bucket=client_error(code, "HeadBucket"), create_bucket=None,
+                           get_caller_identity={"Account": account})
     with pytest.raises(RuntimeError) if raises else nullcontext():
         ec2._ensure_bucket(bucket, "us-west-2")
-    assert made == created
+    assert fake_s3.sent("create_bucket") == created
 
 
-_SPOT_STATE = {"instance_id": "i-spot", "region": "us-west-2"}
-_BLOCK_STATE = {"instance_id": "i-block", "capacity_reservation_id": "cr-block1"}
-_FRESH = {"instance_id": "i-fresh", "capacity_reservation_id": "cr-block1"}
+_LIVE = {"InstanceId": "i-live", "State": {"Name": "running"}, "PublicIpAddress": "1.2.3.4"}
+_BOX = {"instance_id": "i-live", "region": "us-west-2", "instance_type": "p5.48xlarge",
+        "security_group_id": "sg-1", "public_ip": "9.9.9.9"}
+_IN_BLOCK = _BOX | {"capacity_reservation_id": "cr-block1"}
+_ADOPTED, _FRESH = object(), {"instance_id": "i-fresh"}
+_DEAD = _LIVE | {"State": {"Name": "terminated"}}
 
 
-@pytest.mark.parametrize(
-    "reservation,reattach,recover,expected,calls",
-    [
-        (None, _SPOT_STATE, None, _SPOT_STATE, {"shutdown": 0, "launch_fresh": 0}),
-        ("cr-block1", _BLOCK_STATE, None, _BLOCK_STATE, {"shutdown": 0, "launch_fresh": 0}),
-        ("cr-block1", _SPOT_STATE, None, _FRESH, {"shutdown": 1, "launch_fresh": 1}),
-        ("cr-block1", None, _SPOT_STATE, _FRESH, {"shutdown": 1, "launch_fresh": 1}),
-    ],
-)
-def test_provision_reservation_authority(monkeypatch, reservation, reattach, recover, expected,
-                                         calls):
+@pytest.mark.parametrize("reservation,saved,described,recovered,expected,replaced", [
+    (None, _BOX, _LIVE, None, _ADOPTED, 0),
+    (None, _BOX, _DEAD, _BOX, _ADOPTED, 0),  # stale state file, live tagged box
+    (None, _BOX, _DEAD, None, _FRESH, 0),
+    ("cr-block1", _IN_BLOCK, _LIVE, None, _ADOPTED, 0),
+    ("cr-block1", _BOX, _LIVE, None, _FRESH, 1),
+    ("cr-block1", None, None, _BOX, _FRESH, 1),
+])
+def test_provision_reuses_a_live_box_and_obeys_a_reservation(
+        monkeypatch, reservation, saved, described, recovered, expected, replaced):
     """No reservation reuses any live box; a reservation reuses only in-block boxes."""
     monkeypatch.delenv("EC2_CAPACITY_RESERVATION", raising=False)
     if reservation:
         monkeypatch.setenv("EC2_CAPACITY_RESERVATION", reservation)
-    waits, launched = [], []
-    monkeypatch.setattr(ec2, "_my_public_ip", lambda: "203.0.113.7")
-    monkeypatch.setattr(ec2, "_reattach_existing_instance", lambda my_ip: reattach)
-    monkeypatch.setattr(ec2, "_recover_tagged_instance", lambda my_ip: recover)
-    monkeypatch.setattr(ec2, "shutdown_instance", lambda wait=True: waits.append(wait))
-    monkeypatch.setattr(ec2, "_launch_fresh", lambda *a, **k: launched.append(1) or dict(_FRESH))
-    assert ec2.provision_spot_instance() == expected
-    assert {"shutdown": len(waits), "launch_fresh": len(launched)} == calls
-    assert waits == [False] * calls["shutdown"]  # must not block on p5-class teardown
+    waits, launched, written, ingress = [], [], [], []
+    stubs = {"_my_public_ip": lambda: "203.0.113.7", "_load_state": lambda: saved and dict(saved),
+             "_describe_instance": lambda region, iid: described,
+             "_find_tagged_instance": lambda: recovered and ("us-west-2", _LIVE),
+             "_recover_state_from_instance": lambda region, instance: dict(recovered),
+             "_authorize_ingress": lambda *a: ingress.append(a), "_save_state": written.append,
+             "_clear_state": lambda: None, "_wait_agent": lambda state: None,
+             "shutdown_instance": lambda wait=True: waits.append(wait),
+             "_launch_fresh": lambda *a, **k: launched.append(1) or dict(_FRESH)}
+    for name, stub in stubs.items():
+        monkeypatch.setattr(ec2, name, stub)
+    state = ec2.provision_spot_instance()
+    assert waits == [False] * replaced  # must not block on p5-class teardown
+    assert len(launched) == (expected is _FRESH)
+    if expected is _ADOPTED:
+        assert state == (recovered or saved) | {"public_ip": "1.2.3.4"} == written[-1]
+        assert ingress == [("us-west-2", "sg-1", "203.0.113.7")]
+    else:
+        assert state == _FRESH
+
+
+def test_an_unreadable_tagged_box_is_never_relaunched_over(monkeypatch):
+    monkeypatch.setattr(ec2, "_load_state", lambda: None)
+    monkeypatch.setattr(ec2, "_find_tagged_instance", lambda: ("us-west-2", _LIVE))
+    monkeypatch.setattr(ec2, "_recover_state_from_instance", lambda region, instance: None)
+    with pytest.raises(RuntimeError, match="shutdown_instance"):
+        ec2._adopt_existing("203.0.113.7")
 
 
 def test_shutdown_instance_survives_waiter_timeout(monkeypatch):
     """TerminateInstances already succeeded, so an expired waiter must not raise."""
+    expired = SimpleNamespace(wait=raiser(WaiterError("InstanceTerminated", "expired", {})))
     terminated, cleared = [], []
-    expired = SimpleNamespace(wait=_raiser(WaiterError("InstanceTerminated", "expired", {})))
-    fake = SimpleNamespace(terminate_instances=lambda InstanceIds: terminated.append(InstanceIds),
-                           get_waiter=lambda name: expired)
-    monkeypatch.setattr(ec2, "_load_state", lambda: dict(instance_id="i-slow", region="us-west-2"))
+    client = SimpleNamespace(terminate_instances=lambda InstanceIds: terminated.append(InstanceIds),
+                             get_waiter=lambda name: expired)
+    monkeypatch.setattr(ec2, "_load_state", lambda: {"instance_id": "i-slow", "region": "us-west-2"})
     monkeypatch.setattr(ec2, "_agent", lambda *a, **k: {})
-    monkeypatch.setattr(ec2, "_ec2_client", lambda region: fake)
+    monkeypatch.setattr(ec2, "_ec2_client", lambda region: client)
     monkeypatch.setattr(ec2, "_clear_state", lambda instance_id=None: cleared.append(instance_id))
     ec2.shutdown_instance(wait=True)
     assert terminated == [["i-slow"]]
@@ -182,199 +250,154 @@ def test_shutdown_instance_survives_waiter_timeout(monkeypatch):
 
 def test_spot_price_map(monkeypatch):
     """Newest observation per (type, AZ) wins; a client failure degrades to price-blind."""
-    rows = [{"InstanceType": "p5.48xlarge", "AvailabilityZone": az, "SpotPrice": p} for az, p in
+    rows = [{"InstanceType": "p5.48xlarge", "AvailabilityZone": az, "SpotPrice": price} for az, price in
             [("us-east-1a", "20.00"), ("us-east-1a", "99.00"), ("us-east-1b", "21.50")]]
-    monkeypatch.setattr(ec2, "_ec2_client", lambda region: SimpleNamespace(
-        describe_spot_price_history=lambda **kw: {"SpotPriceHistory": rows}))
+    aws = FakeAws(replies={"describe_spot_price_history": {"SpotPriceHistory": rows}})
+    monkeypatch.setattr(ec2, "_ec2_client", lambda region: aws)
     assert ec2._spot_price_map("us-east-1", ["p5.48xlarge"]) == {
         ("p5.48xlarge", "us-east-1a"): 20.00, ("p5.48xlarge", "us-east-1b"): 21.50}
-    monkeypatch.setattr(ec2, "_ec2_client", _raiser(RuntimeError("no credentials")))
+    monkeypatch.setattr(ec2, "_ec2_client", raiser(RuntimeError("no credentials")))
     assert ec2._spot_price_map("us-east-1", ["p5.48xlarge"]) == {}
 
-
-# _wait_public_ip: DescribeInstances is eventually consistent, so only a sustained
-# absent streak may abort; observed death states abort immediately.
 
 _RUNNING = {"State": {"Name": "running"}, "PublicIpAddress": "1.2.3.4"}
 _LIMIT = ec2._ABSENT_STREAK_LIMIT
 
 
-@pytest.mark.parametrize(
-    "polls,expected_ip,polls_used",
-    [
-        ([None] * (_LIMIT - 1) + [_RUNNING], "1.2.3.4", _LIMIT),
-        ([None] * (_LIMIT + 5), None, _LIMIT),
-        ([{"State": {"Name": "terminated"}}] * 5, None, 1),
-    ],
-)
+@pytest.mark.parametrize("described,expected", [(None, "absent"), ({}, "absent"), (_RUNNING, "running")])
+def test_instance_state(monkeypatch, described, expected):
+    monkeypatch.setattr(ec2, "_describe_instance", lambda region, iid: described)
+    assert ec2._instance_state("eu-west-1", "i-abc") == expected
+
+
+# DescribeInstances is eventually consistent: only a sustained absent streak or a death state aborts.
+@pytest.mark.parametrize("polls,expected_ip,polls_used", [
+    ([None] * (_LIMIT - 1) + [_RUNNING], "1.2.3.4", _LIMIT),
+    ([None] * (_LIMIT + 5), None, _LIMIT),
+    ([{"State": {"Name": "terminated"}}] * 5, None, 1),
+])
 def test_wait_public_ip(monkeypatch, polls, expected_ip, polls_used):
     monkeypatch.setattr(ec2._aws.time, "sleep", lambda s: None)
     seen, remaining = [], iter(polls)
-    monkeypatch.setattr(ec2, "_describe_instance",
-                        lambda region, iid: seen.append(iid) or next(remaining))
+    monkeypatch.setattr(ec2, "_describe_instance", lambda region, iid: seen.append(iid) or next(remaining))
     with nullcontext() if expected_ip else pytest.raises(RuntimeError):
         assert ec2._wait_public_ip("us-east-2", "i-abc") == expected_ip
     assert len(seen) == polls_used
 
 
-_LAST_SERVE = {
-    "model": "ministral-3-14b", "hf_model_id": "mistralai/Ministral-3-14B-Reasoning-2512",
-    "tp": 4, "max_model_len": 131072, "vllm_args": ["--seed", "0"],
-    "image": "vllm/vllm-openai@sha256:deadbeef", "served_at": "2026-08-18T00:00:00+00:00",
-}
-_S5_STATE = {
-    "instance_type": "g7.24xlarge", "region": "us-east-2", "availability_zone": "us-east-2c",
-    "instance_id": "i-abc123", "public_ip": "203.0.113.10", "vllm_api_key": "vk-stub-secret",
-    "control_token": "ct-stub-secret", "last_serve": _LAST_SERVE,
-}
 _VER = "0.27.2rc1.dev122+g8efa13b70"
 _CACHE = ['vllm:cache_config_info{num_gpu_blocks="12345"} 1.0']
-_FP = {
-    "image_repo_digests": ["vllm/vllm-openai@sha256:cec2df507519abc"],
-    "nvidia_smi": "H100 80GB HBM3, gpu-uuid-1, 550.90.07, 81559 MiB, Disabled",
-    "hf_snapshots": ["51f9210f3cd20f3452a80d5819d15dc61cc50630"], "weights_digest": "abc123def456",
-}
-
-
-def _patch_s5_fetches(monkeypatch):
-    calls = {"version": [], "cache": [], "agent": []}
-    for name, key, value in [("_fetch_vllm_version", "version", _VER),
-                             ("_fetch_vllm_cache_config", "cache", _CACHE),
-                             ("_fetch_agent_fingerprint", "agent", (_FP, ["INFO backend."]))]:
-        monkeypatch.setattr(ec2, name, lambda *a, k=key, v=value: calls[k].append(a) or v)
-    return calls
-
-
-_HAPPY = {
-    "instance_type": "g7.24xlarge", "gpu": "4x RTX PRO 4500 32GB", "instance_id": "i-abc123",
-    "tp": 4,  # derived from the landed box, not the spec pin
-    "availability_zone": "us-east-2c", "vllm_image": ec2.EC2_VLLM_IMAGE, "max_model_len": 131072,
-    "hf_model_id": ec2.EC2_DEPLOY_SPECS["ministral-3-14b"]["hf_model_id"], "vllm_version": _VER,
-    "served_at": "2026-08-18T00:00:00+00:00", "vllm_args": ["--seed", "0"], "stream": True,
-    "vllm_cache_config": _CACHE, "agent_fingerprint": _FP, "max_parallel_requests": 3,
-    "vllm_image_digest": "vllm/vllm-openai@sha256:cec2df507519abc",
-    "region": "us-east-2", "attention_backend_log": ["INFO backend."],
-}
-# No box: box-derived fields blank, but client-side config is env-only so it survives.
+_DIGEST = "vllm/vllm-openai@sha256:cec2df507519abc"
+_FP = {"image_repo_digests": [_DIGEST], "weights_digest": "abc123def456"}
+_SERVED_AT = "2026-08-18T00:00:00+00:00"
+_LAST_SERVE = {"model": "ministral-3-14b", "tp": 4, "max_model_len": 131072, "vllm_args": ["--seed", "0"],
+               "image": "vllm/vllm-openai@sha256:deadbeef", "served_at": _SERVED_AT}
+_STATE = {"instance_type": "g7.24xlarge", "region": "us-east-2", "availability_zone": "us-east-2c",
+          "instance_id": "i-abc123", "public_ip": "203.0.113.10", "vllm_api_key": "vk-stub-secret",
+          "control_token": "ct-stub-secret", "last_serve": _LAST_SERVE}
+_HAPPY = dict(
+    instance_type="g7.24xlarge", gpu="4x RTX PRO 4500 32GB", instance_id="i-abc123", region="us-east-2",
+    availability_zone="us-east-2c", tp=4, max_model_len=131072, served_at=_SERVED_AT,
+    hf_model_id=ec2.EC2_DEPLOY_SPECS["ministral-3-14b"]["hf_model_id"], vllm_args=["--seed", "0"],
+    vllm_image=ec2.EC2_VLLM_IMAGE, vllm_image_digest=_DIGEST, vllm_version=_VER, vllm_cache_config=_CACHE,
+    agent_fingerprint=_FP, attention_backend_log=["INFO backend."], max_parallel_requests=3, stream=True)
+# No box: box-derived fields are blank, but the env-only client config survives.
 _NO_BOX = dict.fromkeys("instance_type gpu vllm_args max_model_len served_at vllm_version "
                         "vllm_cache_config agent_fingerprint vllm_image_digest".split())
 _NO_BOX.update(max_parallel_requests=8, stream=False)
-# Serving another model: last_serve fields must not be misattributed to it, but the
-# live probes describe whatever is running now, so they survive the mismatch.
+# Another model is served: last_serve fields are not attributed to this one; live probes survive.
 _MISMATCH = {"vllm_args": None, "max_model_len": None, "served_at": None,
              "vllm_version": _VER, "agent_fingerprint": _FP}
-_OTHER_STATE = dict(_S5_STATE, last_serve=dict(_LAST_SERVE, model="gemma-4-12b"))
+_OTHER_STATE = _STATE | {"last_serve": _LAST_SERVE | {"model": "gemma-4-12b"}}
 _RAISE = object()
 
 
-@pytest.mark.parametrize(
-    "state,model,env,expected",
-    [
-        (_S5_STATE, "ministral-3-14b",
-         {"EC2_MAX_PARALLEL_REQUESTS": "3", "EC2_STREAM_COMPLETIONS": "1"}, _HAPPY),
-        (_RAISE, "ministral-3-14b", {}, None),
-        (None, "gemma-4-12b", {}, _NO_BOX),
-        (_OTHER_STATE, "ministral-3-14b", {}, _MISMATCH),
-        # "maybe" is not a boolean spelling _flag accepts, so it must degrade
-        # only the stream field.
-        (_S5_STATE, "ministral-3-14b", {"EC2_STREAM_COMPLETIONS": "maybe"},
-         {"stream": None, "vllm_args": ["--seed", "0"], "vllm_version": _VER}),
-    ],
-)
+@pytest.mark.parametrize("state,model,env,expected", [
+    (_STATE, "ministral-3-14b", {"EC2_MAX_PARALLEL_REQUESTS": "3", "EC2_STREAM_COMPLETIONS": "1"}, _HAPPY),
+    (_RAISE, "ministral-3-14b", {}, None),  # no snapshot could be built at all
+    (None, "gemma-4-12b", {}, _NO_BOX),
+    (_OTHER_STATE, "ministral-3-14b", {}, _MISMATCH),
+    # _flag rejects "maybe", which must degrade only the stream field.
+    (_STATE, "ministral-3-14b", {"EC2_STREAM_COMPLETIONS": "maybe"},
+     {"stream": None, "vllm_args": ["--seed", "0"], "vllm_version": _VER}),
+])
 def test_server_config(monkeypatch, state, model, env, expected):
-    """Happy path, then a raising state load, an absent box, a mismatch, a malformed env var."""
     for name in ("EC2_MAX_PARALLEL_REQUESTS", "EC2_STREAM_COMPLETIONS"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    load = _raiser(RuntimeError("corrupt state")) if state is _RAISE else lambda: state
+    load = raiser(RuntimeError("corrupt state")) if state is _RAISE else lambda: state
     monkeypatch.setattr(ec2, "_load_state", load)
-    calls = _patch_s5_fetches(monkeypatch)
+    version, cache, agent = [], [], []
+    monkeypatch.setattr(ec2, "_fetch_vllm_version", lambda *a: version.append(a) or _VER)
+    monkeypatch.setattr(ec2, "_fetch_vllm_cache_config", lambda *a: cache.append(a) or _CACHE)
+    monkeypatch.setattr(ec2, "_fetch_agent_fingerprint",
+                        lambda *a: agent.append(a) or (_FP, ["INFO backend."]))
     cfg = ec2.server_config(model)
-    if expected is None:  # no snapshot could be built at all
+    if expected is None:
         assert cfg is None
         return
     assert {k: cfg[k] for k in expected} == expected
-    if expected is _HAPPY:
-        # Readers rely on the FULL schema being present on every snapshot.
-        assert set(cfg) == set(_HAPPY)
+    assert set(cfg) == set(_HAPPY)  # readers rely on the full schema being present
     probed = [] if state is None else [("203.0.113.10", "vk-stub-secret")]
-    assert (calls["version"], calls["cache"], len(calls["agent"])) == (probed, probed, len(probed))
+    assert (version, cache, len(agent)) == (probed, probed, len(probed))
 
 
-@pytest.mark.parametrize(
-    "probe,resp,expected",
-    [
-        ("_fetch_vllm_version", SimpleNamespace(ok=True, json=lambda: {"version": _VER}), _VER),
-        ("_fetch_vllm_version", SimpleNamespace(ok=False), None),
-        ("_fetch_vllm_version", ec2.requests.exceptions.ConnectionError("dead box"), None),
-        ("_fetch_vllm_cache_config", SimpleNamespace(ok=True, text=(
-            "# HELP vllm:cache_config_info info\n# TYPE vllm:cache_config_info gauge\n"
-            'vllm:cache_config_info{num_gpu_blocks="12345",block_size="16"} 1.0\n'
-            "vllm:num_requests_running{} 0.0\n")),
-         ['vllm:cache_config_info{num_gpu_blocks="12345",block_size="16"} 1.0']),
-        ("_fetch_vllm_cache_config",
-         SimpleNamespace(ok=True, text="vllm:num_requests_running{} 0.0\n"), None),
-    ],
-)
+_IDLE = "vllm:num_requests_running{} 0.0\n"
+_METRICS = f"# HELP vllm:cache_config_info info\n{_CACHE[0]}\n{_IDLE}"
+
+
+@pytest.mark.parametrize("probe,resp,expected", [
+    ("_fetch_vllm_version", SimpleNamespace(ok=True, json=lambda: {"version": _VER}), _VER),
+    ("_fetch_vllm_version", SimpleNamespace(ok=False), None),
+    ("_fetch_vllm_version", ec2.requests.exceptions.ConnectionError("dead box"), None),
+    ("_fetch_vllm_cache_config", SimpleNamespace(ok=True, text=_METRICS), _CACHE),
+    ("_fetch_vllm_cache_config", SimpleNamespace(ok=True, text=_IDLE), None),
+])
 def test_fetch_vllm_probes(monkeypatch, probe, resp, expected):
     """Both probes return their payload, and both degrade to None, never raising."""
-    get = _raiser(resp) if isinstance(resp, Exception) else lambda url, headers, timeout: resp
+    get = raiser(resp) if isinstance(resp, Exception) else lambda url, headers, timeout: resp
     monkeypatch.setattr(ec2.requests, "get", get)
     assert getattr(ec2, probe)("203.0.113.10", "vk") == expected
 
 
-@pytest.mark.parametrize(
-    "status,expected",
-    [
-        ({"healthy": True, "fingerprint": {"nvidia_smi": "stub"}},
-         ({"nvidia_smi": "stub"}, None)),  # no log_tail in the fake status
-        ({"fingerprint": {"nvidia_smi": "stub"},
-          "log_tail": "INFO boot\nINFO Using Flash Attention backend on V1 engine.\nINFO ready"},
-         ({"nvidia_smi": "stub"}, ["INFO Using Flash Attention backend on V1 engine."])),
-        (RuntimeError("agent unreachable"), (None, None)),
-    ],
-)
+_PRINT = {"nvidia_smi": "stub"}
+_BACKEND = "INFO Using Flash Attention backend on V1 engine."
+
+
+@pytest.mark.parametrize("status,expected", [
+    ({"healthy": True, "fingerprint": _PRINT}, (_PRINT, None)),  # no log_tail in this status
+    ({"fingerprint": _PRINT, "log_tail": f"INFO boot\n{_BACKEND}\nINFO ready"}, (_PRINT, [_BACKEND])),
+    (RuntimeError("agent unreachable"), (None, None)),
+])
 def test_fetch_agent_fingerprint(monkeypatch, status, expected):
-    """Extracts the fingerprint key, mines backend lines from the log tail, else None."""
-    agent = _raiser(status) if isinstance(status, Exception) else lambda *a, **kw: status
+    agent = raiser(status) if isinstance(status, Exception) else lambda *a, **kw: status
     monkeypatch.setattr(ec2, "_agent", agent)
-    assert ec2._fetch_agent_fingerprint(_S5_STATE) == expected
+    assert ec2._fetch_agent_fingerprint(_STATE) == expected
 
 
-def test_serve_model_stashes_last_serve_with_the_actual_launched_argv(monkeypatch):
-    state = {k: v for k, v in _S5_STATE.items() if k != "last_serve"}
-    # Also an import-time global, so delenv would not reach the check.
-    monkeypatch.setattr(ec2, "EC2_REQUIRE_GPU", "")
-    monkeypatch.setattr(ec2, "_require_state", lambda: state)
-    # serve_model re-reads the file before writing (concurrent-writer guard).
-    monkeypatch.setattr(ec2, "_load_state", lambda: dict(state))
-    saved, agent_calls = {}, []
+def test_serve_model_records_the_launched_argv_in_last_serve(monkeypatch, tmp_path):
+    model, posted = "ministral-3-14b", []
+    monkeypatch.setenv("EC2_STATE_FILE", str(tmp_path / "state.json"))
+    ec2._save_state({k: v for k, v in _STATE.items() if k != "last_serve"})
 
-    def fake_agent(state_arg, method, path, payload=None, timeout=120, connect_retries=40):
-        agent_calls.append((method, path, payload))
-        # An unhealthy status means "not already serving" -> take the real-swap path.
-        return {"healthy": False} if path == "/status" else {"ok": True}
+    def fake_agent(_state, method, path, payload=None, **_kw):
+        posted.append((method, path))
+        return {"healthy": False}  # not already serving: take the real swap
 
-    monkeypatch.setattr(ec2, "_agent", fake_agent)
-    monkeypatch.setattr(ec2, "_wait_model_ready", lambda *a, **k: None)
-    monkeypatch.setattr(ec2, "list_models", lambda: ["ministral-3-14b"])
-    monkeypatch.setattr(ec2, "_save_state", lambda s: saved.update(s))
-    with ec2.serve_model("ministral-3-14b") as served:
-        assert served == "ministral-3-14b"
-    last = dict(saved["last_serve"])
+    for name, stub in {"EC2_REQUIRE_GPU": "", "_agent": fake_agent, "_wait_model_ready": lambda *a, **k: None,
+                       "list_models": lambda: [model]}.items():
+        monkeypatch.setattr(ec2, name, stub)
+    with ec2.serve_model(model) as served:
+        assert served == model
+    assert posted == [("GET", "/status"), ("POST", "/serve")]
+    state = ec2._load_state()
+    last = state["last_serve"]
     datetime.fromisoformat(last.pop("served_at"))
     assert last == {
-        "model": "ministral-3-14b", "max_model_len": 131072, "image": ec2.EC2_VLLM_IMAGE,
+        "model": model, "max_model_len": 131072, "image": ec2.EC2_VLLM_IMAGE,
         "hf_model_id": "mistralai/Ministral-3-14B-Reasoning-2512",
         "tp": 4,  # derived from g7.24xlarge, not the spec's static pin
-        "vllm_args": ec2.EC2_DEPLOY_SPECS["ministral-3-14b"]["vllm_args"],
+        "vllm_args": ec2.EC2_DEPLOY_SPECS[model]["vllm_args"],
     }
-    assert saved["serving"]["served_model_name"] == "ministral-3-14b"
-    assert ("POST", "/serve") in [(m, p) for m, p, _ in agent_calls]
-
-
-def test_launch_fresh_wraps_user_data_in_pack_user_data():
-    """Source pin: the raw render exceeds EC2's 16 KB cap, so gzip is load-bearing."""
-    src = Path(ec2.__file__.replace(".pyc", ".py")).read_text()
-    assert re.search(r"pack_user_data\(\s*render_user_data\(", src)
+    assert state["serving"]["served_model_name"] == model

@@ -49,10 +49,10 @@ N_BOOT = 10_000
 
 
 def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
-    """Bootstrap the intervals from the capture mirror and write one JSON file per model.
+    """Bootstrap intervals from the capture mirror and write one JSON file per model.
 
-    Reads ``results/attention-v2`` with ``attention_replay.read_entropy_table``. Needs the
-    cached model configuration, as every reader of the captures does.
+    Reads results/attention-v2 via attention_replay.read_entropy_table and writes
+    results/attention_ci--<model>.json. Requires the cached model configuration.
     """
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
@@ -73,7 +73,11 @@ def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
 
 
 def load_intervals(key: str) -> Dict[str, Dict[str, float]]:
-    """Return the stored intervals of one model, keyed ``<study>/<arm>``."""
+    """Return the stored intervals of one model, keyed by <study>/<arm>.
+
+    Raises:
+        FileNotFoundError: If results/attention_ci--<key>.json does not exist.
+    """
     path = RESULTS_DIR / f"attention_ci--{key}.json"
     if not path.exists():
         raise FileNotFoundError(f"{path} is missing: run with --recompute")
@@ -81,7 +85,7 @@ def load_intervals(key: str) -> Dict[str, Dict[str, float]]:
 
 
 def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
-    """Draw the figure and return the files written (PDF and PNG)."""
+    """Draw entropy_ci.pdf and entropy_ci.png under out_dir and return their paths."""
     import matplotlib  # pylint: disable=import-outside-toplevel
 
     matplotlib.use("Agg")
@@ -139,7 +143,7 @@ def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    """Command-line entry point; returns the exit status."""
+    """Run the CLI and return the exit status."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--recompute", action="store_true",
                         help="bootstrap the intervals from the capture mirror before plotting")
