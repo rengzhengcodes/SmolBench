@@ -1,20 +1,31 @@
-"""Load one named run of a YAML run file into the dataclass its driver declares.
+"""Load one named run of a YAML run file through the pydantic schema its driver declares.
 
 A run file holds ``runs`` (name to parameters) and optional ``defaults`` under every run. The
-dataclass is the whole schema: its annotations give the types the file may hold, a field without a
-default is required, and ``metadata={"parse": f}`` validates or converts a value of the right type.
+driver's models, subclasses of ``RunModel``, are the whole schema; this module only reads the file,
+picks the run and words the errors.
 """
 
 from __future__ import annotations
 
-import argparse
-import dataclasses
 import sys
 from pathlib import Path
-from types import UnionType
-from typing import Any, Callable, Optional, Sequence, Union, get_args, get_origin, get_type_hints
+from typing import Any, Optional, Sequence
 
 import yaml
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+
+
+class RunModel(BaseModel):
+    """Base of run schemas: no type coercion (but an int is a valid float), no unknown keys, read-only."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+class RunFile(RunModel):
+    """The layout of a run file."""
+
+    defaults: Optional[dict[str, Any]] = None
+    runs: dict[str, dict[str, Any]]
 
 
 class _NoDuplicateKeys(yaml.SafeLoader):
@@ -27,69 +38,42 @@ class _NoDuplicateKeys(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def checked(accept: Callable[[Any], Any], rule: str) -> dict[str, Callable[[Any], Any]]:
-    """Return field metadata that refuses a value failing ``accept``, stating ``rule``."""
-
-    def parse(value: Any) -> Any:
-        if not accept(value):
-            raise ValueError(f"{value!r} {rule}")
-        return value
-
-    return {"parse": parse}
-
-
-def _fits(value: Any, hint: Any) -> bool:
-    """Whether ``value`` has type ``hint``; a bool is not a number, an int is a valid float."""
-    if get_origin(hint) in (Union, UnionType):
-        return any(_fits(value, option) for option in get_args(hint))
-    if get_origin(hint) is list:
-        return isinstance(value, list) and all(_fits(item, get_args(hint)[0]) for item in value)
-    if isinstance(value, bool):
-        return hint is bool
-    return isinstance(value, (int, float) if hint is float else hint)
+def _validate(schema: Any, data: Any, where: str) -> Any:
+    """Validate ``data``; the error has one line per problem, ``<key>: <problem>``, under ``where``."""
+    try:
+        return TypeAdapter(schema).validate_python(data)
+    except ValidationError as err:
+        lines = [where + ":"]
+        for error in err.errors():
+            got = "" if isinstance(error["input"], dict) else f", got {error['input']!r}"
+            lines.append(": ".join(filter(None, [".".join(map(str, error["loc"])), error["msg"] + got])))
+        raise ValueError("\n  ".join(lines)) from err
 
 
-def _build[T](schema: type[T], values: dict[str, Any]) -> T:
-    """Check ``values`` against ``schema`` and construct it; errors name the key."""
-    fields, hints = {f.name: f for f in dataclasses.fields(schema)}, get_type_hints(schema)
-    if unknown := [key for key in values if key not in fields]:
-        raise ValueError(f"unknown key {unknown[0]!r}; the keys are {', '.join(fields)}")
-    for key, field in fields.items():
-        if key not in values:
-            if field.default is field.default_factory is dataclasses.MISSING:
-                raise ValueError(f"missing required key {key!r}")
-        elif not _fits(values[key], hints[key]):
-            raise ValueError(f"{key}: {values[key]!r} is not of type {field.type}")
-        elif "parse" in field.metadata and values[key] is not None:
-            try:
-                values[key] = field.metadata["parse"](values[key])
-            except (ValueError, argparse.ArgumentTypeError) as err:
-                raise ValueError(f"{key}: {err}") from err
-    return schema(**values)
-
-
-def load_run[T](path: Path | str, name: Optional[str], schema: type[T]) -> T:
+def load_run(path: Path | str, name: Optional[str], schema: Any) -> Any:
     """Return run ``name`` of the run file ``path``, its keys laid over ``defaults``.
 
+    Args:
+        path: The run file.
+        name: A key of ``runs``.
+        schema: A ``RunModel`` subclass, or a discriminated union of them. Pydantic starts the keys
+            it reports for a union with the value of the discriminator (``horn.reps``).
+
     Raises:
-        ValueError: On any problem; the message names the file, the run and the key.
+        ValueError: On any problem; the message names the file, the run and every offending key.
     """
     try:
         data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=_NoDuplicateKeys)  # noqa: S506
     except (yaml.YAMLError, ValueError) as err:
         raise ValueError(f"{path}: {err}") from err
-    if not isinstance(data, dict) or not set(data) <= {"defaults", "runs"} or not isinstance(data.get("runs"), dict):
-        raise ValueError(f"{path}: must hold a 'runs' mapping, optionally 'defaults', and nothing else")
-    if name not in data["runs"]:
+    file = _validate(RunFile, data, str(path))
+    if name not in file.runs:
         problem = "no run name given" if name is None else f"no run {name!r}"
-        raise ValueError("\n  ".join([f"{path}: {problem}; the runs are:", *map(str, data["runs"])]))
-    try:
-        return _build(schema, {**(data.get("defaults") or {}), **data["runs"][name]})
-    except (TypeError, ValueError) as err:
-        raise ValueError(f"{path}: run {name!r}: {err}") from err
+        raise ValueError("\n  ".join([f"{path}: {problem}; the runs are:", *file.runs]))
+    return _validate(schema, {**(file.defaults or {}), **file.runs[name]}, f"{path}: run {name!r}")
 
 
-def run_from_argv[T](schema: type[T], argv: Optional[Sequence[str]] = None) -> T:
+def run_from_argv(schema: Any, argv: Optional[Sequence[str]] = None) -> Any:
     """Load the run that ``<config.yaml> <run-name>`` names; any error exits with code 1."""
     args = sys.argv[1:] if argv is None else argv
     if not 1 <= len(args) <= 2:

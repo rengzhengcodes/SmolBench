@@ -38,6 +38,9 @@ dependencies = [
     "tiktoken>=0.13",
     # Horn tables and figures (notebooks/deduction/analysis/horn_*.py).
     "matplotlib>=3.9",
+    # smolbench.core.run_config validates YAML run files against the model a
+    # driver declares (strict types, unknown keys refused).
+    "pydantic>=2.9",
 ]
 
 [project.optional-dependencies]

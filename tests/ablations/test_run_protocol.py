@@ -87,13 +87,16 @@ def test_defaults_are_the_protocol_and_smoke_switches_them(rp, tmp_path):
     assert load("horn", seeds="100-102").seeds == load("horn", seeds=[100, 101, 102, 100]).seeds == [100, 101, 102]
     for given, indices in (([0, 2], [0, 2]), ([1], [1]), ([2, 0], [2, 0]), ([1, 1], [1])):
         assert load("horn", rep_indices=given).rep_indices == indices
+    nulls = dict.fromkeys(("seeds", "reps", "arms", "concurrency", "ramp_minutes", "deadline"))
+    assert load("horn", **nulls) == horn and load("horn", smoke=True, **nulls) == smoke, "null is left out"
 
 
 def test_the_committed_file_is_the_protocol_for_every_model_and_a_smoke_run(rp):
     path = REPO_ROOT / "notebooks" / "ablations" / "configs" / "protocol.yaml"
     runs = {name: load_run(path, name, rp.ProtocolRun) for name in yaml.safe_load(path.read_text())["runs"]}
     assert runs.pop("smoke").smoke
-    assert runs == {f"{model}-{study}": rp.ProtocolRun(study, model) for model in bt.TRIO for study in rp.PROTOCOL}
+    schemas = {"induction": rp.InductionRun, "horn": rp.HornRun}
+    assert runs == {f"{model}-{study}": schemas[study](study=study, model=model) for model in bt.TRIO for study in schemas}
 
 
 def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(cli, mantle, tmp_path, capsys):
@@ -153,15 +156,18 @@ def test_a_model_that_does_not_reason_ends_the_run_before_any_study(cli, tmp_pat
     assert "no reasoning candidate worked" in caplog.text and "must not run" not in caplog.text
 
 
-def test_parse_deadline_gives_an_aware_instant_and_rejects_a_naive_one(rp):
+def test_the_deadline_is_an_aware_instant_and_a_naive_one_is_refused(rp, tmp_path):
+    def deadline(value):
+        return load_run(*_argv(tmp_path, study="horn", model="m", deadline=value), rp.ProtocolRun).deadline
+
     instant = datetime(2026, 11, 16, 10, 30, tzinfo=timezone.utc)
-    assert rp.parse_deadline("2026-11-16T10:30:00Z") == instant
-    assert rp.parse_deadline("2026-11-16T11:30:00+01:00") == instant
-    assert rp.parse_deadline(yaml.safe_load("2026-11-16T11:30:00+01:00")) == instant, "unquoted in the file"
-    with pytest.raises(ValueError, match="no UTC offset"):
-        rp.parse_deadline("2026-11-16T10:30:00")
-    with pytest.raises(ValueError, match="ISO 8601"):
-        rp.parse_deadline("tomorrow")
+    assert deadline("2026-11-16T10:30:00Z") == deadline("2026-11-16T11:30:00+01:00") == instant
+    assert deadline(yaml.safe_load("2026-11-16T11:30:00+01:00")) == instant, "unquoted in the file"
+    for naive in ("2026-11-16T10:30:00", yaml.safe_load("2026-11-16T10:30:00")):
+        with pytest.raises(ValueError, match="horn.deadline: Input should have timezone info"):
+            deadline(naive)
+    with pytest.raises(ValueError, match="horn.deadline: .*Invalid isoformat string: 'tomorrow'"):
+        deadline("tomorrow")
 
 
 def test_a_past_deadline_exits_zero_without_authenticating_or_sending(cli, mantle, tmp_path, capsys):
@@ -212,11 +218,11 @@ def test_induction_checks_the_prompts_unless_told_to_skip(cli, mantle, tmp_path,
     assert rp.main(_argv(tmp_path, **keys)) == 0 and checked == [{"released": (NEMO.key, 0)}]
 
 
-BAD_VALUES = {"rep_indices": [["a"], [-1], [], "0,2", [1.5], [True], [3]], "rows_label": ["", "a/b", "a b"],
+BAD_VALUES = {"rep_indices": [["a"], [-1], [], "0,2", [1.5], [True], [3]], "rows_label": ["", "a/b", "a b", "a\n"],
               "ramp_start": [0, "x", 9], "ramp_minutes": [0, -2, float("nan"), float("inf")],
               "max_consecutive_failures": [-1], "concurrency": [0, 1.5, "8"], "push_every": [0], "reps": [0],
-              "deadline": ["2026-11-16T10:30:00"], "arms": [["nope"], []], "seeds": [[], [-1], "3-", 7],
-              "study": ["nope"], "skip_prompt_check": [True, False]}
+              "deadline": ["2026-11-16T10:30:00", 1794825000], "arms": [["nope"], []], "seeds": [[], [-1], "3-", 7],
+              "study": ["nope", None], "skip_prompt_check": [True, False], "s3": [None, "no"]}
 
 
 @pytest.mark.parametrize("bad", [{key: value} for key, values in BAD_VALUES.items() for value in values]
@@ -224,7 +230,7 @@ BAD_VALUES = {"rep_indices": [["a"], [-1], [], "0,2", [1.5], [True], [3]], "rows
 def test_bad_values_are_errors_before_any_billed_call(cli, mantle, tmp_path, bad):
     rp, calls = cli
     horn_only = {} if "study" in bad else {"reps": 3}
-    with pytest.raises(SystemExit, match=rf"config\.yaml: run 'one': {next(iter(bad))}: ") as err:
+    with pytest.raises(SystemExit, match=rf"config\.yaml: run 'one':\n  .*\b{next(iter(bad))}\b") as err:
         rp.main(_argv(tmp_path, **SMOKE_HORN | {"concurrency": 8} | horn_only | bad))
     # A message as the code exits with 1, not 2, which here means "stopped after failures: run again".
     assert isinstance(err.value.code, str) and calls["mint"] == 0 and calls["probe"] == 0 and not _posts(mantle)

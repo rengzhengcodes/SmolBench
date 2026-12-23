@@ -1,6 +1,6 @@
 # The published Bedrock protocol: one process per run, started from the repository root with
 #   python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.yaml <run-name>
-# Copy this file for a new experiment; the keys and their defaults are in run_protocol.ProtocolRun.
+# Copy this file for a new experiment; the keys and their defaults are in run_protocol.InductionRun and HornRun.
 runs:
   gemma-4-31b-induction: {study: induction, model: gemma-4-31b}
   gemma-4-31b-horn: {study: horn, model: gemma-4-31b}

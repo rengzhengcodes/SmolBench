@@ -6,8 +6,8 @@ process lets models run side by side with independent concurrency, deadlines, an
 
     python notebooks/ablations/run_protocol.py <config.yaml> <run-name>
 
-One file describes an experiment, one entry under ``runs`` per process; ``ProtocolRun`` lists the
-keys and their defaults, ``configs/protocol.yaml`` holds the published protocol, and leaving out
+One file describes an experiment, one entry under ``runs`` per process; ``InductionRun`` and
+``HornRun`` list the keys and their defaults, ``configs/protocol.yaml`` holds the published protocol, and leaving out
 the run name lists the runs::
 
     defaults: {region: us-east-1, deadline: "2026-11-16T10:30:00Z"}   # under every run; optional
@@ -39,15 +39,19 @@ This module imports without touching AWS or the network.
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import sys
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Annotated, Any, ClassVar, Literal, Optional, Sequence, Union
 
-from smolbench.core.run_config import checked, run_from_argv
+from pydantic import (
+    AfterValidator, AwareDatetime, BeforeValidator, Field, NonNegativeInt, PositiveInt, model_validator,
+)
+
+from smolbench.core.run_config import RunModel, run_from_argv
 
 # ``bedrock_trio.py`` is not a package: its folder goes on ``sys.path``, as in the notebook
 # (running this file does that already; an import of this module from elsewhere does not).
@@ -59,115 +63,105 @@ import bedrock_trio as bt  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("run_protocol")
 
-#: Values of unset keys, per study: the protocol, then what ``smoke`` changes (the notebook's
-#: ``SMOKE`` values). Horn cells are long and few per second, induction short, hence the
-#: two concurrencies.
-PROTOCOL = {
-    "induction": {"seeds": list(range(30)), "concurrency": 12, "skip_prompt_check": False},
-    "horn": {"seeds": list(range(100, 200)), "reps": 3, "arms": list(bt.HORN_ARMS), "concurrency": 24,
-             "max_consecutive_failures": 8, "push_every": 200, "ramp_minutes": 30},
-}
-SMOKE = {"induction": {"seeds": [0, 1]}, "horn": {"seeds": [100, 101], "reps": 1}}
-#: The study a key belongs to, for the keys that only one study takes.
-ONLY = {"skip_prompt_check": "induction"} | dict.fromkeys(
-    ("reps", "arms", "deadline", "max_consecutive_failures", "push_every", "rep_indices", "rows_label",
-     "ramp_start", "ramp_minutes"), "horn")
 #: Exit codes (see the module docstring).
 EXIT_OK, EXIT_ERROR, EXIT_STOPPED = 0, 1, 2
 
 
-def parse_deadline(value: datetime | str) -> datetime:
-    """Parse an ISO 8601 timestamp with a UTC offset (``Z`` accepted).
-
-    Args:
-        value: Timestamp such as ``2026-11-16T10:30:00Z``; YAML reads an unquoted one as a
-            ``datetime``.
-
-    Returns:
-        Timezone-aware instant.
-
-    Raises:
-        ValueError: If ``value`` is not an ISO 8601 timestamp or lacks a UTC offset (naive times
-            are refused because the host timezone may differ from the operator's).
-
-    Example:
-        >>> parse_deadline("2026-11-16T10:30:00Z").isoformat()
-        '2026-11-16T10:30:00+00:00'
-    """
+def _seeds(value: Any) -> Any:
+    """Parse seeds given as text such as ``0-29``; pydantic accepts only ``ValueError`` from a validator."""
     try:
-        when = datetime.fromisoformat(str(value))
-    except ValueError:
-        raise ValueError(
-            f"bad deadline {value!r}: use ISO 8601 with a UTC offset, such as 2026-11-16T10:30:00Z"
-        ) from None
-    if when.utcoffset() is None:
-        raise ValueError(f"deadline {str(value)!r} has no UTC offset: add Z or an offset such as +00:00")
-    return when
+        return bt.parse_seeds(value) if isinstance(value, str) else value
+    except argparse.ArgumentTypeError as err:
+        raise ValueError(err) from None
 
 
-def _seeds(value: list[int] | str) -> list[int]:
-    """Parse seeds given as a list or as text such as ``0-29``, by the rules of ``bt.parse_seeds``."""
-    return bt.parse_seeds(value if isinstance(value, str) else ",".join(map(str, value)))
+#: One or more non-negative integers, repeats dropped.
+Indices = Annotated[list[NonNegativeInt], Field(min_length=1), AfterValidator(lambda v: list(dict.fromkeys(v)))]
+#: Seeds: a list, or text such as ``0-29``.
+Seeds = Annotated[Indices, BeforeValidator(_seeds)]
+#: An instant with a UTC offset (a naive one is refused, as the host timezone may differ from the
+#: operator's). YAML reads an unquoted timestamp as a ``datetime`` and a quoted one as text.
+Deadline = Annotated[AwareDatetime, BeforeValidator(lambda v: datetime.fromisoformat(v) if isinstance(v, str) else v)]
 
 
-@dataclass
-class ProtocolRun:
-    """The keys of one run, checked before anything is billed.
+class _Run(RunModel):
+    """The keys both studies take; ``run`` checks the model."""
 
-    Keys left out (or null) take the ``PROTOCOL`` value of the study, or the ``SMOKE`` one. The
-    model is checked in ``run``. ``bt.run_horn`` repeats the checks of ``rep_indices`` and
-    ``ramp_start``, but only after the reasoning probe has been billed.
-    """
+    #: Values that ``smoke`` gives to keys left out (the notebook's ``SMOKE`` values).
+    SMOKE: ClassVar[dict[str, Any]]
 
-    study: str = field(metadata=checked(PROTOCOL.__contains__, f"is not one of {', '.join(PROTOCOL)}"))
     #: Roster key (``bt.TRIO``).
     model: str
-    #: Replicate seeds (induction) or theory seeds (Horn): a list, or text such as ``0-29``.
-    seeds: list[int] | str | None = field(default=None, metadata={"parse": _seeds})
-    #: Parallel requests.
-    concurrency: Optional[int] = field(default=None, metadata={"parse": bt.positive_int})
     #: Use the smoke seeds, bucket prefix and mirror folder.
     smoke: bool = False
     #: Bedrock region.
     region: str = bt.DEFAULT_REGION
     #: False keeps results local, without the bucket.
     s3: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill(cls, data: dict[str, Any]) -> dict[str, Any]:
+        """Treat a null key of one study as left out, and apply ``SMOKE`` to a smoke run."""
+        nullable = cls.model_fields.keys() - _Run.model_fields.keys()
+        given = {key: value for key, value in data.items() if value is not None or key not in nullable}
+        return (cls.SMOKE if data.get("smoke") is True else {}) | given
+
+
+class InductionRun(_Run):
+    """The keys of an induction run; the defaults are the protocol."""
+
+    SMOKE = {"seeds": [0, 1]}
+
+    study: Literal["induction"]
+    #: Replicate seeds.
+    seeds: Seeds = list(range(30))
+    #: Parallel requests (many short ones, unlike Horn).
+    concurrency: PositiveInt = 12
     #: Skip the check against the released prompts.
-    skip_prompt_check: Optional[bool] = None
+    skip_prompt_check: bool = False
+
+
+class HornRun(_Run):
+    """The keys of a Horn run; the defaults are the protocol."""
+
+    SMOKE = {"seeds": [100, 101], "reps": 1}
+
+    study: Literal["horn"]
+    #: Theory seeds.
+    seeds: Seeds = list(range(100, 200))
+    #: Parallel requests.
+    concurrency: PositiveInt = 24
     #: Replicates per arm and seed.
-    reps: Optional[int] = field(default=None, metadata={"parse": bt.positive_int})
-    arms: Optional[list[str]] = field(default=None, metadata=checked(
-        lambda arms: arms and set(arms) <= set(bt.HORN_ARMS), f"must name one or more of {', '.join(bt.HORN_ARMS)}"))
+    reps: PositiveInt = 3
+    arms: list[Literal[bt.HORN_ARMS]] = Field(list(bt.HORN_ARMS), min_length=1)
     #: No cell starts after this time. Running cells still finish (a long one takes 15 minutes or
     #: more), so set it well before the credentials expire.
-    deadline: datetime | str | None = field(default=None, metadata={"parse": parse_deadline})
+    deadline: Optional[Deadline] = None
     #: Stop after this many failed cells in a row; 0 disables.
-    max_consecutive_failures: Optional[int] = field(default=None, metadata={"parse": bt.non_negative_int})
+    max_consecutive_failures: NonNegativeInt = 8
     #: New rows per upload.
-    push_every: Optional[int] = field(default=None, metadata={"parse": bt.positive_int})
+    push_every: PositiveInt = 200
     #: Run only these of ``range(reps)``; a second process takes the others.
-    rep_indices: Optional[list[int]] = field(default=None, metadata=checked(
-        lambda indices: indices and min(indices) >= 0, "must hold one or more non-negative integers"))
+    rep_indices: Optional[Indices] = None
     #: Use the rows file ``horn/<model>--<label>.jsonl``, so that a second process can run at once.
-    rows_label: Optional[str] = field(default=None, metadata=checked(
-        bt.HORN_LABEL.fullmatch, "must be one or more of A-Za-z0-9._-"))
+    rows_label: Optional[str] = Field(None, pattern=f"^{bt.HORN_LABEL.pattern}$")
     #: Cells in flight at the start, doubled every ``ramp_minutes`` up to ``concurrency``.
-    ramp_start: Optional[int] = field(default=None, metadata={"parse": bt.positive_int})
-    ramp_minutes: Optional[float] = field(default=None, metadata={"parse": bt.positive_float})
+    ramp_start: Optional[PositiveInt] = None
+    ramp_minutes: float = Field(30, gt=0, allow_inf_nan=False)
 
-    def __post_init__(self) -> None:
-        defaults = PROTOCOL[self.study] | (SMOKE[self.study] if self.smoke else {})
-        for key, value in list(vars(self).items()):
-            if value is None:
-                setattr(self, key, defaults.get(key))
-            elif ONLY.get(key, self.study) != self.study:
-                raise ValueError(f"{key}: applies to {ONLY[key]} runs only")
-        if self.rep_indices is not None:
-            self.rep_indices = list(dict.fromkeys(self.rep_indices))
-            if max(self.rep_indices) >= self.reps:
-                raise ValueError(f"rep_indices: {self.rep_indices} must lie in range(reps), that is 0-{self.reps - 1}")
+    @model_validator(mode="after")
+    def _check_against_each_other(self) -> HornRun:
+        """Repeat two checks of ``bt.run_horn``, which come after the reasoning probe has been billed."""
+        if self.rep_indices is not None and max(self.rep_indices) >= self.reps:
+            raise ValueError(f"rep_indices: {self.rep_indices} must lie in range(reps), that is 0-{self.reps - 1}")
         if self.ramp_start is not None and self.ramp_start > self.concurrency:
             raise ValueError(f"ramp_start: {self.ramp_start} must not exceed concurrency {self.concurrency}")
+        return self
+
+
+#: The schema of one run; ``study`` selects the model.
+ProtocolRun = Annotated[Union[InductionRun, HornRun], Field(discriminator="study")]
 
 
 def _seed_text(seeds: Sequence[int]) -> str:
@@ -177,7 +171,7 @@ def _seed_text(seeds: Sequence[int]) -> str:
     return ",".join(map(str, seeds))
 
 
-def _horn_scope_text(args: ProtocolRun) -> str:
+def _horn_scope_text(args: HornRun) -> str:
     """Format Horn scoping and ramp options for the start line (always includes ramp status)."""
     text = ""
     if args.rep_indices is not None:
@@ -224,7 +218,7 @@ def _prepare(args: ProtocolRun, s3_uri: Optional[str]) -> tuple[bt.BedrockModel,
     return model, reasoning
 
 
-def _run_induction(args: ProtocolRun, s3_uri: Optional[str], results: Path) -> int:
+def _run_induction(args: InductionRun, s3_uri: Optional[str], results: Path) -> int:
     """Run the induction study for ``args.model`` (notebook cells 7 and 9)."""
     model, reasoning = _prepare(args, s3_uri)
     if not args.skip_prompt_check:
@@ -278,7 +272,7 @@ def _print_horn_summary(
             print(f"  {arm}: {counts}")
 
 
-def _run_horn(args: ProtocolRun, s3_uri: Optional[str], results: Path) -> int:
+def _run_horn(args: HornRun, s3_uri: Optional[str], results: Path) -> int:
     """Run the Horn study for ``args.model`` (notebook cell 11)."""
     model, reasoning = _prepare(args, s3_uri)
     m = bt.horn_m(model.key)
@@ -314,18 +308,18 @@ def run(args: ProtocolRun) -> int:
         print(f"unknown model {args.model!r}: choose one of {', '.join(bt.TRIO)}", file=sys.stderr)
         return EXIT_ERROR
     s3_uri, results = _results_location(args)
-    arms = args.arms if args.study == "horn" else bt.INDUCTION_ARMS
+    arms, deadline = (args.arms, args.deadline) if args.study == "horn" else (bt.INDUCTION_ARMS, None)
     print(
         f"{args.model} {args.study}: seeds {_seed_text(args.seeds)}"
         + (f" x {args.reps} reps" if args.study == "horn" else "")
         + f", arms {' '.join(arms)}, concurrency {args.concurrency}, results {s3_uri or results}"
         + (f" (mirror {results})" if s3_uri else "")
-        + f", deadline {args.deadline.isoformat() if args.deadline else 'none'}"
+        + f", deadline {deadline.isoformat() if deadline else 'none'}"
         + (_horn_scope_text(args) if args.study == "horn" else "")
     )
     # Design: a deadline already past is answered before authenticating, so that a late
     # start costs neither a token nor the (billed) reasoning probe.
-    if args.deadline is not None and bt.utcnow() >= args.deadline:
+    if deadline is not None and bt.utcnow() >= deadline:
         print(f"{args.model}: the deadline has passed; nothing started")
         return EXIT_OK
     try:
