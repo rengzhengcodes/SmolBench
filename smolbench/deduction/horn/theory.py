@@ -167,8 +167,9 @@ class Theory:
         """
         d = json.loads(text)
         for k, v in _RETIRED_FIELDS.items():
-            if d.pop(k, v) != v:
-                raise ValueError(f"theory.json uses a retired setup: {k}={d.get(k)!r}")
+            got = d.pop(k, v)
+            if got != v:
+                raise ValueError(f"theory.json uses a retired setup: {k}={got!r}")
         constants = d.pop("constants", None)
         if constants and list(constants) != [d["constant"]]:
             raise ValueError("theory.json uses a retired setup: several constants")

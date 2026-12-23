@@ -354,7 +354,7 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disab
     long = verify(theory, rendered, "\n".join(designed_proof(theory, "long")))
     if rendered.arm in USABLE_TREE_ARMS:
         if long.verdict != "success" or long.route != "long":
-            reasons.append(f"tree route fails in both: {long.reason}")
+            reasons.append(f"tree route fails in {rendered.arm}: {long.reason}")
     elif long.verdict == "success":
         reasons.append(f"tree route is valid in {rendered.arm}")
     return Certificate(rendered.arm, not reasons, theory.m, short.steps, reasons)
