@@ -332,7 +332,7 @@ def related_rule_lines(period_to_label: PeriodToLabel, seed: int) -> Iterator[st
         permitted = [
             x
             for x in map("".join, itertools.product(_LABEL_CHARSET, repeat=length))
-            if x not in real and all(r not in x and x not in r for r in real)
+            if all(r not in x for r in real)
         ]
         # Label-major, periods ascending, then one shuffle of the same
         # continuing rng: the order is fixed by the seed alone.
