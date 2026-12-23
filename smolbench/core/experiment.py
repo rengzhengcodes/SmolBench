@@ -206,7 +206,7 @@ class Experiment:
         Resuming is safe because serving and collection are idempotent.
 
         Args:
-            model: Key of both ``archetype_tags`` and ``ec2.specs.EC2_DEPLOY_SPECS``.
+            model: Key of both ``archetype_tags`` and ``smolbench.core.ec2.specs.EC2_DEPLOY_SPECS``.
             extra_args: Arguments forwarded to ``run_replicates``.
             max_parallel: Maximum parallel requests forwarded to
                 ``run_replicates``.

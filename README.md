@@ -117,7 +117,7 @@ What you set up yourself:
    Bedrock console for those model IDs in that region. `bedrock_sweep.py` loads
    `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key) from the repository-root `.env`, or
    uses boto3's standard chain, which needs Bedrock `InvokeModelWithResponseStream`
-   access for its `converse_stream` call. For the evals client, set
+   access for its `converse_stream` call. For the `smolbench.core.llm_compat` client, set
    `INFERENCE_PROVIDER=aws` and provide `AWS_BEARER_TOKEN_BEDROCK` or
    `AWS_INFERENCE_API_KEY`; that client authenticates with a bearer key, not IAM
    access keys.

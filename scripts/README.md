@@ -65,7 +65,7 @@ export EC2_EXPERIMENT_TAG=smoke-test \
 
 # 1. EC2 lifecycle (~15 min, ~$0.30): each step must print "OK".
 .venv/bin/python scripts/smoke/ec2_lifecycle_smoke.py provision   # fresh-launch branch, port threading, _wait_agent
-.venv/bin/python scripts/smoke/bedrock_smoke.py                   # (while it boots) aws.py: list_models, ctx default, seeded evaluate
+.venv/bin/python scripts/smoke/bedrock_smoke.py                   # (while it boots) llm_compat/bedrock.py: list_models, ctx default, seeded evaluate
 .venv/bin/python scripts/smoke/ec2_lifecycle_smoke.py serve_eval  # vLLM port end-to-end; 4-question seeded evaluate
 .venv/bin/python scripts/smoke/ec2_lifecycle_smoke.py reattach    # state-file branch (must return in seconds)
 .venv/bin/python scripts/smoke/ec2_lifecycle_smoke.py recover     # deletes state file; tag-recovery branch must find the same instance

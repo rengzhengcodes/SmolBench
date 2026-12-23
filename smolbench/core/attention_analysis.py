@@ -4,8 +4,8 @@ Reads finished uploads from the results bucket, concatenates per-rank head slice
 and computes per-layer entropy means and pad-mass ratios. Never drives a box and never writes.
 ``boto3`` is not imported here; the caller's results store owns the client.
 
-The capture plugin (``payloads/attention_capture_plugin.py.txt``, contract in
-``payloads/ATTENTION_CAPTURE_CONTRACT.md``) avoids storing the ``T x T`` attention matrix (~1.8 GB
+The capture plugin (``ec2/payloads/attention_capture_plugin.py.txt``, contract in
+``ec2/payloads/ATTENTION_CAPTURE_CONTRACT.md``) avoids storing the ``T x T`` attention matrix (~1.8 GB
 per layer-head at 40k tokens). In ``mode: "mass"``, each token carries a uint8 class label (``0``
 informative prompt, ``1`` appended whitespace pad, ``2`` other prompt whitespace or chat-template
 special, ``3`` completion) and the plugin stores, per layer and response query, attention mass per

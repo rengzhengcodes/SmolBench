@@ -131,7 +131,7 @@ EC2_KEY_NAME: str = os.getenv("EC2_KEY_NAME", "")
 # (default 8), which the shared ChatClient reads at call time.
 # Per-request inference READ timeout, kept generous (and overridable per
 # eval) so long CoT generations finish on attempt 1. Retries never re-seed:
-# every attempt re-POSTs the byte-identical seeded body (openai_compat
+# every attempt re-POSTs the byte-identical seeded body (llm_compat.client
 # merges ``seed`` after extra_args, so it can never be dropped or varied),
 # so a generation longer than the read budget just times out again on each
 # attempt -- a short budget censors the top of the CoT-length distribution
@@ -388,7 +388,7 @@ _AGENT_PROGRESS_EVERY_N_POLLS: int = 6
 # _wait_model_ready: /status re-poll cadence while a model loads (the
 # checkpoint download dominates; see the function's docstring).
 _MODEL_READY_POLL_S: int = 15
-# list_models(): inherits openai_compat.METADATA_TIMEOUT_S through
+# list_models(): inherits llm_compat.client.METADATA_TIMEOUT_S through
 # metadata_get's default parameter.
 
 
@@ -601,7 +601,7 @@ evaluate = _CLIENT.evaluate
 # Each client is a FRESH boto3 Session per operation: boto3.client()'s default
 # session caches credentials, so a refreshed ~/.aws/credentials (~12h IdP
 # sessions) keeps raising RequestExpired until kernel restart. Rationale in
-# _aws.fresh_client's docstring (shared with aws.py).
+# _aws.fresh_client's docstring (shared with llm_compat/bedrock.py).
 
 # ClientError codes that mean "this pool cannot fill the request right now"
 # -- worth trying the next subnet or region -- as opposed to quota or genuine

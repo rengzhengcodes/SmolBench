@@ -1,7 +1,7 @@
 """Client half of the vLLM-prefill attention-capture contract, independent of any results store.
 
-The on-box half is `payloads/attention_capture_plugin.py.txt`; the wire contract is
-`payloads/ATTENTION_CAPTURE_CONTRACT.md`. This module provides:
+The on-box half is `ec2/payloads/attention_capture_plugin.py.txt`; the wire contract is
+`ec2/payloads/ATTENTION_CAPTURE_CONTRACT.md`. This module provides:
 
 1. `Job` and `mass_job`: one capture request carrying exact prompt and completion token ids,
    self-consistency gate positions, per-token key classes (`token_classes`), and the stem key

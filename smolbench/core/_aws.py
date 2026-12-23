@@ -57,14 +57,17 @@ def live_tagged_instances(client: Any, tag_value: str) -> List[Dict[str, Any]]:
     Args:
         client: EC2 client of the region to search.
         tag_value: ``smolbench:experiment`` filter value; ``*`` matches any suffix.
+
+    A response or reservation without its list counts as empty, so one malformed
+    entry cannot hide the other instances of the region.
     """
     reservations = client.describe_instances(
         Filters=[
             {"Name": "tag:smolbench:experiment", "Values": [tag_value]},
             {"Name": "instance-state-name", "Values": ["pending", "running"]},
         ]
-    )["Reservations"]
-    return [instance for r in reservations for instance in r["Instances"]]
+    ).get("Reservations", [])
+    return [instance for r in reservations for instance in r.get("Instances", [])]
 
 
 def ensure_instance_profile(role_name: str, bucket: str, propagation_sleep_s: int) -> str:
