@@ -63,12 +63,30 @@ def load_run(path: Path | str, name: Optional[str], schema: Any) -> Any:
     return runs[name]
 
 
-def run_from_argv(schema: Any, argv: Optional[Sequence[str]] = None) -> Any:
-    """Load the run that ``<config.yaml> <run-name>`` names; any error exits with code 1."""
-    args = sys.argv[1:] if argv is None else argv
-    if not 1 <= len(args) <= 2:
-        sys.exit(f"usage: {Path(sys.argv[0]).name} <config.yaml> <run-name>")
+def run_from_argv(schema: Any, argv: Optional[Sequence[str]] = None, switches: Sequence[str] = ()) -> Any:
+    """Load the run that the command line names; any error exits with code 1.
+
+    The command line is ``[<config.yaml> [<run-name>]]`` and nothing else: with no file the run is
+    the schema's defaults. ``switches`` are the only options a driver may take (``--approved``,
+    ``--dry-run``, ``--terminate``): words that authorize or withhold an action for this launch
+    alone, which a copied run file must not carry.
+
+    Returns:
+        The run, or ``(run, switches given)`` when the driver declares switches.
+    """
+    words = list(sys.argv[1:] if argv is None else argv)
+    given = frozenset(word for word in words if word in switches)
+    words = [word for word in words if word not in switches]
+    if len(words) > 2 or any(word.startswith("-") for word in words):
+        sys.exit(f"usage: {Path(sys.argv[0]).name} [<config.yaml> [<run-name>]] {' '.join(f'[{s}]' for s in switches)}".rstrip())
     try:
-        return load_run(args[0], args[1] if len(args) == 2 else None, schema)
+        if words:
+            run = load_run(words[0], words[1] if len(words) == 2 else None, schema)
+        else:
+            run = RunFile[schema].model_validate({"runs": {"defaults": {}}}).runs["defaults"]
+    except ValidationError as err:
+        sys.exit("error: no run file given, and the defaults are not a run:\n  " + "\n  ".join(
+            f"{'.'.join(map(str, e['loc'][2:]))}: {e['msg']}" for e in err.errors()))
     except (OSError, ValueError) as err:
         sys.exit(f"error: {err}")
+    return (run, given) if switches else run

@@ -47,3 +47,16 @@ def test_the_command_line_is_a_file_and_a_run_name(config, extra, message):
     assert run_from_argv(Schema, [path, "a"]) == Schema(model="m")
     with pytest.raises(SystemExit, match=message):
         run_from_argv(Schema, [path, *extra])
+
+
+def test_no_file_means_the_defaults_and_switches_are_the_only_options(config):
+    class Defaults(RunModel):
+        reps: int = 3
+
+    assert run_from_argv(Defaults, []) == Defaults()
+    assert run_from_argv(Defaults, ["--approved"], switches=("--approved", "--dry-run")) == (Defaults(), {"--approved"})
+    run, given = run_from_argv(Schema, ["--dry-run", str(config("runs: {a: {model: m}}")), "a"], switches=("--dry-run",))
+    assert run == Schema(model="m") and given == {"--dry-run"}
+    for argv, message in [([], "defaults are not a run:\n  model: Field required"), (["--approved"], "usage: ")]:
+        with pytest.raises(SystemExit, match=message):
+            run_from_argv(Schema, argv)
