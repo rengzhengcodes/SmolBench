@@ -1,0 +1,11 @@
+# The published Bedrock protocol: one process per run, started from the repository root with
+#   python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.yaml <run-name>
+# Copy this file for a new experiment; the keys and their defaults are in run_protocol.ProtocolRun.
+runs:
+  gemma-4-31b-induction: {study: induction, model: gemma-4-31b}
+  gemma-4-31b-horn: {study: horn, model: gemma-4-31b}
+  nemotron-3-super-120b-a12b-induction: {study: induction, model: nemotron-3-super-120b-a12b}
+  nemotron-3-super-120b-a12b-horn: {study: horn, model: nemotron-3-super-120b-a12b}
+  deepseek-v3.1-induction: {study: induction, model: deepseek-v3.1}
+  deepseek-v3.1-horn: {study: horn, model: deepseek-v3.1}
+  smoke: {study: horn, model: gemma-4-31b, smoke: true}

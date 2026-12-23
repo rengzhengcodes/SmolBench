@@ -19,6 +19,7 @@ smolbench/core/
   plotting.py       figure saving and the Agg backend for the plotting scripts
   parsing.py  tokenization.py  replicates.py  results_store.py
   study_config.py   loads study_config.toml
+  run_config.py     loads one named run of a YAML run file into a driver's dataclass
   study_config.toml committed results bucket/fleet/roster/study/analysis config
 ```
 
