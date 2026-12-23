@@ -32,11 +32,21 @@ horn_tests = load_by_path(
 )
 
 GEMMA, NEMO, DSV31 = "gemma-4-31b", "nemotron-3-super-120b-a12b", "deepseek-v3.1"
-RUNGS = REPO_ROOT / "rebuttal" / "rungs"
+#: Set by ``_rendered_rungs``: the rungs these tests read, rendered once per module.
+RUNGS: Path
 S3_URI = "s3://bucket/bedrock-trio/attention-v3"
 CONFIG = {"num_hidden_layers": 2, "num_attention_heads": 4}
 ARMS = ("lem", "pad", "tjunk", "both")
 CELLS = [("m64", 100), ("m64", 101), ("m20", 100)]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _rendered_rungs(tmp_path_factory):
+    """Render the cells of ``CELLS``: ``rebuttal/rungs`` is not committed."""
+    global RUNGS  # pylint: disable=global-statement
+    RUNGS = tmp_path_factory.mktemp("rungs")
+    for m in sorted({int(rung[1:]) for rung, _seed in CELLS}):
+        ar.bt.render_horn_rung(m, [seed for rung, seed in CELLS if rung == f"m{m}"], rungs_dir=RUNGS)
 
 
 def template():
