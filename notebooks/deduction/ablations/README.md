@@ -1,7 +1,7 @@
-# Review-round experiments
+# Deduction ablations: added control arms
 
-These runs answer the deduction questions from the ICLR 2027 reviews. They add two control
-arms, `rep` and `tjunk`, to the paper's Bedrock models, and run all four review arms on
+These runs separate the explanations for the density cost in the Horn benchmark. They add two control
+arms, `rep` and `tjunk`, to the paper's Bedrock models, and run all four ablation arms on
 Haiku 4.5. `smolbench/deduction/horn/render.py` defines the arms.
 
 | arm | what each tree slot holds | question |
@@ -48,7 +48,7 @@ the two batches would shift every comparison across batches, including `rep` −
 | `bedrock_cells.csv` | one row per Bedrock cell: model, m, arm, seed, replicate, verdict, route, steps, finish reason, completion tokens, batch |
 | `haiku_m160_cells.csv` | one row per completed Haiku cell at m = 160 |
 | `haiku_calibration.csv` | the Haiku `lem` calibration cells |
-| `review_table.md` | the tables, written by `notebooks/deduction/analysis/horn_review_arms.py` |
+| `ablation_table.md` | the tables, written by `notebooks/deduction/analysis/horn_ablation_arms.py` |
 
 The raw rows of the November Bedrock run, with full generations, are in
 `s3://smolbench-results-414266451290/deduction_horn/review_2026-11/`. They are not public.
@@ -56,5 +56,5 @@ The raw rows of the November Bedrock run, with full generations, are in
 To rebuild the tables, run:
 
 ```
-python notebooks/deduction/analysis/horn_review_arms.py
+python notebooks/deduction/analysis/horn_ablation_arms.py
 ```

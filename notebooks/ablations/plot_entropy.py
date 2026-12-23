@@ -2,8 +2,8 @@
 
 Usage::
 
-    python rebuttal/plot_entropy.py              # plot from the stored intervals
-    python rebuttal/plot_entropy.py --recompute  # read the capture mirror first
+    python notebooks/ablations/plot_entropy.py              # plot from the stored intervals
+    python notebooks/ablations/plot_entropy.py --recompute  # read the capture mirror first
 
 ``--recompute`` reads the local mirror of the attention captures
 (``results/attention-v2``, see ``attention_replay.pull_captures``), bootstraps the

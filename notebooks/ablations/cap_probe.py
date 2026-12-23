@@ -13,9 +13,9 @@ With ``--push`` the file is also uploaded once, as
 
 usage::
 
-    python rebuttal/cap_probe.py --transport mantle --region us-east-1 \\
+    python notebooks/ablations/cap_probe.py --transport mantle --region us-east-1 \\
         --model deepseek-v3.1 --arm lem --max-tokens 65536 --seeds 100,101 --push
-    python rebuttal/cap_probe.py --transport converse --region us-east-2 \\
+    python notebooks/ablations/cap_probe.py --transport converse --region us-east-2 \\
         --model nemotron-3-super-120b-a12b --arm pad --max-tokens 131072 --seeds 100-103
 """
 

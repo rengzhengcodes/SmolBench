@@ -1,4 +1,4 @@
-"""Offline tests for ``rebuttal/run_protocol.py`` against the shared OpenAI stub."""
+"""Offline tests for ``notebooks/ablations/run_protocol.py`` against the shared OpenAI stub."""
 # pylint: disable=redefined-outer-name,unused-argument  # fixtures are imported and requested by name
 import argparse
 import inspect
@@ -20,7 +20,7 @@ SMOKE_HORN = ["horn", "--smoke", "--no-s3", "--model", NEMO.key]
 def rp(monkeypatch):
     """``run_protocol`` sharing this suite's ``bedrock_trio``, so monkeypatches of ``bt`` apply."""
     monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
-    return load_by_path(REPO_ROOT / "rebuttal" / "run_protocol.py", "run_protocol_under_test")
+    return load_by_path(REPO_ROOT / "notebooks" / "ablations" / "run_protocol.py", "run_protocol_under_test")
 
 
 @pytest.fixture

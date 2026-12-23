@@ -1,4 +1,4 @@
-"""Capture version 4 in the rebuttal replay (audit, loader, reader) and the class 1 and 4 labels."""
+"""Capture version 4 in the ablation replay (audit, loader, reader) and the class 1 and 4 labels."""
 from __future__ import annotations
 
 import io

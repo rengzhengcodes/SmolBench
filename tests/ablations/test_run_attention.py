@@ -1,4 +1,4 @@
-"""Offline tests of the command line ``rebuttal/run_attention.py``, run against the shared fakes."""
+"""Offline tests of the command line ``notebooks/ablations/run_attention.py``, run against the shared fakes."""
 import functools
 import inspect
 import json
@@ -15,7 +15,7 @@ from tests.fakes import (
     set_meta, store_capture, stubs, write_results, write_rows, write_rung)
 
 ar = attention_replay()
-CLI_PATH = REPO_ROOT / "rebuttal" / "run_attention.py"
+CLI_PATH = REPO_ROOT / "notebooks" / "ablations" / "run_attention.py"
 HORN_IDS = [f"horn.m20.{a}.s{s}.rep{r}" for s in (100, 101) for a in HORN_PROMPTS for r in (0, 1)]
 RAN = AssertionError("the capture path was reached")
 

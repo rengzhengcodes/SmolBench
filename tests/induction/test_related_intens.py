@@ -9,11 +9,11 @@ from conftest import StubTokenizer
 from tests.induction._periodic import NUMERIC_PROMPTER, POSITIVE_ARMS
 
 from smolbench.induction import periodic
-from smolbench.induction.periodic import (CONDITIONS, REVIEW_CONDITIONS, Condition, PeriodicConfig,
+from smolbench.induction.periodic import (CONDITIONS, ABLATION_CONDITIONS, Condition, PeriodicConfig,
                                           get_periodic_prompts, numeric_count_query_gen, related_rule_lines)
 
 RULE = r"Every (\d+) positions write ([a-z]+)\.\n"
-ALL_ARMS = {**POSITIVE_ARMS, **REVIEW_CONDITIONS}
+ALL_ARMS = {**POSITIVE_ARMS, **ABLATION_CONDITIONS}
 
 
 class CountingTokenizer(StubTokenizer):
@@ -94,8 +94,8 @@ def test_a_filler_needs_a_token_target():
 
 
 def test_the_review_arm_is_opt_in():
-    assert tuple(CONDITIONS) == HEAD_ARMS and tuple(REVIEW_CONDITIONS) == ("related_intens",)
-    arm = REVIEW_CONDITIONS["related_intens"]
+    assert tuple(CONDITIONS) == HEAD_ARMS and tuple(ABLATION_CONDITIONS) == ("related_intens",)
+    arm = ABLATION_CONDITIONS["related_intens"]
     assert (arm.match_tokens_to, arm.filler, arm.omit_range) == ("extens", related_rule_lines, False)
 
 
@@ -164,7 +164,7 @@ def test_filler_failures_name_the_condition():
     tok, state = NewlineMergeTokenizer(), periodic._FillerState(iter(()))
 
     def fill(target):
-        return periodic._render_with_filler("arm", REVIEW_CONDITIONS["related_intens"], lambda text: text + "\nQ:",
+        return periodic._render_with_filler("arm", ABLATION_CONDITIONS["related_intens"], lambda text: text + "\nQ:",
                                             "Every 2 positions write ab.\n", target, tok, " \t", state)
 
     base = tok.count("Every 2 positions write ab.\n\nQ:")
@@ -209,7 +209,7 @@ def test_drop_back_reaches_the_exact_count_when_a_one_token_remainder_is_unreach
     assert unreachable, "the case must exercise an unreachable remainder"
 
 
-#: Per arm, sha256 over (prompt, NUL, repr(answer), NUL) at HEAD c2ce6a6c, before the review arm existed.
+#: Per arm, sha256 over (prompt, NUL, repr(answer), NUL) at HEAD c2ce6a6c, before the ablation arm existed.
 HEAD_PINS = {
     (0, "intens"): "cd2e591868fd53b3007d38b18d602d154df854f267e484f66e1d354322b8146a",
     (0, "extens"): "022295b01cfad23488c4f5994f43e0f47045a182286c7a14c8984e73b69f6421",
@@ -247,10 +247,10 @@ def run_study(run_study):
 def test_existing_arms_are_byte_identical_to_head(run_study, seed):
     default = run_study.make_quizzes(seed, "deepseek-v3.1")
     assert tuple(default) == HEAD_ARMS
-    conditions = {**run_study.CONDITIONS, **REVIEW_CONDITIONS}
+    conditions = {**run_study.CONDITIONS, **ABLATION_CONDITIONS}
     merged = run_study.make_quizzes(seed, "deepseek-v3.1", conditions=conditions)
     assert tuple(merged) == (*HEAD_ARMS, "related_intens")
-    for arm in HEAD_ARMS:  # opting into the review arm leaves these untouched
+    for arm in HEAD_ARMS:  # opting into the ablation arm leaves these untouched
         assert _arm_hash(default[arm]) == _arm_hash(merged[arm]) == HEAD_PINS[(seed, arm)], arm
     assert [q.answer for q in merged["related_intens"]] == [q.answer for q in merged["intens"]]
 

@@ -159,8 +159,8 @@ S3 keys (beside the marks run, invisible to the marks-log parser):
 concatenates ranks along the head axis in rank order (`tp` from the index).
 
 The key layout is chosen by the client that mints the presigned URLs; the
-agent and plugin only PUT to the URLs they are given. The rebuttal replay
-(`rebuttal/attention_replay.py`) files captures under
+agent and plugin only PUT to the URLs they are given. The ablation replay
+(`notebooks/ablations/attention_replay.py`) files captures under
 `bedrock-trio/attention/induction/<model>/seed=<s>/<arm>--<stamp>/q<idx>.r<rank>.{npz,json}`.
 
 ## Agent endpoint `/attn`

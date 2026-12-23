@@ -1,7 +1,7 @@
 """Generate periodic-pattern induction quizzes.
 
 Generators use a fresh seeded RNG; prompt and RNG bytes are golden-pinned.
-``CONDITIONS`` is the published arm set; ``REVIEW_CONDITIONS`` holds opt-in
+``CONDITIONS`` is the published arm set; ``ABLATION_CONDITIONS`` holds opt-in
 control arms that callers merge in explicitly.
 """
 
@@ -356,10 +356,10 @@ CONDITIONS: Mapping[str, Condition] = MappingProxyType(
     }
 )
 
-# Review conditions are opt-in: callers merge them with ``CONDITIONS``, e.g.
-# ``{**CONDITIONS, **REVIEW_CONDITIONS}``, so code that reads ``CONDITIONS``
+# Ablation conditions are opt-in: callers merge them with ``CONDITIONS``, e.g.
+# ``{**CONDITIONS, **ABLATION_CONDITIONS}``, so code that reads ``CONDITIONS``
 # alone (the published reproduction) renders exactly what it always did.
-REVIEW_CONDITIONS: Mapping[str, Condition] = MappingProxyType(
+ABLATION_CONDITIONS: Mapping[str, Condition] = MappingProxyType(
     {
         # The rules, then irrelevant rules of the same form, then (if needed)
         # whitespace, to the token count of extens: length matched with

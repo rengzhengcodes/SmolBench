@@ -67,7 +67,7 @@ python -m smolbench.core.results_store notebooks/induction/results --tag gpt-oss
 `scripts/results/provision_results_bucket.py` requires administrator-scoped credentials
 and the pre-existing `smolbench-ec2-operators` IAM group; it attaches
 `SmolbenchResultsBucketRW` to that group. `--bucket` with `--policy-name` provisions
-another private bucket of the same shape; the rebuttals bucket
+another private bucket of the same shape; the ablations bucket
 `smolbench-rebuttals-414266451290` (policy `SmolbenchRebuttalsBucketRW`) was created
 this way. EC2 model-cache setup may
 also create IAM roles, so grant the required IAM permissions or pre-create the role

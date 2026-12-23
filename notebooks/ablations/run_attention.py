@@ -1,13 +1,13 @@
 """Command-line runner of the attention replay: one model per process.
 
-    python rebuttal/run_attention.py --model gemma-4-31b --smoke            # plan only
-    python rebuttal/run_attention.py --model gemma-4-31b --seeds 0-9 --approved
-    python rebuttal/run_attention.py --model gemma-4-31b --audit-only       # audit stored captures
-    python rebuttal/run_attention.py --model gemma-4-31b --study horn --arms lem pad --reps 0-1
-    python rebuttal/run_attention.py --model gemma-4-31b --study horn --reps 0-1 --approved
-    python rebuttal/run_attention.py --model gemma-4-31b --study horn --audit-only
-    python rebuttal/run_attention.py --model <model> --job-ids ID ID --fill --exec-timeout-s 3600
-    python rebuttal/run_attention.py --model <model> --job-ids @ids.txt --approved
+    python notebooks/ablations/run_attention.py --model gemma-4-31b --smoke            # plan only
+    python notebooks/ablations/run_attention.py --model gemma-4-31b --seeds 0-9 --approved
+    python notebooks/ablations/run_attention.py --model gemma-4-31b --audit-only       # audit stored captures
+    python notebooks/ablations/run_attention.py --model gemma-4-31b --study horn --arms lem pad --reps 0-1
+    python notebooks/ablations/run_attention.py --model gemma-4-31b --study horn --reps 0-1 --approved
+    python notebooks/ablations/run_attention.py --model gemma-4-31b --study horn --audit-only
+    python notebooks/ablations/run_attention.py --model <model> --job-ids ID ID --fill --exec-timeout-s 3600
+    python notebooks/ablations/run_attention.py --model <model> --job-ids @ids.txt --approved
 
 Without ``--approved`` this prints the plan from ``attention_replay.plan_replay`` (sizes, errors,
 storage estimate), builds no AWS client, and exits 0. With ``--approved`` it calls
@@ -89,7 +89,7 @@ PROVIDER_ENV_DEFAULTS: Dict[str, str] = {
 for _name, _value in PROVIDER_ENV_DEFAULTS.items():
     os.environ.setdefault(_name, _value)
 
-# rebuttal/ is not a package. Run as a script this directory is already first on
+# notebooks/ablations/ is not a package. Run as a script this directory is already first on
 # sys.path; the guard covers a caller that loaded the file by path.
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))

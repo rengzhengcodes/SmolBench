@@ -1,4 +1,4 @@
-"""Figure output shared by ``notebooks/deduction/analysis/`` and ``rebuttal/plot_entropy.py``.
+"""Figure output shared by ``notebooks/deduction/analysis/`` and ``notebooks/ablations/plot_entropy.py``.
 
 matplotlib is imported inside each function, so importing this module does not need it.
 """

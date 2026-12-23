@@ -95,7 +95,7 @@ DEFAULT_BATCH_TIMEOUT_S: int = 6 * 3600
 #: signed them, so a batch must not outlive an STS session either.
 DEFAULT_URL_TTL_S: int = DEFAULT_BATCH_TIMEOUT_S + 3600
 #: Jobs per ``/attn`` call. Every call carries each job's token ids and its int
-#: classes inline as JSON, and the rebuttal's sequences are at most ~40k tokens,
+#: classes inline as JSON, and the ablations' sequences are at most ~40k tokens,
 #: so 16 jobs stay in the tens of MB (the source's 64-job batch assumed the same
 #: size per job but amortised a checkpoint load that one serve no longer repeats).
 DEFAULT_BATCH_SIZE: int = 16

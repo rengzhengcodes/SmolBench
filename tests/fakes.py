@@ -3,7 +3,7 @@
 ``FakeAws`` is the one in-memory AWS client (S3 over a dict, every other operation from
 scripted replies), ``CaptureBox`` the one fake capture instance, ``CharTokenizer`` the one
 stub tokenizer of the replay tests. The rest builds what those tests feed them: synthetic
-captures, stored runs, Horn cells and the stubbed calls of ``rebuttal/attention_replay.py``.
+captures, stored runs, Horn cells and the stubbed calls of ``notebooks/ablations/attention_replay.py``.
 """
 from __future__ import annotations
 
@@ -599,7 +599,7 @@ class CharTokenizer:
         return self.encode_ids(token)[0] if token in self.specials else None
 
 
-# ------------------------------------------------------------------ rebuttal/attention_replay.py
+# ------------------------------------------------------------------ notebooks/ablations/attention_replay.py
 
 S3_PREFIX = "bedrock-trio/attention"
 S3_URI = f"s3://bucket/{S3_PREFIX}"
@@ -611,7 +611,7 @@ PAD = " \t" * 40  # an 80-character whitespace run, like the noise arm's pad
 @functools.cache
 def attention_replay() -> ModuleType:
     """The replay driver, loaded once: every test file and helper shares this copy."""
-    module = load_by_path(REPO_ROOT / "rebuttal" / "attention_replay.py", "attention_replay_under_test")
+    module = load_by_path(REPO_ROOT / "notebooks" / "ablations" / "attention_replay.py", "attention_replay_under_test")
     assert module.bt is sys.modules["bedrock_trio"], "the driver must share a loaded bedrock_trio"
     return module
 

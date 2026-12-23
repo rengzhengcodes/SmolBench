@@ -1,4 +1,4 @@
-# Review-round arms
+# Ablation arms
 
 ## Bedrock (300 cells per arm, 100 seeds × 3 replicates)
 
