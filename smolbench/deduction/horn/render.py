@@ -262,7 +262,6 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
     for key in shown:
         rule = theory.rules[key]
         if key in padded:
-            target += tok.count(f"{rule.text()}\n")
             if arm in RENAMED_ARMS and names is not None:
                 dr = _renamed_rule(rule, arm, theory, tok, names, cache)
                 extra.append(dr)
@@ -272,6 +271,7 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
                 block = theory.rules[Theory.lemma_key(rule.link)].text()
                 n += 1
             else:
+                target += tok.count(f"{rule.text()}\n")
                 block = _filler_line(tok, target - filler, len(lines))  # carry rounding debt
             filler += tok.count(block + "\n")
             lines.append(block)

@@ -124,7 +124,7 @@ def content_index(theory: Theory, rendered: Rendered) -> dict[Sig, Rule]:
 
 
 def _bad(  # pylint: disable=too-many-arguments
-    i: int, why: str, ignored: int, kinds: list[str] = (), lines: list[str] = ()
+    i: int, why: str, ignored: int, kinds: list[str], lines: list[str]
 ) -> Verdict:
     """Invalid step ``i``; ``kinds`` are the rules the earlier, valid steps used."""
     return Verdict(

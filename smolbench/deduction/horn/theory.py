@@ -327,8 +327,6 @@ def generate(  # pylint: disable=too-many-locals
             # two-step detour through a fresh intermediate
             mid = names.word()
             level[mid] = lv - 0.5
-            if (mid, frozenset(body)) in used_sigs or (head, frozenset((mid,))) in used_sigs:
-                continue
             i += 1
             library.append(add(i, mid, body, "open"))
             derivable.add(mid)
