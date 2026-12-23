@@ -26,6 +26,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from smolbench.core.plotting import save_fig, use_agg
+
 _HERE = Path(__file__).resolve().parent
 RESULTS_DIR = _HERE / "results"
 FIGURES_DIR = _HERE / "figures"
@@ -86,9 +88,7 @@ def load_intervals(key: str) -> Dict[str, Dict[str, float]]:
 
 def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
     """Draw entropy_ci.pdf and entropy_ci.png under out_dir and return their paths."""
-    import matplotlib  # pylint: disable=import-outside-toplevel
-
-    matplotlib.use("Agg")
+    use_agg()
     import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
 
     # Design: bars from a zero baseline in the default matplotlib colour cycle, one colour
@@ -123,23 +123,17 @@ def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
             ax.set_ylim(0.0, top * 1.22)  # headroom for the two-line labels
             ax.grid(axis="y", color="0.9", linewidth=0.8)
             ax.set_axisbelow(True)
-            for side in ("top", "right"):
-                ax.spines[side].set_visible(False)
+            ax.spines[["top", "right"]].set_visible(False)
             if row == 0:
                 scope = "global layers" if layers == "global" else "all layers"
                 ax.set_title(f"{name}\n({scope})", fontsize=10)
             if col == 0:
                 ax.set_ylabel(f"{study_name}\nprompt entropy (nats)", fontsize=9)
-            ax.set_xticks(range(len(CONDITIONS)))
-            ax.set_xticklabels([c[0] for c in CONDITIONS], fontsize=8)
+            ax.set_xticks(range(len(CONDITIONS)), [c[0] for c in CONDITIONS], fontsize=8)
             ax.tick_params(axis="y", labelsize=8)
     fig.suptitle("Mean prompt entropy of response tokens (label: mean [95% bootstrap interval])", fontsize=11)
     out_dir.mkdir(parents=True, exist_ok=True)
-    written = [out_dir / "entropy_ci.pdf", out_dir / "entropy_ci.png"]
-    fig.savefig(written[0])
-    fig.savefig(written[1], dpi=200)
-    plt.close(fig)
-    return written
+    return save_fig(fig, out_dir, "entropy_ci", dpi=200)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

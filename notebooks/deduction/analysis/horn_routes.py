@@ -28,7 +28,6 @@ Usage: ``horn_routes.py --data DIR [--scoring iclr|default] [--out DIR] [--no-fi
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from pathlib import Path
@@ -37,6 +36,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import horn_results as hr  # noqa: E402
+
+from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
 
 ARMS = ("lem", "pad", "disc", "both")
 NON_LEMMA = {"long", "mixed"}
@@ -324,8 +325,7 @@ def figure(stats: dict[str, dict], out: Path) -> list[Path]:
         bottom += vals
     pad = [stats[m]["arms"]["pad"]["pass_rate"] if stats[m]["arms"]["pad"]["n"] else np.nan for m in models]
     ax1.plot(xs, pad, linestyle="none", marker="_", markersize=14, markeredgewidth=2, color="black", label="pad: pass rate (all lemma only)")
-    ax1.set_xticks(xs)
-    ax1.set_xticklabels(names, rotation=45, ha="right")
+    ax1.set_xticks(xs, names, rotation=45, ha="right")
     ax1.set_ylabel("% of attempts, low density (both)")
     ax1.set_ylim(0, 100)
     ax1.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2, fontsize=8, frameon=False)
@@ -348,13 +348,12 @@ def figure(stats: dict[str, dict], out: Path) -> list[Path]:
                 box.set_alpha(0.6)
         ax2.bar([np.nan], [np.nan], color=color, alpha=0.6, label=label)
     ax2.axhline(1.0, linestyle=":", color="black", linewidth=1)
-    ax2.set_xticks(xs)
-    ax2.set_xticklabels(names, rotation=45, ha="right")
+    ax2.set_xticks(xs, names, rotation=45, ha="right")
     ax2.set_ylabel("proof steps / m (successes)")
     ax2.set_ylim(0.8, Y_CLIP)
     ax2.legend(loc="upper left", fontsize=8, frameon=False)
     fig.tight_layout()
-    return hr.save_fig(fig, out, "horn_routes", dpi=150, bbox_inches="tight")
+    return save_fig(fig, out, "horn_routes", dpi=150, bbox_inches="tight")
 
 
 OUTCOME_ARMS = ("lem", "pad", "both")
@@ -466,14 +465,13 @@ def figure_outcomes(stats: dict[str, dict], out: Path, split: bool) -> list[Path
     fig, ax = plt.subplots(figsize=(5, 4))
     xs = np.arange(len(OUTCOME_ARMS))
     _stack(ax, xs, [shares[a] for a in OUTCOME_ARMS], split, annotate=True)
-    ax.set_xticks(xs)
-    ax.set_xticklabels([OUTCOME_ARM_LABEL[a] for a in OUTCOME_ARMS], fontsize=9)
+    ax.set_xticks(xs, [OUTCOME_ARM_LABEL[a] for a in OUTCOME_ARMS], fontsize=9)
     ax.set_ylabel(f"% of attempts, mean over {n_models} models")
     ax.set_ylim(0, 100)
     ax.legend(fontsize=8, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3 if split else 2, frameon=False)
     fig.tight_layout()
     stem = "horn_route_outcomes5" if split else "horn_route_outcomes"
-    return hr.save_fig(fig, out, stem, dpi=150, bbox_inches="tight")
+    return save_fig(fig, out, stem, dpi=150, bbox_inches="tight")
 
 
 def figure_outcomes_models(stats: dict[str, dict], out: Path) -> list[Path]:
@@ -493,8 +491,7 @@ def figure_outcomes_models(stats: dict[str, dict], out: Path) -> list[Path]:
     for k, short in enumerate(BAR_LABEL):
         for x in xs:
             ax.text(x + (k - 1) * width, -1.5, short, ha="center", va="top", fontsize=6)
-    ax.set_xticks(xs)
-    ax.set_xticklabels(names, rotation=45, ha="right")
+    ax.set_xticks(xs, names, rotation=45, ha="right")
     ax.tick_params(axis="x", length=0, pad=10)
     ax.set_ylabel("% of attempts")
     ax.set_ylim(0, 100)
@@ -502,7 +499,7 @@ def figure_outcomes_models(stats: dict[str, dict], out: Path) -> list[Path]:
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=5, fontsize=8, frameon=False,
               title="H = high density, H+I = high density + irrelevant, L = low density", title_fontsize=8)
     fig.tight_layout()
-    return hr.save_fig(fig, out, "horn_route_outcomes5_models", dpi=150, bbox_inches="tight")
+    return save_fig(fig, out, "horn_route_outcomes5_models", dpi=150, bbox_inches="tight")
 
 
 def outcomes_markdown(stats: dict[str, dict], split: bool, per_model: bool = False) -> str:
@@ -557,16 +554,11 @@ def write_outputs(stats: dict[str, dict], out: Path = hr.OUT, figures: bool = Tr
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
-    ap.add_argument("--data", type=Path, required=True, help="the released results folder")
-    ap.add_argument("--scoring", choices=list(hr.SCORING_MODES), default=hr.DEFAULT_SCORING)
-    ap.add_argument("--out", type=Path, default=hr.OUT, help="outputs go to <out>/<scoring>/")
+    ap = hr.arg_parser(__doc__)
     ap.add_argument("--no-figures", action="store_true")
     a = ap.parse_args(argv)
     if not a.no_figures:
-        import matplotlib
-
-        matplotlib.use("Agg")
+        use_agg()
     res = hr.run_pipeline(a.data, scoring=a.scoring)
     stats = route_stats(res)
     written = write_outputs(stats, a.out / a.scoring, not a.no_figures)
