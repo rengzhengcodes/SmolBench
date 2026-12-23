@@ -1,7 +1,7 @@
 """Run the induction and Horn studies on Amazon Bedrock for three ladder models.
 
 The notebook ``bedrock_trio.ipynb`` drives this module. Everything here reuses the
-existing run code: ``providers.aws`` (bedrock-mantle, OpenAI-compatible) sends the
+existing run code: ``llm_compat.bedrock`` (bedrock-mantle, OpenAI-compatible) sends the
 requests, ``ReplicateHarness`` and ``notebooks/induction/run_study.make_quizzes`` run
 the induction study, and ``scripts/deduction/horn/sweep.py`` runs and scores the Horn
 cells. This module adds only what Bedrock needs on top: the model roster, a per-model
@@ -43,8 +43,8 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 import requests
 
 from smolbench.deduction.horn.render import ALL_ARMS
-from smolbench.evals import Marks, _aws
-from smolbench.evals.results_store import (
+from smolbench.core import Marks, _aws
+from smolbench.core.results_store import (
     ReplicateAddress,
     ResultsStore,
     S3ResultsStore,
@@ -52,7 +52,7 @@ from smolbench.evals.results_store import (
     parse_s3_uri,
     utcnow,
 )
-from smolbench.evals.tokenization import WHITESPACE_UNITS
+from smolbench.core.tokenization import WHITESPACE_UNITS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REBUTTAL_DIR = REPO_ROOT / "rebuttal"
@@ -128,7 +128,7 @@ class BedrockModel:
     context_length: int
     #: Request fields that switch reasoning on, tried in order by ``pick_reasoning_args``.
     reasoning_candidates: tuple[dict, ...]
-    #: Harness tag (``smolbench/evals/study_config.toml``).
+    #: Harness tag (``smolbench/core/study_config.toml``).
     tag: str
 
 
@@ -322,9 +322,9 @@ def _env(**env: str) -> Iterator[None]:
 
 
 def use_model(model: BedrockModel, region: str, stream: bool = True) -> contextlib.AbstractContextManager:
-    """Route ``smolbench.evals.provider`` calls to this model on bedrock-mantle.
+    """Route ``smolbench.core.llm_compat.provider`` calls to this model on bedrock-mantle.
 
-    ``providers.aws`` reads these environment variables on each request, so the roster key
+    ``llm_compat.bedrock`` reads these environment variables on each request, so the roster key
     stays the model name everywhere else (harness tags, tokenizer, result paths) while the
     request body carries the Bedrock ID. Streaming defaults to ``True`` because long
     reasoning responses can outlast an idle non-streamed connection.
@@ -363,7 +363,7 @@ def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> 
         Dict with ``ok``, ``reasoned``, and either ``error`` or ``content``,
         ``reasoning_chars``, ``finish_reason``, and ``completion_tokens``.
     """
-    from smolbench.evals import provider  # pylint: disable=import-outside-toplevel
+    from smolbench.core.llm_compat import provider  # pylint: disable=import-outside-toplevel
 
     with use_model(model, region):
         try:
@@ -674,7 +674,7 @@ def induction_harness(
         ``ReplicateHarness`` backed by ``S3ResultsStore`` (if ``s3_uri`` is set) or
         ``ReproLayoutStore``.
     """
-    from smolbench.evals.replicates import (  # pylint: disable=import-outside-toplevel
+    from smolbench.core.replicates import (  # pylint: disable=import-outside-toplevel
         ReplicateHarness,
     )
 
@@ -1519,7 +1519,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         ClientError,
     )
 
-    from smolbench.evals.openai_compat import (  # pylint: disable=import-outside-toplevel
+    from smolbench.core.llm_compat.client import (  # pylint: disable=import-outside-toplevel
         ChatClient,
     )
 

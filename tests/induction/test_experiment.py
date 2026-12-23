@@ -7,10 +7,10 @@ import sys
 
 import pytest
 
-from smolbench.evals import Marks
-from smolbench.evals.providers import ec2
-from smolbench.evals.replicates import ReplicateHarness, provider
-from smolbench.evals.results_store import LocalResultsStore, repo_root
+from smolbench.core import Marks
+from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.replicates import ReplicateHarness, provider
+from smolbench.core.results_store import LocalResultsStore, repo_root
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import CONDITIONS
 from tests.fakes import graded_marks, make_quizzes
@@ -60,7 +60,7 @@ def test_the_state_file_replaces_another_experiments(monkeypatch, exp, state_fil
 
 def test_importing_experiment_does_not_import_ec2():
     code = ("import sys, smolbench.induction.experiment; "
-            "sys.exit('smolbench.evals.providers.ec2' in sys.modules)")
+            "sys.exit('smolbench.core.ec2.lifecycle' in sys.modules)")
     assert subprocess.run([sys.executable, "-c", code], cwd=repo_root(), check=False).returncode == 0
 
 

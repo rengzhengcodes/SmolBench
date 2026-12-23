@@ -14,19 +14,20 @@ from typing import Any
 
 import pytest
 
-from smolbench.evals import Mark, Marks
-from smolbench.evals.providers import ec2
-from smolbench.evals.quiz import COMPLIANT
-from smolbench.evals.study_config import load_study_config, roster_keys, tag_for
+from smolbench.core import Mark, Marks
+from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.ec2 import specs
+from smolbench.core.ec2.fleet import policy, status, teardown
+from smolbench.core.ec2.fleet import supervisor as sup
+from smolbench.core.quiz import COMPLIANT
+from smolbench.core.study_config import load_study_config, roster_keys, tag_for
 from tests._paths import NOTEBOOKS, REPO_ROOT, SCRIPTS, load_by_path
 from tests.fakes import FakeAws
 
-fleet, status, shards, teardown = (
+fleet, shards = (
     load_by_path(SCRIPTS / "fleet" / f"{stem}.py", f"_scaling_{stem}", snapshot_env=True, on_path=True)
-    for stem in ("run_fleet", "fleet_status", "run_shards", "fleet_teardown"))
-# Reach shared modules through their consumers to preserve module identity.
-laneenv, sup = fleet.lane_env, fleet.supervisor
-policy = sup.policy
+    for stem in ("run_fleet", "run_shards"))
+laneenv = fleet.lane_env  # reached through its consumer to preserve module identity
 
 _CREDS = {"AWS_PROFILE": "rengz", "AWS_ACCESS_KEY_ID": "AKIA-test", "AWS_SECRET_ACCESS_KEY": "secret",
           "AWS_SESSION_TOKEN": "token", "SMOLBENCH_RESULTS_S3": "s3://bucket",
@@ -105,7 +106,7 @@ def _fake_fleet(monkeypatch: pytest.MonkeyPatch, rc: int | None, log_text: str =
     """Fake the launches, the instance sweep, the results store and the shutdown command."""
     shutdowns: list[Any] = []
     monkeypatch.setattr(fleet, "subprocess", SimpleNamespace(run=lambda cmd, **_k: shutdowns.append(cmd)))
-    monkeypatch.setattr(fleet.fleet_status, "fleet_rows", lambda: [])
+    monkeypatch.setattr(status, "fleet_rows", lambda: [])
     monkeypatch.setattr(fleet, "build_results_store", lambda: SimpleNamespace(exists=lambda _addr: False))
     return _fake_launches(monkeypatch, rc, log_text, scripts), shutdowns
 
@@ -113,7 +114,7 @@ def _fake_fleet(monkeypatch: pytest.MonkeyPatch, rc: int | None, log_text: str =
 def test_lane_env_and_commands() -> None:
     env = laneenv.lane_env(
         laneenv.LANES["gemma-4-e2b"], base_env={**_CREDS, "IRRELEVANT": "dropped"})
-    # Exact equality: image resolution stays in ec2.py, so stale fleet copies cannot shadow it.
+    # Exact equality: image resolution stays in ec2/lifecycle.py, so stale fleet copies cannot shadow it.
     assert env == {
         **_CREDS, "INFERENCE_PROVIDER": "ec2", "EC2_EXPERIMENT_TAG": "scaling-gemma-4-e2b",
         "INDUCTION_STATE_FILE": ".ec2_state_scaling_gemma-4-e2b.json", "INDUCTION_MODELS": "gemma-4-e2b",
@@ -149,7 +150,7 @@ def test_fleet_settings_come_from_the_study_config_and_name_no_bucket() -> None:
     assert laneenv.DEFAULT_REGIONS == ",".join(study.fleet.regions)
     assert {key: lane.tag for key, lane in laneenv.LANES.items()} == {k: tag_for(k) for k in roster_keys()}
     assert shards.Supervisor is sup.Supervisor, "both supervisors share one restart policy"
-    sources = list((SCRIPTS / "fleet").glob("*.py"))
+    sources = [*(SCRIPTS / "fleet").glob("*.py"), *Path(status.__file__).parent.glob("*.py")]
     assert sources and not [s.name for s in sources if "smolbench-results-414266451290" in s.read_text()]
 
 
@@ -163,7 +164,7 @@ def test_tier_table(name: str) -> None:
         assert laneenv.LANES[key].tier is tier
         assert laneenv.lane_env(laneenv.LANES[key], base_env={})["EC2_REQUIRE_GPU"] == pin
         # A capacity reclaim moves the lane along the hunt list, which must not change its tp.
-        tps = {ec2.derive_tp(key, itype, ec2.EC2_DEPLOY_SPECS[key]) for itype in types.split(",")}
+        tps = {specs.derive_tp(key, itype, specs.EC2_DEPLOY_SPECS[key]) for itype in types.split(",")}
         assert len(tps) == 1, (key, tps)
 
 
@@ -174,8 +175,8 @@ def test_tier_table(name: str) -> None:
 ])
 def test_a_tier_that_disagrees_with_ec2s_hardware_table_fails_at_import(
         monkeypatch: pytest.MonkeyPatch, itype: str, gpu: tuple[str, int] | None, message: str) -> None:
-    gpu_info = ec2.gpu_info
-    monkeypatch.setattr(ec2, "gpu_info", lambda t: gpu if t == itype else gpu_info(t))
+    gpu_info = specs.gpu_info
+    monkeypatch.setattr(specs, "gpu_info", lambda t: gpu if t == itype else gpu_info(t))
     for module in ("induction_run_study", "_scaling_lane_env_bad"):
         monkeypatch.setitem(laneenv.sys.modules, module, None)  # restored after the reload
     with pytest.raises(SystemExit, match=message):
@@ -358,7 +359,7 @@ def test_an_empty_first_sweep_is_unknown_and_a_later_one_means_gone(
             raise rows
         return rows
 
-    monkeypatch.setattr(fleet.fleet_status, "fleet_rows", fleet_rows)
+    monkeypatch.setattr(status, "fleet_rows", fleet_rows)
     seen = []
     for _ in range(5):
         lanes.sweep()
@@ -728,7 +729,7 @@ def test_teardown_terminates_by_tag_and_deletes_nothing(
     assert clients["us-east-2"].calls == [("terminate_instances", {"InstanceIds": ["i-ours"]})]
     assert not clients["us-east-1"].calls
     fake_status = SimpleNamespace(fleet_rows=lambda: rows[:1], format_fleet_table=lambda r: "TABLE\n")
-    monkeypatch.setattr(teardown, "fleet_status", fake_status)
+    monkeypatch.setattr(teardown, "status", fake_status)
     monkeypatch.setattr(teardown, "terminate_fleet", lambda found, **kwargs: found)
     assert teardown.main(["--terminate", "--yes"]) == 0
     assert "Terminated 1 instance(s)" in capsys.readouterr().out

@@ -1,7 +1,7 @@
 """Define fleet lanes, their environments, and subprocess commands.
 
-Loads the induction driver before `ec2` so its dotenv setup precedes `ec2`'s environment-derived
-constants. `lane_env` returns a fresh allowlisted environment, keeping dry-run offline and lanes
+Loads the induction driver before `lifecycle` so its dotenv setup precedes `lifecycle`'s
+environment-derived constants. `lane_env` returns a fresh allowlisted environment, keeping dry-run offline and lanes
 isolated.
 """
 
@@ -14,9 +14,10 @@ import sys
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
-from supervisor import DRIVER, VENV_PYTHON
+from study_paths import DRIVER
 
-from smolbench.evals.study_config import load_study_config, roster_keys
+from smolbench.core.ec2.fleet.supervisor import VENV_PYTHON
+from smolbench.core.study_config import load_study_config, roster_keys
 
 # Must precede run_study's module-scope logging, which fixes the root handler.
 logging.basicConfig(level=logging.INFO)
@@ -28,18 +29,15 @@ run_study = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = run_study
 _spec.loader.exec_module(run_study)
 
-# This import follows run_study's dotenv setup, which ec2 reads at import time.
-from smolbench.evals.providers.ec2 import (  # noqa: E402
-    EC2_DEPLOY_SPECS,
-    EC2_VLLM_IMAGE,
-    gpu_info,
-)
+# This import follows run_study's dotenv setup, which lifecycle reads at import time.
+from smolbench.core.ec2.lifecycle import EC2_VLLM_IMAGE  # noqa: E402
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS, gpu_info  # noqa: E402
 
 STUDY = load_study_config()
 #: Every tier hunts the configured fleet regions, in order. Tier D has no literal
 #: of its own because B200 placement is shifting.
 DEFAULT_REGIONS = ",".join(STUDY.fleet.regions)
-# Alias ec2's resolved image so fleet and provider cannot pin different digests; bump it in ec2.py.
+# Alias lifecycle's resolved image so fleet and provider cannot pin different digests; bump it there.
 FLEET_IMAGE = EC2_VLLM_IMAGE
 # V4 runs digest-pinned v0.27.1 because its SM90 serving path uses Marlin MXFP4
 # plus FLASHMLA_SPARSE_DSV4; see the DeepSeek block in EC2_DEPLOY_SPECS.
@@ -168,7 +166,7 @@ def _gpu_pin_guard() -> None:
         if unmapped:
             raise SystemExit(
                 f"run_fleet: tier {tier.name!r} hunts instance type(s) {unmapped} that "
-                "ec2.py's _INSTANCE_GPUS cannot map, so it cannot be pinned. Add them "
+                "ec2/specs.py's _INSTANCE_GPUS cannot map, so it cannot be pinned. Add them "
                 "there, or drop them from TIERS in lane_env.py."
             )
         counts = {count for _, count in gpus.values()}
@@ -294,9 +292,9 @@ def lane_env(
 # Shutdown resolves the lane state file from the repo root, never cwd.
 _SHUTDOWN_SNIPPET = (
     "import os; "
-    "from smolbench.evals.results_store import repo_root; "
+    "from smolbench.core.results_store import repo_root; "
     "os.environ['EC2_STATE_FILE'] = str(repo_root() / os.environ['INDUCTION_STATE_FILE']); "
-    "from smolbench.evals.providers.ec2 import shutdown_instance; "
+    "from smolbench.core.ec2.lifecycle import shutdown_instance; "
     "shutdown_instance()"
 )
 

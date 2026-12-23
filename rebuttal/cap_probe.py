@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import bedrock_trio as bt  # noqa: E402  pylint: disable=wrong-import-position
 
-from smolbench.evals.results_store import format_run_ts, utcnow  # noqa: E402  pylint: disable=wrong-import-position
+from smolbench.core.results_store import format_run_ts, utcnow  # noqa: E402  pylint: disable=wrong-import-position
 
 PROBE_DIR = bt.RESULTS_DIR / "cap_probe"
 # Rungs of the probe are kept apart from the rungs of the study runs.

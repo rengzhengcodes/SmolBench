@@ -11,13 +11,19 @@ path to avoid collisions with test-loader module names.
 | --- | --- |
 | `run_fleet.py` | Fleet entry point: arguments, lane selection, dry-run plan, lane gates, and resumable state. |
 | `lane_env.py` | Roster, per-lane environment/argv, and required `EC2_*` import order. |
-| `supervisor.py` | Shared supervision of lanes and shards: launch, poll, restarts, halt, and shutdown. |
-| `policy.py` | Shared reclaim/crash classification, relaunch caps, and backoff. |
-| `fleet_status.py` | Read-only live-instance listing; library and standalone CLI. |
-| `fleet_teardown.py` | Lists or terminates instances left by `run_fleet.py`. |
 | `run_shards.py` | Supervises direct induction shard fleets. |
+| `study_paths.py` | The induction driver path and fleet log folder that both entry points use. |
 
 Keep these files together: they import each other as siblings.
+
+The code that is not specific to the study is in `smolbench/core/ec2/fleet/`:
+
+| Module | What it's for |
+| --- | --- |
+| `supervisor.py` | Shared supervision of lanes and shards: launch, poll, restarts, halt, and shutdown. |
+| `policy.py` | Shared reclaim/crash classification, relaunch caps, and backoff. |
+| `status.py` | Read-only live-instance listing; library and `python -m smolbench.core.ec2.fleet.status`. |
+| `teardown.py` | `python -m smolbench.core.ec2.fleet.teardown` lists the instances left by `run_fleet.py`; `--terminate` terminates them. |
 
 ## scripts/deduction/horn/ -- Horn sweep and calibration drivers
 

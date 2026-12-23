@@ -11,8 +11,8 @@ import pathlib
 
 from dotenv import load_dotenv
 
-from smolbench.evals.results_store import S3ResultsStore, resolve_results_location
-from smolbench.evals.study_config import load_study_config, roster_keys, tag_for
+from smolbench.core.results_store import S3ResultsStore, resolve_results_location
+from smolbench.core.study_config import load_study_config, roster_keys, tag_for
 from smolbench.induction.periodic import CONDITIONS
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]

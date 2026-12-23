@@ -1,6 +1,6 @@
 """21-lane EC2 fleet supervisor for the family-ladder scaling study.
 
-This entry point adds lanes to the shared ``supervisor.Supervisor``: the family
+This entry point adds lanes to the shared ``Supervisor``: the family
 gate, which limits image risk before tiers B/C, the CoT check, the live-instance
 sweep and the persisted state, which stops a replacement supervisor from
 re-granting 21 billing boxes fresh relaunch budgets. Each lane's box shuts down
@@ -21,15 +21,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Optional, Sequence
 
-import fleet_status
-
 # Never call logging.basicConfig here: lane_env must configure it before importing
-# the driver, whose first handler wins. Importing ec2 here would freeze its
+# the driver, whose first handler wins. Importing lifecycle here would freeze its
 # ``EC2_*`` constants before lane_env has loaded the dotenv file.
 import lane_env
-import supervisor
+from study_paths import LOG_DIR
 
-from smolbench.evals.results_store import ReplicateAddress, resolve_store
+from smolbench.core.ec2.fleet import status, supervisor
+from smolbench.core.results_store import ReplicateAddress, resolve_store
 
 # Match ec2's ready line, not its earlier in-flight line.
 SERVE_HEALTHY_RE = re.compile(r"serve_model: '.+?' is up at http://\S+")
@@ -255,7 +254,7 @@ class LaneFleet(supervisor.Supervisor):
     def sweep(self) -> None:
         """Refresh presence; a failed describe sweep leaves it unchanged."""
         try:
-            swept = {row["lane"] for row in fleet_status.fleet_rows()}
+            swept = {row["lane"] for row in status.fleet_rows()}
         except (
             Exception
         ) as exc:  # noqa: BLE001 -- one bad sweep must not crash the monitor
@@ -272,9 +271,9 @@ class LaneFleet(supervisor.Supervisor):
             f"\n=== fleet tick {self.ticks} ({time.strftime('%Y-%m-%d %H:%M:%S')}) ==="
         )
         for key, run in sorted(self.runs.items()):
-            status = "halted" if run.halted else "done" if run.done else "induction"
+            state = "halted" if run.halted else "done" if run.done else "induction"
             print(
-                f"{key:<28} status={status:<10} alive={str(run.alive):<5} "
+                f"{key:<28} status={state:<10} alive={str(run.alive):<5} "
                 f"last: {run.tail(1)[-120:]}"
             )
             if not run.terminal and run.poll():
@@ -415,7 +414,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--log-dir",
         default=None,
-        help=f"Directory for per-lane log files (default: {supervisor.LOG_DIR}).",
+        help=f"Directory for per-lane log files (default: {LOG_DIR}).",
     )
     parser.add_argument(
         "--dry-run",
@@ -493,7 +492,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         _print_dry_run_plan(lanes)
         return 0
 
-    log_dir = Path(args.log_dir).resolve() if args.log_dir else supervisor.LOG_DIR
+    log_dir = Path(args.log_dir).resolve() if args.log_dir else LOG_DIR
 
     preflight(list(lanes.values()))
     logging.info(f"run_fleet: launching against {lane_env.FLEET_IMAGE}.")

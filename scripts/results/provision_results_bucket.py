@@ -23,7 +23,7 @@ import json
 import sys
 from typing import Any
 
-from smolbench.evals.results_store import resolve_results_location
+from smolbench.core.results_store import resolve_results_location
 
 REGION = "us-west-2"
 POLICY_NAME = "SmolbenchResultsBucketRW"
@@ -70,7 +70,7 @@ def ensure_bucket(s3: Any, bucket: str, region: str = REGION) -> None:
     """
     from botocore.exceptions import ClientError
 
-    from smolbench.evals._aws import error_code
+    from smolbench.core._aws import error_code
 
     try:
         s3.create_bucket(
@@ -97,7 +97,7 @@ def ensure_policy(iam: Any, bucket: str, name: str = POLICY_NAME) -> str:
     """
     from botocore.exceptions import ClientError
 
-    from smolbench.evals._aws import error_code
+    from smolbench.core._aws import error_code
 
     try:
         response = iam.create_policy(
@@ -140,7 +140,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description=(
             "Idempotently provision a private, versioned S3 bucket with a "
             "read/write policy for the operator group. The defaults provision "
-            "the replicate results bucket (smolbench.evals.results_store)."
+            "the replicate results bucket (smolbench.core.results_store)."
         ),
     )
     parser.add_argument(
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     # Delay AWS import so offline tests can patch fresh_client.
     from botocore.exceptions import ClientError
 
-    from smolbench.evals._aws import error_code, fresh_client
+    from smolbench.core._aws import error_code, fresh_client
 
     print(f"Provisioning {bucket!r} in {REGION} (policy {policy_name!r})...")
     s3 = fresh_client("s3", REGION)

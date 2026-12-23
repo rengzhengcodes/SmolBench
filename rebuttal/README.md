@@ -270,9 +270,9 @@ Every cell has all 270 responses. Twenty-four of them were captured in a second 
 predates the prompt entropy and the `related_intens` arm and is not read.
 
 The offline tests are in `tests/rebuttal/test_attention_replay.py` and
-`tests/evals/test_attention*.py`. The capture plugin tests need torch and are skipped by
+`tests/core/test_attention*.py`. The capture plugin tests need torch and are skipped by
 the default suite. In an environment with torch, run
-`python -m pytest tests/evals/test_attention_capture_plugin.py`.
+`python -m pytest tests/core/test_attention_capture_plugin.py`.
 
 ## Run
 

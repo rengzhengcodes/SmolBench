@@ -175,7 +175,7 @@ def main() -> None:
     args = parser.parse_args()
 
     sys.path.insert(0, str(_HERE.parent.parent))
-    from smolbench.evals.providers.ec2 import EC2_DEPLOY_SPECS
+    from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 
     raw = json.loads(_CONFIGS.read_text())
     gib = 1e9  # decimal GB

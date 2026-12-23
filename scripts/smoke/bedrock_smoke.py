@@ -1,6 +1,6 @@
 """Run a Bedrock-mantle live smoke test: list_models plus one seeded evaluate.
 
-Checks ``smolbench/evals/providers/aws.py`` end to end: ``list_models``, the
+Checks ``smolbench/core/llm_compat/bedrock.py`` end to end: ``list_models``, the
 call-time formatting of ``AWS_BEDROCK_DEFAULT_BASE_URL_TEMPLATE``,
 ``get_model_context_length``'s env-or-default path, and one seeded inference
 round trip.
@@ -19,8 +19,9 @@ os.environ["AWS_BEARER_TOKEN_BEDROCK"] = token
 os.environ["AWS_REGION"] = "us-east-1"
 os.environ["INFERENCE_PROVIDER"] = "aws"
 
-from smolbench.evals import ToF, provider
-from smolbench.evals.providers import aws
+from smolbench.core import ToF
+from smolbench.core.llm_compat import provider
+from smolbench.core.llm_compat import bedrock as aws
 
 models = aws.list_models()
 print(f"list_models: {len(models)} models; sample: {models[:5]}", flush=True)

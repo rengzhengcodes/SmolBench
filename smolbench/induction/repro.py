@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from smolbench.evals.results_store import earliest_local_runs
+from smolbench.core.results_store import earliest_local_runs
 
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
 #: (a, b) -> delta "a-b", both relative to the low-density arm.

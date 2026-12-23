@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pytest
 
-from smolbench.evals import attention
+from smolbench.core import attention
 from tests.fakes import (
     GEMMA, CaptureBox, FakeAws, attention_replay, audit, audit_existing, build_jobs, capture_job, edit_npz,
     read_mirrored, replay, set_meta, store_capture, stubs, synthetic_capture, write_run)

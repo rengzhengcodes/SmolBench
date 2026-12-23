@@ -16,7 +16,6 @@ usage: horn_reasoning_figure.py --data DIR [--scoring iclr|default] [--out DIR]
 
 from __future__ import annotations
 
-import argparse
 import collections
 import sys
 from pathlib import Path
@@ -25,6 +24,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import horn_results as hr  # noqa: E402
+
+from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
 
 #: Induction reasoning-length table: model -> (high density, high density + whitespace,
 #: low density) mean output tokens in thousands.
@@ -101,26 +102,19 @@ def figure(res: hr.Results, out: Path):
         ys.append(float(np.exp(np.nanmean(np.log(ys)))))
         ax.bar(xs + (k - 0.5) * width, ys, width=width, label=label)
     ax.axhline(1.0, linestyle=":", color="black", label="high density")
-    ax.set_xticks(xs)
-    ax.set_xticklabels(labels, rotation=45, ha="right")
+    ax.set_xticks(xs, labels, rotation=45, ha="right")
     ax.set_ylabel("normalized reasoning tokens")
     ax.set_ylim(bottom=0)
     ax.legend()
-    hr.save_fig(fig, out, "reasoning_length_increase", bbox_inches="tight")
+    save_fig(fig, out, "reasoning_length_increase", bbox_inches="tight")
     return detail
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
-    ap.add_argument("--data", type=Path, required=True, help="the released results folder")
-    ap.add_argument("--scoring", choices=list(hr.SCORING_MODES), default=hr.DEFAULT_SCORING)
-    ap.add_argument("--out", type=Path, default=hr.OUT, help="outputs go to <out>/<scoring>/")
-    a = ap.parse_args(argv)
+    a = hr.arg_parser(__doc__).parse_args(argv)
     a.out = a.out / a.scoring
     a.out.mkdir(parents=True, exist_ok=True)
-    import matplotlib
-
-    matplotlib.use("Agg")
+    use_agg()
     res = hr.run_pipeline(a.data, scoring=a.scoring)
     detail = figure(res, a.out)
     print("| Model | + irrelevant: induction | deduction | average | low density: induction | deduction | average |")

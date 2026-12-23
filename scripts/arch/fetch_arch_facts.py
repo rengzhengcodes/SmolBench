@@ -23,7 +23,7 @@ _HERE = Path(__file__).resolve().parent
 _REPO_ROOT = _HERE.parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 
-from smolbench.evals.providers.ec2 import EC2_DEPLOY_SPECS  # noqa: E402
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS  # noqa: E402
 
 #: Exclude the smoke-test entry from the study roster.
 _SMOKE_KEY = "qwen2.5-1.5b"

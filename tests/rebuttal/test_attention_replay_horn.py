@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from smolbench.evals import attention
+from smolbench.core import attention
 from tests.fakes import (
     CONFIG, DSV31, GEMMA, HORN_PROMPTS, HORN_SYSTEM, NEMO, S3_PREFIX, S3_URI, STAMP_A, TWO_LAYERS, CaptureBox,
     CharTokenizer, FakeAws, attention_replay, audit_existing, build_jobs, cached_checkpoint, capture_npz,
@@ -155,10 +155,10 @@ def test_the_plan_estimates_both_modes_and_selects_job_ids(horn) -> None:
 
 
 def test_serve_settings_resolve_the_effective_values() -> None:
-    from smolbench.evals import payloads
-    from smolbench.evals.providers import ec2
+    from smolbench.core.ec2 import payloads
+    from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 
-    spec = ec2.EC2_DEPLOY_SPECS[GEMMA]
+    spec = EC2_DEPLOY_SPECS[GEMMA]
     share = float(spec["vllm_args"][spec["vllm_args"].index("--gpu-memory-utilization") + 1])
     defaults = {"execute_model_timeout_s": 3600, "gate_tol": 0.03, "fill": False, "gpu_memory_utilization": share}
     assert ar.serve_settings(spec=spec, capture_max_model_len=4096) == defaults | {"max_model_len": 4096}

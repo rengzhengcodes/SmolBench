@@ -45,6 +45,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
+from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
 from smolbench.deduction.horn.extract import DEFAULT_SCORING, SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.stats import contrast  # noqa: E402
 from smolbench.induction.repro import load_protocol  # noqa: E402
@@ -478,8 +479,7 @@ def markdown_table(summary: dict[str, dict], spread: str) -> str:
 
 
 def _style(ax) -> None:
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
+    ax.spines[["top", "right"]].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(AXIS)
     ax.tick_params(colors=MUTED, labelsize=8, length=3)
@@ -492,21 +492,6 @@ def _tick_labels(models: tuple[str, ...], summary: dict[str, dict]) -> list[str]
         re.sub(r"-A\d+B$", "", DISPLAY[mo]) + (f"\nm={summary[mo]['m']}" if mo in summary else "\n(not run)")
         for mo in models
     ]
-
-
-def save_fig(fig, out: Path, stem: str, dpi: int | None = None, **options) -> list[Path]:
-    """Save ``<out>/<stem>.pdf`` and ``.png`` and close ``fig``.
-
-    Args:
-        dpi: Resolution applied to the PNG output only.
-    """
-    import matplotlib.pyplot as plt
-
-    pdf, png = out / f"{stem}.pdf", out / f"{stem}.png"
-    fig.savefig(pdf, **options)
-    fig.savefig(png, dpi=dpi, **options)
-    plt.close(fig)
-    return [pdf, png]
 
 
 def _ladder_figure(
@@ -663,20 +648,24 @@ def write_outputs(res: Results, out: Path = OUT, spread: str = "ci", with_n: boo
     return written
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
+def arg_parser(doc: str | None) -> argparse.ArgumentParser:
+    """Return the options shared by the Horn scripts, described by the first paragraph of ``doc``."""
+    ap = argparse.ArgumentParser(description=(doc or "").split("\n\n", maxsplit=1)[0])
     ap.add_argument("--data", type=Path, required=True, help="the released results folder")
     ap.add_argument("--scoring", choices=list(SCORING_MODES), default=DEFAULT_SCORING)
     ap.add_argument("--out", type=Path, default=OUT, help="outputs go to <out>/<scoring>/")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = arg_parser(__doc__)
     ap.add_argument("--spread", choices=("ci", "sd"), default="ci", help="what ± means in the arm columns")
     ap.add_argument("--no-n", action="store_true", help="drop the n column from the LaTeX table")
     ap.add_argument("--no-figures", action="store_true")
     a = ap.parse_args(argv)
 
     if not a.no_figures:
-        import matplotlib
-
-        matplotlib.use("Agg")
+        use_agg()
     res = run_pipeline(a.data, a.scoring)
     written = write_outputs(res, a.out / a.scoring, a.spread, not a.no_n, not a.no_figures)
 

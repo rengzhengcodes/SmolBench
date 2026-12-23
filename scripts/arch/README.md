@@ -45,6 +45,6 @@ One row per family.
 ```
 
 `--check` compares four shared fields with `tests/fixtures/roster_configs.json`,
-which `tests/evals/test_deploy_specs.py` also pins, and each pinned revision with
+which `tests/core/test_deploy_specs.py` also pins, and each pinned revision with
 the resolved SHA; a mismatch means an upstream checkpoint moved. It writes the
 audit files only when every check passes.

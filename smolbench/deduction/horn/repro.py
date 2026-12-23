@@ -27,6 +27,8 @@ import shlex
 import sys
 from pathlib import Path
 
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
+
 from .cli import build_theory, parse_seeds, write_seed
 from .render import ARMS, Tokenizer
 from .stats import arm_order, contrast, format_p, load_rows, pass_rate
@@ -132,14 +134,10 @@ def model_entry(key: str) -> dict:
 def serve_command(key: str) -> list[str]:
     """Build the `vllm serve` command for a self-hosted model.
 
-    Reads serving arguments from `smolbench.evals.providers.ec2.EC2_DEPLOY_SPECS` and removes
+    Reads serving arguments from `smolbench.core.ec2.specs.EC2_DEPLOY_SPECS` and removes
     single-sequence settings (`--max-num-seqs 1`, `--enforce-eager`) because Horn runs batch
     requests.
     """
-    from smolbench.evals.providers.ec2 import (  # pylint: disable=import-outside-toplevel
-        EC2_DEPLOY_SPECS,
-    )
-
     spec = EC2_DEPLOY_SPECS[key]
     args = list(spec.get("vllm_args", []))
     for flag, n in (("--max-num-seqs", 2), ("--enforce-eager", 1)):

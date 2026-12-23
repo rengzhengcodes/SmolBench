@@ -1,0 +1,512 @@
+"""Share an OpenAI-compatible Chat Completions client across providers.
+
+Reasoning uses either server channel or a ``<think>`` block so scoring sees
+only answers. Missing usage and metadata are tolerated; missing message
+content is a broken successful response, not a retryable one.
+"""
+
+import json
+import logging
+import os
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import requests
+from joblib import Parallel, delayed
+
+from smolbench.core import Mark, Marks, Quiz
+from smolbench.core.quiz import COMPLIANT
+
+#: Metadata calls are small; completions need separate long read timeouts.
+METADATA_TIMEOUT_S: int = 120
+
+
+def metadata_get(url: str, api_key: str, *, check_status: bool) -> Any:
+    """Fetch a bearer-authenticated metadata JSON body.
+
+    Args:
+        url: Metadata endpoint URL.
+        api_key: Bearer token for the request.
+        check_status: When True, raise before parsing (``list_models``: AWS, EC2).
+
+    Returns:
+        Parsed JSON response body.
+
+    Raises:
+        requests.exceptions.HTTPError: On 4xx/5xx when ``check_status`` is True.
+        requests.exceptions.RequestException: On connection-level failure.
+        requests.exceptions.JSONDecodeError: On non-JSON body, even on a 2xx.
+    """
+    response = requests.get(
+        url=url,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=METADATA_TIMEOUT_S,
+    )
+    if check_status:
+        response.raise_for_status()
+    return response.json()
+
+
+def collect_stream(response: requests.Response) -> Dict[str, Any]:
+    """Reassemble SSE into the non-streamed response shape.
+
+    Streaming keeps long generations from being dropped during a quiet socket.
+
+    Args:
+        response: An open ``requests.post(..., stream=True)`` response.
+
+    Returns:
+        Parsed stream containing choices, token usage, and reported model.
+
+    Raises:
+        requests.exceptions.ChunkedEncodingError: On a non-UTF-8 SSE line, malformed
+            SSE chunk, or stream ending without ``[DONE]`` or ``finish_reason``.
+    """
+    content_parts: List[str] = []
+    reasoning_parts: List[str] = []
+    finish_reason: Optional[str] = None
+    usage: Dict[str, Any] = {}
+    reported_model: Optional[str] = None
+    saw_reasoning = False
+    saw_content = False
+    saw_done = False
+
+    # Lines are read as bytes and decoded here, for two reasons. SSE is UTF-8 by definition,
+    # but ``requests`` reads a ``text/event-stream`` response that names no charset as
+    # ISO-8859-1, which corrupts every non-ASCII character. And a decoded stream is split with
+    # ``str.splitlines``, which also breaks at U+2028, U+2029 and U+0085 inside a JSON string.
+    for raw in response.iter_lines():
+        if not raw:
+            continue
+        try:
+            line = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        except UnicodeDecodeError as err:
+            raise requests.exceptions.ChunkedEncodingError(
+                f"SSE line is not UTF-8: {raw[:200]!r}"
+            ) from err
+        if not line.startswith("data:"):
+            continue  # SSE comment/keepalive line
+        payload = line[len("data:") :].strip()
+        if payload == "[DONE]":
+            saw_done = True
+            break
+        try:
+            chunk = json.loads(payload)
+        except json.JSONDecodeError as err:
+            # Preserve retry handling shared with truncated non-streamed bodies.
+            raise requests.exceptions.ChunkedEncodingError(
+                f"malformed SSE chunk: {payload[:200]!r}"
+            ) from err
+        reported_model = chunk.get("model") or reported_model
+        # Usage-only final chunks have no choices.
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                content_parts.append(delta["content"])
+                saw_content = True
+            reasoning_delta = delta.get("reasoning_content") or delta.get("reasoning")
+            if reasoning_delta:
+                reasoning_parts.append(reasoning_delta)
+                saw_reasoning = True
+            if choice.get("finish_reason"):
+                finish_reason = choice["finish_reason"]
+
+    # A clean intermediary close must not grade a partial answer.
+    if not saw_done and finish_reason is None:
+        raise requests.exceptions.ChunkedEncodingError(
+            "SSE stream ended without [DONE] or a finish_reason; body is incomplete"
+        )
+
+    # None matches vLLM's reasoning-only non-streamed response.
+    message: Dict[str, Any] = {
+        "content": "".join(content_parts) if saw_content else None
+    }
+    if saw_reasoning:
+        message["reasoning_content"] = "".join(reasoning_parts)
+    return {
+        "choices": [{"message": message, "finish_reason": finish_reason}],
+        "usage": usage,
+        "model": reported_model,
+    }
+
+
+def grade(
+    quiz: Quiz,
+    responses: List[Tuple[str, Optional[str]]],
+    model: str,
+    log_invalid: bool = False,
+) -> Marks:
+    """Grade ``(content, reasoning)`` responses in quiz order.
+
+    Compliance is preserved independently of score so malformed correct answers
+    remain visible.
+
+    Args:
+        quiz: Questions whose responses are graded.
+        responses: Content and reasoning pairs in quiz order.
+        model: Model label stored on the returned ``Marks``.
+        log_invalid: Log unparseable responses at INFO.
+
+    Returns:
+        Marks for the quiz responses.
+    """
+    from smolbench.core.parsing import parse_for
+
+    mark_list: List[Mark] = []
+    for q, (raw, reasoning) in zip(quiz, responses):
+        score: Optional[int] = None
+        try:
+            parsed = parse_for(q, raw)
+        except Exception as exc:  # noqa: BLE001 -- preserve expensive runs.
+            logging.warning(
+                f"grade: parser raised on a response, marking invalid: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            compliance = "parser-error"
+        else:
+            if parsed.value is None:
+                if log_invalid:
+                    logging.info(
+                        f"unparseable response ({parsed.violation}): {raw[:120]!r}"
+                    )
+                compliance = parsed.violation
+            else:
+                # Avoid treating a future falsy violation label as compliant.
+                compliance = COMPLIANT if parsed.violation is None else parsed.violation
+                score = int(q.score(parsed.value))
+        mark_list.append(
+            Mark(
+                query=q.prompt,
+                answer=q.answer,
+                response=raw,
+                reasoning=reasoning,
+                score=score,
+                compliance=compliance,
+            )
+        )
+    return Marks(model=model, marks=tuple(mark_list))
+
+
+def _render_progress(done: int, total: int, model: str) -> None:
+    """Render the completion progress bar."""
+    filled: int = 30 if total == 0 else int(30 * done / total)
+    filled_bar: str = "#" * filled + "-" * (30 - filled)
+    pct: float = 100.0 if total == 0 else 100.0 * done / total
+    end: str = "\n" if done >= total else ""
+    print(
+        f"\r{model}: [{filled_bar}] {done}/{total} prompted ({pct:3.0f}%)",
+        end=end,
+        flush=True,
+    )
+
+
+@dataclass(frozen=True)
+class ChatResult:
+    """Hold a complete chat response; missing usage metadata is normal."""
+
+    #: Message content; empty for null content.
+    content: str
+    #: Server reasoning or client-split ``<think>`` text.
+    reasoning: Optional[str]
+    #: Prompt tokens; 0 when absent.
+    prompt_tokens: int
+    #: Completion tokens; 0 when absent.
+    completion_tokens: int
+    #: Cached prompt tokens; 0 when absent.
+    cached_prompt_tokens: int
+    #: Total tokens; None skips the context guard.
+    total_tokens: Optional[int]
+    #: Reported model or requested model.
+    model: str
+    #: Finish reason, if reported.
+    finish_reason: Optional[str]
+
+
+@dataclass(frozen=True)
+class ChatClient:
+    """Represent an OpenAI-compatible endpoint family.
+
+    Resolve provider callables per request so refreshed endpoints take effect.
+    """
+
+    #: Log-line prefix.
+    name: str
+    #: Prefix for call-time configuration.
+    env_prefix: str
+    #: Model URL and token, resolved per attempt for moving endpoints.
+    connection: Callable[[str], Tuple[str, str]]
+    #: Model context window.
+    context_length: Callable[[str], int]
+    #: Request-body model id; by default the caller-facing id.
+    body_model: Callable[[str], str] = lambda model: model
+    #: Provider system prompt, keeping user prompts byte-identical; none by default.
+    system_prompt: Callable[[str], Optional[str]] = lambda model: None
+    #: Retry delay.
+    retry_backoff_s: int = 60
+    #: Short connect timeout so dead endpoints retry promptly.
+    connect_timeout_s: float = 10.0
+    #: Default read timeout; long generations may override it.
+    read_timeout_s: int = 120
+    #: Consecutive ConnectionError cap for vanish-prone endpoints; ReadTimeout
+    #: and HTTP errors never count.
+    max_connection_failures: Optional[int] = None
+    #: Diagnosis hook for an unreachable endpoint.
+    on_unreachable: Optional[Callable[[Exception], None]] = None
+
+    def _flag(self, suffix: str) -> bool:
+        """Read a call-time boolean environment flag ``{env_prefix}_{suffix}``.
+
+        Defaults to ``False`` when unset.
+
+        Raises:
+            ValueError: If the variable value is not a recognized boolean token.
+        """
+        var = f"{self.env_prefix}_{suffix}"
+        raw = os.getenv(var, "0").strip().lower()
+        if raw in ("1", "true", "yes", "on"):
+            return True
+        if raw in ("", "0", "false", "no", "off"):
+            return False
+        raise ValueError(
+            f"{var}={raw!r} is not a boolean flag (use 1/0/true/false/yes/no/on/off)"
+        )
+
+    def _default_max_parallel(self) -> int:
+        return int(os.getenv(f"{self.env_prefix}_MAX_PARALLEL_REQUESTS", "8"))
+
+    def complete(
+        self,
+        prompt: str,
+        model: str,
+        seed: int,
+        *,
+        system: Optional[str] = None,
+        context_length: int = 0,
+        extra_args: Optional[Dict[str, Any]] = None,
+        request_timeout: Optional[int] = None,
+        max_retries: Optional[int] = None,
+    ) -> ChatResult:
+        """Query a model and return its complete response.
+
+        Extra arguments cannot override the seed or streaming keys. Reads
+        ``{env_prefix}_STREAM_COMPLETIONS``, ``{env_prefix}_INFO``, and
+        ``{env_prefix}_INFO_RESPONSE``.
+
+        Args:
+            prompt: User prompt to send.
+            model: Model to query.
+            seed: Decoding seed, sent with every request.
+            system: Extra system message, placed after the provider system prompt.
+            context_length: Token budget used to warn when ``total_tokens`` exceeds
+                the limit or is omitted.
+            extra_args: Extra request fields merged before protected seed and stream keys.
+            request_timeout: Per-request read timeout in seconds, overriding
+                ``read_timeout_s``.
+            max_retries: Cap on retryable failures (HTTP 429/5xx or other
+                ``RequestException`` failures, including timeouts and connection errors).
+
+        Returns:
+            Full chat-completion result.
+
+        Raises:
+            requests.exceptions.RequestException: On a non-retryable HTTP error
+                (4xx other than 429), or when ``max_retries`` is exhausted.
+            RuntimeError: When ``max_connection_failures`` consecutive
+                ``ConnectionError`` failures occur.
+        """
+        sys_prompt = self.system_prompt(model)
+        messages: List[Dict[str, str]] = []
+        if sys_prompt:
+            messages.append({"role": "system", "content": sys_prompt})
+        if system:
+            # Provider instructions must precede caller instructions.
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+
+        # Per-lane streaming preserves existing non-streamed rows.
+        stream: bool = self._flag("STREAM_COMPLETIONS")
+
+        attempt: int = 0
+        connection_failures: int = 0
+        # Keep retry and connection caps independent.
+        retry_failures: int = 0
+        while True:
+            attempt += 1
+            # Re-resolve moving endpoints each attempt.
+            url, token = self.connection(model)
+            try:
+                # Always release streamed sockets.
+                with requests.post(
+                    url=url,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                    },
+                    json=(
+                        {"model": self.body_model(model), "messages": messages}
+                        | (extra_args or {})
+                        # Preserve seed and streamed usage over caller additions.
+                        | {"seed": seed}
+                        | (
+                            {"stream": True, "stream_options": {"include_usage": True}}
+                            if stream
+                            else {}
+                        )
+                    ),
+                    timeout=(
+                        self.connect_timeout_s,
+                        request_timeout or self.read_timeout_s,
+                    ),
+                    stream=stream,
+                ) as response:
+                    # A response proves the endpoint is reachable.
+                    connection_failures = 0
+
+                    if not response.ok:
+                        # Retain actionable error bodies and retry status.
+                        raise requests.exceptions.HTTPError(
+                            f"{response.status_code} {response.reason} for url "
+                            f"{response.url}: {response.text[:1000]}",
+                            response=response,
+                        )
+                    body = collect_stream(response) if stream else response.json()
+                if self._flag("INFO") and self._flag("INFO_RESPONSE"):
+                    logging.info(body)
+
+                choice = body["choices"][0]
+                msg = choice["message"]
+                # Usage is absent from some containers.
+                usage = body.get("usage") or {}
+                total_tokens: Optional[int] = usage.get("total_tokens")
+
+                # A null content still keeps the reasoning of a cap-hit response.
+                content = msg["content"] or ""
+                reasoning = msg.get("reasoning_content") or msg.get("reasoning")
+                if reasoning is None and "</think>" in content:
+                    # Score only the answer when no reasoning channel exists.
+                    reasoning, _, content = content.partition("</think>")
+                    reasoning = reasoning.removeprefix("<think>").strip()
+                    content = content.lstrip()
+                # Paid responses still return for grading after a guard warning.
+                if msg["content"] is None:
+                    logging.warning("Body returned none value: \n" f"{body}")
+                elif total_tokens is None:
+                    if context_length:
+                        logging.warning(
+                            f"{self.name}: response omitted usage.total_tokens; "
+                            f"context-length guard ({context_length}) unenforceable -- "
+                            f"a window-truncated response would grade as a wrong answer"
+                        )
+                elif context_length and total_tokens > context_length:
+                    logging.warning(
+                        f"Response:\n{body}\n was {total_tokens} > {context_length}"
+                    )
+                elif self._flag("INFO"):
+                    logging.info(
+                        f"Response:\n{body}\n was {total_tokens} <= {context_length}"
+                    )
+                return ChatResult(
+                    content=content,
+                    reasoning=reasoning,
+                    prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                    completion_tokens=int(usage.get("completion_tokens") or 0),
+                    cached_prompt_tokens=int(
+                        (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                        or 0
+                    ),
+                    total_tokens=total_tokens,
+                    model=body.get("model") or model,
+                    finish_reason=choice.get("finish_reason"),
+                )
+
+            except requests.exceptions.RequestException as err:
+                # Retry 429, 5xx and non-HTTP failures; other HTTP errors are permanent.
+                if isinstance(err, requests.exceptions.HTTPError) and err.response is not None:
+                    status = err.response.status_code
+                    if status != 429 and not 500 <= status < 600:
+                        raise
+                # ReadTimeouts may be slow generation, not endpoint loss.
+                connection_level = isinstance(err, requests.exceptions.ConnectionError)
+                if self.max_connection_failures is not None and connection_level:
+                    connection_failures += 1
+                    if connection_failures >= self.max_connection_failures:
+                        if self.on_unreachable is not None:
+                            self.on_unreachable(err)
+                        raise RuntimeError(
+                            f"{self.name} endpoint unreachable after "
+                            f"{self.max_connection_failures} consecutive connection failures."
+                        ) from err
+                if max_retries is not None:
+                    retry_failures += 1
+                    if retry_failures >= max_retries:
+                        # Diagnose exhausted connection failures first.
+                        if (
+                            self.on_unreachable is not None
+                            and connection_failures > 0
+                            and connection_level
+                        ):
+                            self.on_unreachable(err)
+                        raise
+                logging.info(
+                    f"{self.name} request failed on attempt {attempt}: {err}. "
+                    f"Retrying in {self.retry_backoff_s} seconds."
+                )
+                time.sleep(self.retry_backoff_s)
+
+    def evaluate(
+        self,
+        quiz: Quiz,
+        model: str,
+        seed: int,
+        extra_args: Optional[Dict[str, Any]] = None,
+        max_parallel: Optional[int] = None,
+        request_timeout: Optional[int] = None,
+        show_progress: bool = True,
+    ) -> Marks:
+        """Evaluate and grade a model on one quiz.
+
+        Args:
+            quiz: Questions to evaluate.
+            model: Model to query and grade.
+            seed: Shared decoding seed.
+            extra_args: Forwarded to every ``complete`` call.
+            max_parallel: Thread fan-out; defaults to
+                ``{env_prefix}_MAX_PARALLEL_REQUESTS`` (8).
+            request_timeout: Per-request read timeout in seconds forwarded to ``complete``.
+            show_progress: Print a live ``N/total prompted`` progress bar.
+
+        Returns:
+            Marks for every quiz question in quiz order.
+        """
+        ctx_len: int = self.context_length(model)
+        total: int = len(quiz)
+        max_workers: int = max(
+            1, min(total, max_parallel or self._default_max_parallel())
+        )
+
+        def ask(index: int, prompt: str) -> Tuple[int, ChatResult]:
+            return index, self.complete(
+                prompt,
+                model,
+                seed,
+                context_length=ctx_len,
+                extra_args=extra_args,
+                request_timeout=request_timeout,
+            )
+
+        # The index restores quiz order after unordered completion.
+        responses: List[Any] = [None] * total
+        if show_progress:
+            _render_progress(0, total, model)
+        stream = Parallel(
+            n_jobs=max_workers, prefer="threads", return_as="generator_unordered"
+        )(delayed(ask)(i, q.prompt) for i, q in enumerate(quiz))
+        for completed, (index, result) in enumerate(stream, 1):
+            responses[index] = (result.content, result.reasoning)
+            if show_progress:
+                _render_progress(completed, total, model)
+
+        return grade(quiz, responses, model, log_invalid=self._flag("INFO"))

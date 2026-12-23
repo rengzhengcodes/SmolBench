@@ -15,8 +15,8 @@ from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optio
 
 import numpy as np
 
-from smolbench.evals import Answer, QnA, Quiz
-from smolbench.evals.tokenization import (
+from smolbench.core import Answer, QnA, Quiz
+from smolbench.core.tokenization import (
     Tokenizer,
     choose_whitespace_unit,
     token_matched_noise_prompt,

@@ -13,7 +13,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from smolbench.evals.tokenization import Tokenizer
+from smolbench.core.tokenization import Tokenizer
 from tests._paths import NOTEBOOKS
 from tests.fakes import FakeAws, attention_replay, raiser
 
@@ -241,7 +241,7 @@ def no_real_aws_in_rebuttal_tests(request: pytest.FixtureRequest, monkeypatch: p
     import boto3
     import botocore.session
 
-    from smolbench.evals import _aws
+    from smolbench.core import _aws
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError(f"a rebuttal test tried to build a real AWS client: {args} {kwargs}")
@@ -273,7 +273,7 @@ def stub_server() -> Iterator[StubServer]:
 @pytest.fixture
 def fake_s3(monkeypatch: pytest.MonkeyPatch) -> FakeAws:
     """Route ``_aws.fresh_client`` to an in-memory, append-only bucket."""
-    from smolbench.evals import _aws
+    from smolbench.core import _aws
 
     client = FakeAws(append_only=True)
     monkeypatch.setattr(_aws, "fresh_client", client.fresh)
@@ -293,11 +293,11 @@ def run_study() -> ModuleType:
 def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every way of reaching EC2 or a real AWS client fail the test.
 
-    ``audit_existing`` imports the provider module for its static tables (the plan needs
-    them), so the import cannot be blocked; what must never happen is a call that
-    provisions, serves, talks to or terminates a box, or builds a real client.
+    ``audit_existing`` needs only the static tables of ``ec2/specs.py``; what must never
+    happen is a call that provisions, serves, talks to or terminates a box, or builds a
+    real client.
     """
-    from smolbench.evals.providers import ec2
+    from smolbench.core.ec2 import lifecycle as ec2
 
     refuse = raiser(AssertionError("audit_existing reached EC2 or built a real AWS client"))
     for name in ("provision_spot_instance", "serve_model", "shutdown_instance", "attn_start", "attn_status"):

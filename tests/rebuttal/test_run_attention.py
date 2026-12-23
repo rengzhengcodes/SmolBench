@@ -80,12 +80,12 @@ def test_the_provider_defaults_are_set_before_the_provider_is_imported(env, want
         socket.socket.connect = socket.getaddrinfo = refuse
         import botocore.client
         botocore.client.ClientCreator.create_client = refuse
-        assert "smolbench.evals.providers" not in sys.modules
+        assert "smolbench.core.ec2.lifecycle" not in sys.modules
         spec = importlib.util.spec_from_file_location("run_attention_probe", {str(CLI_PATH)!r})
         module = importlib.util.module_from_spec(spec)
         sys.modules["run_attention_probe"] = module
         spec.loader.exec_module(module)
-        from smolbench.evals.providers import ec2
+        from smolbench.core.ec2 import lifecycle as ec2
         print(json.dumps([ec2.EC2_S3_MODEL_CACHE, ec2.EC2_S3_CACHE_REGION, ec2.EC2_MAX_LIFETIME_MIN]))
     """)
     clean = {k: v for k, v in os.environ.items()
