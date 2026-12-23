@@ -32,8 +32,8 @@ def test_defaults_lie_under_the_keys_of_the_run(config):
     ("runs: {a: {rep: 1}}", "\n  runs.a.model: Field required\n  runs.a.rep: Extra inputs"),
     ("runs: {a: {model: m, reps: '1'}}", "\n  runs.a.reps: Input should be a valid integer"),
     ("runs: {a: {model: m, reps: true, minutes: true}}", "\n  runs.a.reps: .*\n  runs.a.minutes: "),
-    ("runs:\n  a: {model: m}\n  a: {model: n}", "key 'a' appears twice"),
-    ("runs: {a: {model: m, reps: 1, reps: 2}}", "key 'reps' appears twice"),
+    ("runs:\n  a: {model: m}\n  a: {model: n}", '(?s:.*)found duplicate key "a"'),
+    ("runs: {a: {model: m, reps: 1, reps: 2}}", '(?s:.*)found duplicate key "reps"'),
     ("runs: {a: }", "\n  runs.a: "), ("runs: {b: {model: m}}", "no run 'a'; the runs are:\n  b"),
     ("default: {reps: 1}\nruns: {a: {model: m}}", "\n  default: Extra inputs"), ("", "\n  : Input should be"), ("runs: [", "")])
 def test_a_bad_file_is_an_error_naming_the_file_the_run_and_the_key(config, text, message):

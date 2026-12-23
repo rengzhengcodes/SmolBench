@@ -41,6 +41,9 @@ dependencies = [
     # smolbench.core.run_config validates YAML run files against the model a
     # driver declares (strict types, unknown keys refused).
     "pydantic>=2.9",
+    # smolbench.core.run_config reads run files with ruamel.yaml because it
+    # refuses a repeated key; PyYAML and pydantic both keep the last one.
+    "ruamel.yaml>=0.18",
 ]
 
 [project.optional-dependencies]

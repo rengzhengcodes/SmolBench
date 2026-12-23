@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from ruamel.yaml import YAML, YAMLError
 
 
 class RunModel(BaseModel):
@@ -36,16 +36,6 @@ class RunFile[Run](RunModel):
             return data  # not the layout; the field checks say what is wrong
 
 
-class _NoDuplicateKeys(yaml.SafeLoader):
-    """Refuse a mapping that repeats a key; YAML and pydantic both keep the last one silently."""
-
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
-        keys = [self.construct_object(key, deep=True) for key, _ in node.value]
-        if repeated := [key for key in keys if keys.count(key) > 1]:
-            raise yaml.YAMLError(f"key {repeated[0]!r} appears twice (line {node.start_mark.line + 1})")
-        return super().construct_mapping(node, deep)
-
-
 def load_run(path: Path | str, name: Optional[str], schema: Any) -> Any:
     """Return run ``name`` of the run file ``path``.
 
@@ -59,12 +49,13 @@ def load_run(path: Path | str, name: Optional[str], schema: Any) -> Any:
             (``runs.<name>.<key>: <problem>``), or when ``name`` is not a run of it.
     """
     try:
-        data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=_NoDuplicateKeys)  # noqa: S506
+        # ruamel.yaml refuses a repeated key; PyYAML and pydantic would keep the last one silently.
+        data = YAML(typ="safe").load(Path(path).read_text(encoding="utf-8"))
         runs = RunFile[schema].model_validate(data).runs
     except ValidationError as err:
         lines = (f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in err.errors())
         raise ValueError("\n  ".join([f"{path}:", *lines])) from err
-    except (yaml.YAMLError, ValueError) as err:
+    except (YAMLError, ValueError) as err:
         raise ValueError(f"{path}: {err}") from err
     if name not in runs:
         problem = "no run name given" if name is None else f"no run {name!r}"
