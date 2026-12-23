@@ -1718,19 +1718,6 @@ def _int_set(values: Optional[Sequence[int]], name: str) -> Optional[FrozenSet[i
     return frozenset(chosen)
 
 
-def _seed_set(seeds: Optional[Sequence[int]]) -> Optional[FrozenSet[int]]:
-    """Return `seeds` as a frozen set, or ``None`` (every seed) when `seeds` is ``None``.
-
-    See ``_int_set``: an empty sequence selects no run, and a string or a bool is refused.
-
-    Raises
-    ------
-    ValueError
-        When an entry is not an integer.
-    """
-    return _int_set(seeds, "seeds")
-
-
 @dataclass(frozen=True)
 class HornRun:
     """One ``<rung>/<arm>`` folder of one model's deduction (Horn) rows.
@@ -2879,7 +2866,7 @@ def build_jobs(
         model, source, s3_prefix,
         (lambda: tokenizer) if tokenizer is not None else (lambda: _default_tokenizer(model)),
         (lambda: template) if template is not None else (lambda: load_chat_template(model)),
-        fmt, _seed_set(seeds), resolved,
+        fmt, _int_set(seeds, "seeds"), resolved,
     )
     return built.planned, built.errors
 
@@ -3344,7 +3331,7 @@ def _plan_one(
     from smolbench.evals.providers import ec2
 
     horn = source.study == "horn"
-    wanted = _seed_set(seeds)
+    wanted = _int_set(seeds, "seeds")
     wanted_ids = _job_id_set(job_ids)
     spec = ec2.EC2_DEPLOY_SPECS[model]
     max_len = _resolve_capture_len(model, spec, capture_len)
@@ -3630,12 +3617,6 @@ def _object_size(client: Any, bucket: str, key: str) -> int:
     raise FileNotFoundError(f"s3://{bucket}/{key} is not listed")
 
 
-def _first_index(mask: np.ndarray) -> Tuple[int, int, int]:
-    """Return the ``(layer, row, head)`` of the first True entry of a 3-d boolean `mask`."""
-    layer, row, head = (int(i) for i in np.argwhere(mask)[0])
-    return layer, row, head
-
-
 def _audit_prompt_entropy(
     arrays: Any, job: attention.Job, entropy: np.ndarray, mass: np.ndarray, n_layers: int
 ) -> Optional[str]:
@@ -3664,11 +3645,11 @@ def _audit_prompt_entropy(
     # Comparisons with NaN are False, so a NaN never trips these masks.
     infinite = np.isinf(pe)
     if infinite.any():
-        l, i, h = _first_index(infinite)
+        l, i, h = _first_cell(infinite)
         return f"prompt_entropy holds inf at (layer {l}, row {i}, head {h})"
     below = pe < _ENTROPY_FLOOR
     if below.any():
-        l, i, h = _first_index(below)
+        l, i, h = _first_cell(below)
         return (
             f"prompt_entropy {float(pe[l, i, h]):.4g} at (layer {l}, row {i}, head {h}) "
             f"is below {_ENTROPY_FLOOR}"
@@ -3690,7 +3671,7 @@ def _audit_prompt_entropy(
         )
         above = pe > ceiling3
         if above.any():
-            l, i, h = _first_index(above)
+            l, i, h = _first_cell(above)
             return (
                 f"prompt_entropy {float(pe[l, i, h]):.4g} at (layer {l}, row {i}, head {h}) "
                 f"is above the ceiling ln(attendable prompt keys) + {_ENTROPY_CEIL_TOL} = "
@@ -3713,7 +3694,7 @@ def _audit_prompt_entropy(
     # way needs its geometry stored in the npz, or its NaNs are rejected here.
     stray = finite & no_prompt3
     if stray.any():
-        l, i, h = _first_index(stray)
+        l, i, h = _first_cell(stray)
         return (
             f"prompt_entropy {float(pe[l, i, h]):.4g} at (layer {l}, row {i}, head {h}) is "
             f"finite, but no prompt key is attendable there (window {int(window[l])}, "
@@ -3722,7 +3703,7 @@ def _audit_prompt_entropy(
     prompt_mass = np.asarray(mass)[..., :3].astype(np.float64).sum(-1)  # [L, P, H]
     bad_nan = np.isnan(pe) & ~(no_prompt3 & (prompt_mass == 0.0))
     if bad_nan.any():
-        l, i, h = _first_index(bad_nan)
+        l, i, h = _first_cell(bad_nan)
         return (
             f"prompt_entropy is NaN at (layer {l}, row {i}, head {h}) with prompt mass "
             f"{float(prompt_mass[l, i, h]):.3g}; NaN is valid only where no prompt key is "
@@ -3776,7 +3757,7 @@ def _check_prompt_entropy_chain(
         ("below", m_hp < lower, lower),
     ):
         if bad.any():
-            l, i, h = _first_index(bad)
+            l, i, h = _first_cell(bad)
             return (
                 f"prompt_entropy fails the chain-rule cross-check at (layer {l}, row {i}, head "
                 f"{h}): m * prompt_entropy = {float(m_hp[l, i, h]):.4g} is {side} the bound "
@@ -4051,21 +4032,12 @@ def _audit_summary_arrays(
         # = Hp exactly; the stored sums differ only by float32 summation order (and TF32, if
         # enabled), so the tolerance is relative to sum_prompt_entropy plus a tiny absolute part
         # per defined row (see _BY_CLASS_IDENTITY_RTOL).
-        split_total = values[by_class].sum(-1)
-        allowed = (
-            _BY_CLASS_IDENTITY_RTOL * np.abs(values["sum_prompt_entropy"])
-            + _BY_CLASS_IDENTITY_ATOL_PER_ROW * n_pe_f
+        failure = _check_by_class_identity(
+            values, by_class, "sum_prompt_entropy", n_pe_f, show_tolerance=True
         )
-        off = np.abs(split_total - values["sum_prompt_entropy"]) > allowed
-        if off.any():
-            cell = _first_cell(off)
-            return (
-                f"{by_class} sums to {float(split_total[cell]):.8g} at {_cell_text(cell)}, but "
-                f"sum_prompt_entropy is {float(values['sum_prompt_entropy'][cell]):.8g} (allowed "
-                f"difference {float(allowed[cell]):.3g}: {_BY_CLASS_IDENTITY_RTOL} relative + "
-                f"{_BY_CLASS_IDENTITY_ATOL_PER_ROW} per defined row)"
-            )
-        failure = _audit_answer_sums(values, stored, classes, query_start, p, expected_pe, n_pe)
+        if failure:
+            return failure
+        failure = _audit_answer_sums(values, stored, classes, query_start, p, expected_pe)
         if failure:
             return failure
 
@@ -4160,6 +4132,59 @@ def _audit_summary_arrays(
     return None
 
 
+def _check_by_class_identity(
+    values: Mapping[str, np.ndarray],
+    split_name: str,
+    total_name: str,
+    n_defined: np.ndarray,
+    *,
+    show_tolerance: bool = False,
+) -> Optional[str]:
+    """Check that ``values[split_name].sum(-1)`` agrees with ``values[total_name]``.
+
+    The allowed difference is ``_BY_CLASS_IDENTITY_RTOL`` relative to the total plus
+    ``_BY_CLASS_IDENTITY_ATOL_PER_ROW`` per defined row.
+
+    Parameters
+    ----------
+    values : Mapping[str, np.ndarray]
+        The summed arrays of one capture, by name.
+    split_name : str
+        The array whose last axis splits the total by key class.
+    total_name : str
+        The array the split must add up to.
+    n_defined : np.ndarray
+        Defined rows per cell, which scale the absolute part of the tolerance.
+    show_tolerance : bool
+        Whether the failure reason spells out the two parts of the tolerance.
+
+    Returns
+    -------
+    Optional[str]
+        The failure reason for the first offending cell, or ``None``.
+    """
+    split_total = values[split_name].sum(-1)
+    total = values[total_name]
+    allowed = (
+        _BY_CLASS_IDENTITY_RTOL * np.abs(total)
+        + _BY_CLASS_IDENTITY_ATOL_PER_ROW * n_defined
+    )
+    off = np.abs(split_total - total) > allowed
+    if off.any():
+        cell = _first_cell(off)
+        detail = (
+            f": {_BY_CLASS_IDENTITY_RTOL} relative + "
+            f"{_BY_CLASS_IDENTITY_ATOL_PER_ROW} per defined row"
+            if show_tolerance else ""
+        )
+        return (
+            f"{split_name} sums to {float(split_total[cell]):.8g} at {_cell_text(cell)}, but "
+            f"{total_name} is {float(total[cell]):.8g} (allowed difference "
+            f"{float(allowed[cell]):.3g}{detail})"
+        )
+    return None
+
+
 def _audit_answer_sums(
     values: Mapping[str, np.ndarray],
     stored: Mapping[str, np.ndarray],
@@ -4167,7 +4192,6 @@ def _audit_answer_sums(
     query_start: int,
     p: int,
     expected_pe: np.ndarray,
-    n_pe: np.ndarray,
 ) -> Optional[str]:
     """Check the version-4 sums over the answer rows (phase 5c of ``_audit_summary_arrays``).
 
@@ -4241,21 +4265,9 @@ def _audit_answer_sums(
                 f"{name} {float(values[name][cell]):.8g} at {_cell_text(cell)} exceeds its all-rows "
                 f"counterpart {whole} {float(values[whole][cell]):.8g}"
             )
-    split_total = values["sum_prompt_entropy_by_class_answer"].sum(-1)
-    allowed = (
-        _BY_CLASS_IDENTITY_RTOL * np.abs(values["sum_prompt_entropy_answer"])
-        + _BY_CLASS_IDENTITY_ATOL_PER_ROW * n_ans_f
+    return _check_by_class_identity(
+        values, "sum_prompt_entropy_by_class_answer", "sum_prompt_entropy_answer", n_ans_f
     )
-    off = np.abs(split_total - values["sum_prompt_entropy_answer"]) > allowed
-    if off.any():
-        cell = _first_cell(off)
-        return (
-            f"sum_prompt_entropy_by_class_answer sums to {float(split_total[cell]):.8g} at "
-            f"{_cell_text(cell)}, but sum_prompt_entropy_answer is "
-            f"{float(values['sum_prompt_entropy_answer'][cell]):.8g} (allowed difference "
-            f"{float(allowed[cell]):.3g})"
-        )
-    return None
 
 
 def _cell_text(cell: Sequence[int]) -> str:
@@ -5203,9 +5215,9 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     )
 
     # Phase 1: offline plan and the launch summary, shown before the gate.
-    _bucket_for_plan, plan_prefix = parse_s3_uri(s3_uri)
+    bucket, prefix = parse_s3_uri(s3_uri)
     plan, planned = _plan_one(
-        model_key, source, plan_prefix, tokenizer_for, template_for, config_for, seeds,
+        model_key, source, prefix, tokenizer_for, template_for, config_for, seeds,
         run_mode, capture_max_model_len, job_ids,
     )
     types = tuple(instance_types or INSTANCE_TYPES.get(model_key, ()))
@@ -5276,11 +5288,9 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             "Python starts, as the notebook's first cell does."
         )
     make_s3 = s3_client_factory or _default_s3_factory
-    bucket, prefix = parse_s3_uri(s3_uri)
     spec = (getattr(ec2, "EC2_DEPLOY_SPECS", None) or real_ec2.EC2_DEPLOY_SPECS)[model_key]
     max_len = _resolve_capture_len(model_key, spec, capture_max_model_len)
     report = ReplayReport(model_key, None, None, None, plan=plan, serve_settings=dict(serve))
-    by_id = {p.job.job_id: p for p in planned}
     report.over_context = [p.job.job_id for p in planned if p.job.n_tokens > max_len]
     candidates = [p.job for p in planned if p.job.n_tokens <= max_len]
 
@@ -6319,29 +6329,6 @@ def _verified_set(run_dir: Path, extract: Callable[[Mapping[str, Any]], Any]) ->
     return verified
 
 
-def _verified_marks(run_dir: Path) -> set:
-    """Return the mark indices some ``manifest--*.json`` in `run_dir` records as verified.
-
-    Raises
-    ------
-    ValueError
-        When a manifest is not valid JSON or lacks the ``jobs`` entries
-        ``_write_manifests`` writes (the reader must not guess what it holds).
-    """
-    return _verified_set(run_dir, lambda entry: int(entry["mark_index"]))
-
-
-def _verified_job_ids(arm_dir: Path) -> set:
-    """Return the job ids some ``manifest--*.json`` in the deduction folder `arm_dir` records as verified.
-
-    Raises
-    ------
-    ValueError
-        As for ``_verified_marks``.
-    """
-    return _verified_set(arm_dir, lambda entry: str(entry["job_id"]))
-
-
 #: The two entropy statistics ``read_captures`` summarises, in output order.
 _ENTROPY_STATS: Tuple[str, ...] = ("prompt_entropy", "entropy")
 
@@ -6372,6 +6359,21 @@ def _mean_sd_over_jobs(values: Sequence[float]) -> Tuple[float, int, float]:
         return float("nan"), 0, float("nan")
     sd = float(defined.std(ddof=1)) if defined.size >= 2 else float("nan")
     return float(defined.mean()), int(defined.size), sd
+
+
+def _nanmean_columns(rows: Sequence[np.ndarray]) -> np.ndarray:
+    """Return the per-column mean of 1-d arrays stacked as rows, skipping NaN.
+
+    Columns with no finite value become NaN without emitting a divide warning.
+    """
+    stacked = np.vstack(rows)
+    defined = ~np.isnan(stacked)
+    mean = np.full(stacked.shape[1], np.nan, dtype=np.float64)
+    np.divide(
+        np.where(defined, stacked, 0.0).sum(axis=0), defined.sum(axis=0),
+        out=mean, where=defined.any(axis=0),
+    )
+    return mean
 
 
 class _ArmStats:
@@ -6560,14 +6562,7 @@ class _ArmStats:
             out[f"{stat}_mean"] = mean
             out[f"{stat}_global_mean"] = _mean_sd_over_jobs(jobs_stat["global"])[0]
             out[f"{stat}_window_mean"] = _mean_sd_over_jobs(jobs_stat["window"])[0]
-            stacked = np.vstack(jobs_stat["layer"])  # [jobs, L]
-            defined = ~np.isnan(stacked)
-            layer_mean = np.full(stacked.shape[1], np.nan, dtype=np.float64)
-            np.divide(
-                np.where(defined, stacked, 0.0).sum(axis=0), defined.sum(axis=0),
-                out=layer_mean, where=defined.any(axis=0),
-            )
-            out[f"{stat}_layer"] = layer_mean
+            out[f"{stat}_layer"] = _nanmean_columns(jobs_stat["layer"])
             out[f"{stat}_jobs"] = n_defined
             out[f"{stat}_sd"] = sd
             # The per-job means behind the two means above (NaN where undefined), for
@@ -6577,14 +6572,7 @@ class _ArmStats:
         # Mass by class: each job's own mean first, then the mean over jobs (NaN jobs skipped
         # per class), like the entropy means.
         for name, key in (("all", "mass_mean"), ("global", "mass_global_mean")):
-            stacked = np.vstack(self.mass_per_job[name])  # [jobs, 4]
-            defined = ~np.isnan(stacked)
-            mean = np.full(stacked.shape[1], np.nan, dtype=np.float64)
-            np.divide(
-                np.where(defined, stacked, 0.0).sum(axis=0), defined.sum(axis=0),
-                out=mean, where=defined.any(axis=0),
-            )
-            out[key] = mean
+            out[key] = _nanmean_columns(self.mass_per_job[name])
         out["ratio_per_job"] = list(self.ratio_per_job["all"])
         out["ratio_global_per_job"] = list(self.ratio_per_job["global"])
         # The class split of the prompt entropy, only for an arm with at least one job that
@@ -6596,15 +6584,9 @@ class _ArmStats:
                 ("all", "prompt_entropy_by_class_per_job", "prompt_entropy_by_class_mean"),
                 ("global", "prompt_entropy_by_class_global_per_job", "prompt_entropy_by_class_global_mean"),
             ):
-                stacked = np.vstack(self.by_class_per_job[name])  # [jobs, 3]
-                out[per_job_key] = [[float(v) for v in row] for row in stacked]
-                defined = ~np.isnan(stacked)
-                mean = np.full(stacked.shape[1], np.nan, dtype=np.float64)
-                np.divide(
-                    np.where(defined, stacked, 0.0).sum(axis=0), defined.sum(axis=0),
-                    out=mean, where=defined.any(axis=0),
-                )
-                out[mean_key] = mean
+                rows = self.by_class_per_job[name]
+                out[per_job_key] = [[float(v) for v in row] for row in rows]
+                out[mean_key] = _nanmean_columns(rows)
         # The prompt entropy over the answer rows (class-4 tokens), only for an arm with at least
         # one job that labels them; mass and summary jobs mix (the class split is summary only).
         if self.n_answer:
@@ -6619,15 +6601,9 @@ class _ArmStats:
                 ("global", "prompt_entropy_by_class_answer_global_per_job",
                  "prompt_entropy_by_class_answer_global_mean"),
             ):
-                stacked = np.vstack(self.answer_by_class_per_job[name])  # [jobs, 3]
-                out[per_job_key] = [[float(v) for v in row] for row in stacked]
-                defined = ~np.isnan(stacked)
-                class_mean = np.full(stacked.shape[1], np.nan, dtype=np.float64)
-                np.divide(
-                    np.where(defined, stacked, 0.0).sum(axis=0), defined.sum(axis=0),
-                    out=class_mean, where=defined.any(axis=0),
-                )
-                out[mean_key] = class_mean
+                rows = self.answer_by_class_per_job[name]
+                out[per_job_key] = [[float(v) for v in row] for row in rows]
+                out[mean_key] = _nanmean_columns(rows)
         return out
 
 
@@ -6783,7 +6759,10 @@ def _induction_units(base: Path, arm: str, require_verified: bool) -> Iterator[_
             match = _CAPTURE_FILE_RE.match(path.name)
             if match:
                 ranks.setdefault(int(match.group(1)), set()).add(int(match.group(2)))
-        verified = {f"q{i}" for i in _verified_marks(run_dir)} if require_verified else None
+        verified = (
+            {f"q{i}" for i in _verified_set(run_dir, lambda entry: int(entry["mark_index"]))}
+            if require_verified else None
+        )
         yield run_dir, [(f"q{i}", ranks[i]) for i in sorted(ranks)], verified
 
 
@@ -6806,7 +6785,7 @@ def _horn_units(rung_dir: Path, arm: str, require_verified: bool) -> Iterator[_R
             ranks.setdefault((int(match.group(1)), int(match.group(2))), (stem, set()))[1].add(int(match.group(3)))
     verified: Optional[set] = None
     if require_verified:
-        ids = _verified_job_ids(arm_dir)
+        ids = _verified_set(arm_dir, lambda entry: str(entry["job_id"]))
         verified = {
             stem for (seed, rep), (stem, _r) in ranks.items()
             if _horn_job_id(rung_dir.name, arm, seed, rep) in ids

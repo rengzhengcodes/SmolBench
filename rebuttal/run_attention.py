@@ -124,7 +124,7 @@ EXIT_JOBS_FAILED: int = 3
 EXIT_SHUTDOWN_FAILED: int = 4
 
 #: Values of ``--study``.
-STUDIES: Tuple[str, ...] = ("induction", "horn")
+STUDIES: Tuple[str, ...] = ar.STUDIES
 
 #: How many plan errors / failed jobs the console lists; the full set is in the report file.
 _LIST_LIMIT: int = 10
@@ -245,7 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="where the JSON report goes (default: the results folder next to the mirror)")
     parser.add_argument("--study", choices=STUDIES, default="induction",
                         help="which study to replay (default: %(default)s)")
-    parser.add_argument("--mode", choices=("mass", "summary"), default=None,
+    parser.add_argument("--mode", choices=ar.MODES, default=None,
                         help="capture mode (default: the driver's choice, mass for induction and "
                              "summary for horn)")
     parser.add_argument("--capture-max-model-len", type=_positive_int, default=None, metavar="N",
@@ -495,7 +495,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             report = ar.replay_model(
                 args.model, results_root, s3_uri,
                 approved=True,
-                allow_unverified_serve=args.allow_unverified_serve is True,
+                allow_unverified_serve=args.allow_unverified_serve,
                 instance_types=args.instance_types,
                 batch_timeout_s=args.batch_timeout_s,
                 url_ttl_s=args.url_ttl_s,
