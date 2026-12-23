@@ -63,6 +63,8 @@ def test_for_model_resolution(seen: list, monkeypatch: pytest.MonkeyPatch) -> No
         "weights-only-model": {"hf_model_id": "someone/FP8", "tokenizer_hf_id": "someone/Override",
                                "vllm_args": ["--tokenizer-revision", "ignored"]},
         "no-revision-model": {"hf_model_id": "someone/Base"},
+        "equals-model": {"hf_model_id": "Org/E", "vllm_args": ["--tokenizer-revision=def"]},
+        "bare-flag-model": {"hf_model_id": "Org/B", "vllm_args": ["--tokenizer-revision"]},
     }
     for alias, spec in specs.items():
         monkeypatch.setitem(ec2.EC2_DEPLOY_SPECS, alias, spec)
@@ -72,4 +74,7 @@ def test_for_model_resolution(seen: list, monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(KeyError):
         tokenization.for_model("model-that-does-not-exist")
     tokenization.for_model("no-revision-model")  # cached: loads nothing
-    assert seen == [("Org/M", "abc"), ("someone/Override", None), ("someone/Base", None)]
+    tokenization.for_model("equals-model")
+    with pytest.raises(ValueError, match="--tokenizer-revision has no value"):  # never HEAD unasked
+        tokenization.for_model("bare-flag-model")
+    assert seen == [("Org/M", "abc"), ("someone/Override", None), ("someone/Base", None), ("Org/E", "def")]

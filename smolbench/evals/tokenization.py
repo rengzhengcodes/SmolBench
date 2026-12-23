@@ -157,11 +157,17 @@ class TiktokenTokenizer:
 
 
 def _pinned_revision(spec: Mapping[str, Any]) -> str | None:
-    """Return the ``--tokenizer-revision`` a deploy spec serves, if pinned."""
-    args = list(spec.get("vllm_args", ()))
-    if "--tokenizer-revision" in args:
-        return args[args.index("--tokenizer-revision") + 1]
-    return None
+    """Return the ``--tokenizer-revision`` a deploy spec serves, if pinned.
+
+    Raises:
+        ValueError: The flag has no value.
+    """
+    from smolbench.evals.providers import ec2
+
+    flag = ec2.parse_vllm_flags(spec.get("vllm_args", ())).get("--tokenizer-revision")
+    if flag is not None and not flag.value:
+        raise ValueError("--tokenizer-revision has no value")
+    return flag.value if flag else None
 
 
 @functools.lru_cache(maxsize=None)

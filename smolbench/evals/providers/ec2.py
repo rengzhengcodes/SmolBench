@@ -17,9 +17,10 @@ import logging
 import math
 import numbers
 import os
+import re
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
@@ -223,12 +224,43 @@ DETERMINISM_ARGS: List[str] = [
     "0",
 ]
 
+
+class VllmFlag(NamedTuple):
+    """One flag of a vLLM argument list: its value (None for a bare switch) and its place."""
+
+    value: Optional[str]
+    span: slice
+
+
+def parse_vllm_flags(args: Iterable[str]) -> Dict[str, VllmFlag]:
+    """Map each ``--flag`` in ``args`` to its value, read as vLLM reads it.
+
+    ``--flag value`` and ``--flag=value`` are the same, underscores in a name are
+    dashes, and the last of a repeated flag wins. argparse's abbreviated names are
+    not expanded.
+    """
+    args = list(args)
+    flags: Dict[str, VllmFlag] = {}
+    for i, arg in enumerate(args):
+        if not arg.startswith("--"):
+            continue
+        name, sep, joined = arg.partition("=")
+        value, end = (joined if sep else None), i + 1
+        # The next element is the value unless it is a flag; "-1" is a number.
+        if not sep and end < len(args) and not re.match(r"-(?!\d)", args[end]):
+            value, end = args[end], end + 1
+        flags[name.replace("_", "-")] = VllmFlag(value, slice(i, end))
+    return flags
+
+
 #: Flags no roster row may carry. The determinism bundle is appended to every
-#: spec, and prefix caching would contradict it. A capture serve appends its own
-#: ``--max-num-batched-tokens``, and with ``--kv-sharing-fast-prefill`` KV-shared
-#: layers would skip the query positions the capture plugin records.
-_RESERVED_FLAGS = frozenset(a for a in DETERMINISM_ARGS if a.startswith("--")) | {
+#: spec, and prefix caching or graph mode would contradict it. A capture serve
+#: appends its own ``--max-num-batched-tokens``, and with
+#: ``--kv-sharing-fast-prefill`` KV-shared layers would skip the query positions
+#: the capture plugin records.
+_RESERVED_FLAGS = frozenset(parse_vllm_flags(DETERMINISM_ARGS)) | {
     "--enable-prefix-caching",
+    "--no-enforce-eager",
     "--kv-sharing-fast-prefill",
     "--max-num-batched-tokens",
 }
@@ -251,7 +283,8 @@ def _spec(
     Raises:
         ValueError: ``args`` contains a flag from ``_RESERVED_FLAGS``.
     """
-    if clash := _RESERVED_FLAGS.intersection(args):
+    flags = parse_vllm_flags(args)
+    if clash := _RESERVED_FLAGS.intersection(flags):
         raise ValueError(f"{hf_model_id}: a deploy spec may not carry {sorted(clash)}")
     vllm_args = [*args, "--revision", revision, "--tokenizer-revision", revision]
     # Make the KV budget a function of the spec, not of free VRAM at
@@ -259,7 +292,7 @@ def _spec(
     # 0.92 equals vLLM's default AT THE PINNED BUILD
     # (vllm/config/cache.py:69 at 8efa13b70), made explicit here.
     # deepseek-v4-pro keeps 0.93 for its larger footprint.
-    if "--gpu-memory-utilization" not in args:
+    if "--gpu-memory-utilization" not in flags:
         vllm_args += ["--gpu-memory-utilization", "0.92"]
     spec: DeploySpec = {
         "hf_model_id": hf_model_id,
@@ -2032,9 +2065,11 @@ class CaptureSettings:
                 the spec's; a spec's own batched-token ceiling must then equal it.
 
         Raises:
-            ValueError: The args carry ``--kv-sharing-fast-prefill``, lack
+            ValueError: The args carry ``--kv-sharing-fast-prefill``,
+                ``--enable-prefix-caching`` or ``--no-enforce-eager``, lack
                 ``--no-enable-prefix-caching``, or carry a
-                ``--max-num-batched-tokens`` that does not fit the context.
+                ``--max-num-batched-tokens`` that does not fit the context. The
+                payload is then unchanged.
         """
         # Lazy import: capture-off callers never touch the plugin asset, and
         # an import-time read would turn a missing asset into an ImportError
@@ -2042,27 +2077,48 @@ class CaptureSettings:
         from smolbench.evals.payloads import attention_capture_plugin_py
 
         model, max_len = payload["served_model_name"], payload["max_model_len"]
-        vllm_args = payload["vllm_args"]
-        if "--kv-sharing-fast-prefill" in vllm_args:
+        # A copy, stored in the payload only once every check has passed.
+        vllm_args = list(payload["vllm_args"])
+        flags = parse_vllm_flags(vllm_args)
+        if "--kv-sharing-fast-prefill" in flags:
             raise ValueError(
                 f"{model!r}: --kv-sharing-fast-prefill cannot be combined with attention "
                 "capture: KV-shared layers would skip the query positions the plugin "
                 "captures."
             )
         # Prefix caching would split Nemotron-H's single prefill into two
-        # forwards, which the capture hook would record as two sequences.
-        if "--no-enable-prefix-caching" not in vllm_args:
+        # forwards, which the capture hook would record as two sequences. The
+        # enabling flag is refused wherever it stands: a later one would win.
+        disabled = flags.get("--no-enable-prefix-caching")
+        if (
+            disabled is None
+            or disabled.value is not None
+            or "--enable-prefix-caching" in flags
+        ):
             raise ValueError(
-                f"{model!r}: attention capture requires --no-enable-prefix-caching: "
+                f"{model!r}: attention capture requires --no-enable-prefix-caching, "
+                "with no value and no --enable-prefix-caching beside it: "
                 "a prefix-cache hit splits one prefill into two forwards, recorded "
                 "as two sequences."
             )
+        if "--no-enforce-eager" in flags:
+            raise ValueError(
+                f"{model!r}: --no-enforce-eager cannot be combined with attention "
+                "capture: the plugin's hook cannot run inside a compiled graph."
+            )
         # Each flag is added only when absent: a repeated one is at best noise to
         # vLLM's argument parser.
-        if "--enforce-eager" not in vllm_args:
+        if "--enforce-eager" not in flags:
             vllm_args.append("--enforce-eager")
-        if "--max-num-batched-tokens" in vllm_args:
-            present = int(vllm_args[vllm_args.index("--max-num-batched-tokens") + 1])
+        if "--max-num-batched-tokens" in flags:
+            value = flags["--max-num-batched-tokens"].value
+            try:
+                present = int(value or "")
+            except ValueError:
+                raise ValueError(
+                    f"{model!r}: --max-num-batched-tokens must be a plain integer, "
+                    f"got {value!r}"
+                ) from None
             if context_overridden and present != max_len:
                 # The spec's flag is not rewritten, so a mismatch is the caller's to resolve.
                 raise ValueError(
@@ -2078,18 +2134,19 @@ class CaptureSettings:
         else:
             vllm_args += ["--max-num-batched-tokens", str(max_len)]
         if self.gpu_memory_utilization is not None:
-            # Replace the spec's own value, never repeat the flag.
-            share = str(float(self.gpu_memory_utilization))
-            if "--gpu-memory-utilization" in vllm_args:
-                vllm_args[vllm_args.index("--gpu-memory-utilization") + 1] = share
+            # Replace the spec's own value, never repeat the flag. The appends
+            # above left its span where it was.
+            share = ["--gpu-memory-utilization", str(float(self.gpu_memory_utilization))]
+            if "--gpu-memory-utilization" in flags:
+                vllm_args[flags["--gpu-memory-utilization"].span] = share
             else:
-                vllm_args += ["--gpu-memory-utilization", share]
+                vllm_args += share
         # Container-side paths. The agent resolves `files` relpaths against
         # its /opt/hf-cache, which is bind-mounted at the container's
         # /root/.cache/huggingface -- one tree, two names -- so what the
         # client writes as "attn_plugin/..." vLLM reads as
         # "/root/.cache/huggingface/attn_plugin/...".
-        payload["env"] = {
+        env = {
             "PYTHONPATH": "/root/.cache/huggingface/attn_plugin",
             "VLLM_PLUGINS": "smolbench_attn",
             "SMOLBENCH_ATTN_DIR": "/root/.cache/huggingface/attn",
@@ -2107,15 +2164,15 @@ class CaptureSettings:
         }
         if self.gate_tol is not None:
             # repr(float) round-trips exactly (0.05 -> "0.05").
-            payload["env"]["SMOLBENCH_ATTN_GATE_TOL"] = repr(float(self.gate_tol))
+            env["SMOLBENCH_ATTN_GATE_TOL"] = repr(float(self.gate_tol))
         if self.fill:
             # Design: fill is a serve-wide env var, not a per-job field. The
             # agent copies only a fixed set of job keys into the plugin's
             # current.json, and the agent ships in user-data, which is at its
             # size budget, so a new job key is not possible.
-            payload["env"]["SMOLBENCH_ATTN_FILL"] = "1"
+            env["SMOLBENCH_ATTN_FILL"] = "1"
         dist_info = "attn_plugin/smolbench_attn-0.1.dist-info"
-        payload["files"] = {
+        files = {
             # Read HERE, at serve time, not at import.
             "attn_plugin/smolbench_attn/__init__.py": attention_capture_plugin_py(),
             # The hand-written dist-info IS the discovery mechanism:
@@ -2131,6 +2188,7 @@ class CaptureSettings:
                 "[vllm.general_plugins]\nsmolbench_attn = smolbench_attn:register\n"
             ),
         }
+        payload.update(vllm_args=vllm_args, env=env, files=files)
 
 
 @contextlib.contextmanager

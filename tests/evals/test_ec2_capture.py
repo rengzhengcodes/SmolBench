@@ -146,6 +146,21 @@ _UNFIT_SPECS = {
                 "8192 is below max_model_len 131072; attention capture needs one un-chunked prefill"),
     "override": ((), ("--max-num-batched-tokens", "131072"), {"max_model_len": 49152},
                  "131072 differs from the overridden max_model_len 49152"),
+    "kv-sharing=": ((), ("--kv-sharing-fast-prefill=true",), {}, "--kv-sharing-fast-prefill cannot be combined"),
+    "kv_sharing": ((), ("--kv_sharing_fast_prefill",), {}, "--kv-sharing-fast-prefill cannot be combined"),
+    "chunked=": ((), ("--max-num-batched-tokens=8192",), {}, "8192 is below max_model_len 131072"),
+    "chunked-last-wins": ((), ("--max-num-batched-tokens", "131072", "--max-num-batched-tokens=8192"), {},
+                          "8192 is below max_model_len 131072"),
+    "override=": ((), ("--max-num-batched-tokens=131072",), {"max_model_len": 49152},
+                  "131072 differs from the overridden max_model_len 49152"),
+    "ceiling-without-value": ((), ("--max-num-batched-tokens",), {}, "must be a plain integer, got None"),
+    "ceiling-suffix": ((), ("--max-num-batched-tokens=128k",), {}, "must be a plain integer, got '128k'"),
+    "re-enabled": ((), ("--enable-prefix-caching",), {}, "requires --no-enable-prefix-caching"),
+    "re-enabled=": ((), ("--enable-prefix-caching=true",), {}, "requires --no-enable-prefix-caching"),
+    "re_enabled": ((), ("--enable_prefix_caching",), {}, "requires --no-enable-prefix-caching"),
+    "not-disabled": (("--no-enable-prefix-caching",), ("--no-enable-prefix-caching=false",), {},
+                     "requires --no-enable-prefix-caching"),
+    "graph-mode": ((), ("--no-enforce-eager",), {}, "--no-enforce-eager cannot be combined"),
 }
 
 
@@ -157,6 +172,39 @@ def test_a_capture_serve_refuses_a_spec_that_would_corrupt_the_capture(calls, sp
     with pytest.raises(ValueError, match=error):
         _serve(capture=True, **kwargs, **settings)
     assert calls == []
+
+
+@pytest.mark.parametrize("case", _UNFIT_SPECS)
+def test_a_refused_apply_leaves_the_payload_unchanged(case):
+    """Without ``--enforce-eager`` and with a new GPU share, so there are edits to leak."""
+    removed, added, kwargs, _ = _UNFIT_SPECS[case]
+    args = [a for a in ec2.EC2_DEPLOY_SPECS[MODEL]["vllm_args"] if a not in (*removed, "--enforce-eager")]
+    payload = {"served_model_name": MODEL, "max_model_len": 131072, "vllm_args": [*args, *added]} | kwargs
+    before = copy.deepcopy(payload)
+    with pytest.raises(ValueError):
+        ec2.CaptureSettings(gpu_memory_utilization=0.9).apply(payload, context_overridden=bool(kwargs))
+    assert payload == before
+
+
+def test_a_missing_plugin_asset_leaves_the_payload_unchanged(monkeypatch):
+    monkeypatch.setattr(payloads, "attention_capture_plugin_py", raiser(FileNotFoundError("plugin")))
+    payload = {"served_model_name": MODEL, "max_model_len": 131072,
+               "vllm_args": list(ec2.EC2_DEPLOY_SPECS[MODEL]["vllm_args"])}
+    before = copy.deepcopy(payload)
+    with pytest.raises(FileNotFoundError):
+        ec2.CaptureSettings().apply(payload)
+    assert payload == before
+
+
+def test_a_capture_serve_reads_the_equals_spelling_and_repeats_no_flag(calls, spec_args):
+    at = spec_args.index("--gpu-memory-utilization")
+    spec_args[at:at + 2] = ["--gpu-memory-utilization=0.92"]
+    spec_args.append("--max-num-batched-tokens=131072")
+    _serve(capture=True)
+    _serve(capture=True, gpu_memory_utilization=0.9)
+    kept, replaced = (payload["vllm_args"] for payload in _served(calls))
+    assert kept == spec_args
+    assert replaced == [*spec_args[:at], "--gpu-memory-utilization", "0.9", *spec_args[at + 1:]]
 
 
 def test_a_capture_serve_adds_only_the_flags_a_spec_lacks(calls, spec_args):
