@@ -1077,7 +1077,8 @@ def render_horn_rung(
 ) -> Path:
     """Render rung ``m<m>`` for ``seeds`` and ``arms`` and check it against the ICLR digests.
 
-    ``<rung>/s<seed>/<arm>/prompt.md`` exists for every requested arm afterwards. An arm
+    ``<rung>/s<seed>/<arm>/prompt.md`` exists for every requested arm afterwards, and for
+    the four paper arms, which the digest check reads whatever was requested. An arm
     already rendered is kept; one that is missing (say, a review arm added to a rung that
     holds only the paper arms) is rendered into the existing seed folder. The theory is
     rebuilt from the protocol's parameters, so the paper arms stay byte-identical to the
@@ -1117,6 +1118,8 @@ def render_horn_rung(
 
     for arm in arms:
         horn_render.check_arm(arm)
+    # The digest check below reads the four paper arms, so they are rendered with any request.
+    arms = tuple(dict.fromkeys([*arms, *horn_render.ARMS]))
     rung = rungs_dir / f"m{m}"
     proto = repro.load_protocol()
     tok = None
@@ -1677,7 +1680,8 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         if s3_uri is not None:
             pull_horn_rows(model.key, s3_uri, region=s3_region, out=out)
         done = sweep.done_keys(out)
-        cells = sweep.cells_in(rung, list(arms), list(seeds), reps)
+        # Each arm once: a repeated arm would run and bill every cell twice.
+        cells = sweep.cells_in(rung, list(dict.fromkeys(arms)), list(seeds), reps)
         if wanted is not None:
             cells = [c for c in cells if c.rep in wanted]
         todo = [c for c in cells if (st.model,) + c.key not in done]
@@ -1778,7 +1782,14 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                     except Exception as err:  # pylint: disable=broad-exception-caught
                         print(f"{model.key}: a running cell left no row: {err!r}")
                 if s3_uri is not None:
-                    push_horn_rows(model.key, s3_uri, region=s3_region, out=out)
+                    try:
+                        push_horn_rows(model.key, s3_uri, region=s3_region, out=out)
+                    except (BotoCoreError, ClientError) as err:
+                        # A run stopped by failures usually has expired credentials, and the
+                        # push fails with them. The stop is the error to report.
+                        if not stopped:
+                            raise
+                        print(f"{model.key}: final push failed, the rows are in {out}: {err}")
         # The overlap guard, second half. A failed read is reported, not raised: the rows
         # are on disk and pushed, and the count is only a warning.
         if s3_uri is not None and rows:

@@ -398,6 +398,9 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(m
     assert horn_repro.verify_rung(rung, 2, [100]) == []
     with pytest.raises(ValueError, match="bad arm"):
         bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=("nope",))
+    # A fresh rung asked for one review arm also gets the paper arms the digest check reads.
+    fresh = bt.render_horn_rung(2, [100], rungs_dir=tmp_path / "fresh", arms=("tjunk",))
+    assert {p.name for p in (fresh / "s0100").iterdir() if p.is_dir()} == {"tjunk", *bt.HORN_PAPER_ARMS}
 
     theory = Theory.from_json((rung / "s0100" / "theory.json").read_text())
     mantle.default_response = _final("\n".join(designed_proof(theory)), reasoning="plan")
@@ -661,6 +664,26 @@ def test_horn_stops_after_consecutive_failures_pushes_and_a_later_run_completes(
     rows = _horn_run(NEMO, rung, out, s3_uri=URI)
     assert len(rows) == 8 and {r["verdict"] for r in rows} == {"success"}
     assert len(mantle.requests) == sent + 8
+
+
+def test_horn_stop_is_reported_when_the_final_push_fails_and_a_repeated_arm_runs_once(
+    mantle, fake_s3, tmp_path, monkeypatch
+):
+    from botocore.exceptions import ClientError  # pylint: disable=import-outside-toplevel
+
+    rung = _proof_response(mantle, tmp_path, reasoning="plan")
+    assert len(_horn_run(NEMO, rung, tmp_path / "twice.jsonl", arms=("lem", "lem"))) == 1
+    assert len(mantle.requests) == 1
+
+    def expired(*_a, **_kw):
+        raise ClientError({"Error": {"Code": "ExpiredToken", "Message": "expired"}}, "PutObject")
+
+    _reject_with_400(mantle, monkeypatch, lambda _n: True)
+    monkeypatch.setattr(bt, "push_horn_rows", expired)
+    out = tmp_path / "rows.jsonl"
+    with pytest.raises(bt.HornRunStopped, match="2 consecutive"):
+        _horn_run(NEMO, rung, out, s3_uri=URI, concurrency=1, max_consecutive_failures=2)
+    assert len(out.read_text().splitlines()) >= 2, "the rows stay on disk"
 
 
 def test_horn_failure_count_resets_on_a_success_and_zero_disables_the_limit(mantle, tmp_path, monkeypatch):
