@@ -3032,10 +3032,9 @@ def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
     inside the idle window during a long capture, or the box halts under its
     own run.
     """
-    status = _agent(state, "GET", "/status", timeout=60, connect_retries=4)
     # ``or {}`` rather than ``.get("attn", {})``: an agent that reports an
     # explicit null must read the same as one that omits the key.
-    return status.get("attn") or {}
+    return attn_full_status(state).get("attn") or {}
 
 
 def attn_full_status(state: Dict[str, Any]) -> Dict[str, Any]:
