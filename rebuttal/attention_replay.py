@@ -149,7 +149,7 @@ the same list, one line each, and every plan and manifest carries it.
 
 S3 layout, append-only rule and approval gate
 ---------------------------------------------
-Objects live under ``s3://smolbench-rebuttals-<account>/bedrock-trio/attention``::
+Objects live under ``s3://smolbench-rebuttals-<account>/bedrock-trio/attention-v2``::
 
     <prefix>/induction/<model>/seed=<s>/<arm>--<stamp>/q<idx>.r<rank>.npz
     <prefix>/induction/<model>/seed=<s>/<arm>--<stamp>/q<idx>.r<rank>.json
@@ -397,8 +397,8 @@ BUCKET: str = "smolbench-rebuttals-414266451290"
 #: Region of ``BUCKET``.
 REGION: str = "us-west-2"
 #: Default destination of the captures: bucket plus key prefix.
-DEFAULT_S3_URI: str = f"s3://{BUCKET}/bedrock-trio/attention"
-#: The induction arms replayed; the same three the collection ran.
+DEFAULT_S3_URI: str = f"s3://{BUCKET}/bedrock-trio/attention-v2"
+#: The induction arms replayed; the same arms the collection ran.
 ARMS: Tuple[str, ...] = tuple(bt.INDUCTION_ARMS)
 #: Folder that holds ``induction/<model>/seed=<s>/<arm>--<stamp>.yaml``; this is
 #: the convention of ``smolbench.induction.repro`` (its ``data`` argument).
@@ -7035,6 +7035,9 @@ def read_captures(
     if config is None:
         config = load_model_config(model_key)
     expected_heads = attention_shape(config)[1]
+
+    if isinstance(arms, str):
+        raise ValueError(f"arms must be a sequence of arm names, got the string {arms!r}")
 
     # Phase 1: find what to read. Only the discovery differs by study; the reduction below is shared.
     units_of: Callable[[str], Iterator[_ReadUnit]]

@@ -692,6 +692,8 @@ def test_read_captures_returns_the_per_arm_pad_ratio(tmp_path) -> None:
                  layers=np.arange(3, dtype=np.int32), positions=np.asarray([8], np.int32))
     _write_manifest_file(base, 0, "verified")
     out = ar.read_captures(GEMMA, root, config=_MIRROR_CONFIG)
+    with pytest.raises(ValueError, match="sequence of arm names"):
+        ar.read_captures(GEMMA, root, arms="intens", config=_MIRROR_CONFIG)
     assert set(out) == {"noise_intens"}
     summary = out["noise_intens"]
     assert summary["jobs"] == 1
