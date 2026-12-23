@@ -499,13 +499,13 @@ def token_classes(
                 f"pad_span {tuple(pad_span)} must satisfy 0 <= start <= end <= {len(text)} "
                 "(the length of the prompt text)"
             )
-        span: Optional[Tuple[int, int]] = (int(pad_span[0]), int(pad_span[1]))
+        pad_start, pad_end = int(pad_span[0]), int(pad_span[1])
+        union: List[Tuple[int, int]] = [(pad_start, pad_end)] if pad_start < pad_end else []
     elif pad_spans is not None:
-        span = None
         union = _union_of_spans(pad_spans, len(text))
     else:
         run_start, run_len = _longest_whitespace_run(text)
-        span = (run_start, run_start + run_len) if run_len >= MIN_PAD_RUN_CHARS else None
+        union = [(run_start, run_start + run_len)] if run_len >= MIN_PAD_RUN_CHARS else []
 
     # Phase 3: classify the prompt, then append the completion wholesale. By rule
     # only whitespace-only pieces may be pad; by construction the span decides.
@@ -513,10 +513,7 @@ def token_classes(
     classes: List[int] = []
     for piece, (start, end) in zip(pieces, spans):
         whitespace_only = bool(piece) and all(ch.isspace() for ch in piece)
-        if pad_spans is not None:
-            in_span = _inside_union(union, start, end)
-        else:
-            in_span = span is not None and start >= span[0] and end <= span[1]
+        in_span = _inside_union(union, start, end)
         if piece and in_span and (whitespace_only or by_construction):
             classes.append(1)
         elif whitespace_only or not piece:
