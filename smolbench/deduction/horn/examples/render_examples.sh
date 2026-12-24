@@ -2,7 +2,8 @@
 # Regenerate the example prompts (run from the repo root): the m = 6 rung of seed 7.
 set -e
 out=$(mktemp -d)
-python -m smolbench.deduction.horn.cli render --seeds 7 --m 6 --out $out
+echo "runs: {examples: {command: render, seeds: [7], m: 6, out: $out}}" > $out/run.yaml
+python -m smolbench.deduction.horn.cli $out/run.yaml examples
 dst=smolbench/deduction/horn/examples
 cp $out/s0007/theory.json $dst/theory.json
 cp $out/s0007/lem/system.md $dst/system.md

@@ -11,7 +11,6 @@ from datetime import datetime, timedelta, timezone
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
-import yaml
 from botocore.exceptions import ClientError
 
 from smolbench.deduction.horn import repro as horn_repro
@@ -19,6 +18,7 @@ from smolbench.deduction.horn import stats
 from smolbench.deduction.horn.checker import designed_proof
 from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.theory import Theory
+from smolbench.core.quiz import yaml_loads
 from smolbench.core.results_store import ReplicateAddress, S3ResultsStore
 from smolbench.induction import repro as induction_repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
@@ -127,7 +127,7 @@ def test_induction_writes_released_layout_and_resumes(mantle, rs, tmp_path):
     assert set(induction_repro.load_cells(tmp_path / "induction")) == _cells(bt.INDUCTION_ARMS)
     seed_dir = tmp_path / "induction" / "induction" / "deepseek-v3.1" / "seed=0"
     assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
-    data = yaml.safe_load(next(seed_dir.glob("extens--*.yaml")).read_text())
+    data = yaml_loads(next(seed_dir.glob("extens--*.yaml")).read_text())
     # The ICLR budget: the context limit less the longest prompt and the template reserve.
     budget = bt.induction_budget("deepseek-v3.1")
     assert rs.MIN_VIABLE_BUDGET <= budget < rs.CONTEXT_LIMIT - rs.TEMPLATE_RESERVE

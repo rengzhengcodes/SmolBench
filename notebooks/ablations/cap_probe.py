@@ -8,30 +8,32 @@ completion tokens and the finish reason. A completion longer than the model-card
 shows that the endpoint honours the larger one.
 
 Rows go to ``results/cap_probe/<label>.jsonl`` (a rerun skips the cells already there).
-With ``--push`` the file is also uploaded once, as
+With ``push: true`` the file is also uploaded once, as
 ``probes/cap-probe--<label>--<stamp>.jsonl`` under ``bedrock_trio.RESULTS_S3``.
 
 usage::
 
-    python notebooks/ablations/cap_probe.py --transport mantle --region us-east-1 \\
-        --model deepseek-v3.1 --arm lem --max-tokens 65536 --seeds 100,101 --push
-    python notebooks/ablations/cap_probe.py --transport converse --region us-east-2 \\
-        --model nemotron-3-super-120b-a12b --arm pad --max-tokens 131072 --seeds 100-103
+    python notebooks/ablations/cap_probe.py notebooks/ablations/configs/cap_probe.yaml <run-name>
+
+``ProbeRun`` lists the keys of a run.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sys
 from pathlib import Path
+from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import bedrock_trio as bt  # noqa: E402  pylint: disable=wrong-import-position
 
-from smolbench.core.results_store import format_run_ts, utcnow  # noqa: E402  pylint: disable=wrong-import-position
+# pylint: disable=wrong-import-position
+from smolbench.core.results_store import format_run_ts, utcnow  # noqa: E402
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.deduction.horn.cli import Seeds  # noqa: E402
 
 PROBE_DIR = bt.RESULTS_DIR / "cap_probe"
 # Rungs of the probe are kept apart from the rungs of the study runs.
@@ -46,17 +48,31 @@ CONVERSE_IDS = {
 }
 
 
-def run_probe(a: argparse.Namespace) -> list[dict]:
+class ProbeRun(RunModel):
+    """The keys of a probe."""
+
+    transport: Literal["mantle", "converse"]
+    region: str
+    model: Literal[tuple(sorted(CONVERSE_IDS))]
+    arm: str
+    #: Output cap to probe.
+    max_tokens: int
+    seeds: Seeds = [100, 101]
+    #: Upload the rows file to the bucket.
+    push: bool = False
+    #: Render the rung and stop.
+    render_only: bool = False
+
+
+def run_probe(a: ProbeRun) -> list[dict]:
     """Run outstanding probe cells and return every row of the label's file.
 
     Clears AWS_BEARER_TOKEN_BEDROCK and mints a fresh token for the target region.
-    Writes rows to results/cap_probe/<label>.jsonl and uploads to S3 when --push is set.
+    Writes rows to results/cap_probe/<label>.jsonl and uploads to S3 when ``push`` is set.
     """
-    sweep = bt.load_sweep()
-    seeds = sweep.seed_list(a.seeds)
     # The digest check needs the four paper arms, so they are rendered with the probe's arm.
     arms = tuple(dict.fromkeys(bt.HORN_PAPER_ARMS + (a.arm,)))
-    rung = bt.render_horn_rung(bt.horn_m(a.model), seeds, rungs_dir=PROBE_RUNGS, arms=arms)
+    rung = bt.render_horn_rung(bt.horn_m(a.model), a.seeds, rungs_dir=PROBE_RUNGS, arms=arms)
     if a.render_only:
         return []
     label = f"{a.transport}--{a.region}--{a.model}--{a.arm}--cap{a.max_tokens}"
@@ -68,19 +84,17 @@ def run_probe(a: argparse.Namespace) -> list[dict]:
     bt.mint_token(a.region)
     if a.transport == "mantle":
         bt.run_horn(
-            bt.TRIO[a.model], a.region, REASONING, rung, seeds, 1, concurrency=4, out=out, arms=(a.arm,),
+            bt.TRIO[a.model], a.region, REASONING, rung, a.seeds, 1, concurrency=4, out=out, arms=(a.arm,),
             max_tokens=a.max_tokens,
         )  # fmt: skip
     else:
         path = bt.REPO_ROOT / "scripts" / "deduction" / "horn" / "bedrock_sweep.py"
         bedrock_sweep = bt._load_script("smolbench_horn_bedrock_sweep", path)
-        bedrock_sweep.main([
-            "--model", CONVERSE_IDS[a.model], "--spec-key", a.model, "--region", a.region,
-            "--rung-dir", str(rung), "--arms", a.arm, "--seeds", a.seeds, "--replicates", "1",
-            "--max-tokens", str(a.max_tokens),
-            "--context-length", str(bt.HORN_CONTEXT_LENGTH),
-            "--extra-fields", json.dumps(REASONING), "--out", str(out),
-        ])  # fmt: skip
+        bedrock_sweep.run(bedrock_sweep.BedrockRun(
+            model=CONVERSE_IDS[a.model], spec_key=a.model, region=a.region, rung_dir=str(rung), arms=[a.arm],
+            seeds=a.seeds, replicates=1, max_tokens=a.max_tokens, context_length=bt.HORN_CONTEXT_LENGTH,
+            extra_fields=REASONING, out=str(out),
+        ))  # fmt: skip
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
     if a.push and rows:
         key = bt.push_file(out, bt.RESULTS_S3, f"probes/cap-probe--{label}--{format_run_ts(utcnow())}.jsonl")
@@ -89,17 +103,8 @@ def run_probe(a: argparse.Namespace) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments, run the probe, and print one line per cell."""
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
-    ap.add_argument("--transport", choices=("mantle", "converse"), required=True)
-    ap.add_argument("--region", required=True)
-    ap.add_argument("--model", choices=sorted(CONVERSE_IDS), required=True)
-    ap.add_argument("--arm", required=True)
-    ap.add_argument("--max-tokens", type=int, required=True)
-    ap.add_argument("--seeds", default="100,101", help="comma list or a-b range")
-    ap.add_argument("--push", action="store_true", help="upload the rows file to the bucket")
-    ap.add_argument("--render-only", action="store_true", help="render the rung and stop")
-    a = ap.parse_args(argv)
+    """Run the probe a run file describes and print one line per cell."""
+    a = run_from_argv(ProbeRun, argv)
     card_cap = CARD_CAPS[a.model]
     for r in run_probe(a):
         toks = r.get("completion_tokens")

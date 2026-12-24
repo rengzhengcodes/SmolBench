@@ -1,6 +1,5 @@
 """Offline contracts for fleet scripts."""
 
-import argparse
 import json
 import logging
 import os
@@ -19,7 +18,7 @@ from smolbench.core.ec2 import lifecycle as ec2
 from smolbench.core.ec2 import specs
 from smolbench.core.ec2.fleet import policy, status, teardown
 from smolbench.core.ec2.fleet import supervisor as sup
-from smolbench.core.quiz import COMPLIANT
+from smolbench.core.quiz import COMPLIANT, yaml_dumps
 from smolbench.core.study_config import load_study_config, roster_keys, tag_for
 from tests._paths import NOTEBOOKS, REPO_ROOT, SCRIPTS, load_by_path
 from tests.fakes import FakeAws
@@ -32,6 +31,7 @@ laneenv = fleet.lane_env  # reached through its consumer to preserve module iden
 _CREDS = {"AWS_PROFILE": "rengz", "AWS_ACCESS_KEY_ID": "AKIA-test", "AWS_SECRET_ACCESS_KEY": "secret",
           "AWS_SESSION_TOKEN": "token", "SMOLBENCH_RESULTS_S3": "s3://bucket",
           "SMOLBENCH_RESULTS_S3_REGION": "us-west-2"}
+_SHARDS = {"model": "gemma-4-12b", "count": 3, "types": "g6e.12xlarge", "regions": "us-east-2"}
 _UP = "INFO:root:serve_model: '{}' is up at http://1.2.3.4:8000/v1"
 _CRASH = "Traceback (most recent call last):\n  KeyError: 'boom'\n"
 _TIERS = {  # tier -> instance types, GPU pin, budget hours, then that tier's lane keys
@@ -42,6 +42,12 @@ _TIERS = {  # tier -> instance types, GPU pin, budget hours, then that tier's la
          " glm-4.5-air k-exaone-236b-a23b",
     "D": "p6-b200.48xlarge B200:8 14 glm-4.7 deepseek-v3.1 deepseek-v4-pro deepseek-v4-flash",
 }
+
+
+def _argv(tmp_path: Path, **keys: Any) -> list[str]:
+    """The command line of a run file whose one run holds `keys`."""
+    (tmp_path / "c.yaml").write_text(yaml_dumps({"runs": {"one": keys}}))
+    return [str(tmp_path / "c.yaml"), "one"]
 
 
 def _proc(rc: int | None) -> SimpleNamespace:
@@ -259,23 +265,22 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> No
 
 
 def test_shard_env_and_state_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    args = argparse.Namespace(
+    plan = shards.ShardPlan(
         model="gemma-4-12b", count=3, force_rerun="1", types="g7.12xlarge", regions="us-east-2,us-west-2",
-        request_timeout=10800, tag="induction-scaling", allow_fleet_prefix=False, no_shard=False,
-        state_file="")
+        request_timeout=10800)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIATEST")
-    assert shards.shard_env(args, 1).items() >= {
+    assert shards.shard_env(plan, 1).items() >= {
         "INDUCTION_MODELS": "gemma-4-12b", "INDUCTION_SHARD": "1/3", "INDUCTION_FORCE_RERUN": "1",
         "EC2_EXPERIMENT_TAG": "induction-scaling", "EC2_INSTANCE_TYPES": "g7.12xlarge",
         "EC2_REQUEST_TIMEOUT_SECONDS": "10800", "AWS_ACCESS_KEY_ID": "AKIATEST",
     }.items()
-    solo = argparse.Namespace(**{
-        **vars(args), "no_shard": True, "count": 1, "state_file": ".ec2_state_x.json", "force_rerun": "0-11"})
+    solo = shards.ShardPlan(**{
+        **dict(plan), "no_shard": True, "count": 1, "state_file": ".ec2_state_x.json", "force_rerun": "0-11"})
     no_shard = shards.shard_env(solo, 0)
     assert "INDUCTION_SHARD" not in no_shard
     assert no_shard["INDUCTION_STATE_FILE"] == ".ec2_state_x.json"
     assert no_shard["INDUCTION_FORCE_RERUN"] == "0-11"
-    name = shards.state_file_for(args, 2).name
+    name = shards.state_file_for(plan, 2).name
     assert name == ".ec2_state_induction-gemma-4-12b-s2of3.json"
     assert name != laneenv.LANES["gemma-4-12b"].state_file
     assert not name.startswith(".ec2_state_scaling_")
@@ -283,24 +288,57 @@ def test_shard_env_and_state_file(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_shard_tag_defaults_outside_the_fleet_teardown_blast_radius() -> None:
-    parser = shards.build_parser()
-
-    def parse(*extra: str) -> argparse.Namespace:
-        base = "--model gemma-4-12b --count 3 --types g6e.12xlarge --regions us-east-2"
-        return parser.parse_args([*base.split(), *extra])
-
-    args = parse()
-    assert args.tag == laneenv.STUDY.fleet.standalone_tag
-    assert args.tag == load_study_config().fleet.standalone_tag == "induction-scaling"
+    plan = shards.ShardPlan(**_SHARDS)
+    assert plan.tag == laneenv.STUDY.fleet.standalone_tag
+    assert plan.tag == load_study_config().fleet.standalone_tag == "induction-scaling"
     # The derived tag, rather than the base tag, reaches the instance.
-    assert not f"{args.tag}-gemma-4-12b-s0of3".startswith(status.FLEET.tag_prefix)
-    shards.refuse_fleet_prefix_tag(parser, args)  # accepted: no raise
+    assert not f"{plan.tag}-gemma-4-12b-s0of3".startswith(status.FLEET.tag_prefix)
+    shards.refuse_fleet_prefix_tag(plan, allow=False)  # accepted: no raise
     assert "scaling-gemma-4-12b-s0of3".startswith(status.FLEET.tag_prefix)
     for bad in ("scaling", "scaling-gemma"):
-        with pytest.raises(SystemExit):
-            shards.refuse_fleet_prefix_tag(parser, parse("--tag", bad))
-        shards.refuse_fleet_prefix_tag(parser, parse("--tag", bad, "--allow-fleet-prefix"))
-    shards.refuse_fleet_prefix_tag(parser, parse("--tag", "scalingful"))
+        inside = shards.ShardPlan(**_SHARDS, tag=bad)
+        with pytest.raises(SystemExit, match="blast radius"):
+            shards.refuse_fleet_prefix_tag(inside, allow=False)
+        shards.refuse_fleet_prefix_tag(inside, allow=True)
+    shards.refuse_fleet_prefix_tag(shards.ShardPlan(**_SHARDS, tag="scalingful"), allow=False)
+
+
+@pytest.mark.parametrize("keys,message", [
+    ({"tag": "scaling"}, "blast radius"), ({"allow_fleet_prefix": True}, "allow_fleet_prefix: Extra inputs"),
+    ({"no_shard": True, "count": 1}, "no_shard requires"), ({"no_shard": True, "state_file": "x"}, "no_shard requires"),
+    ({"only_shards": [0, 3]}, r"only_shards: \[3\] outside 0\.\.2"), ({"only_shards": []}, "only_shards: ")])
+def test_run_shards_refuses_a_bad_plan_before_any_launch(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, keys: dict[str, Any], message: str) -> None:
+    launches = _fake_launches(monkeypatch, rc=0)
+    with pytest.raises(SystemExit, match=message):
+        shards.main(_argv(tmp_path, **_SHARDS | keys))
+    assert not launches
+
+
+def test_an_allowed_fleet_prefix_tag_launches(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace) -> None:
+    launches = _fake_launches(monkeypatch, rc=0)
+    monkeypatch.setattr(shards, "find_adoptable", lambda model, selector: None)
+    monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(shards.ShardRun, "shutdown", lambda self: None)
+    assert shards.main([*_argv(tmp_path, **_SHARDS, tag="scaling"), "--allow-fleet-prefix"]) == 0
+    assert clock.slept and len(launches) == 3
+
+
+@pytest.mark.parametrize("given,gate", [([], True), (["--no-gate"], False)])
+def test_run_fleet_launches_the_named_lanes_and_gates_unless_told_not_to(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, given: list[str], gate: bool) -> None:
+    seen: list[Any] = []
+    monkeypatch.setattr(fleet, "preflight", lambda lanes: seen.append([lane.key for lane in lanes]))
+    monkeypatch.setattr(fleet.LaneFleet, "run", lambda self, *, gate: seen.append((self.state_path, gate)))
+    argv = _argv(tmp_path, lanes=["glm-4.7", "gemma-4-e2b"], log_dir=str(tmp_path / "logs"))
+    assert fleet.main([*argv, *given]) == 0
+    roster_order = [key for key in laneenv.LANES if key in ("glm-4.7", "gemma-4-e2b")]
+    assert seen == [roster_order, (tmp_path / "logs" / "fleet_state.json", gate)]
+    for bad in ({"lanes": ["glm-9"]}, {"lanes": []}, {"no_gate": True}, {"dry_run": True}):
+        with pytest.raises(SystemExit, match=next(iter(bad))):
+            fleet.main(_argv(tmp_path, **bad))
+    assert len(seen) == 2
 
 
 @pytest.mark.parametrize("tail,counter,delays,verb,cap", [
@@ -589,18 +627,19 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
     monkeypatch.setattr(sup, "subprocess", SimpleNamespace(Popen=popen, STDOUT=subprocess.STDOUT))
     monkeypatch.setattr(shards, "find_adoptable", lambda model, selector: None)
     monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
-    monkeypatch.setattr("sys.argv", ["run_shards.py", *(
-        "--model gemma-4-12b --count 3 --types g6e.12xlarge --regions us-east-2 --only-shards 0,2").split()])
-    assert shards.main() == 1
+    config = tmp_path / "config"
+    config.mkdir()
+    assert shards.main(_argv(config, **_SHARDS, only_shards=[2, 0, 2])) == 1
     assert clock.slept[0] == shards.LAUNCH_STAGGER_SECONDS
     cmd = [laneenv.INDUCTION_CMD[0], "-u", laneenv.INDUCTION_CMD[1]]
     assert calls[:2] == [(cmd, f"{i}/3", str(REPO_ROOT), True) for i in (0, 2)]
     assert len(calls) == 2 * (1 + policy.MAX_CRASH_RELAUNCHES)
-    assert sorted(p.name for p in tmp_path.glob("*")) == ["gemma-4-12b-s0of3.log", "gemma-4-12b-s2of3.log"]
+    assert sorted(p.name for p in tmp_path.glob("*.log")) == ["gemma-4-12b-s0of3.log", "gemma-4-12b-s2of3.log"]
 
 
-def test_the_dry_run_plan_renders_induction_and_shutdown(capsys: pytest.CaptureFixture[str]) -> None:
-    assert fleet.main(["--dry-run", "--lanes", "glm-4.7"]) == 0
+def test_the_dry_run_plan_renders_induction_and_shutdown(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert fleet.main(["--dry-run", *_argv(tmp_path, lanes=["glm-4.7"])]) == 0
     out = capsys.readouterr().out
     assert "DRY RUN" in out and "glm-4.7 (tier D" in out
     assert "EC2_EXPERIMENT_TAG=scaling-glm-4.7" in out
@@ -733,3 +772,10 @@ def test_teardown_terminates_by_tag_and_deletes_nothing(
     monkeypatch.setattr(teardown, "terminate_fleet", lambda found, **kwargs: found)
     assert teardown.main(["--terminate", "--yes"]) == 0
     assert "Terminated 1 instance(s)" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    assert teardown.main(["--terminate"]) == 1
+    assert teardown.main(["--yes"]) == teardown.main([]) == 0
+    for argv in (["--terminat"], ["--terminate", "--yes", "glm-4.7"]):
+        with pytest.raises(SystemExit):
+            teardown.main(argv)
+    assert "Terminated" not in capsys.readouterr().out

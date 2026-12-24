@@ -1,0 +1,14 @@
+# The commands of the ICLR reproduction, run from the repository root (keys: repro.ReproRun).
+runs:
+  models: {command: models}
+  check-data: {command: check-data, data: smolbench-horn-data-v1}
+  render: {command: render, model: glm-4.7, out: rungs/m48}
+  verify: {command: verify, rung: rungs/m48, m: 48}
+  command: {command: command, model: qwen3.5-27b, rung: rungs/m64, out: rows.jsonl}
+  report: {command: report, rows: [rows.jsonl]}
+  report-bedrock:  # the local mirror of the ablation runs
+    command: report
+    rows:
+      - notebooks/ablations/results/horn/gemma-4-31b.jsonl
+      - notebooks/ablations/results/horn/nemotron-3-super-120b-a12b.jsonl
+      - notebooks/ablations/results/horn/deepseek-v3.1.jsonl

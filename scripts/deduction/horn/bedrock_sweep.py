@@ -3,26 +3,29 @@
 Uses the same cells, rows, resume keys, and scoring as `sweep.py` over `bedrock-runtime`
 `converse_stream` with `AWS_BEARER_TOKEN_BEDROCK` (from the repo's `.env`) or the caller's AWS
 session. Sends `system.md` as the system message, the prompt as the user message, a sampling
-temperature, an output cap trimmed per cell to fit `--context-length`, and optional
-model-specific request fields (`--extra-fields` JSON). Separates reasoning content blocks from
+temperature, an output cap trimmed per cell to fit `context_length`, and optional
+model-specific request fields (`extra_fields`). Separates reasoning content blocks from
 answer text, takes the last `derive` block after stripping inline reasoning, and scores
 `stopReason == max_tokens` as `length`.
 
+`BedrockRun` and `sweep.SweepRun` list the keys of a run and their defaults; `--dry-run` lists
+cells and the request settings and sends nothing.
+
 Example:
-    python scripts/deduction/horn/bedrock_sweep.py --model zai.glm-4.7-flash \\
-        --spec-key glm-4.7-flash --region us-east-2 --rung-dir <rung> --arms lem \\
-        --replicates 1 --out results/glm-4.7-flash.jsonl
+    python scripts/deduction/horn/bedrock_sweep.py <config.yaml> glm-4.7-flash [--dry-run]
+
+    runs:
+      glm-4.7-flash: {model: zai.glm-4.7-flash, spec_key: glm-4.7-flash, rung_dir: <rung>,
+                      arms: [lem], replicates: 1, out: results/glm-4.7-flash.jsonl}
 """
 
 from __future__ import annotations
 
-import argparse
-import json
 import logging
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
@@ -33,6 +36,7 @@ for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
 import sweep  # noqa: E402  (scripts/deduction/horn/sweep.py, same directory)
 from smolbench.deduction.horn.render import Rendered  # noqa: E402
 from smolbench.core.llm_compat.client import ChatResult  # noqa: E402
+from smolbench.core.run_config import run_from_argv  # noqa: E402
 
 _STOP_TO_FINISH = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length"}
 
@@ -133,23 +137,18 @@ def run_cell(client: BedrockClient, cell: sweep.Cell, st: sweep.Settings) -> dic
     return row
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the CLI argument parser."""
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
-    ap.add_argument("--region", default="us-east-2")
-    ap.add_argument(
-        "--extra-fields",
-        type=lambda text: json.loads(text) if text else None,
-        default=None,
-        help="JSON for additionalModelRequestFields (e.g. a thinking switch); empty means none",
-    )
-    sweep.add_common_args(ap, max_retries=6, concurrency=4)
-    return ap
+class BedrockRun(sweep.SweepRun):
+    """The keys of a Bedrock sweep."""
+
+    region: str = "us-east-2"
+    #: ``additionalModelRequestFields`` (e.g. a thinking switch).
+    extra_fields: Optional[dict[str, Any]] = None
+    max_retries: int = 6
+    concurrency: int = 4
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run the CLI entry point; return 1 if any cell is missing or failed."""
-    a = build_parser().parse_args(argv)
+def run(a: BedrockRun, dry_run: bool = False) -> int:
+    """Run one Bedrock sweep and return the exit code of `sweep.run_sweep`."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     st = sweep.Settings(
         model=a.model,
@@ -165,7 +164,13 @@ def main(argv: list[str] | None = None) -> int:
         system_prompt=None,
         scoring=a.scoring,
     )
-    return sweep.run_sweep(a, st, lambda: connect(a.region, st), run_cell)
+    return sweep.run_sweep(a, st, lambda: connect(a.region, st), run_cell, dry_run=dry_run)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the sweep a run file describes; return 1 if any cell is missing or failed."""
+    a, given = run_from_argv(BedrockRun, argv, switches=("--dry-run",))
+    return run(a, dry_run="--dry-run" in given)
 
 
 if __name__ == "__main__":

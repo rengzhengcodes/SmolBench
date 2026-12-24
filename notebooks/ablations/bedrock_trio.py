@@ -17,7 +17,6 @@ Pass ``s3_uri=None`` everywhere to keep the results local only.
 
 from __future__ import annotations
 
-import argparse
 import collections
 import contextlib
 import csv
@@ -36,14 +35,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 import requests
 
-from smolbench.deduction.horn.cli import parse_seeds  # noqa: F401  (the command lines use bt.parse_seeds)
 from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.stats import model_key
 from smolbench.core import Marks, _aws
+from smolbench.core.quiz import yaml_loads
 from smolbench.core.results_store import (
     ReplicateAddress,
     ResultsStore,
@@ -172,7 +171,7 @@ TRIO: dict[str, BedrockModel] = {
 }
 
 
-# ------------------------------------------------------- shared by the command lines
+# ------------------------------------------------------- shared by the drivers
 
 
 def results_location(smoke: bool) -> tuple[str, Path]:
@@ -184,27 +183,6 @@ def results_location(smoke: bool) -> tuple[str, Path]:
     if smoke:
         return f"{RESULTS_S3}/{SMOKE_PREFIX}", RESULTS_DIR / SMOKE_PREFIX
     return RESULTS_S3, RESULTS_DIR
-
-
-def number(cast: Callable[[str], Any], accept: Callable[[Any], bool], rule: str) -> Callable[[str], Any]:
-    """Return an argparse type that parses with ``cast`` and rejects values failing ``accept``."""
-
-    def parse(text: str) -> Any:
-        try:
-            value = cast(text)
-        except ValueError:
-            kind = "an integer" if cast is int else "a number"
-            raise argparse.ArgumentTypeError(f"{text!r} is not {kind}") from None
-        if not accept(value):
-            raise argparse.ArgumentTypeError(f"{text!r} {rule}")
-        return value
-
-    return parse
-
-
-positive_int = number(int, lambda value: value >= 1, "must be at least 1")
-non_negative_int = number(int, lambda value: value >= 0, "must not be negative")
-positive_float = number(float, lambda value: 0 < value < float("inf"), "must be positive and finite")
 
 
 # --------------------------------------------------------------------------- auth
@@ -699,8 +677,6 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
     Returns:
         Mapping of arm name to its 9 ``marks[i].query`` strings (empty if absent).
     """
-    import yaml  # pylint: disable=import-outside-toplevel
-
     from smolbench.induction import repro  # pylint: disable=import-outside-toplevel
 
     proto = repro.load_protocol()
@@ -714,7 +690,7 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
         if not runs:
             continue
         body = s3.get_object(Bucket=proto["bucket"], Key=runs[0])["Body"].read()
-        marks = yaml.load(body, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))["marks"]
+        marks = yaml_loads(body)["marks"]
         out[arm] = [m.get("query", "") for m in marks]
     return out
 
@@ -964,14 +940,12 @@ def induction_reasoning_report(results_dir: Path = RESULTS_DIR) -> dict[tuple[st
     ``null_score``, ``empty_response`` (reasoned but blank response), and
     ``compliance:<value>``.
     """
-    import yaml  # pylint: disable=import-outside-toplevel
-
     from smolbench.induction import repro  # pylint: disable=import-outside-toplevel
 
     out: dict[tuple[str, str], dict] = collections.defaultdict(collections.Counter)
     runs = repro.select_runs(results_dir / "induction", INDUCTION_ARMS)
     for (model, _seed, arm), path in sorted(runs.items()):
-        marks = yaml.safe_load(path.read_text(encoding="utf-8"))["marks"]
+        marks = yaml_loads(path.read_text(encoding="utf-8"))["marks"]
         c = out[(model, arm)]
         c["replicates"] += 1
         c["marks"] += len(marks)

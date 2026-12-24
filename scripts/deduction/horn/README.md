@@ -11,15 +11,18 @@ reproducing the ICLR 2027 results.
 | `calibrate_m.py` | Searches the ladder of lem-only calibration rungs for the chain length where a model's pass rate reaches the target. |
 | `calibration_pick.py` | Fits a logistic curve in log m to the calibration levels and reports the level nearest the target crossing. |
 
-`python -m smolbench.deduction.horn.repro command --model <model> --rung <dir> --out <rows>`
-prints a model's sweep command with the ICLR settings.
+Each script takes a run file and a run name (see [Run files](../../../README.md#run-files));
+`configs/` holds one for `demo.py` and one for `sweep.py`.
 
-`sweep.py` options worth knowing:
+The `command` run of `smolbench/deduction/horn/configs/repro.yaml` prints a model's sweep run
+file and command with the ICLR settings.
 
-- `--spec-key` selects the roster model's thinking arguments; `--thinking on|off`
+`sweep.py` keys worth knowing (`EndpointRun` lists them all):
+
+- `spec_key` selects the roster model's thinking arguments; `thinking: on` or `off`
   overrides them.
-- `--scoring iclr|default` selects the proof extraction rule (default `default`).
-- `--order reverse` and `--skip-from <rows>...` let a second worker fill a rung from the
+- `scoring: iclr` or `default` selects the proof extraction rule (default `default`).
+- `order: reverse` and `skip_from: [<rows>, ...]` let a second worker fill a rung from the
   other end without repeating cells that another file already holds.
 - `exception` rows (transport failures) are retried on the next run. A second sweep on
   the same output file is refused.

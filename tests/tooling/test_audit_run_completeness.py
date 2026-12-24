@@ -1,5 +1,4 @@
 """Offline contracts for ``audit_run_completeness.py``."""
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -26,8 +25,7 @@ def _store(default=range(30), short=None) -> SimpleNamespace:
 def _main(store, monkeypatch: pytest.MonkeyPatch) -> int:
     monkeypatch.setattr(audit, "load_dotenv", lambda *_a, **_kw: None)  # keep the real keys.env out
     monkeypatch.setattr(audit, "_induction_store", lambda: store)
-    monkeypatch.setattr(sys, "argv", ["audit_run_completeness.py"])
-    return audit.main()
+    return audit.main([])
 
 
 def test_the_drivers_grid_is_audited(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,8 +43,7 @@ def test_the_drivers_keys_env_is_loaded_before_the_store_is_built(monkeypatch: p
     events = []
     monkeypatch.setattr(audit, "load_dotenv", lambda path, **_kw: events.append(path))
     monkeypatch.setattr(audit, "_induction_store", lambda: events.append("store") or _store())
-    monkeypatch.setattr(sys, "argv", ["audit_run_completeness.py"])
-    assert audit.main() == 0
+    assert audit.main([]) == 0
     assert events == [REPO / "notebooks" / "induction" / "keys.env", "store"]
 
 

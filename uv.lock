@@ -1010,7 +1010,6 @@ notebook = [
     { name = "botocore" },
     { name = "ipykernel" },
     { name = "python-dotenv" },
-    { name = "pyyaml" },
     { name = "scipy" },
     { name = "statsmodels" },
 ]
@@ -1033,9 +1032,8 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "python-dotenv", marker = "extra == 'aws'", specifier = ">=1.0.1" },
     { name = "python-dotenv", marker = "extra == 'notebook'", specifier = ">=1.0.1" },
-    { name = "pyyaml", marker = "extra == 'notebook'", specifier = ">=6.0.3" },
     { name = "requests", specifier = ">=2.33.1" },
-    { name = "ruamel-yaml", specifier = ">=0.18" },
+    { name = "ruamel-yaml", specifier = ">=0.19.1,<0.20" },
     { name = "scipy", marker = "extra == 'notebook'", specifier = ">=1.15" },
     { name = "smolbench", extras = ["aws"], marker = "extra == 'notebook'" },
     { name = "statsmodels", marker = "extra == 'notebook'", specifier = ">=0.14" },

@@ -1,11 +1,11 @@
 """Accuracy table for the induction study, from a results folder.
 
-    python notebooks/induction/analysis/induction_results.py --data <results folder> --out <dir>
+    python notebooks/induction/analysis/induction_results.py notebooks/induction/analysis/configs/iclr.yaml table
 
 Reads ``<data>/induction/<model>/seed=<seed>/<arm>--<run stamp>.yaml``: the released
-results, or a ``run_study.py`` run, as ``python -m smolbench.induction.repro fetch``
-downloads them. Checks the folder against the published runs (``--skip-check`` for your
-own run), then writes:
+results, or a ``run_study.py`` run, as a ``fetch`` run of ``smolbench.induction.repro``
+downloads them. Checks the folder against the published runs (``skip_check: true`` for
+your own run), then writes:
 
 * ``induction_table.tex``: the paper table (``tab:induction-results``) three times, with
   the ``±`` as one sample standard deviation across seeds, two, and the half-width of the
@@ -23,20 +23,23 @@ marks scored correct; a ``null`` score is wrong. A cell is the mean over seeds a
 sample standard deviation over seeds. Bold marks the row's highest mean, ties included. A
 delta is ``100 x (a - b)`` in points from the means rounded to three decimals, as printed.
 
-usage: induction_results.py --data DIR --out DIR [--skip-check]
+``TableRun`` lists the keys of a run.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import Field
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
 # pylint: disable=wrong-import-position
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
 from smolbench.induction.repro import (  # noqa: E402
     DELTAS,
     cell_stats,
@@ -341,32 +344,32 @@ def write_outputs(summary: dict[str, dict], out: Path) -> list[Path]:
     return written
 
 
+class TableRun(RunModel):
+    """The keys of this script."""
+
+    #: The results folder.
+    data: Annotated[Path, Field(strict=False)]
+    out: Annotated[Path, Field(strict=False)]
+    #: Do not check the data against the published runs.
+    skip_check: bool = False
+
+
 def main(argv: list[str] | None = None) -> int:
     """Check the data, then write and print the tables.
 
     Args:
-        argv: Arguments; ``None`` reads ``sys.argv``.
+        argv: ``<config.yaml> <run-name>``; ``None`` reads ``sys.argv``.
 
     Returns:
         Exit status: 1 when the data check fails, 0 otherwise.
     """
-    ap = argparse.ArgumentParser(
-        description=(__doc__ or "").split("\n\n", maxsplit=1)[0]
-    )
-    ap.add_argument("--data", type=Path, required=True, help="the results folder")
-    ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument(
-        "--skip-check",
-        action="store_true",
-        help="do not check the data against the published runs",
-    )
-    a = ap.parse_args(argv)
+    a = run_from_argv(TableRun, argv)
     if not a.skip_check:
         problems = check_data(a.data)
         if problems:
             for p in problems[:20]:
                 print(f"data: {p}")
-            print(f"data: {len(problems)} problems; pass --skip-check for your own run")
+            print(f"data: {len(problems)} problems; set skip_check: true for your own run")
             return 1
         print(f"data: {a.data} matches the published runs")
     summary = summarise(load_cells(a.data))

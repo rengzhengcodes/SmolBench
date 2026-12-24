@@ -1,0 +1,3 @@
+# A rung of 100 theories at chain length 12 (keys: cli.HornRun).
+runs:
+  m12: {command: render, seeds: 100-199, out: rungs/m12}

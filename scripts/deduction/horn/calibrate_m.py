@@ -1,68 +1,142 @@
 """Find, per model, the chain length m at which the lem arm fails 2-3 theories in 10.
 
-Searches a ladder of lem-only calibration rungs (`<calib_root>/calib_m<m>`): starts at `--start`
-(a prior from the closest calibrated relative) and runs `--seeds` (default 10 theories, 200-209).
-Moves to the next longer chain while pass rate exceeds `--hi`, or shorter while below `--lo`.
+Searches a ladder of lem-only calibration rungs (`<calib_root>/calib_m<m>`): starts at `start`
+(a prior from the closest calibrated relative) and runs `seeds` (default 10 theories, 200-209).
+Moves to the next longer chain while pass rate exceeds `hi`, or shorter while below `lo`.
 Stops when the rate is inside [lo, hi] (7 or 8 passes out of 10 by default), when the target is
 bracketed by two adjacent levels, or at the end of the ladder. Picks the level nearest the
 target crossing of a logistic fit over the levels run (`calibration_pick`). Keeps every level
 run in `<out_dir>/<spec_key>_m<m>.jsonl`, never runs a level twice, and re-sends exception rows
 by rerunning up to three times. Supports `bedrock` (`bedrock_sweep.py`) and `openai` (a served
-vLLM endpoint via `sweep.py`). Unknown options are forwarded verbatim to the sweep script.
-Writes `<out_dir>/<spec_key>_calibration.json`.
+vLLM endpoint via `sweep.py`, with the API key in `HORN_API_KEY`). `CalibrationRun` lists the
+keys, including the sweep's; the sweep's schema checks those before any level runs. Each
+level's sweep reads `<out_dir>/<spec_key>_m<m>.yaml`, written here. Writes
+`<out_dir>/<spec_key>_calibration.json`.
 
 Example:
-    python scripts/deduction/horn/calibrate_m.py --calib-root <root> --out-dir <dir> \\
-        --model zai.glm-4.7-flash --spec-key glm-4.7-flash --start 12 [--extra-fields '{...}']
-    python scripts/deduction/horn/calibrate_m.py --backend openai \\
-        --endpoint http://127.0.0.1:8100/v1 --api-key <key> --calib-root <root> \\
-        --out-dir <dir> --model qwen3.5-122b-a10b --spec-key qwen3.5-122b-a10b --start 64
+    python scripts/deduction/horn/calibrate_m.py <config.yaml> <run-name>
+
+    defaults: {calib_root: <root>, out_dir: <dir>}
+    runs:
+      glm-4.7-flash: {model: zai.glm-4.7-flash, spec_key: glm-4.7-flash, start: 12}
+      qwen3.5-122b-a10b: {backend: openai, endpoint: "http://127.0.0.1:8100/v1",
+                          model: qwen3.5-122b-a10b, spec_key: qwen3.5-122b-a10b, start: 64}
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any, Literal, Optional, Union
+
+from pydantic import ValidationError, model_validator
+from ruamel.yaml import YAML
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from calibration_pick import (  # noqa: E402  pylint: disable=wrong-import-position
+# pylint: disable=wrong-import-position
+import bedrock_sweep  # noqa: E402  (same directory; it puts the repository root on sys.path)
+import sweep  # noqa: E402
+from calibration_pick import (  # noqa: E402
     pick,
     read_rows,
     tally,
 )
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
 
-#: Sweep options whose calibration value differs from the sweep's own default.
-SWEEP_DEFAULTS = [
-    "--replicates", "1", "--max-tokens", "131072", "--concurrency", "10", "--timeout", "3600",
-]  # fmt: skip
+#: Sweep keys that a calibration run passes on as they are; a null one is left to the sweep's default.
+SWEEP_KEYS = {
+    "model", "spec_key", "seeds", "replicates", "max_tokens", "temperature", "context_length", "timeout",
+    "max_retries", "concurrency", "order", "skip_from", "scoring", "region", "thinking", "stream",
+}  # fmt: skip
 
 
-def run_level(a: argparse.Namespace, m: int) -> tuple[int, int, int, int]:
+class CalibrationRun(RunModel):
+    """The keys of a calibration."""
+
+    backend: Literal["bedrock", "openai"] = "bedrock"
+    #: openai backend: served base URL.
+    endpoint: Optional[str] = None
+    calib_root: str
+    out_dir: str
+    model: str
+    spec_key: str
+    ladder: list[int] = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 96, 192]
+    #: The prior: the closest relative's pick.
+    start: int = 12
+    #: 7-8 passes in 10, that is 2-3 failures.
+    target: float = 0.75
+    lo: float = 0.65
+    hi: float = 0.85
+    #: Theories per level (10 by default); null means every seed in the rung.
+    seeds: Union[str, list[int], None] = "200-209"
+    #: bedrock backend: request fields.
+    extra_fields: Optional[dict[str, Any]] = None
+    #: Run the prior and its two neighbours in parallel in the first round.
+    fan_out: bool = False
+
+    # Sweep keys whose calibration default differs from the sweep's own.
+    replicates: int = 1
+    max_tokens: int = 131072
+    concurrency: int = 10
+    timeout: int = 3600
+    # Sweep keys left to the sweep's default; the sweep's schema checks them.
+    temperature: Optional[float] = None
+    context_length: Optional[int] = None
+    max_retries: Optional[int] = None
+    order: Optional[str] = None
+    skip_from: Optional[list[str]] = None
+    scoring: Optional[str] = None
+    #: bedrock backend.
+    region: Optional[str] = None
+    #: openai backend.
+    thinking: Optional[str] = None
+    stream: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _check(self) -> CalibrationRun:
+        """Refuse a start off the ladder and anything the sweep would refuse, before a level runs."""
+        if self.start not in self.ladder:
+            raise ValueError(f"start {self.start} is not on the ladder {self.ladder}")
+        try:
+            sweep_run(self, self.start)
+        except ValidationError as err:
+            problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in err.errors())
+            raise ValueError(f"the {self.backend} sweep rejected its keys: {problems}") from None
+        return self
+
+
+def sweep_run(a: CalibrationRun, m: int) -> tuple[str, sweep.SweepRun]:
+    """Return the sweep script of `a.backend` and its run of the lem arm at level `m`."""
+    if a.backend == "bedrock":
+        script, schema, own = "bedrock_sweep.py", bedrock_sweep.BedrockRun, "extra_fields"
+    else:
+        script, schema, own = "sweep.py", sweep.EndpointRun, "endpoint"
+    return script, schema(
+        arms=["lem"],
+        rung_dir=str(Path(a.calib_root) / f"calib_m{m}"),
+        out=str(Path(a.out_dir) / f"{a.spec_key}_m{m}.jsonl"),
+        **a.model_dump(include=SWEEP_KEYS | {own}, exclude_none=True),
+    )
+
+
+def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
     """Run (or resume) the lem arm at level `m`, print, and return its `tally`.
 
-    Forwards `a.sweep_args` to the sweep script and retries up to 3 times if exception rows remain.
+    Writes the sweep's run file next to the rows and retries up to 3 times if exception rows remain.
     """
-    out = Path(a.out_dir) / f"{a.spec_key}_m{m}.jsonl"
-    if a.backend == "bedrock":
-        script, extra = "bedrock_sweep.py", ["--extra-fields", a.extra_fields] if a.extra_fields else []
-    else:
-        script, extra = "sweep.py", ["--endpoint", a.endpoint, "--api-key", "EMPTY"]
-    cmd = [
-        sys.executable, str(HERE / script), *SWEEP_DEFAULTS, *extra, *a.sweep_args,
-        "--model", a.model, "--spec-key", a.spec_key, "--arms", "lem",
-        "--rung-dir", str(Path(a.calib_root) / f"calib_m{m}"), "--out", str(out),
-    ]  # fmt: skip
-    if a.seeds:
-        cmd += ["--seeds", a.seeds]
+    script, run = sweep_run(a, m)
+    out = Path(run.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    config = out.with_suffix(".yaml")
+    with config.open("w", encoding="utf-8") as fh:
+        YAML().dump({"runs": {f"m{m}": run.model_dump(exclude_unset=True)}}, fh)
     counts = (0, 0, 0, 0)
     for _ in range(3):  # rerun picks up exception rows
-        if subprocess.run(cmd, check=False).returncode == 2:  # argparse's usage error
-            raise SystemExit(f"{script} rejected its options: {a.sweep_args}")
+        subprocess.run([sys.executable, str(HERE / script), str(config), f"m{m}"], check=False)
         if out.exists():
             counts = tally([r for r in read_rows(out) if r.get("model") == a.model])
         if counts[1] and not counts[3]:
@@ -79,7 +153,7 @@ def next_level(ladder: list[int], seen: dict[int, float], m: int, lo: float, hi:
 
     Stops when `seen[m]` is inside `[lo, hi]`, when the nearest previously run level in the search
     direction is inside the band or on its other side (target bracketed), or at the end of
-    `ladder`. Skips levels already run on the same side of the band (for example by `--fan-out`).
+    `ladder`. Skips levels already run on the same side of the band (for example by `fan_out`).
 
     Args:
         seen: Mapping from level to pass rate.
@@ -101,35 +175,8 @@ def next_level(ladder: list[int], seen: dict[int, float], m: int, lo: float, hi:
 
 def main(argv: list[str] | None = None) -> int:
     """Walk the ladder, write the calibration JSON, and print the chosen level."""
-    ap = argparse.ArgumentParser(
-        description=(__doc__ or "").split("\n\n", maxsplit=1)[0],
-        epilog="Other options are passed to the sweep script.",
-        allow_abbrev=False,  # an abbreviation could capture a forwarded option
-    )
-    ap.add_argument("--backend", choices=["bedrock", "openai"], default="bedrock")
-    ap.add_argument("--endpoint", default=None, help="openai backend: served base URL")
-    ap.add_argument("--calib-root", required=True)
-    ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--model", required=True)
-    ap.add_argument("--spec-key", required=True)
-    ap.add_argument("--ladder", default="1,2,3,4,6,8,10,12,16,20,24,32,48,64,96,192")
-    ap.add_argument("--start", type=int, default=12, help="prior: the closest relative's pick")
-    ap.add_argument("--target", type=float, default=0.75, help="7-8 passes in 10: 2-3 failures")
-    ap.add_argument("--lo", type=float, default=0.65)
-    ap.add_argument("--hi", type=float, default=0.85)
-    ap.add_argument("--seeds", default="200-209", help="theories per level (10 by default)")
-    ap.add_argument("--extra-fields", default=None, help="bedrock backend: request fields, JSON")
-    ap.add_argument(
-        "--fan-out",
-        action="store_true",
-        help="run the prior and its two neighbours in parallel in the first round",
-    )
-    a, a.sweep_args = ap.parse_known_args(argv)
-    if a.backend == "openai" and not a.endpoint:
-        raise SystemExit("--backend openai needs --endpoint")
-    ladder = [int(x) for x in a.ladder.split(",")]
-    if a.start not in ladder:
-        raise SystemExit(f"--start {a.start} is not on the ladder {ladder}")
+    a = run_from_argv(CalibrationRun, argv)
+    ladder = a.ladder
     seen: dict[int, tuple[int, int, int, int]] = {}
     if a.fan_out:
         # First round: the prior and its two neighbours at once (a served model with
@@ -148,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         "spec_key": a.spec_key, "model": a.model, "chosen_m": res["chosen_m"],
         "target": a.target, "fitted_m": res["fitted_m"], "status": res["status"],
         "levels": res["levels"], "start": a.start, "seeds": a.seeds,
-        "extra_fields": json.loads(a.extra_fields) if a.extra_fields else None,
+        "extra_fields": a.extra_fields,
     }
     Path(a.out_dir, f"{a.spec_key}_calibration.json").write_text(
         json.dumps(result, indent=1), encoding="utf-8"

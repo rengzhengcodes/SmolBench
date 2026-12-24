@@ -219,18 +219,23 @@ def test_certify_flags_broken_instances(tok):
 
 def test_cli_render_and_check(tmp_path, tok):
     out = tmp_path / "rung"
-    command = [sys.executable, "-m", "smolbench.deduction.horn.cli", "render", "--seeds", "1", "--m", "3"]
-    subprocess.run(command + ["--out", str(out)], check=True, cwd=REPO_ROOT, capture_output=True)
+    config, answer = tmp_path / "config.yaml", tmp_path / "answer.md"
+    config.write_text(f"""runs:
+  rung: {{command: render, seeds: [1], m: 3, out: {out}}}
+  both: {{command: check, arm_dir: {out}/s0001/both, answer: {answer}}}
+  disc: {{command: check, arm_dir: {out}/s0001/disc, answer: {answer}}}
+""")
+    command = [sys.executable, "-m", "smolbench.deduction.horn.cli", str(config), "rung"]
+    subprocess.run(command, check=True, cwd=REPO_ROOT, capture_output=True)
     sd = out / "s0001"
     assert sorted(p.name for p in sd.iterdir() if p.is_dir()) == sorted(ARMS)
     th = Theory.from_json((sd / "theory.json").read_text())
     meta = json.loads((sd / "both" / "meta.json").read_text())
     assert meta["certificate"]["ok"] and meta["certificate"]["min_steps"] == 3
-    answer = tmp_path / "answer.md"
     answer.write_text("\n".join(designed_proof(th, "long")) + "\n")
     for name in ("prompt.md", "system.md"):  # check needs neither
         (sd / "both" / name).unlink()
-    assert cli_main(["check", str(sd / "both"), str(answer)]) == 0
-    assert cli_main(["check", str(sd / "disc"), str(answer)]) == 1
+    assert cli_main([str(config), "both"]) == 0
+    assert cli_main([str(config), "disc"]) == 1
     with pytest.raises(RuntimeError):  # a different theory may not be rendered into the same directory
         write_seed(out, generate(1, m=3, n_extra=1), ["lem"], tok=tok)

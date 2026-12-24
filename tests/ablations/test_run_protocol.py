@@ -1,17 +1,17 @@
 """Offline tests for ``notebooks/ablations/run_protocol.py`` against the shared OpenAI stub."""
 # pylint: disable=redefined-outer-name,unused-argument  # fixtures are imported and requested by name
-import argparse
 import inspect
 import os
 import sys
 from datetime import datetime, timezone
 
 import pytest
-import yaml
 from conftest import StubTokenizer
 # pylint: disable-next=unused-import
 from test_bedrock_trio import HIGH, NEMO, _final, _lines, _proof_response, bt, mantle  # noqa: F401
+from smolbench.core.quiz import yaml_dumps, yaml_loads
 from smolbench.core.run_config import load_run
+from smolbench.deduction.horn.cli import parse_seeds
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import raiser
 
@@ -21,7 +21,7 @@ SMOKE_HORN = {"study": "horn", "smoke": True, "s3": False, "model": NEMO.key}
 def _argv(tmp_path, **keys):
     """The command line of a run file whose one entry holds ``keys``."""
     config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump({"runs": {"one": keys}}))
+    config.write_text(yaml_dumps({"runs": {"one": keys}}))
     return [str(config), "one"]
 
 
@@ -63,13 +63,13 @@ def _posts(mantle):
                                          ("7", [7]), ("0-1, 5,1", [0, 1, 5]), ("3-3", [3]),
                                          ("0,2,5-7", [0, 2, 5, 6, 7]), ("7,2,2,4-5", [7, 2, 4, 5]), (" 1-2", [1, 2])])
 def test_parse_seeds(text, seeds):
-    assert bt.parse_seeds(text) == seeds
+    assert parse_seeds(text) == seeds
 
 
 @pytest.mark.parametrize("text", ["", "a", "5-3", "-3", "3-", "1,,2", "1-2-3", "1.5"])
 def test_parse_seeds_rejects_malformed_lists(text):
-    with pytest.raises(argparse.ArgumentTypeError, match="seed"):
-        bt.parse_seeds(text)
+    with pytest.raises(ValueError, match="seed list"):
+        parse_seeds(text)
 
 
 def test_defaults_are_the_protocol_and_smoke_switches_them(rp, tmp_path):
@@ -93,7 +93,7 @@ def test_defaults_are_the_protocol_and_smoke_switches_them(rp, tmp_path):
 
 def test_the_committed_file_is_the_protocol_for_every_model_and_a_smoke_run(rp):
     path = REPO_ROOT / "notebooks" / "ablations" / "configs" / "protocol.yaml"
-    runs = {name: load_run(path, name, rp.ProtocolRun) for name in yaml.safe_load(path.read_text())["runs"]}
+    runs = {name: load_run(path, name, rp.ProtocolRun) for name in yaml_loads(path.read_text())["runs"]}
     assert runs.pop("smoke").smoke
     schemas = {"induction": rp.InductionRun, "horn": rp.HornRun}
     assert runs == {f"{model}-{study}": schemas[study](study=study, model=model) for model in bt.TRIO for study in schemas}
@@ -162,8 +162,8 @@ def test_the_deadline_is_an_aware_instant_and_a_naive_one_is_refused(rp, tmp_pat
 
     instant = datetime(2026, 11, 16, 10, 30, tzinfo=timezone.utc)
     assert deadline("2026-11-16T10:30:00Z") == deadline("2026-11-16T11:30:00+01:00") == instant
-    assert deadline(yaml.safe_load("2026-11-16T11:30:00+01:00")) == instant, "unquoted in the file"
-    for naive in ("2026-11-16T10:30:00", yaml.safe_load("2026-11-16T10:30:00")):
+    assert deadline(yaml_loads("2026-11-16T11:30:00+01:00")) == instant, "unquoted in the file"
+    for naive in ("2026-11-16T10:30:00", yaml_loads("2026-11-16T10:30:00")):
         with pytest.raises(ValueError, match="horn.deadline: Input should have timezone info"):
             deadline(naive)
     with pytest.raises(ValueError, match="horn.deadline: .*Invalid isoformat string: 'tomorrow'"):

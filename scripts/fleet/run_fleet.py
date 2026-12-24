@@ -6,11 +6,17 @@ sweep and the persisted state, which stops a replacement supervisor from
 re-granting 21 billing boxes fresh relaunch budgets. Each lane's box shuts down
 after a successful induction exit, with no post-run results sync.
 An ungated launch can bill 21 spot instances at once.
+
+    scripts/fleet/run_fleet.py [<config.yaml> [<run-name>]] [--dry-run] [--no-gate]
+
+``FleetPlan`` lists the keys of a run file; with no file, all 21 lanes run. ``--dry-run``
+prints the launch plan (tier, command, full environment per lane) and exits: it launches no
+subprocess, makes no AWS call and skips ``preflight``, so it proves the wiring and not that
+the lanes will start. ``--no-gate`` launches tiers B/C immediately after tiers D/A.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import os
@@ -19,7 +25,9 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Optional, Sequence
+from typing import Any, ClassVar, Literal, Optional, Sequence
+
+from pydantic import Field
 
 # Never call logging.basicConfig here: lane_env must configure it before importing
 # the driver, whose first handler wins. Importing lifecycle here would freeze its
@@ -29,6 +37,7 @@ from study_paths import LOG_DIR
 
 from smolbench.core.ec2.fleet import status, supervisor
 from smolbench.core.results_store import ReplicateAddress, resolve_store
+from smolbench.core.run_config import RunModel, run_from_argv
 
 # Match ec2's ready line, not its earlier in-flight line.
 SERVE_HEALTHY_RE = re.compile(r"serve_model: '.+?' is up at http://\S+")
@@ -175,7 +184,7 @@ class LaneFleet(supervisor.Supervisor):
             poll_seconds=MONITOR_INTERVAL_SECONDS,
             stagger_seconds=LAUNCH_STAGGER_SECONDS,
         )
-        # The same --log-dir resumes a supervisor; a different one starts fresh.
+        # The same log folder resumes a supervisor; a different one starts fresh.
         self.state_path = log_dir / FLEET_STATE_FILENAME
         #: Lanes in the last successful sweep. None until a sweep has found any:
         #: an empty first sweep is unknown, not gone, or every lane would get
@@ -397,57 +406,13 @@ class LaneFleet(supervisor.Supervisor):
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
-def _build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="21-lane EC2 fleet supervisor for the family-ladder scaling study."
-    )
-    parser.add_argument(
-        "--lanes",
-        default="",
-        help="Comma-separated spec keys to run (default: all 21 lanes in lane_env.LANES).",
-    )
-    parser.add_argument(
-        "--no-gate",
-        action="store_true",
-        help="Skip the family gate: launch tiers B/C immediately after tiers D/A.",
-    )
-    parser.add_argument(
-        "--log-dir",
-        default=None,
-        help=f"Directory for per-lane log files (default: {LOG_DIR}).",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print the launch plan (tier, command, full environment per lane) "
-        "and exit. Launches no subprocess and makes no AWS call. Does NOT run "
-        "preflight (tokenizer warm-up + completion-budget derivation), which only "
-        "runs on a live launch. This proves the wiring is correct, not that the lanes will actually "
-        "start.",
-    )
-    return parser
+class FleetPlan(RunModel):
+    """The keys of a fleet launch."""
 
-
-def _selected_lanes(raw: str) -> dict[str, lane_env.Lane]:
-    """Resolve ``--lanes`` into selected lanes in ``lane_env.LANES`` order.
-
-    Args:
-        raw: Comma-separated lane keys; empty selects all lanes.
-
-    Raises:
-        SystemExit: If ``raw`` contains an unknown lane key.
-    """
-    lanes = lane_env.LANES
-    if not raw.strip():
-        return dict(lanes)
-    keys = [k.strip() for k in raw.split(",") if k.strip()]
-    unknown = [k for k in keys if k not in lanes]
-    if unknown:
-        raise SystemExit(
-            f"run_fleet: unknown --lanes key(s) {unknown}; choose from {sorted(lanes)}"
-        )
-    chosen = set(keys)
-    return {k: lanes[k] for k in lanes if k in chosen}
+    #: Spec keys to run; launched in ``lane_env.LANES`` order.
+    lanes: list[Literal[tuple(lane_env.LANES)]] = Field(list(lane_env.LANES), min_length=1)
+    #: Folder of the per-lane logs and the state file; null is ``study_paths.LOG_DIR``.
+    log_dir: Optional[str] = None
 
 
 _DRY_RUN_NOTICE = (
@@ -479,24 +444,24 @@ def _print_dry_run_plan(lanes: dict[str, lane_env.Lane]) -> None:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Parse arguments, then print the dry-run plan or launch the fleet live.
+    """Load the plan, then print the dry-run plan or launch the fleet live.
 
     Returns:
         ``0`` when all lanes reach a terminal state; individual lanes may still be
         halted as the printed summary reports.
     """
-    args = _build_arg_parser().parse_args(argv)
-    lanes = _selected_lanes(args.lanes)
+    plan, given = run_from_argv(FleetPlan, argv, switches=("--dry-run", "--no-gate"))
+    lanes = {key: lane for key, lane in lane_env.LANES.items() if key in plan.lanes}
 
-    if args.dry_run:
+    if "--dry-run" in given:
         _print_dry_run_plan(lanes)
         return 0
 
-    log_dir = Path(args.log_dir).resolve() if args.log_dir else LOG_DIR
+    log_dir = Path(plan.log_dir).resolve() if plan.log_dir else LOG_DIR
 
     preflight(list(lanes.values()))
     logging.info(f"run_fleet: launching against {lane_env.FLEET_IMAGE}.")
-    LaneFleet(lanes, log_dir).run(gate=not args.no_gate)
+    LaneFleet(lanes, log_dir).run(gate="--no-gate" not in given)
     return 0
 
 

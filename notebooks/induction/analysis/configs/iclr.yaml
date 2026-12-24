@@ -1,0 +1,3 @@
+# The induction table of the submission, run from the repository root (keys: induction_results.TableRun).
+runs:
+  table: {data: smolbench-induction-data, out: results/induction}

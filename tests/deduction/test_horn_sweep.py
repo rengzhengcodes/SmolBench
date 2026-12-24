@@ -9,7 +9,8 @@ import pytest
 from conftest import chat_completion
 
 from smolbench.deduction.horn.checker import designed_proof
-from smolbench.deduction.horn.cli import main as horn_cli
+from smolbench.core.run_config import load_run
+from smolbench.deduction.horn.cli import RenderRun, cmd_render
 from smolbench.deduction.horn.render import load_arm
 from tests._paths import SCRIPTS, load_by_path
 from tests.fakes import FakeAws, horn_row, write_rows, write_rung
@@ -17,6 +18,16 @@ from tests.fakes import FakeAws, horn_row, write_rows, write_rung
 
 def _load(name: str):
     return load_by_path(SCRIPTS / "deduction" / "horn" / f"{name}.py", f"horn_{name}")
+
+
+def _render(out, **keys):
+    cmd_render(RenderRun(command="render", m=3, out=str(out), **keys))
+
+
+def _argv(folder, **keys):
+    """The command line of a run file whose one entry holds ``keys``; JSON is YAML."""
+    (folder / "config.yaml").write_text(json.dumps({"runs": {"one": keys}}, default=str))
+    return [str(folder / "config.yaml"), "one"]
 
 
 @pytest.fixture(scope="module")
@@ -28,13 +39,14 @@ def sweep():
 def rung(tmp_path_factory):
     """Seeds 0 and 1, arms ``lem`` and ``both``."""
     out = tmp_path_factory.mktemp("rungs") / "rung_a"
-    horn_cli(["render", "--seeds", "0,1", "--m", "3", "--arms", "lem", "both", "--out", str(out)])
+    _render(out, seeds="0,1", arms=["lem", "both"])
     return out
 
 
-def _args(url, rung, out, *extra):
-    return ["--endpoint", url, "--model", "stub-model", "--spec-key", "gemma-4-e2b", "--rung-dir", str(rung),
-            "--arms", "lem", "both", "--out", str(out), "--max-retries", "1", *extra]
+def _args(url, rung, out, **extra):
+    keys = {"endpoint": url, "model": "stub-model", "spec_key": "gemma-4-e2b", "rung_dir": rung,
+            "arms": ["lem", "both"], "out": out, "max_retries": 1}
+    return _argv(out.parent, **keys | extra)
 
 
 def _rows(out):
@@ -55,7 +67,8 @@ def test_sweep_request_reasoning_split_and_cap_hit(sweep, rung, stub_server, tmp
     final = f"Draft:\n{first}\n\nFinal proof:\n```\n{proof}\n```\nThat completes it.\n"
     stub_server.queue_response(chat_completion(final, reasoning_content=f"try {first}", usage=usage))
     stub_server.default_response = chat_completion(f"<think>try {first}</think>\n{final}", usage=usage)
-    args = _args(stub_server.base_url, rung, out, "--seeds", "0", "--replicates", "2", "--concurrency", "1")
+    args = _args(stub_server.base_url, rung, out, seeds="0", replicates=2, concurrency=1)
+    assert sweep.main([*args, "--dry-run"]) == 0 and not out.exists() and stub_server.requests == []
     assert sweep.main(args) == 0
     body = stub_server.requests[0]["body"]
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
@@ -82,14 +95,14 @@ def test_concurrent_cells_second_rung_and_torn_tail(sweep, rung, monkeypatch, tm
     rung_b, out = tmp_path / "rung_b", tmp_path / "rows.jsonl"
     shutil.copytree(rung, rung_b)
     for n, directory in enumerate((rung, rung_b), 1):
-        assert sweep.main(_args("http://x", directory, out, "--replicates", "2", "--concurrency", "4")) == 0
+        assert sweep.main(_args("http://x", directory, out, replicates=2, concurrency=4)) == 0
         rows = _rows(out)
         assert len(rows) == len(sent) == 8 * n and {r["verdict"] for r in rows} == {"success"}
         assert len({(r["rung"], r["arm"], r["seed"], r["rep"]) for r in rows}) == 8 * n
     assert {r["rung"] for r in rows} == {"rung_a", "rung_b"}
     with out.open("a") as fh:
         fh.write('{"model": "stub-model", "rung": "x", "arm": "lem", "seed": 0, "re')
-    assert sweep.main(_args("http://x", rung, out, "--replicates", "2")) == 0
+    assert sweep.main(_args("http://x", rung, out, replicates=2)) == 0
     assert _rows(out) == rows and len(sent) == 16
 
 
@@ -129,7 +142,7 @@ def test_thinking_args(sweep):
 
 def test_abort_is_exception_retried_and_nonzero_exit(sweep, stub_server, tmp_path):
     rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
-    horn_cli(["render", "--seeds", "0", "--m", "3", "--arms", "lem", "both", "--out", str(rung)])
+    _render(rung, seeds="0", arms=["lem", "both"])
     meta = json.loads((rung / "s0000" / "lem" / "meta.json").read_text())
     proof = "\n".join(meta["designed_proof"])
     usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
@@ -138,9 +151,7 @@ def test_abort_is_exception_retried_and_nonzero_exit(sweep, stub_server, tmp_pat
     aborted = chat_completion("", usage=usage)
     aborted["choices"][0]["finish_reason"] = "abort"
     stub_server.queue_response(aborted)
-    args = ["--endpoint", stub_server.base_url, "--model", "stub-model", "--spec-key", "ministral-3-8b",
-            "--rung-dir", str(rung), "--out", str(out), "--concurrency", "1", "--max-retries", "1",
-            "--replicates", "1", "--arms", "lem", "both"]
+    args = _args(stub_server.base_url, rung, out, spec_key="ministral-3-8b", concurrency=1, replicates=1)
     assert sweep.main(args) == 1
     rows = _rows(out)
     exc = [r for r in rows if r["verdict"] == "exception"]
@@ -187,15 +198,15 @@ def test_bedrock_converse_separates_reasoning_and_maps_stop_reasons():
 def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
     bedrock = _load("bedrock_sweep")
     rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
-    horn_cli(["render", "--seeds", "0,1", "--m", "3", "--arms", "lem", "--out", str(rung)])
+    _render(rung, seeds="0,1", arms=["lem"])
     (rung / "s0001" / "lem" / "meta.json").write_text("{torn")
     proof = "\n".join(json.loads((rung / "s0000" / "lem" / "meta.json").read_text())["designed_proof"])
     events = [{"contentBlockDelta": {"delta": {"text": proof}}}, {"messageStop": {"stopReason": "end_turn"}}]
     fake = FakeAws(replies={"converse_stream": {"stream": events}})
     monkeypatch.setattr(bedrock, "connect", lambda region, _st: bedrock.BedrockClient(fake, region))
-    argv = ["--model", "id", "--spec-key", "k", "--rung-dir", str(rung), "--arms", "lem", "--out", str(out),
-            "--replicates", "1", "--context-length", "4000", "--extra-fields", '{"a": 1}', "--concurrency", "1"]
-    assert bedrock.main(argv) == 1  # seed 1 does not load
+    keys = {"model": "id", "spec_key": "k", "rung_dir": rung, "arms": ["lem"], "out": out, "replicates": 1,
+            "context_length": 4000, "extra_fields": {"a": 1}, "concurrency": 1}
+    assert bedrock.main(_argv(tmp_path, **keys)) == 1  # seed 1 does not load
     ok, bad = _rows(out)
     head = ["model", "spec_key", "rung", "arm", "seed", "rep", "provider", "sampling", "ts"]
     assert list(ok) == head + [
@@ -208,11 +219,10 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
     sent = fake.sent("converse_stream")
     cap = 4000 - int(1.5 * ok["n_prompt_tokens_rendered"]) - 1024  # cut to fit the context
     assert [request["inferenceConfig"]["maxTokens"] for request in sent] == [cap]
-    argv[argv.index("--extra-fields") + 1] = ""  # an unset shell variable
-    assert bedrock.build_parser().parse_args(argv).extra_fields is None
+    assert load_run(*_argv(tmp_path, **keys | {"extra_fields": None}), bedrock.BedrockRun).extra_fields is None
 
 
-def test_calibrate_forwards_sweep_options_and_records_the_levels(tmp_path, monkeypatch):
+def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(tmp_path, monkeypatch):
     calibrate = _load("calibrate_m")
     commands = []
 
@@ -220,19 +230,28 @@ def test_calibrate_forwards_sweep_options_and_records_the_levels(tmp_path, monke
         commands.append(cmd)
         rows = [horn_row(seed, "lem", model="M", verdict="success" if seed < 7 else "invalid_step") for seed in range(10)]
         write_rows(tmp_path / "K_m12.jsonl", [*rows, horn_row(0, "lem", model="other")])
-        return SimpleNamespace(returncode=code)
+        return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(calibrate.subprocess, "run", fake_run)
-    argv = ["--calib-root", "rungs", "--out-dir", str(tmp_path), "--model", "M", "--spec-key", "K", "--timeout", "9"]
-    code = 0
-    assert calibrate.main(argv) == 0
-    args = _load("bedrock_sweep").build_parser().parse_args(commands[0][2:])
-    assert (args.timeout, args.max_tokens, args.replicates, args.arms) == (9, 131072, 1, ["lem"])
+    keys = {"calib_root": "rungs", "out_dir": tmp_path, "model": "M", "spec_key": "K", "timeout": 9}
+    assert calibrate.main(_argv(tmp_path, **keys)) == 0
+    ((_, script, *argv),) = commands
+    run = load_run(*argv, _load("bedrock_sweep").BedrockRun)
+    assert script.endswith("bedrock_sweep.py") and (run.rung_dir, run.spec_key) == ("rungs/calib_m12", "K")
+    assert (run.timeout, run.max_tokens, run.replicates, run.arms) == (9, 131072, 1, ["lem"])
+    assert (run.concurrency, run.max_retries, run.seeds) == (10, 6, list(range(200, 210)))
     result = json.loads((tmp_path / "K_calibration.json").read_text())
     assert result["chosen_m"] == 12 and result["levels"] == {"12": {"pass": 0.7, "n": 10, "length": 0}}
-    code = 2  # the sweep's usage error stops the search, though the level already has rows
-    with pytest.raises(SystemExit, match="rejected"):
-        calibrate.main([*argv, "--no-such-option"])
+    openai = {"backend": "openai", "endpoint": "http://h/v1", "thinking": "off", "stream": False}
+    script, run = calibrate.sweep_run(load_run(*_argv(tmp_path, **keys | openai), calibrate.CalibrationRun), 6)
+    assert script == "sweep.py" and (run.endpoint, run.thinking, run.stream) == ("http://h/v1", "off", False)
+    # a key the sweep would refuse stops the search before any level runs, though the level has rows
+    for bad, message in [({"order": "sideways"}, "rejected its keys: order: "), ({"thinking": "on"}, "thinking: Extra"),
+                         ({"backend": "openai"}, "endpoint: Field required"), ({"no_such_option": 1}, "no_such_option: "),
+                         ({"start": 5}, "start 5 is not on the ladder")]:
+        with pytest.raises(SystemExit, match=message):
+            calibrate.main(_argv(tmp_path, **keys | bad))
+    assert len(commands) == 1
 
 
 def test_calibrate_next_level_walk():
@@ -244,7 +263,7 @@ def test_calibrate_next_level_walk():
     assert next_level(ladder, {12: 0.3}, 12, 0.6, 0.8) == 6
     assert next_level(ladder, {3: 0.2}, 3, 0.6, 0.8) is None  # end of ladder
     assert next_level(ladder, {48: 0.9}, 48, 0.6, 0.8) is None
-    # --fan-out runs neighbours first: one on the same side of the band is passed over, not a bracket
+    # fan_out runs neighbours first: one on the same side of the band is passed over, not a bracket
     assert next_level(ladder, {6: 0.95, 12: 0.9, 24: 0.9}, 12, 0.6, 0.8) == 48
     assert next_level(ladder, {12: 0.4, 6: 0.5, 24: 0.2}, 12, 0.6, 0.8) == 3
     assert next_level(ladder, {12: 0.9, 24: 0.7}, 12, 0.6, 0.8) is None  # 24 is in the band

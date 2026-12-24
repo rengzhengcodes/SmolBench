@@ -26,22 +26,28 @@ def probe(mantle, tmp_path, monkeypatch):
     return module
 
 
-def _argv(transport, region, *extra, arm="tjunk"):
-    return ["--transport", transport, "--region", region, "--model", DSV31.key, "--arm", arm, "--max-tokens", "9000",
-            "--seeds", "100", *extra]
+@pytest.fixture
+def argv(tmp_path):
+    """The command line of a run file whose one entry is a probe; JSON is YAML."""
+    def write(transport, region, arm="tjunk", **extra):
+        keys = {"transport": transport, "region": region, "model": DSV31.key, "arm": arm, "max_tokens": 9000, "seeds": "100"}
+        (tmp_path / "config.yaml").write_text(json.dumps({"runs": {"one": keys | extra}}))
+        return [str(tmp_path / "config.yaml"), "one"]
+
+    return write
 
 
 def test_the_mantle_probe_reports_a_completion_over_the_card_cap_pushes_it_and_resumes(
-    probe, mantle, fake_s3, tmp_path, capsys
+    probe, argv, mantle, fake_s3, tmp_path, capsys
 ):
-    assert probe.main(_argv("mantle", "us-east-1", "--render-only")) == 0 and mantle.requests == []
+    assert probe.main(argv("mantle", "us-east-1", render_only=True)) == 0 and mantle.requests == []
     # The digest check reads the four paper arms, so they are rendered beside the probe's.
     arms = {p.name for p in (tmp_path / "rungs" / "m2" / "s0100").iterdir() if p.is_dir()}
     assert arms == {"tjunk", *bt.HORN_PAPER_ARMS} and not (tmp_path / "cap_probe").exists()
 
     _proof_response(mantle, tmp_path, reasoning="plan")
     mantle.default_response["usage"] = {"prompt_tokens": 5, "completion_tokens": 8193, "total_tokens": 8198}
-    assert probe.main(_argv("mantle", "us-east-1", "--push")) == 0
+    assert probe.main(argv("mantle", "us-east-1", push=True)) == 0
     (request,) = mantle.requests
     body = request["body"]
     assert body["model"] == bt.TRIO[DSV31.key].bedrock_id
@@ -53,18 +59,18 @@ def test_the_mantle_probe_reports_a_completion_over_the_card_cap_pushes_it_and_r
     assert re.fullmatch(rf"bedrock-trio/probes/cap-probe--{re.escape(label)}--\d{{8}}T\d{{6}}\.\d{{6}}Z\.jsonl", key)
     assert fake_s3.objects[key] == out.read_bytes()
     assert "completion_tokens=8193 over_card_cap(8192)=True" in capsys.readouterr().out
-    assert probe.main(_argv("mantle", "us-east-1")) == 0
+    assert probe.main(argv("mantle", "us-east-1")) == 0
     assert len(mantle.requests) == 1 == len(_lines(out)), "a rerun skips the cell already there"
 
 
-def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(probe, tmp_path, monkeypatch, capsys):
+def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(probe, argv, tmp_path, monkeypatch, capsys):
     events = [{"contentBlockDelta": {"delta": {"text": "no proof"}}}, {"messageStop": {"stopReason": "end_turn"}},
               {"metadata": {"usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}}]
     runtime = FakeAws(replies={"converse_stream": lambda **_kw: {"stream": events}})
     monkeypatch.setattr("boto3.client", lambda service, region_name, config: runtime.fresh(service, region_name))
     monkeypatch.setattr("dotenv.load_dotenv", lambda *_a: False)
     monkeypatch.delitem(sys.modules, "smolbench_horn_bedrock_sweep", raising=False)
-    assert probe.main(_argv("converse", "us-east-2", arm="pad")) == 0
+    assert probe.main(argv("converse", "us-east-2", arm="pad")) == 0
     assert runtime.sent("fresh_client") == [{"service": "bedrock-runtime", "region": "us-east-2"}]
     (call,) = runtime.sent("converse_stream")
     assert call["modelId"] == "deepseek.v3-v1:0" and call["inferenceConfig"]["maxTokens"] == 9000

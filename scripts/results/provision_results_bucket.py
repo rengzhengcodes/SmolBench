@@ -5,25 +5,26 @@ recoverable, and attaches the operator policy. Every step is idempotent and noth
 at import time. Denied calls exit 1 because operator keys are EC2-only. The bucket
 starts empty; write to it through ``S3ResultsStore``.
 
-``--bucket`` with ``--policy-name`` provisions another private bucket of the same
+A run file with ``bucket`` and ``policy_name`` provisions another private bucket of the same
 shape. The policy is reused by name, so a new bucket needs its own policy name.
 
 Examples:
     .venv/bin/python scripts/results/provision_results_bucket.py
 
     .venv/bin/python scripts/results/provision_results_bucket.py \\
-        --bucket smolbench-rebuttals-414266451290 \\
-        --policy-name SmolbenchRebuttalsBucketRW
+        scripts/results/configs/provision_results_bucket.yaml rebuttals
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from typing import Any
 
+from pydantic import Field, model_validator
+
 from smolbench.core.results_store import resolve_results_location
+from smolbench.core.run_config import RunModel, run_from_argv
 
 REGION = "us-west-2"
 POLICY_NAME = "SmolbenchResultsBucketRW"
@@ -120,56 +121,29 @@ def ensure_policy(iam: Any, bucket: str, name: str = POLICY_NAME) -> str:
     )
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse the command line and resolve the target bucket and policy.
+class BucketRun(RunModel):
+    """The bucket and policy to provision; the defaults are the replicate results bucket."""
 
-    Args:
-        argv: Argument vector; None reads ``sys.argv``.
+    #: Resolved at call time so provisioning matches the store destination.
+    bucket: str = Field(default_factory=lambda: resolve_results_location()[0])
+    #: Managed read/write policy to create or reuse; required with another ``bucket``.
+    policy_name: str = POLICY_NAME
 
-    Returns:
-        Namespace with ``bucket`` and ``policy_name``.
-
-    Raises:
-        SystemExit: If ``--bucket`` names another bucket without its own
-            ``--policy-name``.
-    """
-    # Resolve at call time so provisioning matches the store destination.
-    results_bucket, _base_prefix = resolve_results_location()
-
-    parser = argparse.ArgumentParser(
-        description=(
-            "Idempotently provision a private, versioned S3 bucket with a "
-            "read/write policy for the operator group. The defaults provision "
-            "the replicate results bucket (smolbench.core.results_store)."
-        ),
-    )
-    parser.add_argument(
-        "--bucket",
-        default=results_bucket,
-        help=f"bucket name (default {results_bucket})",
-    )
-    parser.add_argument(
-        "--policy-name",
-        default=POLICY_NAME,
-        help=(
-            f"managed read/write policy to create or reuse (default {POLICY_NAME}); "
-            "required with --bucket"
-        ),
-    )
-    args = parser.parse_args(argv)
-    if args.bucket != results_bucket and args.policy_name == POLICY_NAME:
+    @model_validator(mode="after")
+    def _another_bucket_has_its_own_policy(self) -> BucketRun:
         # ensure_policy reuses by name, so the new bucket would get no grant.
-        parser.error(
-            f"--bucket {args.bucket} needs its own --policy-name: {POLICY_NAME} "
-            f"grants access to {results_bucket} and would be reused unchanged"
-        )
-    return args
+        if self.policy_name == POLICY_NAME and self.bucket != (results_bucket := resolve_results_location()[0]):
+            raise ValueError(
+                f"bucket {self.bucket} needs its own policy_name: {POLICY_NAME} "
+                f"grants access to {results_bucket} and would be reused unchanged"
+            )
+        return self
 
 
 def main(argv: list[str] | None = None) -> int:
     """Provision the bucket and return 1 when an AWS call is denied, else 0."""
-    args = parse_args(argv)
-    bucket, policy_name = args.bucket, args.policy_name
+    run = run_from_argv(BucketRun, argv)
+    bucket, policy_name = run.bucket, run.policy_name
 
     # Delay AWS import so offline tests can patch fresh_client.
     from botocore.exceptions import ClientError

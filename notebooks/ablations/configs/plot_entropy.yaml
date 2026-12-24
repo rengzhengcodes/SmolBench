@@ -1,0 +1,3 @@
+# python notebooks/ablations/plot_entropy.py notebooks/ablations/configs/plot_entropy.yaml recompute
+runs:
+  recompute: {recompute: true}

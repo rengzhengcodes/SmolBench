@@ -1,7 +1,7 @@
 """Run a staged live smoke test of the smolbench EC2 provider.
 
-Invoke as ``ec2_lifecycle_smoke.py <step>``. Most provisioning configuration is read
-at import time, so EC2_INSTANCE_TYPES, EC2_REGIONS, EC2_ROOT_VOLUME_GB, and
+Invoke as ``ec2_lifecycle_smoke.py scripts/smoke/configs/ec2_lifecycle_smoke.yaml <step>``.
+Most provisioning configuration is read at import time, so EC2_INSTANCE_TYPES, EC2_REGIONS, EC2_ROOT_VOLUME_GB, and
 EC2_IDLE_TIMEOUT_MIN must be set in the environment before the script starts.
 EC2_EXPERIMENT_TAG and EC2_STATE_FILE are read at call time, but every step shares
 one, so set them up front too.
@@ -11,10 +11,20 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-STEP = sys.argv[1]
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+
+
+class SmokeStep(RunModel):
+    """The one key of a run file."""
+
+    step: Literal["provision", "serve_eval", "reattach", "recover", "shutdown"]
+
+
+STEP = run_from_argv(SmokeStep).step
 T0 = time.time()
 
 
@@ -68,6 +78,4 @@ elif STEP == "recover":
 elif STEP == "shutdown":
     ec2.shutdown_instance()
     log("shutdown_instance() returned")
-else:
-    raise SystemExit(f"unknown step {STEP}")
 log(f"step {STEP}: OK")

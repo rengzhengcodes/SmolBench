@@ -1,10 +1,10 @@
 """Run the design scripts in one process: the sizing report, then optionally the simulation.
 
-``multiplicity_sim`` is costly, so it runs only behind ``--with-sim``; it reads the
+``multiplicity_sim`` is costly, so it runs only with ``with_sim: true``
+(``run_all.py notebooks/induction/analysis/configs/run_all.yaml with-sim``); it reads the
 tree only for PART 2's measured design effect and writes its checkpoint beside it.
 """
 
-import argparse
 import sys
 from pathlib import Path
 from typing import Optional
@@ -15,6 +15,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import power_analysis
 import study_design
 
+from smolbench.core.run_config import RunModel, run_from_argv
+
+
+class AnalysisRun(RunModel):
+    """The keys of this script."""
+
+    #: Also run ``multiplicity_sim.main()`` last. Off by default: it is a slow Monte Carlo
+    #: study, not a report on this study's data.
+    with_sim: bool = False
+
 
 def main(
     argv: Optional[list[str]] = None,
@@ -23,25 +33,14 @@ def main(
     """Run the scripts in order, each under a banner that attributes its output.
 
     Args:
+        argv: ``[<config.yaml> <run-name>]``; ``None`` reads ``sys.argv``.
         results_dir: Results tree handed to every script.
 
     Returns:
         Zero; every failure propagates as an exception.
     """
-    parser = argparse.ArgumentParser(
-        prog="run_all.py",
-        description="Run power_analysis, the study's sizing report.",
-    )
-    parser.add_argument(
-        "--with-sim",
-        action="store_true",
-        help=(
-            "Also run multiplicity_sim.main() last. Off by default: it is a "
-            "slow Monte Carlo study, not a report on this study's data."
-        ),
-    )
     chain = [power_analysis]
-    if parser.parse_args(argv).with_sim:
+    if run_from_argv(AnalysisRun, argv).with_sim:
         # Imported on request: its import-time SCENARIO_RUNGS check and cost
         # belong to the simulation, not to the sizing report.
         import multiplicity_sim
