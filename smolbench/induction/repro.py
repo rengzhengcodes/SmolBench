@@ -1,9 +1,9 @@
 """Reproduce the induction results of the ICLR 2027 submission.
 
-    python -m smolbench.induction.repro models
-    python -m smolbench.induction.repro fetch --out <results folder>
-    python -m smolbench.induction.repro check-data <results folder>
-    python -m smolbench.induction.repro report <results folder>
+    python -m smolbench.induction.repro <config.yaml> <run-name>
+
+A run's ``command`` is ``models``, ``fetch``, ``check-data`` or ``report``; ``ReproRun``
+lists the keys of each, and ``configs/iclr.yaml`` holds the runs on the released results.
 
 ``iclr.json`` (next to this file) records the protocol: the public bucket, seeds, arms,
 every model's pinned checkpoint, a SHA-256 digest of each seed's published runs, and the
@@ -24,16 +24,19 @@ files are read as plain YAML because the released ones predate the ``server_conf
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import statistics
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Annotated, Any, Literal, Optional, Union
+
+from pydantic import Field
 
 from smolbench.core import _aws
+from smolbench.core.quiz import yaml_loads
 from smolbench.core.results_store import earliest_local_runs
+from smolbench.core.run_config import RunModel, run_from_argv
 
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
 #: (a, b) -> delta "a-b", both relative to the low-density arm.
@@ -142,10 +145,7 @@ def replicate_accuracy(path: Path) -> float:
     Raises:
         ValueError: If the file does not hold the protocol's number of marks.
     """
-    import yaml  # pylint: disable=import-outside-toplevel
-
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-    marks = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)["marks"]
+    marks = yaml_loads(path.read_text(encoding="utf-8"))["marks"]
     expected = load_protocol()["marks_per_replicate"]
     if len(marks) != expected:
         raise ValueError(f"{path}: {len(marks)} marks, expected {expected}")
@@ -272,7 +272,36 @@ def fetch(out: Path, bucket: str, prefix: str, client: Any) -> tuple[int, int]:
     return _aws.mirror_objects(client, bucket, root, lambda key: out / key[keep:], FETCH_WORKERS)
 
 
-def cmd_models(_: argparse.Namespace) -> int:
+class ModelsRun(RunModel):
+    """List the models of the ICLR run."""
+
+    command: Literal["models"]
+
+
+class FetchRun(RunModel):
+    """Download a results prefix into the local folder ``out``."""
+
+    command: Literal["fetch"]
+    out: str
+    #: ``None`` is the public release bucket.
+    bucket: Optional[str] = None
+    #: Key root above ``induction/``; empty for the bucket root.
+    prefix: str = ""
+    region: Optional[str] = None
+
+
+class DataRun(RunModel):
+    """Check a results folder against the published runs, or score it next to them."""
+
+    command: Literal["check-data", "report"]
+    data: str
+
+
+#: The schema of one run; ``command`` selects the model.
+ReproRun = Annotated[Union[ModelsRun, FetchRun, DataRun], Field(discriminator="command")]
+
+
+def cmd_models(_: ModelsRun) -> int:
     """List the models, their checkpoints, and published accuracies."""
     proto = load_protocol()
     print(f"{'model':28s} {'intens':>7s} {'noise':>7s} {'extens':>7s}  checkpoint")
@@ -283,7 +312,7 @@ def cmd_models(_: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_fetch(a: argparse.Namespace) -> int:
+def cmd_fetch(a: FetchRun) -> int:
     """Download a results prefix into a local folder."""
     proto = load_protocol()
     bucket = a.bucket or proto["bucket"]
@@ -297,7 +326,7 @@ def cmd_fetch(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_check_data(a: argparse.Namespace) -> int:
+def cmd_check_data(a: DataRun) -> int:
     """Check a results folder against the recorded digests.
 
     Returns:
@@ -314,50 +343,26 @@ def cmd_check_data(a: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
-def cmd_report(a: argparse.Namespace) -> int:
+def cmd_report(a: DataRun) -> int:
     """Score a results folder next to the published values."""
     print(report(Path(a.data)))
     return 0
+
+
+COMMANDS = {"models": cmd_models, "fetch": cmd_fetch, "check-data": cmd_check_data, "report": cmd_report}
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     """Run the command-line entry point.
 
     Args:
-        argv: Arguments; ``None`` reads ``sys.argv``.
+        argv: ``<config.yaml> <run-name>``; ``None`` reads ``sys.argv``.
 
     Returns:
         Exit status.
     """
-    p = argparse.ArgumentParser(
-        prog="induction-repro", description=(__doc__ or "").split("\n\n", maxsplit=1)[0]
-    )
-    sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("models", help="list the models of the ICLR run").set_defaults(
-        func=cmd_models
-    )
-    pf = sub.add_parser("fetch", help="download a results prefix into a local folder")
-    pf.add_argument("--out", required=True)
-    pf.add_argument("--bucket", default=None, help="default: the public release bucket")
-    pf.add_argument(
-        "--prefix",
-        default="",
-        help="key root above induction/ (default: the bucket root)",
-    )
-    pf.add_argument("--region", default=None)
-    pf.set_defaults(func=cmd_fetch)
-    pd = sub.add_parser(
-        "check-data", help="check a results folder against the published runs"
-    )
-    pd.add_argument("data")
-    pd.set_defaults(func=cmd_check_data)
-    prep = sub.add_parser(
-        "report", help="score a results folder next to the published values"
-    )
-    prep.add_argument("data")
-    prep.set_defaults(func=cmd_report)
-    a = p.parse_args(argv)
-    return a.func(a)
+    run = run_from_argv(ReproRun, argv)
+    return COMMANDS[run.command](run)
 
 
 if __name__ == "__main__":

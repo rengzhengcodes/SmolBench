@@ -8,7 +8,7 @@ output cap. No tools or file reading are exposed. Responses stream by default so
 generations do not hit an idle timeout.
 
 The answer is the final proof block after any reasoning block is removed
-(``smolbench.deduction.horn.extract``, mode set by ``--scoring``), scored with
+(``smolbench.deduction.horn.extract``, mode set by ``scoring``), scored with
 ``smolbench.deduction.horn.checker.verify``. A response cut at the output cap
 (``finish_reason == "length"``) scores as ``length``. A failed request, or a finish
 reason other than ``stop`` or ``length``, is written with verdict ``exception`` and
@@ -16,17 +16,21 @@ retried on the next run.
 
 Rows append to a JSONL file keyed by ``(model, rung, arm, seed, replicate)``. Rerunning
 skips already-scored cells so a stopped sweep resumes. The file is locked while a sweep
-runs. The exit status is 1 when any cell is missing or failed.
+runs. The exit status is 1 when any cell is missing or failed, or the run file is wrong.
+
+``EndpointRun`` lists the keys of a run and their defaults. ``--dry-run`` lists cells and the
+request settings and sends nothing. The endpoint's API key is read from ``HORN_API_KEY``.
 
 Example:
-    python scripts/deduction/horn/sweep.py --endpoint http://127.0.0.1:8000/v1 \\
-        --model qwen3.5-27b --rung-dir <rung> --replicates 3 \\
-        --out results/qwen3.5-27b.jsonl
+    python scripts/deduction/horn/sweep.py <config.yaml> qwen3.5-27b [--dry-run]
+
+    runs:
+      qwen3.5-27b: {endpoint: "http://127.0.0.1:8000/v1", model: qwen3.5-27b, rung_dir: <rung>,
+                    out: results/qwen3.5-27b.jsonl}
 """
 
 from __future__ import annotations
 
-import argparse
 import fcntl
 import hashlib
 import json
@@ -39,7 +43,9 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Literal, Optional
+
+from pydantic import Field
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -51,11 +57,12 @@ from smolbench.deduction.horn.extract import (  # noqa: E402
     SCORING_MODES,
     verdict_fields,
 )
-from smolbench.deduction.horn.cli import parse_seeds  # noqa: E402
+from smolbench.deduction.horn.cli import Seeds  # noqa: E402
 from smolbench.deduction.horn.render import ARMS, Rendered, load_arm  # noqa: E402
 from smolbench.deduction.horn.theory import Theory  # noqa: E402
 from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS  # noqa: E402
 from smolbench.core.llm_compat.client import ChatClient, ChatResult  # noqa: E402
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
 
 _FINAL_REASONS = ("stop", "length")
 
@@ -86,7 +93,7 @@ def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
 
     if spec_key not in roster_keys():
         raise SystemExit(
-            f"--spec-key {spec_key!r} is not a roster key; pass --thinking on|off explicitly"
+            f"spec_key {spec_key!r} is not a roster key; set thinking to on or off explicitly"
         )
     if spec_key.startswith("ministral"):
         return {}
@@ -189,7 +196,7 @@ def done_keys(out: Path) -> set[tuple]:
 def _skip_key(key: tuple) -> tuple:
     """Return a rung-agnostic cell key ``(model, arm, seed, rep)``.
 
-    A skip file may name the same rung differently from ``--rung-dir``.
+    A skip file may name the same rung differently from ``rung_dir``.
     """
     return (key[0],) + tuple(key[2:])
 
@@ -385,110 +392,64 @@ def summarize(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def seed_list(spec: str | None) -> list[int] | None:
-    """Parse ``--seeds`` with ``cli.parse_seeds``, or return None for every seed."""
-    return parse_seeds(spec) if spec else None
+class SweepRun(RunModel):
+    """The keys of every transport, read by ``run_sweep``; a subclass adds its own."""
+
+    #: Served model name or provider model id.
+    model: str
+    #: Roster key recorded in the rows; null means ``model``.
+    spec_key: Optional[str] = None
+    rung_dir: str
+    arms: list[Literal[ARMS]] = Field(list(ARMS), min_length=1)
+    #: Null means every seed in the rung.
+    seeds: Optional[Seeds] = None
+    replicates: int = 3
+    max_tokens: int = 32768
+    temperature: float = 0.7
+    #: Prompt and output must fit this; the output cap is cut per cell to make room.
+    context_length: int = 131072
+    #: Read timeout in seconds (between chunks when streaming).
+    timeout: int = 1800
+    #: Attempts per cell on retryable errors.
+    max_retries: int
+    concurrency: int
+    #: ``reverse`` runs the last replicate and highest seeds first, so a filler box can work
+    #: toward a forward-running box on the same rung.
+    order: Literal["forward", "reverse"] = "forward"
+    #: Other rows files (e.g. pulled from a box running the same rung): cells already in them
+    #: are skipped, and the files are re-read every minute.
+    skip_from: list[str] = []
+    #: Proof extraction rule (``smolbench/deduction/horn/extract.py``); ``iclr`` reproduces
+    #: the ICLR 2027 submission.
+    scoring: Literal[SCORING_MODES] = DEFAULT_SCORING
+    #: JSONL results file (appended; resumes).
+    out: str
 
 
-def add_common_args(ap: argparse.ArgumentParser, *, max_retries: int, concurrency: int) -> None:
-    """Add the CLI options shared by every transport and read by ``run_sweep``."""
-    ap.add_argument("--model", required=True, help="served model name or provider model id")
-    ap.add_argument(
-        "--spec-key", default=None, help="roster key recorded in the rows (default: --model)"
-    )
-    ap.add_argument("--rung-dir", required=True)
-    ap.add_argument("--arms", nargs="+", default=list(ARMS), choices=list(ARMS))
-    ap.add_argument(
-        "--seeds",
-        type=seed_list,
-        default=None,
-        help="comma list or a-b range; default: every seed in the rung",
-    )
-    ap.add_argument("--replicates", type=int, default=3)
-    ap.add_argument("--max-tokens", type=int, default=32768)
-    ap.add_argument("--temperature", type=float, default=0.7)
-    ap.add_argument(
-        "--context-length",
-        type=int,
-        default=131072,
-        help="prompt + output must fit this; the output cap is cut per cell to make room",
-    )
-    ap.add_argument(
-        "--timeout",
-        type=int,
-        default=1800,
-        help="read timeout, seconds (between chunks when streaming)",
-    )
-    ap.add_argument(
-        "--max-retries",
-        type=int,
-        default=max_retries,
-        help="attempts per cell on retryable errors",
-    )
-    ap.add_argument("--concurrency", type=int, default=concurrency)
-    ap.add_argument(
-        "--order",
-        choices=["forward", "reverse"],
-        default="forward",
-        help="reverse runs the last replicate and highest seeds first, so a filler "
-        "box can work toward a forward-running box on the same rung",
-    )
-    ap.add_argument(
-        "--skip-from",
-        nargs="*",
-        default=[],
-        help="other row files (e.g. pulled from a box running the same rung); cells "
-        "already in them are skipped, and the files are re-read every minute",
-    )
-    ap.add_argument(
-        "--scoring",
-        choices=list(SCORING_MODES),
-        default=DEFAULT_SCORING,
-        help="proof extraction rule (see smolbench/deduction/horn/extract.py); "
-        "iclr reproduces the ICLR 2027 submission",
-    )
-    ap.add_argument(
-        "--out", required=True, help="JSONL results file (appended; resumes)"
-    )
-    ap.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="list cells and the request settings, send nothing",
-    )
+class EndpointRun(SweepRun):
+    """The keys of a sweep over an OpenAI-compatible endpoint."""
 
-
-def build_parser() -> argparse.ArgumentParser:
-    """Build the CLI argument parser."""
-    ap = argparse.ArgumentParser(
-        description=(__doc__ or "").split("\n\n", maxsplit=1)[0]
-    )
-    ap.add_argument(
-        "--endpoint", required=True, help="base URL, e.g. http://127.0.0.1:8000/v1"
-    )
-    ap.add_argument("--api-key", default=os.getenv("HORN_API_KEY", "EMPTY"))
-    ap.add_argument(
-        "--thinking",
-        choices=["auto", "on", "off"],
-        default="auto",
-        help="auto: the thinking args and provider system prompt of --spec-key",
-    )
-    ap.add_argument("--stream", dest="stream", action="store_true", default=True)
-    ap.add_argument("--no-stream", dest="stream", action="store_false")
-    add_common_args(ap, max_retries=3, concurrency=8)
-    return ap
+    #: Base URL, e.g. ``http://127.0.0.1:8000/v1``.
+    endpoint: str
+    #: ``auto``: the thinking arguments and provider system prompt of ``spec_key``.
+    thinking: Literal["auto", "on", "off"] = "auto"
+    stream: bool = True
+    max_retries: int = 3
+    concurrency: int = 8
 
 
 def run_sweep(  # pylint: disable=too-many-locals
-    a: argparse.Namespace,
+    a: SweepRun,
     st: Settings,
     make_client: Callable[[], Any],
     run_one: Callable[[Any, Cell, Settings], dict] = run_cell,
+    dry_run: bool = False,
 ) -> int:
     """Run outstanding cells and append their rows to the output JSONL file.
 
     Args:
-        a: Parsed arguments from ``add_common_args``.
         make_client: Called once, after the dry-run check.
+        dry_run: List cells and send nothing.
 
     Returns:
         1 when another sweep holds the rows file or any cell is missing or failed,
@@ -496,7 +457,7 @@ def run_sweep(  # pylint: disable=too-many-locals
     """
     out = Path(a.out)
     fh = None
-    if not a.dry_run:
+    if not dry_run:
         fh = lock_rows(out)
         if fh is None:
             logging.error("%s is locked by another sweep; refusing to run twice", out)
@@ -509,7 +470,7 @@ def run_sweep(  # pylint: disable=too-many-locals
     skip = SkipSet(a.skip_from) if a.skip_from else None
     if skip is not None:
         todo = [c for c in todo if (st.model,) + c.key not in skip]
-        logging.info("%s: %d cells found in --skip-from files at start", st.model, len(skip))
+        logging.info("%s: %d cells found in skip_from files at start", st.model, len(skip))
     n_done_before = len(all_cells) - len(todo)
     logging.info(
         "%s: %d cells, %d done, %d to run (settings %s, provider system prompt: %s)",
@@ -520,7 +481,7 @@ def run_sweep(  # pylint: disable=too-many-locals
         st.extra_args,
         bool(st.system_prompt),
     )
-    if a.dry_run:
+    if dry_run:
         for c in todo[:5]:
             print(asdict(c) | {"prompt_path": str(c.prompt_path)})
         return 0
@@ -562,7 +523,7 @@ def run_sweep(  # pylint: disable=too-many-locals
     failed = sum(r["verdict"] == "exception" for r in rows)
     missing = len(todo) - len(rows) - skipped
     if skipped:
-        print(f"skipped {skipped} cells found in --skip-from files while running")
+        print(f"skipped {skipped} cells found in skip_from files while running")
     print(
         f"cells {len(all_cells)}: done before {n_done_before}, scored now {len(rows) - failed}, "
         f"failed {failed}, missing {missing}"
@@ -570,12 +531,15 @@ def run_sweep(  # pylint: disable=too-many-locals
     return 1 if failed or missing else 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run the CLI sweep and return 1 when any cell is missing or failed, else 0."""
-    a = build_parser().parse_args(argv)
+def run(a: EndpointRun, dry_run: bool = False) -> int:
+    """Run one endpoint sweep and return the exit code of ``run_sweep``.
+
+    The API key comes from ``HORN_API_KEY``, never from a run file.
+    """
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
+    api_key = os.getenv("HORN_API_KEY", "EMPTY")
     os.environ["HORN_STREAM_COMPLETIONS"] = "1" if a.stream else "0"
     spec_key = a.spec_key or a.model
     st = Settings(
@@ -596,13 +560,20 @@ def main(argv: list[str] | None = None) -> int:
         lambda: ChatClient(
             name="horn",
             env_prefix="HORN",
-            connection=lambda _: (f"{endpoint}/chat/completions", a.api_key),
+            connection=lambda _: (f"{endpoint}/chat/completions", api_key),
             context_length=lambda _: a.context_length,
             system_prompt=lambda _: st.system_prompt,
             retry_backoff_s=15,
             read_timeout_s=a.timeout,
         ),
+        dry_run=dry_run,
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the sweep a run file describes; return 1 when any cell is missing or failed, else 0."""
+    a, given = run_from_argv(EndpointRun, argv, switches=("--dry-run",))
+    return run(a, dry_run="--dry-run" in given)
 
 
 if __name__ == "__main__":

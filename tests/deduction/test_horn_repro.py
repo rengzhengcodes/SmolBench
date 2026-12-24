@@ -1,10 +1,10 @@
 """Reproduction of the ICLR Horn runs (``horn.repro``, ``horn.stats``, ``demo.py``)."""
 import json
 import random
-from argparse import ArgumentTypeError
 
 import pytest
 
+from smolbench.core.run_config import load_run
 from smolbench.deduction.horn import repro
 from smolbench.deduction.horn.cli import parse_seeds
 from smolbench.deduction.horn.render import ARMS
@@ -25,7 +25,7 @@ def _row(seed, rep, arm, verdict, rung="m2"):
 def test_parse_seeds():
     assert parse_seeds("100-102,200,101") == [100, 101, 102, 200]
     for bad in ("", "7-5", "1,", "-5", "1-2-3", "x"):
-        with pytest.raises(ArgumentTypeError, match="bad seed list"):
+        with pytest.raises(ValueError, match="bad seed list"):
             parse_seeds(bad)
 
 
@@ -45,6 +45,16 @@ def test_protocol_record_is_complete():
         assert sorted(map(int, digests)) == parse_seeds("100-199")
 
 
+def test_the_committed_runs_are_the_documented_commands(capsys):
+    config = REPO_ROOT / "smolbench" / "deduction" / "horn" / "configs" / "repro.yaml"
+    assert repro.main([str(config), "models"]) == 0 and "glm-4.7 " in capsys.readouterr().out
+    run = load_run(config, "render", repro.ReproRun)
+    assert (run.model, run.m, run.seeds, run.out) == ("glm-4.7", None, None, "rungs/m48")
+    for level in ({}, {"model": "glm-4.7", "m": 2}):
+        with pytest.raises(ValueError, match="exactly one of model and m"):
+            repro.RenderRun(command="render", out="o", **level)
+
+
 def test_render_matches_the_served_rung(tmp_path):
     seeds = [100, 157]
     repro.render_rung(tmp_path, 2, seeds)
@@ -55,16 +65,24 @@ def test_render_matches_the_served_rung(tmp_path):
     assert repro.verify_rung(tmp_path, 5, seeds)[0].startswith("no recorded digests for m=5")
 
 
-def test_commands_carry_the_protocol_settings(tmp_path):
-    cmd = repro.sweep_command("glm-4.7", tmp_path / "m48", tmp_path / "rows.jsonl", None, None)
-    assert cmd[1].endswith("bedrock_sweep.py")
-    assert cmd[cmd.index("--model") + 1] == "zai.glm-4.7"
-    assert json.loads(cmd[cmd.index("--extra-fields") + 1]) == {"reasoning_effort": "high"}
-    for flag, value in (("--seeds", "100-199"), ("--replicates", "3"), ("--max-tokens", "131072"),
-                        ("--temperature", "0.7"), ("--scoring", "iclr")):
-        assert cmd[cmd.index(flag) + 1] == value
-    cmd = repro.sweep_command("qwen3.5-27b", tmp_path, tmp_path / "rows.jsonl", "http://h:1/v1", None)
-    assert cmd[1].endswith("sweep.py") and cmd[cmd.index("--endpoint") + 1] == "http://h:1/v1"
+def _printed_run(tmp_path, capsys, **keys):
+    """The printed command's script, and its run as that script's schema reads the printed run file."""
+    assert repro.cmd_command(repro.CommandRun(command="command", **keys)) == 0
+    config, command = capsys.readouterr().out.split("<<'EOF'\n")[1].split("EOF\n")
+    _python, script, file, name = command.split()
+    (tmp_path / file).write_text(config)
+    schema = _load("bedrock_sweep").BedrockRun if "bedrock" in script else _load("sweep").EndpointRun
+    return script, load_run(tmp_path / file, name, schema)
+
+
+def test_commands_carry_the_protocol_settings(tmp_path, capsys):
+    script, run = _printed_run(tmp_path, capsys, model="glm-4.7", rung="m48", out="rows.jsonl")
+    assert script.endswith("bedrock_sweep.py") and (run.model, run.spec_key) == ("zai.glm-4.7", "glm-4.7")
+    assert run.extra_fields == {"reasoning_effort": "high"} and (run.rung_dir, run.out) == ("m48", "rows.jsonl")
+    assert (run.seeds, run.replicates, run.max_tokens) == (list(range(100, 200)), 3, 131072)
+    assert (run.temperature, run.scoring) == (0.7, "iclr")
+    script, run = _printed_run(tmp_path, capsys, model="qwen3.5-27b", rung="r", out="o", endpoint="http://h:1/v1")
+    assert script.endswith("/sweep.py") and (run.endpoint, run.model) == ("http://h:1/v1", "qwen3.5-27b")
     serve = repro.serve_command("qwen3.5-27b")
     assert serve[:3] == ["vllm", "serve", "Qwen/Qwen3.5-27B"]
     assert serve[serve.index("--revision") + 1] == repro.load_protocol()["models"]["qwen3.5-27b"]["revision"]
@@ -119,8 +137,9 @@ def test_lock_rows_refuses_a_second_writer_and_drops_a_torn_line(tmp_path):
 
 
 def test_demo_runs_end_to_end(tmp_path, capsys):
-    argv = ["--out", str(tmp_path), "--m", "2", "--seeds", "0-1", "--style", "interleaved"]
-    assert _load("demo").main(argv) == 0
+    keys = {"out": str(tmp_path), "m": 2, "seeds": "0-1", "style": "interleaved"}
+    (tmp_path / "config.yaml").write_text(json.dumps({"runs": {"one": keys}}))
+    assert _load("demo").main([str(tmp_path / "config.yaml"), "one"]) == 0
     verdicts = {}
     for mode in ("iclr", "default"):
         lines = (tmp_path / f"rows_interleaved_{mode}.jsonl").read_text().splitlines()

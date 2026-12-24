@@ -19,6 +19,7 @@ smolbench/core/
   plotting.py       figure saving and the Agg backend for the plotting scripts
   parsing.py  tokenization.py  replicates.py  results_store.py
   study_config.py   loads study_config.toml
+  run_config.py     loads one named run of a YAML run file through a driver's pydantic schema
   study_config.toml committed results bucket/fleet/roster/study/analysis config
 ```
 
@@ -54,22 +55,27 @@ induction/gemma-4-12b/seed=0/extens--20260810T193000.000000Z.yaml
 
 ### Syncing down for analysis
 
-`ReplicateHarness.sync_down()` translates S3 records to the local analysis layout. Supply model tags outside a notebook:
+`ReplicateHarness.sync_down()` translates S3 records to the local analysis layout. Outside a notebook, supply model tags in a [run file](../../README.md#run-files):
 
 ```
-python -m smolbench.core.results_store notebooks/induction/results --tag gpt-oss-120b=moe
+python -m smolbench.core.results_store <config.yaml> <run-name>
 ```
 
-`--tag model=tag` is repeatable; `--prefix one_hop_` supplies a harness prefix. Run this before analysis: analysis scripts read local trees. Sync is one-way and overwrites matching local paths.
+```yaml
+runs:
+  induction: {results_dir: notebooks/induction/results, tags: {gpt-oss-120b: moe}}
+```
+
+`tags` maps each model to its tag; `prefix: one_hop_` supplies a harness prefix. Run this before analysis: analysis scripts read local trees. Sync is one-way and overwrites matching local paths.
 
 ## Provisioning the bucket
 
 `scripts/results/provision_results_bucket.py` requires administrator-scoped credentials
 and the pre-existing `smolbench-ec2-operators` IAM group; it attaches
-`SmolbenchResultsBucketRW` to that group. `--bucket` with `--policy-name` provisions
+`SmolbenchResultsBucketRW` to that group. A run file with `bucket` and `policy_name` provisions
 another private bucket of the same shape; the ablations bucket
 `smolbench-rebuttals-414266451290` (policy `SmolbenchRebuttalsBucketRW`) was created
-this way. EC2 model-cache setup may
+this way (`scripts/results/configs/provision_results_bucket.yaml`). EC2 model-cache setup may
 also create IAM roles, so grant the required IAM permissions or pre-create the role
 named by `EC2_INSTANCE_ROLE_NAME`. See the root
 [README's AWS setup](../../README.md#set-up-aws).

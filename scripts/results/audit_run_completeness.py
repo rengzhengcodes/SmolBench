@@ -4,14 +4,15 @@ Exits 1 for an empty grid or any missing or unexpected seed.
     scripts/results/audit_run_completeness.py
 """
 
-import argparse
 import logging
 import os
 import pathlib
+from typing import Optional, Sequence
 
 from dotenv import load_dotenv
 
 from smolbench.core.results_store import S3ResultsStore, resolve_results_location
+from smolbench.core.run_config import RunModel, run_from_argv
 from smolbench.core.study_config import load_study_config, roster_keys, tag_for
 from smolbench.induction.periodic import CONDITIONS
 
@@ -43,7 +44,7 @@ def _induction_store() -> S3ResultsStore:
     )
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     """Audit induction seed coverage against the configured model and arm grid.
 
     Walks the configured grid so absent S3 cells are reported; backend errors propagate
@@ -52,7 +53,7 @@ def main() -> int:
     Returns:
         1 for an empty grid or any missing or unexpected seed, else 0.
     """
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    run_from_argv(RunModel, argv)  # takes no parameters
     logging.basicConfig(level=logging.INFO)  # shows the default-bucket notice
     load_dotenv(INDUCTION_KEYS_ENV, verbose=True)
 

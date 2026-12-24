@@ -14,17 +14,20 @@ Statistics are those of ``horn_results.py``: the unit is the per-seed pass rate 
 replicates), a delta is the mean seed-paired difference in points with a 95% percentile
 bootstrap CI and a sign-flip p-value (``smolbench.deduction.horn.stats.contrast``).
 
-usage: horn_ablation_arms.py [--ablations DIR]
+usage: ``horn_ablation_arms.py [<config.yaml> <run-name>]``; the one key is ``ablations``, the folder of cells.
 """
 
 from __future__ import annotations
 
-import argparse
 import csv
 import random
 from collections import defaultdict
 from pathlib import Path
+from typing import Annotated
 
+from pydantic import Field
+
+from smolbench.core.run_config import RunModel, run_from_argv
 from smolbench.deduction.horn.stats import contrast, format_p, pass_rate
 
 ABLATIONS = Path(__file__).resolve().parents[1] / "ablations"
@@ -78,11 +81,16 @@ def haiku_tables(cells_path: Path, calib_path: Path) -> list[str]:
     return out
 
 
+class AblationRun(RunModel):
+    """The keys of this script."""
+
+    #: The folder of cell files, where the table is written.
+    ablations: Annotated[Path, Field(strict=False)] = ABLATIONS
+
+
 def main(argv: list[str] | None = None) -> None:
     """Write ablation_table.md next to the cell files and print it."""
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--ablations", type=Path, default=ABLATIONS)
-    a = ap.parse_args(argv)
+    a = run_from_argv(AblationRun, argv)
     rng = random.Random(0)
     lines = ["# Ablation arms", "", "## Bedrock (300 cells per arm, 100 seeds × 3 replicates)", ""]
     lines += bedrock_table(a.ablations / "bedrock_cells.csv", rng)

@@ -1,25 +1,34 @@
 """KV-cache sizing for the family-ladder roster.
 
 Accounts for layer mix, sharing, latent KV, and tp replication. ``main`` prints
-per-model KV GB at ``--ctx``: naive (every layer full KV heads), actual (after
+per-model KV GB at ``ctx`` tokens: naive (every layer full KV heads), actual (after
 layer mix, shared and latent KV), and at the deployment spec's tp.
 
-    kv_budget.py [--ctx 131072]
+    kv_budget.py [<config.yaml> [<run-name>]]
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 _HERE = Path(__file__).resolve().parent
 _CONFIGS = _HERE / "arch_configs_raw.json"
+sys.path.insert(0, str(_HERE.parent.parent))
+
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
 
 BYTES_BF16 = 2
-DEFAULT_CTX = 131072
+
+
+class BudgetRun(RunModel):
+    """The one key of a run file."""
+
+    #: Sequence length in tokens.
+    ctx: int = 131072
+
 
 # NemotronH's per-layer alphabet: 'M' Mamba-2 has constant state, '-'/'E'
 # (MLP/MoE) carry no attention block -- neither holds KV.
@@ -168,13 +177,10 @@ def _replication(cfg: Dict[str, Any], tp: int) -> float:
     )
 
 
-def main() -> None:
+def main(argv: Optional[Sequence[str]] = None) -> None:
     """Print the roster's naive and corrected KV-cache budgets."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--ctx", type=int, default=DEFAULT_CTX)
-    args = parser.parse_args()
+    ctx = run_from_argv(BudgetRun, argv).ctx
 
-    sys.path.insert(0, str(_HERE.parent.parent))
     from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
 
     raw = json.loads(_CONFIGS.read_text())
@@ -183,9 +189,9 @@ def main() -> None:
     for model in sorted(raw):
         cfg = _text_config(raw[model])
         tp = EC2_DEPLOY_SPECS.get(model, {}).get("tp", 1)
-        naive = kv_bytes(cfg, args.ctx, tp=1, naive=True) / gib
-        actual = kv_bytes(cfg, args.ctx, tp=1) / gib
-        at_tp = kv_bytes(cfg, args.ctx, tp=tp) / gib
+        naive = kv_bytes(cfg, ctx, tp=1, naive=True) / gib
+        actual = kv_bytes(cfg, ctx, tp=1) / gib
+        at_tp = kv_bytes(cfg, ctx, tp=tp) / gib
         latent = _latent(cfg)
         notes = [latent[0]] if latent else []
         mix = _layer_mix(cfg)

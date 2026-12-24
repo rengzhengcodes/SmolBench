@@ -23,7 +23,7 @@ theory's chain length ``m``. 1.0 is the designed lemma route; the full tree
 route at depth 2 is about 3. A lemma-only proof above 1.0 applied redundant
 alternative lemmas.
 
-Usage: ``horn_routes.py --data DIR [--scoring iclr|default] [--out DIR] [--no-figures]``
+Usage: ``horn_routes.py <config.yaml> <run-name>``; ``RoutesRun`` lists the keys.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import horn_results as hr  # noqa: E402
 
 from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
+from smolbench.core.run_config import run_from_argv  # noqa: E402
 
 ARMS = ("lem", "pad", "disc", "both")
 NON_LEMMA = {"long", "mixed"}
@@ -553,10 +554,14 @@ def write_outputs(stats: dict[str, dict], out: Path = hr.OUT, figures: bool = Tr
     return written
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = hr.arg_parser(__doc__)
-    ap.add_argument("--no-figures", action="store_true")
-    a = ap.parse_args(argv)
+class RoutesRun(hr.HornRun):
+    """The keys of this script."""
+
+    no_figures: bool = False
+
+
+def run(a: RoutesRun) -> int:
+    """Write the route tables and figures of one run and print the markdown ones."""
     if not a.no_figures:
         use_agg()
     res = hr.run_pipeline(a.data, scoring=a.scoring)
@@ -565,6 +570,11 @@ def main(argv: list[str] | None = None) -> int:
     print(markdown(stats))
     print("Wrote " + ", ".join(str(p) for p in written))
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the entry of a run file that ``argv`` names (``<config.yaml> <run-name>``)."""
+    return run(run_from_argv(RoutesRun, argv))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import pytest
 from smolbench.core import Marks, replicates, study_config
 from smolbench.core.llm_compat import provider
 from smolbench.core import results_store as rs
+from smolbench.core.quiz import yaml_dumps
 from smolbench.core.results_store import (LocalResultsStore, ReplicateAddress, S3ResultsStore,
     experiment_name, format_run_ts, parse_s3_uri, resolve_store, sync_down)
 from smolbench.induction import repro
@@ -186,13 +187,15 @@ def test_sync_down_translates_and_guards(
     divisor = fake_repo / "notebooks/divisor/results"
     for model, info in (("stub-model", "intens"), ("gpt-oss-120b", "extens")):
         fake_s3.objects[log_key(model, 1776, info, experiment="divisor/one_hop")] = body
-    # The CLI re-types the repeatable tag map, then calls sync_down.
-    argv = [str(divisor), "--tag", "stub-model=decode", "--tag", "gpt-oss-120b=moe", "--prefix", "one_hop_"]
-    assert rs.main(argv) == 0
+    config = tmp_path / "config.yaml"
+    keys = {"results_dir": str(divisor), "tags": TAGS, "prefix": "one_hop_"}
+    config.write_text(yaml_dumps({"runs": {"one": keys}}))
+    assert rs.main([str(config), "one"]) == 0
     assert (divisor / "one_hop_decode_intens" / "rep_1776.yaml").read_bytes() == body
     assert (divisor / "one_hop_moe_extens" / "rep_1776.yaml").read_bytes() == body
-    with pytest.raises(SystemExit):
-        rs.main([str(results), "--tag", "no-equals-sign"])
+    config.write_text(yaml_dumps({"runs": {"one": keys | {"tags": ["stub-model"]}}}))
+    with pytest.raises(SystemExit, match="runs.one.tags"):
+        rs.main([str(config), "one"])
     # Refetch on unverifiable ETags or changed same-length regrades.
     assert len(rerun) == len(body) and rerun != body, "premise"
     for seed, local, suffix, downloads in [(1, body, "", 0), (2, rerun, "", 1), (3, body, "-2", 1)]:

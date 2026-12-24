@@ -151,6 +151,11 @@ def test_main_provisions_only_outstanding_work_and_passes_the_derived_timeout(
     assert seen["request_timeout"] == run_study.request_timeout_seconds(96_000)
     assert seen["extra_args"]["max_completion_tokens"] == 96_000
 
+    seen.clear()
+    monkeypatch.setattr(InductionExperiment, "teardown", lambda self: seen.update(teardown=True))
+    run_study.main(["--teardown"])
+    assert seen == {"teardown": True}, "nothing runs"
+
 
 def test_a_bare_fleet_prefix_is_rejected_even_with_a_lane() -> None:
     """The lane suffix would make ``scaling--...`` a valid tag, so the base is validated first."""

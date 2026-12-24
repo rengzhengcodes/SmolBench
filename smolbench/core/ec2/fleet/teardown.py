@@ -1,17 +1,17 @@
 """List or explicitly terminate the scaling study's EC2 fleet.
 
-Run as `python -m smolbench.core.ec2.fleet.teardown`. Deleting local state cannot stop billing
-because `lifecycle.py` recovers boxes from their `smolbench:experiment` tags; only termination
-reclaims them. Re-checks each AWS tag before termination because callers do not control those
-values.
+Run as `python -m smolbench.core.ec2.fleet.teardown [--terminate [--yes]]`. Deleting local state
+cannot stop billing because `lifecycle.py` recovers boxes from their `smolbench:experiment` tags;
+only termination reclaims them. Re-checks each AWS tag before termination because callers do not
+control those values.
 """
 
 from __future__ import annotations
 
-import argparse
 from typing import Any, Optional
 
 from smolbench.core.ec2.fleet import status
+from smolbench.core.run_config import RunModel, run_from_argv
 
 
 def terminate_fleet(
@@ -42,28 +42,17 @@ def terminate_fleet(
 def main(argv: Optional[list[str]] = None) -> int:
     """Print the fleet table and terminate instances only when `--terminate` is passed.
 
+    `--yes` skips the confirmation prompt. No local file is deleted.
+
     Returns:
         1 if confirmation is declined; otherwise 0.
     """
-    parser = argparse.ArgumentParser(
-        description="Enumerate (and, with --terminate, kill) the scaling study's EC2 fleet."
-    )
-    parser.add_argument(
-        "--terminate",
-        action="store_true",
-        help="Terminate every enumerated instance. No local file is deleted.",
-    )
-    parser.add_argument(
-        "--yes",
-        action="store_true",
-        help="Skip the interactive confirmation prompt for --terminate.",
-    )
-    args = parser.parse_args(argv)
+    _, given = run_from_argv(RunModel, argv, switches=("--terminate", "--yes"))
 
     rows = status.fleet_rows()
     print(status.format_fleet_table(rows))
 
-    if not args.terminate:
+    if "--terminate" not in given:
         print(
             "(read-only listing -- pass --terminate to actually terminate these instances)"
         )
@@ -74,7 +63,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     lanes = sorted(row.get("lane", "?") for row in rows)
-    if not args.yes:
+    if "--yes" not in given:
         answer = (
             input(f"Terminate {len(rows)} instance(s) ({', '.join(lanes)})? [y/N] ")
             .strip()

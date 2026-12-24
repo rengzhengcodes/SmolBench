@@ -6,12 +6,12 @@ is loaded only when a client is created.
 
 from __future__ import annotations
 
-import argparse
 import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
 from smolbench.core import _aws
+from smolbench.core.run_config import RunModel, run_from_argv
 from smolbench.core.study_config import load_study_config
 
 #: Configured regions and tag prefix, shared so listing matches launched instances.
@@ -128,11 +128,8 @@ def format_fleet_table(rows: Sequence[dict]) -> str:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Print the live fleet table; accepts no flags and always returns 0."""
-    parser = argparse.ArgumentParser(
-        description="Read-only listing of the scaling study's live EC2 fleet."
-    )
-    parser.parse_args(argv)
+    """Print the live fleet table; takes no parameters and always returns 0."""
+    run_from_argv(RunModel, argv)
     print(format_fleet_table(fleet_rows()))
     return 0
 

@@ -17,6 +17,7 @@ from typing import Any, Mapping, NamedTuple, Optional, Sequence
 
 import smolbench
 from smolbench.core import Marks, _aws
+from smolbench.core.run_config import RunModel, run_from_argv
 from smolbench.core.study_config import load_study_config
 
 # Retire immutable S3 runs with sibling markers.
@@ -725,56 +726,38 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
     return downloaded
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run the S3-to-local sync CLI.
+class SyncRun(RunModel):
+    """The keys of one sync from the S3 log that ``SMOLBENCH_RESULTS_S3`` names."""
 
-    Repeated ``--tag MODEL=TAG`` values split at the first ``"="``; later entries for the same
-    model replace earlier ones.
+    #: Results directory in this repository, for example ``notebooks/induction/results``.
+    results_dir: str
+    #: Tag of each model to sync (an experiment's ``archetype_tags``).
+    tags: dict[str, str] = {}
+    #: Namespace prefix of the result directory names, for example ``one_hop_``.
+    prefix: str = ""
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Sync one results directory down from S3, outside a notebook.
+
+    ``ReplicateHarness.sync_down()`` is the primary path. The command is
+    ``python -m smolbench.core.results_store <config.yaml> <run-name>``, with ``SyncRun`` as
+    the schema of a run::
+
+        runs:
+          induction: {results_dir: notebooks/induction/results, tags: {gpt-oss-120b: moe}}
+
+    Args:
+        argv: ``<config.yaml> <run-name>``; defaults to ``sys.argv[1:]``.
 
     Returns:
-        CLI status code.
+        CLI status code. Errors in the run file raise ``SystemExit`` with code 1.
     """
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        prog="python -m smolbench.core.results_store",
-        description=(
-            "Sync one results directory down from its S3-backed experiment "
-            "log (see resolve_store/sync_down). ReplicateHarness.sync_down() "
-            "is the primary path for this; this CLI is for out-of-notebook "
-            "use. Reads SMOLBENCH_RESULTS_S3 from the environment; the "
-            f"project's own bucket is {default_results_uri()!r}."
-        ),
-    )
-    parser.add_argument(
-        "results_dir",
-        type=Path,
-        help="Repo-anchored results directory to sync down.",
-    )
-    parser.add_argument(
-        "--tag",
-        action="append",
-        default=[],
-        metavar="MODEL=TAG",
-        help="A model=tag mapping entry (an archetype_tags item). Repeatable.",
-    )
-    parser.add_argument(
-        "--prefix",
-        default="",
-        help="Optional namespace prefix on result directory names, e.g. 'one_hop_'.",
-    )
-    args = parser.parse_args(argv)
-
-    tags: dict[str, str] = {}
-    for entry in args.tag:
-        if "=" not in entry:
-            parser.error(f"--tag must be MODEL=TAG, got {entry!r} (no '=')")
-        model, _, tag = entry.partition("=")
-        tags[model] = tag
-
-    store = resolve_store(args.results_dir, args.prefix)
-    n = sync_down(args.results_dir, tags, args.prefix)
-    print(f"{args.results_dir}: {n} downloaded from {store.describe()}")
+    args = run_from_argv(SyncRun, argv)
+    results_dir = Path(args.results_dir)
+    store = resolve_store(results_dir, args.prefix)
+    n = sync_down(results_dir, args.tags, args.prefix)
+    print(f"{results_dir}: {n} downloaded from {store.describe()}")
     return 0
 
 

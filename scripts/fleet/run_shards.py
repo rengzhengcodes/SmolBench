@@ -6,11 +6,17 @@ clean-exit boxes, because direct runs have no teardown and would idle about
 scope. Launch detached (``setsid nohup ... &``) after sourcing
 ``notebooks/induction/keys.env``, because children inherit this environment
 and ``shard_env`` only layers onto it.
+
+    scripts/fleet/run_shards.py <config.yaml> <run-name> [--allow-fleet-prefix]
+
+``ShardPlan`` lists the keys of a run::
+
+    runs:
+      gemma-4-12b: {model: gemma-4-12b, count: 3, types: g6e.12xlarge, regions: "us-east-2,us-west-2"}
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import os
@@ -20,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence
 
+from pydantic import Field, model_validator
 from study_paths import DRIVER, LOG_DIR
 
 from smolbench.core import _aws
@@ -29,6 +36,7 @@ from smolbench.core.ec2.fleet.supervisor import (
     ChildRun,
     Supervisor,
 )
+from smolbench.core.run_config import RunModel, run_from_argv
 from smolbench.core.study_config import load_study_config
 
 FLEET = load_study_config().fleet
@@ -37,6 +45,42 @@ FLEET = load_study_config().fleet
 POLL_SECONDS = 30
 #: Stagger cold launches gently.
 LAUNCH_STAGGER_SECONDS = 5
+
+
+class ShardPlan(RunModel):
+    """The keys of one model's shard launch."""
+
+    #: Spec key, e.g. ``gemma-4-12b``.
+    model: str
+    #: Number of shards; fixes the seed-to-shard mapping, whatever ``only_shards`` launches.
+    count: int
+    #: ``EC2_INSTANCE_TYPES`` for every shard, comma-separated.
+    types: str
+    #: ``EC2_REGIONS`` for every shard, comma-separated.
+    regions: str
+    #: ``INDUCTION_FORCE_RERUN``: ``all`` or ``a-b``; empty is off.
+    force_rerun: str = ""
+    #: ``EC2_REQUEST_TIMEOUT_SECONDS``; 0 keeps the inherited value.
+    request_timeout: int = 0
+    #: Base ``EC2_EXPERIMENT_TAG``; the driver derives the shard suffix. The study-config
+    #: default keeps driver and supervisor together, outside the fleet's tag prefix (see
+    #: ``refuse_fleet_prefix_tag``).
+    tag: str = FLEET.standalone_tag
+    #: One unsharded run; needs ``count: 1`` and ``state_file``.
+    no_shard: bool = False
+    #: ``INDUCTION_STATE_FILE`` of a ``no_shard`` run.
+    state_file: str = ""
+    #: Shard indices to launch; null is all. Skipping empty shards keeps them from consuming
+    #: vCPU quota before they exit.
+    only_shards: Optional[list[int]] = Field(None, min_length=1)
+
+    @model_validator(mode="after")
+    def _check_against_each_other(self) -> ShardPlan:
+        if self.no_shard and (self.count != 1 or not self.state_file):
+            raise ValueError("no_shard requires count: 1 and state_file")
+        if outside := [i for i in self.only_shards or () if not 0 <= i < self.count]:
+            raise ValueError(f"only_shards: {outside} outside 0..{self.count - 1}")
+        return self
 
 
 @dataclass(kw_only=True)
@@ -118,7 +162,7 @@ class ShardRun(ChildRun):
             logging.warning(f"{self.key}: box termination skipped ({exc})")
 
 
-def shard_env(args: argparse.Namespace, index: int) -> Dict[str, str]:
+def shard_env(plan: ShardPlan, index: int) -> Dict[str, str]:
     """Build the complete child environment for shard ``index``.
 
     Preserves the base tag because the driver derives shard tags and state
@@ -128,19 +172,19 @@ def shard_env(args: argparse.Namespace, index: int) -> Dict[str, str]:
         index: Zero-based shard index.
     """
     env = dict(os.environ)
-    env["INDUCTION_MODELS"] = args.model
-    env["EC2_EXPERIMENT_TAG"] = args.tag
-    env["EC2_INSTANCE_TYPES"] = args.types
-    env["EC2_REGIONS"] = args.regions
-    if args.request_timeout:
-        env["EC2_REQUEST_TIMEOUT_SECONDS"] = str(args.request_timeout)
-    if args.force_rerun:
-        env["INDUCTION_FORCE_RERUN"] = args.force_rerun
-    if args.no_shard:
-        if args.state_file:
-            env["INDUCTION_STATE_FILE"] = args.state_file
+    env["INDUCTION_MODELS"] = plan.model
+    env["EC2_EXPERIMENT_TAG"] = plan.tag
+    env["EC2_INSTANCE_TYPES"] = plan.types
+    env["EC2_REGIONS"] = plan.regions
+    if plan.request_timeout:
+        env["EC2_REQUEST_TIMEOUT_SECONDS"] = str(plan.request_timeout)
+    if plan.force_rerun:
+        env["INDUCTION_FORCE_RERUN"] = plan.force_rerun
+    if plan.no_shard:
+        if plan.state_file:
+            env["INDUCTION_STATE_FILE"] = plan.state_file
     else:
-        env["INDUCTION_SHARD"] = f"{index}/{args.count}"
+        env["INDUCTION_SHARD"] = f"{index}/{plan.count}"
     return env
 
 
@@ -176,7 +220,7 @@ def find_adoptable(model: str, shard: Optional[str]) -> Optional[int]:
     return None
 
 
-def state_file_for(args: argparse.Namespace, index: int) -> Path:
+def state_file_for(plan: ShardPlan, index: int) -> Path:
     """Return shard ``index``'s EC2 state file path, anchored at the repo root.
 
     Shards use ``.ec2_state_induction-<model>-s<i>of<n>.json``, mirroring the
@@ -185,144 +229,78 @@ def state_file_for(args: argparse.Namespace, index: int) -> Path:
     Args:
         index: Zero-based shard index.
     """
-    if args.no_shard:
-        return REPO_ROOT / args.state_file
-    return REPO_ROOT / f".ec2_state_induction-{args.model}-s{index}of{args.count}.json"
+    if plan.no_shard:
+        return REPO_ROOT / plan.state_file
+    return REPO_ROOT / f".ec2_state_induction-{plan.model}-s{index}of{plan.count}.json"
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build this script's CLI parser."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", required=True, help="Spec key, e.g. gemma-4-12b.")
-    parser.add_argument("--count", type=int, required=True, help="Number of shards.")
-    parser.add_argument(
-        "--force-rerun",
-        default="",
-        help="INDUCTION_FORCE_RERUN value ('all' or 'a-b'; empty = off).",
-    )
-    parser.add_argument(
-        "--types", required=True, help="EC2_INSTANCE_TYPES for every shard."
-    )
-    parser.add_argument("--regions", required=True, help="EC2_REGIONS for every shard.")
-    parser.add_argument(
-        "--request-timeout",
-        type=int,
-        default=0,
-        help="EC2_REQUEST_TIMEOUT_SECONDS override.",
-    )
-    parser.add_argument(
-        # Use the study-config tag so driver and supervisor cannot drift.
-        "--tag",
-        default=FLEET.standalone_tag,
-        help="Base EC2_EXPERIMENT_TAG (shard suffix is derived by the driver). "
-        "Defaults to the committed study config's [fleet].standalone_tag, "
-        "which sits deliberately outside the fleet's tag prefix -- see "
-        "refuse_fleet_prefix_tag -- so smolbench.core.ec2.fleet.teardown --terminate "
-        "cannot reach these shard boxes.",
-    )
-    parser.add_argument(
-        "--no-shard",
-        action="store_true",
-        help="Single unsharded run (requires --state-file; --count must be 1).",
-    )
-    parser.add_argument(
-        "--state-file", default="", help="INDUCTION_STATE_FILE for --no-shard runs."
-    )
-    parser.add_argument(
-        "--allow-fleet-prefix",
-        action="store_true",
-        help="Allow --tag to fall inside the fleet's 'scaling-' tag prefix "
-        "anyway. See refuse_fleet_prefix_tag for the blast-radius reason "
-        "this is refused by default.",
-    )
-    # Skip empty shards so they do not consume vCPU quota before exiting;
-    # --count still fixes seed-to-shard mapping, and this only skips their launch.
-    parser.add_argument(
-        "--only-shards",
-        default="",
-        help="Comma-separated shard indices to run (default: all). "
-        "--count still defines the seed->shard mapping.",
-    )
-    return parser
+def refuse_fleet_prefix_tag(plan: ShardPlan, allow: bool) -> None:
+    """Refuse a ``tag`` whose derived per-shard tag falls in the fleet's blast radius.
 
-
-def refuse_fleet_prefix_tag(
-    parser: argparse.ArgumentParser, args: argparse.Namespace
-) -> None:
-    """Refuse a ``--tag`` whose derived per-shard tag falls in the fleet's blast radius.
-
-    Checks ``f"{args.tag}-"`` so fleet teardown cannot reach shard boxes; this
+    Checks ``f"{plan.tag}-"`` so fleet teardown cannot reach shard boxes; this
     catches ``"scaling"`` (one character short of the prefix) without
     over-matching ``"scalingful"``.
 
+    Args:
+        allow: ``--allow-fleet-prefix`` was given for this launch.
+
     Raises:
-        SystemExit: Unsafe derived tag without ``--allow-fleet-prefix``.
+        SystemExit: Unsafe derived tag without ``allow``.
     """
-    if args.allow_fleet_prefix:
+    if allow:
         return
-    if f"{args.tag}-".startswith(FLEET.tag_prefix):
-        parser.error(
-            f"--tag {args.tag!r}: shard tags become "
-            f"'{args.tag}-<model>-s<i>of<n>', which starts with the fleet's "
+    if f"{plan.tag}-".startswith(FLEET.tag_prefix):
+        raise SystemExit(
+            f"error: tag {plan.tag!r}: shard tags become "
+            f"'{plan.tag}-<model>-s<i>of<n>', which starts with the fleet's "
             f"{FLEET.tag_prefix!r} prefix -- these shard boxes would "
             "sit inside smolbench.core.ec2.fleet.teardown --terminate's blast radius, so a "
-            "routine fleet teardown would terminate them. Pass a --tag outside "
+            "routine fleet teardown would terminate them. Set a tag outside "
             "that prefix (the default, 'induction-scaling', already is), or "
             "pass --allow-fleet-prefix to launch anyway."
         )
 
 
-def main() -> int:
-    """Parse the command line, build and start the shards, then supervise them.
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Load the plan, build and start the shards, then supervise them.
 
     Returns:
         ``1`` for halted shards, else ``0``.
 
     Raises:
-        SystemExit: Invalid ``--no-shard`` combination, out-of-range
-            ``--only-shards`` index, or tag inside the fleet's blast radius.
+        SystemExit: Invalid run file, or tag inside the fleet's blast radius.
     """
-    parser = build_parser()
-    args = parser.parse_args()
-    if args.no_shard and (args.count != 1 or not args.state_file):
-        parser.error("--no-shard requires --count 1 and --state-file")
+    plan, given = run_from_argv(ShardPlan, argv, switches=("--allow-fleet-prefix",))
     # Validate tags before any launch.
-    refuse_fleet_prefix_tag(parser, args)
+    refuse_fleet_prefix_tag(plan, allow="--allow-fleet-prefix" in given)
 
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
 
-    selected = (
-        sorted({int(i) for i in args.only_shards.split(",") if i.strip() != ""})
-        if args.only_shards
-        else list(range(args.count))
-    )
-    out_of_range = [i for i in selected if not 0 <= i < args.count]
-    if out_of_range:
-        parser.error(f"--only-shards {out_of_range} outside 0..{args.count - 1}")
-    if args.only_shards:
+    selected = sorted(set(plan.only_shards or range(plan.count)))
+    if plan.only_shards:
         logging.info(
             "running %d of %d shard(s): %s (the rest are not launched, so they "
             "cannot provision no-op boxes)",
             len(selected),
-            args.count,
+            plan.count,
             selected,
         )
 
     # Snapshot the inherited launch environment once.
     runs = {}
     for index in selected:
-        key = args.model if args.no_shard else f"{args.model}-s{index}of{args.count}"
+        key = plan.model if plan.no_shard else f"{plan.model}-s{index}of{plan.count}"
         runs[key] = ShardRun(
             key=key,
             log_dir=LOG_DIR,
-            model=args.model,
-            selector=None if args.no_shard else f"{index}/{args.count}",
-            env=shard_env(args, index),
-            state_file=state_file_for(args, index),
+            model=plan.model,
+            selector=None if plan.no_shard else f"{index}/{plan.count}",
+            env=shard_env(plan, index),
+            state_file=state_file_for(plan, index),
         )
-    logging.info(f"run_shards[{args.model}]: supervising {len(runs)} shard(s)")
+    logging.info(f"run_shards[{plan.model}]: supervising {len(runs)} shard(s)")
 
     shards = Supervisor(
         "run_shards",

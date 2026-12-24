@@ -1,0 +1,7 @@
+# The commands on the released induction results, run from the repository root (keys: repro.ReproRun).
+runs:
+  models: {command: models}
+  fetch: {command: fetch, out: smolbench-induction-data}
+  check-data: {command: check-data, data: smolbench-induction-data}
+  report: {command: report, data: smolbench-induction-data}
+  report-bedrock: {command: report, data: notebooks/ablations/results/induction}

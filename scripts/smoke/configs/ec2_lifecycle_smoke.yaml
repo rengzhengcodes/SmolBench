@@ -1,0 +1,6 @@
+runs:
+  provision: {step: provision}
+  serve_eval: {step: serve_eval}
+  reattach: {step: reattach}
+  recover: {step: recover}
+  shutdown: {step: shutdown}

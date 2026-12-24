@@ -1,6 +1,5 @@
 """Offline contract for fetch_arch_facts: injected fetches, no network."""
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -68,13 +67,11 @@ def test_check_runs_before_the_outputs_are_written(
     monkeypatch.setattr(faf, "_RAW_PATH", raw)
     monkeypatch.setattr(faf, "_FACTS_PATH", facts)
     monkeypatch.setattr(faf, "_fetch", _fake_fetch([], resolved="f" * 40))
-    monkeypatch.setattr(sys, "argv", ["fetch_arch_facts.py", "--check"])
-    assert faf.main() == 1
+    assert faf.main([str(SCRIPTS / "arch" / "configs" / "fetch_arch_facts.yaml"), "check"]) == 1
     assert "CROSS-CHECK MISMATCHES" in capsys.readouterr().out
     assert not raw.exists() and not facts.exists()
 
     monkeypatch.setattr(faf, "_fetch", _fake_fetch([]))
-    monkeypatch.setattr(sys, "argv", ["fetch_arch_facts.py"])
-    assert faf.main() == 0
+    assert faf.main([]) == 0
     assert json.loads(facts.read_text())["models"]
     assert json.loads(raw.read_text())

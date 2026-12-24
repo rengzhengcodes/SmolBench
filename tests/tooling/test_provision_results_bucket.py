@@ -8,6 +8,7 @@ from botocore.exceptions import ClientError
 
 from scripts.results import provision_results_bucket as p
 from smolbench.core import _aws
+from tests._paths import SCRIPTS
 from tests.fakes import FakeAws, client_error
 
 
@@ -26,7 +27,7 @@ RESULTS_BUCKET, REBUTTALS_BUCKET = "smolbench-results-414266451290", "smolbench-
 
 @pytest.mark.parametrize("argv,bucket,policy", [
     ([], RESULTS_BUCKET, "SmolbenchResultsBucketRW"),
-    (["--bucket", REBUTTALS_BUCKET, "--policy-name", "SmolbenchRebuttalsBucketRW"],
+    ([str(SCRIPTS / "results" / "configs" / "provision_results_bucket.yaml"), "rebuttals"],
      REBUTTALS_BUCKET, "SmolbenchRebuttalsBucketRW"),
 ], ids=["default", "another bucket"])
 def test_main_sends_exactly_these_calls(argv, bucket, policy, fake_aws):
@@ -66,12 +67,12 @@ def test_main_provisions_the_bucket_smolbench_results_s3_names(fake_aws, monkeyp
     assert document == p.policy_document("redirected-bucket")
 
 
-def test_a_new_bucket_without_its_own_policy_name_is_refused(fake_aws, capsys):
+def test_a_new_bucket_without_its_own_policy_name_is_refused(fake_aws, tmp_path):
     # Reuse-by-name would attach the results grant and leave the new bucket with none.
-    with pytest.raises(SystemExit) as stop:
-        p.main(["--bucket", "smolbench-rebuttals-414266451290"])
-    assert stop.value.code == 2
-    assert "--policy-name" in capsys.readouterr().err
+    config = tmp_path / "c.yaml"
+    config.write_text(f"runs: {{a: {{bucket: {REBUTTALS_BUCKET}}}}}")
+    with pytest.raises(SystemExit, match="needs its own policy_name"):
+        p.main([str(config), "a"])
     assert fake_aws.calls == []
 
 

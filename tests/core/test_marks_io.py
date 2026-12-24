@@ -3,10 +3,35 @@
 import dataclasses
 from datetime import datetime, timezone
 
-import yaml
+import pytest
 
 from smolbench.core import Mark, Marks
-from smolbench.core.quiz import COMPLIANT
+from smolbench.core.quiz import COMPLIANT, yaml_loads
+
+LINE = "word " * 19
+#: What PyYAML 6.0.3 wrote for the marks of the test below.
+PYYAML_BYTES = r"""date: 2026-07-01 12:00:00.000005+00:00
+marks:
+-   answer: '1:30'
+    compliance: '~'
+    query: word word word word word word word word word word word word word word word
+        word word word word end
+    reasoning: "\L \xE9word word word word word word word word word word word word\
+        \ word word word word word word word # x"
+    response: 'it''s:
+
+        two'
+    score: null
+model: 1e3
+regraded_from: null
+server_config:
+    ? ''
+    :   - []
+        - {}
+        - y
+        - 1.0e-05
+    'yes': '010'
+"""
 
 
 def test_marks_round_trip_through_safe_yaml(tmp_path):
@@ -19,7 +44,6 @@ def test_marks_round_trip_through_safe_yaml(tmp_path):
     out = tmp_path / "rep_1.yaml"
     marks.dump(out)
     text = out.read_text()
-    yaml.safe_load(text)
     assert "!!python/object" not in text  # such a tag would force readers onto yaml.unsafe_load
     assert "compliance: compliant" in text  # a written label, not an overloaded None
     assert marks.dumps() == text
@@ -29,3 +53,23 @@ def test_marks_round_trip_through_safe_yaml(tmp_path):
     loaded = Marks.loads(stamped.dumps())
     assert loaded.server_config == stamped.server_config
     assert loaded == stamped
+
+
+def test_the_stored_format_is_the_one_pyyaml_wrote():
+    """Folding, quoting and spacing where ruamel.yaml's own defaults differ."""
+    marks = Marks(
+        model="1e3", date=datetime(2026, 7, 1, 12, 0, 0, 5, timezone.utc),
+        marks=(Mark(query=LINE + "end", answer="1:30", response="it's:\ntwo", score=None, compliance="~",
+                    reasoning=f"\u2028 \xe9{LINE}# x"),),
+        server_config={"": [[], {}, "y", 1e-05], "yes": "010"},
+    )
+    assert marks.dumps() == PYYAML_BYTES
+    assert Marks.loads(PYYAML_BYTES) == marks
+
+
+@pytest.mark.parametrize("text, value", [
+    ("1e3", "1e3"), ("0o17", "0o17"), ("y", "y"), ("yes", True), ("010", 8), ("1_000", 1000), ("1:30", 90), ("~", None),
+    (".inf", float("inf")), ("2026-07-01T12:00:00.1234567+00:00", datetime(2026, 7, 1, 12, 0, 0, 123456, timezone.utc)),
+])
+def test_plain_scalars_have_the_types_pyyaml_gave_them(text, value):
+    assert repr(yaml_loads(f"k: {text}")) == repr({"k": value})

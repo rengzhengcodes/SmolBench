@@ -1,0 +1,3 @@
+# A model outside the roster on the rung of smolbench/deduction/horn/configs/cli.yaml (keys: sweep.EndpointRun).
+runs:
+  my-model: {endpoint: "http://localhost:8000/v1", model: my-model, thinking: on, rung_dir: rungs/m12, out: rows.jsonl}

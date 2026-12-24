@@ -48,7 +48,8 @@ no pilot replicate) exits with a `sync_down()` hint, and an incomplete lane is
 compared on its common seeds.
 
 `run_all.py` prints a banner before each script so a long combined log says
-whose numbers are whose, and keeps `multiplicity_sim` behind `--with-sim`
+whose numbers are whose, and keeps `multiplicity_sim` behind the key `with_sim`
+(`run_all.py notebooks/induction/analysis/configs/run_all.yaml with-sim`)
 because it is a slow Monte Carlo study.
 
 | File | What it's for |
@@ -57,10 +58,10 @@ because it is a slow Monte Carlo study.
 | `power_analysis.py` | Sizing scans and the power report for the family-ladder scaling study. |
 | `multiplicity_sim.py` | Monte Carlo study of TEST and CORRECTION choice for this study. Reads the tree only for PART 2's measured design effect and writes its checkpoint into it as `multiplicity_sim_results.json`. |
 | `posterior_power.py` | Posterior verdicts and paired bootstrap intervals for `notebooks/statistical_analyses.ipynb`. |
-| `run_all.py` | The driver: runs `power_analysis.py`, then `multiplicity_sim.py` with `--with-sim`. |
+| `run_all.py` | The driver: runs `power_analysis.py`, then `multiplicity_sim.py` with `with_sim: true`. |
 
 `induction_results.py` stands outside the chain: it writes the paper's accuracy table
-from a results folder that `python -m smolbench.induction.repro fetch` downloads, not
+from a results folder that the `fetch` run of `smolbench.induction.repro` downloads, not
 from `results/`. The root `README.md` explains how to run it.
 
 ## What determined the procedure

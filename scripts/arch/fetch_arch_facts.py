@@ -2,18 +2,17 @@
 
 Uses deploy-spec revision pins so moving branch tips cannot alter audited KV
 figures; config wins over model cards because it matches served weights.
-Retains pinned and resolved SHAs to detect moved or deleted pins. ``--check``
+Retains pinned and resolved SHAs to detect moved or deleted pins. ``check: true``
 writes nothing on a mismatch, preserving prior audit files.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 # Use the documented API to resolve revision pins to commit SHAs.
 from huggingface_hub import HfApi, hf_hub_download
@@ -24,6 +23,7 @@ _REPO_ROOT = _HERE.parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 
 from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS  # noqa: E402
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
 
 #: Exclude the smoke-test entry from the study roster.
 _SMOKE_KEY = "qwen2.5-1.5b"
@@ -486,22 +486,23 @@ def cross_check(facts: Dict[str, Any]) -> List[str]:
     return problems
 
 
-def main() -> int:
+class FetchRun(RunModel):
+    """The one key of a run file."""
+
+    #: Compare with ``tests/fixtures/roster_configs.json``, and each record's pinned with its
+    #: resolved revision.
+    check: bool = False
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
     """Fetch architecture facts and optionally cross-check their pinned revisions."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--check",
-        action="store_true",
-        help="cross-check against tests/fixtures/roster_configs.json "
-        "and each record's pinned vs. resolved revision",
-    )
-    args = parser.parse_args()
+    run = run_from_argv(FetchRun, argv)
 
     bundle = collect()
     failures = [k for k, v in bundle["facts"].items() if "error" in v]
 
     # Check first so mismatches preserve prior audit files.
-    if args.check:
+    if run.check:
         problems = cross_check(bundle["facts"])
         if problems:
             print("\nCROSS-CHECK MISMATCHES:")

@@ -14,10 +14,12 @@ Environment knobs (``keys.env`` or the fleet's per-lane export):
 - ``EC2_EXPERIMENT_TAG``: fleet-exported base tag; defaults to the study's
   ``standalone_tag``.
 
+The only command-line word is ``--teardown``, which terminates this experiment's EC2
+instance and exits. It is for standalone use: under the fleet the supervisor owns lifecycle.
+
 Replacing these knobs with a config file logged per replication is issue #62.
 """
 
-import argparse
 import logging
 import os
 import string
@@ -104,6 +106,7 @@ SHARD = _parse_shard("INDUCTION_SHARD")
 from smolbench.core import Numeric
 from smolbench.core.experiment import validate_experiment_tag
 from smolbench.core.ec2 import lifecycle as ec2
+from smolbench.core.run_config import RunModel, run_from_argv
 from smolbench.core.study_config import (
     StudyParams,
     load_study_config,
@@ -439,23 +442,12 @@ def main(argv: Optional[list[str]] = None) -> None:
     Provisions only when selected models have outstanding replicates.
 
     Args:
-        argv: CLI arguments, exposed so tests or notebooks can call without a
+        argv: Command-line words, exposed so tests or notebooks can call without a
             subprocess.
     """
-    parser = argparse.ArgumentParser(
-        description="Family-ladder scaling induction study driver."
-    )
-    parser.add_argument(
-        "--teardown",
-        action="store_true",
-        help=(
-            "Terminate this experiment's EC2 instance and exit. Standalone "
-            "use only: under the fleet the supervisor owns lifecycle."
-        ),
-    )
-    args = parser.parse_args(argv)
-
-    if args.teardown:
+    # The run itself has no keys: the environment describes it (see the module docstring).
+    _, given = run_from_argv(RunModel, argv, switches=("--teardown",))
+    if given:
         EXPERIMENT.teardown()
         return
 

@@ -4,32 +4,32 @@
 length `m` and serving settings of every model, a SHA-256 digest of every rendered theory, and
 the published pass rates. `render` regenerates a model's rung from its seeds and checks it
 against the digests, so a verified rung is byte-identical to the served prompts. `command`
-prints the vLLM serve command (for self-hosted models) and the sweep command with the
-protocol's settings. `report` summarizes result rows next to the published numbers.
+prints the vLLM serve command (for self-hosted models), then the sweep's run file with the
+protocol's settings and the sweep command. `report` summarizes result rows next to the published numbers.
 
-Example:
-    python -m smolbench.deduction.horn.repro models
-    python -m smolbench.deduction.horn.repro render --model glm-4.7 --out rungs/m48
-    python -m smolbench.deduction.horn.repro verify rungs/m48 --m 48
-    python -m smolbench.deduction.horn.repro command --model glm-4.7 --rung rungs/m48 \\
-        --out rows.jsonl
-    python -m smolbench.deduction.horn.repro report rows.jsonl
-    python -m smolbench.deduction.horn.repro check-data <results folder>
+    python -m smolbench.deduction.horn.repro <config.yaml> <run-name>
+
+A run's `command` is `models`, `render`, `verify`, `command`, `check-data` or `report`; `ReproRun`
+lists the keys of each, and `configs/repro.yaml` holds an example of each.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import random
 import shlex
 import sys
 from pathlib import Path
+from typing import Annotated, Literal, Optional, Union
+
+from pydantic import Field, model_validator
+from ruamel.yaml import YAML
 
 from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
+from smolbench.core.run_config import RunModel, run_from_argv
 
-from .cli import build_theory, parse_seeds, write_seed
+from .cli import Seeds, build_theory, parse_seeds, write_seed
 from .render import ARMS, Tokenizer
 from .stats import arm_order, contrast, format_p, load_rows, pass_rate
 
@@ -163,40 +163,25 @@ def serve_command(key: str) -> list[str]:
     ]  # fmt: skip
 
 
-def sweep_command(key: str, rung: Path, out: Path, endpoint: str | None, api_key: str | None) -> list[str]:
-    """Build the sweep command that runs `key` on `rung` with the protocol's settings."""
+def sweep_run(key: str, rung: Path, out: Path, endpoint: str | None = None) -> tuple[str, dict]:
+    """Return the sweep script for `key` and the keys of its run on `rung` with the protocol's settings."""
     proto = load_protocol()
     entry = model_entry(key)
-    samp = proto["sampling"]
-    common = [
-        "--rung-dir", str(rung),
-        "--seeds", proto["seeds"],
-        "--replicates", str(proto["replicates"]),
-        "--max-tokens", str(samp["max_tokens"]),
-        "--temperature", str(samp["temperature"]),
-        "--context-length", str(samp["context_length"]),
-        "--scoring", proto["scoring"],
-        "--out", str(out),
-    ]  # fmt: skip
+    common = {
+        "spec_key": key,
+        "rung_dir": str(rung),
+        "seeds": proto["seeds"],
+        "replicates": proto["replicates"],
+        **proto["sampling"],
+        "scoring": proto["scoring"],
+        "out": str(out),
+    }
     if entry["backend"] == "bedrock":
-        cmd = [
-            "python", BEDROCK_SWEEP,
-            "--model", entry["bedrock_model_id"],
-            "--spec-key", key,
-            "--region", entry["bedrock_region"],
-        ]  # fmt: skip
+        run = {"model": entry["bedrock_model_id"], "region": entry["bedrock_region"], **common}
         if entry.get("bedrock_extra_fields"):
-            cmd += ["--extra-fields", json.dumps(entry["bedrock_extra_fields"])]
-        return cmd + common
-    cmd = [
-        "python", SWEEP,
-        "--endpoint", endpoint or "http://127.0.0.1:8000/v1",
-        "--model", key,
-        "--spec-key", key,
-    ]  # fmt: skip
-    if api_key:
-        cmd += ["--api-key", api_key]
-    return cmd + common
+            run["extra_fields"] = entry["bedrock_extra_fields"]
+        return BEDROCK_SWEEP, run
+    return SWEEP, {"endpoint": endpoint or "http://127.0.0.1:8000/v1", "model": key, **common}
 
 
 def report(paths: list[Path], rng_seed: int = 0) -> str:
@@ -245,7 +230,71 @@ def _scorings(paths: list[Path]) -> list[str]:
     return sorted(found) or ["iclr"]
 
 
-def cmd_models(_: argparse.Namespace) -> int:
+class ModelsRun(RunModel):
+    """List the models of the ICLR run."""
+
+    command: Literal["models"]
+
+
+class RenderRun(RunModel):
+    """Render a rung and verify it: `model`'s rung (its m) or the chain length `m`."""
+
+    command: Literal["render"]
+    model: Optional[str] = None
+    m: Optional[int] = None
+    #: Null means the protocol's seeds (100-199).
+    seeds: Optional[Seeds] = None
+    out: str
+
+    @model_validator(mode="after")
+    def _one_level(self) -> RenderRun:
+        if (self.model is None) == (self.m is None):
+            raise ValueError("give exactly one of model and m")
+        return self
+
+
+class VerifyRun(RunModel):
+    """Compare a rendered rung with the recorded digests."""
+
+    command: Literal["verify"]
+    rung: str
+    m: int
+    seeds: Optional[Seeds] = None
+
+
+class CommandRun(RunModel):
+    """Print the serve command, sweep run file and sweep command for a model."""
+
+    command: Literal["command"]
+    model: str
+    rung: str
+    #: Rows file the sweep writes.
+    out: str
+    #: vLLM base URL; null means http://127.0.0.1:8000/v1. Its API key goes in HORN_API_KEY.
+    endpoint: Optional[str] = None
+
+
+class CheckDataRun(RunModel):
+    """Check a results folder against its MANIFEST."""
+
+    command: Literal["check-data"]
+    data: str
+
+
+class ReportRun(RunModel):
+    """Summarize rows files next to the published values."""
+
+    command: Literal["report"]
+    rows: list[str] = Field(min_length=1)
+
+
+#: The schema of one run; ``command`` selects the model.
+ReproRun = Annotated[
+    Union[ModelsRun, RenderRun, VerifyRun, CommandRun, CheckDataRun, ReportRun], Field(discriminator="command")
+]
+
+
+def cmd_models(_: ModelsRun) -> int:
     """List the models, their chain lengths, and backends."""
     proto = load_protocol()
     print(f"{'model':28s} {'m':>3s}  {'backend':8s} {'lem':>6s} {'pad':>6s} {'both':>6s}  notes")
@@ -255,7 +304,7 @@ def cmd_models(_: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_render(a: argparse.Namespace) -> int:
+def cmd_render(a: RenderRun) -> int:
     """Render a rung and check it against the recorded digests."""
     proto = load_protocol()
     m = a.m if a.m is not None else model_entry(a.model)["m"]
@@ -269,7 +318,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     return _print_verify(out, m, seeds)
 
 
-def cmd_verify(a: argparse.Namespace) -> int:
+def cmd_verify(a: VerifyRun) -> int:
     """Compare a rendered rung with the recorded digests."""
     return _print_verify(Path(a.rung), a.m, a.seeds)
 
@@ -285,8 +334,8 @@ def _print_verify(rung: Path, m: int, seeds: list[int] | None) -> int:
     return 0
 
 
-def cmd_command(a: argparse.Namespace) -> int:
-    """Print the serve command (for self-hosted models) and the sweep command."""
+def cmd_command(a: CommandRun) -> int:
+    """Print the serve command (for self-hosted models), the sweep's run file, and the sweep command."""
     entry = model_entry(a.model)
     if entry["backend"] == "vllm":
         print("# 1. Serve the model (image " + load_protocol()["vllm_image"] + "):")
@@ -294,11 +343,14 @@ def cmd_command(a: argparse.Namespace) -> int:
         print("# 2. Run the sweep:")
     else:
         print("# Run the sweep on AWS Bedrock (uses your AWS credentials):")
-    print(shlex.join(sweep_command(a.model, Path(a.rung), Path(a.out), a.endpoint, a.api_key)))
+    script, run = sweep_run(a.model, Path(a.rung), Path(a.out), a.endpoint)
+    print(f"cat > {a.model}.yaml <<'EOF'")
+    YAML().dump({"runs": {a.model: run}}, sys.stdout)
+    print(f"EOF\npython {script} {a.model}.yaml {a.model}")
     return 0
 
 
-def cmd_check_data(a: argparse.Namespace) -> int:
+def cmd_check_data(a: CheckDataRun) -> int:
     """Check a results folder against its MANIFEST checksums."""
     problems = check_data(Path(a.data))
     for p in problems:
@@ -307,44 +359,26 @@ def cmd_check_data(a: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
-def cmd_report(a: argparse.Namespace) -> int:
+def cmd_report(a: ReportRun) -> int:
     """Summarize result rows next to the published values."""
     print(report([Path(p) for p in a.rows]))
     return 0
 
 
+COMMANDS = {
+    "models": cmd_models,
+    "render": cmd_render,
+    "verify": cmd_verify,
+    "command": cmd_command,
+    "check-data": cmd_check_data,
+    "report": cmd_report,
+}
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Run the CLI entry point."""
-    p = argparse.ArgumentParser(prog="horn-repro", description=(__doc__ or "").split("\n\n")[0])
-    sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("models", help="list the models of the ICLR run").set_defaults(func=cmd_models)
-    pr = sub.add_parser("render", help="render a rung and verify it")
-    g = pr.add_mutually_exclusive_group(required=True)
-    g.add_argument("--model", help="render this model's rung (its m)")
-    g.add_argument("--m", type=int, help="render this chain length")
-    pr.add_argument("--seeds", type=parse_seeds, default=None, help="default: the protocol's seeds (100-199)")
-    pr.add_argument("--out", required=True)
-    pr.set_defaults(func=cmd_render)
-    pv = sub.add_parser("verify", help="compare a rendered rung with the recorded digests")
-    pv.add_argument("rung")
-    pv.add_argument("--m", type=int, required=True)
-    pv.add_argument("--seeds", type=parse_seeds, default=None)
-    pv.set_defaults(func=cmd_verify)
-    pc = sub.add_parser("command", help="print the serve and sweep commands for a model")
-    pc.add_argument("--model", required=True)
-    pc.add_argument("--rung", required=True)
-    pc.add_argument("--out", required=True, help="rows file the sweep writes")
-    pc.add_argument("--endpoint", default=None, help="vLLM base URL (default http://127.0.0.1:8000/v1)")
-    pc.add_argument("--api-key", default=None)
-    pc.set_defaults(func=cmd_command)
-    pd = sub.add_parser("check-data", help="check a results folder against its MANIFEST")
-    pd.add_argument("data")
-    pd.set_defaults(func=cmd_check_data)
-    prep = sub.add_parser("report", help="summarize rows next to the published values")
-    prep.add_argument("rows", nargs="+")
-    prep.set_defaults(func=cmd_report)
-    a = p.parse_args(argv)
-    return a.func(a)
+    """Run the command a run file describes."""
+    a = run_from_argv(ReproRun, argv)
+    return COMMANDS[a.command](a)
 
 
 if __name__ == "__main__":

@@ -16,22 +16,21 @@ behind the paper table) and writes under ``<out>/<scoring>/``:
 
 Statistics: The unit is the cell mean over replicates (pass@1), paired by theory seed.
 A pass rate is the mean over seeds of per-seed pass@1; its ``±`` is the half-width of a
-95% percentile bootstrap CI over seeds (``--spread sd`` prints the sd over seeds
+95% percentile bootstrap CI over seeds (``spread: sd`` prints the sd over seeds
 instead; ``horn_table.tex`` always prints sd). A delta is the mean seed-paired
 difference in points with a 95% bootstrap CI and a sign-flip permutation p-value
 (``smolbench.deduction.horn.stats.contrast``).
 
 Scoring: Each row holds its verdict under both scoring modes
-(``smolbench.deduction.horn.extract``): ``--scoring iclr`` uses the verdicts from the
-ICLR 2027 submission, and ``--scoring default`` uses the default extractor.
+(``smolbench.deduction.horn.extract``): ``scoring: iclr`` uses the verdicts from the
+ICLR 2027 submission, and ``scoring: default`` uses the default extractor.
 
-Example:
-    horn_results.py --data DIR [--scoring iclr|default] [--out DIR] [--spread ci|sd]
+Usage: ``horn_results.py <config.yaml> <run-name>``; ``ResultsRun`` lists the keys, for example
+``runs: {iclr: {data: <results folder>, scoring: iclr}}``.
 """
 
 from __future__ import annotations
 
-import argparse
 import collections
 import json
 import random
@@ -39,13 +38,16 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated, Literal
 
 import numpy as np
+from pydantic import Field
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
 from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.extract import DEFAULT_SCORING, SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.stats import contrast  # noqa: E402
 from smolbench.induction.repro import load_protocol  # noqa: E402
@@ -648,22 +650,32 @@ def write_outputs(res: Results, out: Path = OUT, spread: str = "ci", with_n: boo
     return written
 
 
-def arg_parser(doc: str | None) -> argparse.ArgumentParser:
-    """Return the options shared by the Horn scripts, described by the first paragraph of ``doc``."""
-    ap = argparse.ArgumentParser(description=(doc or "").split("\n\n", maxsplit=1)[0])
-    ap.add_argument("--data", type=Path, required=True, help="the released results folder")
-    ap.add_argument("--scoring", choices=list(SCORING_MODES), default=DEFAULT_SCORING)
-    ap.add_argument("--out", type=Path, default=OUT, help="outputs go to <out>/<scoring>/")
-    return ap
+#: A path written as text in the run file (strict mode alone takes only ``Path`` objects).
+FilePath = Annotated[Path, Field(strict=False)]
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = arg_parser(__doc__)
-    ap.add_argument("--spread", choices=("ci", "sd"), default="ci", help="what ± means in the arm columns")
-    ap.add_argument("--no-n", action="store_true", help="drop the n column from the LaTeX table")
-    ap.add_argument("--no-figures", action="store_true")
-    a = ap.parse_args(argv)
+class HornRun(RunModel):
+    """The keys shared by the Horn scripts."""
 
+    #: The released results folder.
+    data: FilePath
+    scoring: Literal[SCORING_MODES] = DEFAULT_SCORING
+    #: Outputs go to ``<out>/<scoring>/``.
+    out: FilePath = OUT
+
+
+class ResultsRun(HornRun):
+    """The keys of this script."""
+
+    #: What ± means in the arm columns.
+    spread: Literal["ci", "sd"] = "ci"
+    #: Drop the n column from the LaTeX table.
+    no_n: bool = False
+    no_figures: bool = False
+
+
+def run(a: ResultsRun) -> int:
+    """Write the tables and figures of one run and print the markdown ones."""
     if not a.no_figures:
         use_agg()
     res = run_pipeline(a.data, a.scoring)
@@ -677,6 +689,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"- {line}")
     print("\nWrote " + ", ".join(str(p) for p in written))
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the entry of a run file that ``argv`` names (``<config.yaml> <run-name>``)."""
+    return run(run_from_argv(ResultsRun, argv))
 
 
 if __name__ == "__main__":

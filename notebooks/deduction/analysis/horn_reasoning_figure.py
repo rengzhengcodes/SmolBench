@@ -11,7 +11,7 @@ of tokens). Deduction ratios come from the released Horn rows through
 rows is left out.
 No interval is drawn: the induction side has none.
 
-usage: horn_reasoning_figure.py --data DIR [--scoring iclr|default] [--out DIR]
+usage: ``horn_reasoning_figure.py <config.yaml> <run-name>``; ``horn_results.HornRun`` lists the keys.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import horn_results as hr  # noqa: E402
 
 from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
+from smolbench.core.run_config import run_from_argv  # noqa: E402
 
 #: Induction reasoning-length table: model -> (high density, high density + whitespace,
 #: low density) mean output tokens in thousands.
@@ -110,13 +111,13 @@ def figure(res: hr.Results, out: Path):
     return detail
 
 
-def main(argv: list[str] | None = None) -> int:
-    a = hr.arg_parser(__doc__).parse_args(argv)
-    a.out = a.out / a.scoring
-    a.out.mkdir(parents=True, exist_ok=True)
+def run(a: hr.HornRun) -> int:
+    """Save the figure of one run and print its ratios."""
+    out = a.out / a.scoring
+    out.mkdir(parents=True, exist_ok=True)
     use_agg()
     res = hr.run_pipeline(a.data, scoring=a.scoring)
-    detail = figure(res, a.out)
+    detail = figure(res, out)
     print("| Model | + irrelevant: induction | deduction | average | low density: induction | deduction | average |")
     print("|---|---|---|---|---|---|---|")
     for name, v in detail.items():
@@ -125,8 +126,13 @@ def main(argv: list[str] | None = None) -> int:
             i, d, g = v.get(arm, (float("nan"),) * 3)
             cells += [f"{(i - 1) * 100:+,.0f}%", f"{(d - 1) * 100:+,.0f}%", f"{(g - 1) * 100:+,.0f}%"]
         print(f"| {name} | " + " | ".join(cells) + " |")
-    print(f"\nWrote {a.out / 'reasoning_length_increase.png'} and .pdf")
+    print(f"\nWrote {out / 'reasoning_length_increase.png'} and .pdf")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the entry of a run file that ``argv`` names (``<config.yaml> <run-name>``)."""
+    return run(run_from_argv(hr.HornRun, argv))
 
 
 if __name__ == "__main__":

@@ -50,11 +50,13 @@ arms, each model's pinned checkpoint, a SHA-256 digest of each seed's published 
 the published accuracies. `repro.py` reads it:
 
 ```
-python -m smolbench.induction.repro models
-python -m smolbench.induction.repro fetch --out <results folder>
-python -m smolbench.induction.repro check-data <results folder>
-python -m smolbench.induction.repro report <results folder>
+python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml models
+python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml fetch
+python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml check-data
+python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml report
 ```
+
+The [run file](../../README.md#run-files) names the results folder, `smolbench-induction-data`.
 
 `fetch` copies an `induction/` prefix (the public one, or your own run's bucket) into a
 local folder with the store's key layout. `notebooks/induction/analysis/induction_results.py`

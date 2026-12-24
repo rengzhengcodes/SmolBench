@@ -1,11 +1,14 @@
 """CLI: render the four arms of a rung to a directory, or check an answer.
 
-    python -m smolbench.deduction.horn.cli render --seeds 100-129 --m 12 --out rungs/m12
-    python -m smolbench.deduction.horn.cli check rungs/m12/s0100/lem answer.md
+    python -m smolbench.deduction.horn.cli <config.yaml> <run-name>
+
+    runs:
+      m12: {command: render, seeds: 100-129, m: 12, out: rungs/m12}
+      answer: {command: check, arm_dir: rungs/m12/s0100/lem, answer: answer.md}
 
 A rung is defined by its chain length ``m``: the library holds the ``m`` chain
-lemmas and ``5 m`` open alternatives (``--alt-per-lemma``), and every lemma's
-derivation tree has depth 2 (``--height``), so the prompt size follows from
+lemmas and ``5 m`` open alternatives (``alt_per_lemma``), and every lemma's
+derivation tree has depth 2 (``height``), so the prompt size follows from
 ``m``. Layout: ``<out>/s<seed>/theory.json`` and
 ``<out>/s<seed>/<arm>/{prompt.md,system.md,meta.json}``. Every rendered arm
 is certified before it is written.
@@ -13,11 +16,15 @@ is certified before it is written.
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from typing import Annotated, Literal, Union
+
+from pydantic import AfterValidator, BeforeValidator, Field, NonNegativeInt
+
+from smolbench.core.run_config import RunModel, run_from_argv
 
 from .checker import certify, designed_proof, verify
 from .render import ARMS, Rendered, Tokenizer, check_arm, render
@@ -33,7 +40,7 @@ def parse_seeds(spec: str) -> list[int]:
     Duplicates are removed while preserving first occurrence.
 
     Raises:
-        argparse.ArgumentTypeError: If spec is malformed or a range is inverted.
+        ValueError: If spec is malformed or a range is inverted.
     """
     out: list[int] = []
     for part in spec.split(","):
@@ -43,11 +50,47 @@ def parse_seeds(spec: str) -> list[int]:
         except ValueError:
             first, last = 0, -1
         if last < first:
-            raise argparse.ArgumentTypeError(
+            raise ValueError(
                 f"bad seed list {spec!r}: {part!r} is neither a seed nor a range such as 100-129"
             )
         out += range(first, last + 1)
     return list(dict.fromkeys(out))
+
+
+#: Seeds in a run file: a list, or text such as ``100-129``; repeats are dropped.
+Seeds = Annotated[
+    list[NonNegativeInt],
+    Field(min_length=1),
+    AfterValidator(lambda v: list(dict.fromkeys(v))),
+    BeforeValidator(lambda v: parse_seeds(v) if isinstance(v, str) else v),
+]
+
+
+class RenderRun(RunModel):
+    """Render the arms of a rung."""
+
+    command: Literal["render"]
+    seeds: Seeds = list(range(100, 130))
+    #: Chain length.
+    m: int = 12
+    #: Derivation tree depth (>= 2).
+    height: int = DEFAULT_HEIGHT
+    #: Open alternatives per chain lemma.
+    alt_per_lemma: int = DEFAULT_ALT_PER_LEMMA
+    arms: list[Literal[ARMS]] = Field(list(ARMS), min_length=1)
+    out: str
+
+
+class CheckRun(RunModel):
+    """Check an answer file against a rendered arm directory."""
+
+    command: Literal["check"]
+    arm_dir: str
+    answer: str
+
+
+#: The schema of one run; ``command`` selects the model.
+HornRun = Annotated[Union[RenderRun, CheckRun], Field(discriminator="command")]
 
 
 def build_theory(seed: int, m: int, height: int = 2, alt_per_lemma: int = 5) -> Theory:
@@ -78,7 +121,7 @@ def write_seed(out: Path, theory: Theory, arms: list[str], tok: Tokenizer) -> li
     if tj.exists() and Theory.from_json(tj.read_text(encoding="utf-8")).to_json() != text:
         raise RuntimeError(
             f"{tj} exists with a different theory; rendering into it would desynchronize "
-            "arms already rendered there. Use a new --out directory."
+            "arms already rendered there. Use a new out directory."
         )
     tj.write_text(text, encoding="utf-8")
     rows = []
@@ -114,7 +157,7 @@ def write_seed(out: Path, theory: Theory, arms: list[str], tok: Tokenizer) -> li
     return rows
 
 
-def cmd_render(a: argparse.Namespace) -> int:
+def cmd_render(a: RenderRun) -> int:
     """Render every seed and arm and print a per-arm summary."""
     tok = Tokenizer()
     rows: list[dict] = []
@@ -137,7 +180,7 @@ def cmd_render(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_check(a: argparse.Namespace) -> int:
+def cmd_check(a: CheckRun) -> int:
     """Verify an answer file against a rendered arm directory and print the JSON result.
 
     Reads only ``theory.json`` and ``meta.json``; the prompt files may be absent.
@@ -151,32 +194,9 @@ def cmd_check(a: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments and run the selected subcommand."""
-    p = argparse.ArgumentParser(prog="horn")
-    sub = p.add_subparsers(dest="cmd", required=True)
-    pr = sub.add_parser("render")
-    pr.add_argument(
-        "--seeds", type=parse_seeds, default="100-129", help="comma list or a-b ranges"
-    )
-    pr.add_argument("--m", type=int, default=12, help="chain length")
-    pr.add_argument(
-        "--height", type=int, default=DEFAULT_HEIGHT, help="derivation tree depth (>= 2)"
-    )
-    pr.add_argument(
-        "--alt-per-lemma",
-        type=int,
-        default=DEFAULT_ALT_PER_LEMMA,
-        help="open alternatives per chain lemma",
-    )
-    pr.add_argument("--arms", nargs="+", default=list(ARMS), choices=list(ARMS))
-    pr.add_argument("--out", required=True)
-    pr.set_defaults(func=cmd_render)
-    pc = sub.add_parser("check")
-    pc.add_argument("arm_dir")
-    pc.add_argument("answer")
-    pc.set_defaults(func=cmd_check)
-    a = p.parse_args(argv)
-    return a.func(a)
+    """Run the command a run file describes."""
+    a = run_from_argv(HornRun, argv)
+    return cmd_render(a) if a.command == "render" else cmd_check(a)
 
 
 if __name__ == "__main__":

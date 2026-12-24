@@ -1,0 +1,3 @@
+# The sizing report followed by the slow simulation (keys: run_all.AnalysisRun).
+runs:
+  with-sim: {with_sim: true}

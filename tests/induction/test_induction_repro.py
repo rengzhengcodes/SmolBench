@@ -1,14 +1,16 @@
 """Reproduction of the induction table (``induction.repro``, ``induction_results.py``)."""
 
 import json
+from pathlib import Path
 
 import pytest
-import yaml
 
 from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
+from smolbench.core.quiz import yaml_dumps, yaml_loads
+from smolbench.core.run_config import load_run
 from smolbench.induction import repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
-from tests._paths import NOTEBOOKS, load_by_path
+from tests._paths import NOTEBOOKS, REPO_ROOT, load_by_path
 from tests.fakes import FakeAws
 
 ARMS = ("intens", "noise_intens", "extens")
@@ -30,8 +32,15 @@ def _write(data, model, seed, arm, correct, stamp=STAMP, null=0):
     path = data / "induction" / model / f"seed={seed}" / f"{arm}--{stamp}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     scores = [1] * correct + [None] * null + [0] * (9 - correct - null)
-    path.write_text(yaml.safe_dump({"marks": [{"score": score} for score in scores]}))
+    path.write_text(yaml_dumps({"marks": [{"score": score} for score in scores]}))
     return path
+
+
+def _argv(tmp_path, **keys):
+    """The command line of a run file whose one entry holds ``keys``."""
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml_dumps({"runs": {"one": keys}}))
+    return [str(config), "one"]
 
 
 @pytest.fixture()
@@ -78,7 +87,7 @@ def test_selection_scoring_cells_and_report(data):
     assert "0.948  0.100" in text and "+83.3" in text
     assert repro.replicate_accuracy(_write(data, "m", 0, "intens", 4, null=2)) == 4 / 9
     short = data / "short.yaml"
-    short.write_text(yaml.safe_dump({"marks": [{"score": 1}]}))
+    short.write_text(yaml_dumps({"marks": [{"score": 1}]}))
     with pytest.raises(ValueError, match="1 marks, expected 9"):
         repro.replicate_accuracy(short)
 
@@ -129,10 +138,10 @@ def test_results_script_checks_the_data_then_writes_the_tables(data, tmp_path, c
     assert mod.spread_of(0.1, 4, "ci") == pytest.approx(3.182 * 0.1 / 2)
     assert mod.fmt_delta(-0.4) == "$-0.4$" and mod.fmt_delta(3.0) == "3.0"
     out = tmp_path / "out"
-    argv = ["--data", str(data), "--out", str(out)]
-    assert mod.main(argv) == 1
-    assert "pass --skip-check" in capsys.readouterr().out
-    assert mod.main([*argv, "--skip-check"]) == 0
+    keys = {"data": str(data), "out": str(out)}
+    assert mod.main(_argv(tmp_path, **keys)) == 1
+    assert "set skip_check: true" in capsys.readouterr().out
+    assert mod.main(_argv(tmp_path, **keys, skip_check=True)) == 0
     tex = (out / "induction_table.tex").read_text(encoding="utf-8")
     assert tex.startswith("% The induction table in the ICLR 2027 submission was improperly captioned.")
     for suffix in ("", "-2sd", "-ci95"):
@@ -144,6 +153,29 @@ def test_results_script_checks_the_data_then_writes_the_tables(data, tmp_path, c
     assert list(summary["models"]) == ["gemma-4-e2b", "glm-4.7"]
     assert summary["models"]["glm-4.7"]["deltas"]["intens-extens"] == pytest.approx(66.7)
     assert "0 of 16 cells match" in capsys.readouterr().out
+    committed = NOTEBOOKS / "induction" / "analysis" / "configs" / "iclr.yaml"
+    assert not load_run(committed, "table", mod.TableRun).skip_check
+
+
+def test_the_commands_run_from_a_run_file(data, tmp_path, monkeypatch, capsys):
+    path = REPO_ROOT / "smolbench" / "induction" / "configs" / "iclr.yaml"
+    runs = {name: load_run(path, name, repro.ReproRun) for name in yaml_loads(path.read_text())["runs"]}
+    assert {run.command for run in runs.values()} == set(repro.COMMANDS)
+    assert repro.main([str(path), "models"]) == 0 and "glm-4.7" in capsys.readouterr().out
+    assert repro.main(_argv(tmp_path, command="report", data=str(data))) == 0
+    assert "== glm-4.7: 3 seeds" in capsys.readouterr().out
+    assert repro.main(_argv(tmp_path, command="check-data", data=str(data))) == 1
+    fetched = []
+    monkeypatch.setattr(repro, "s3_client", lambda *args: args)
+    monkeypatch.setattr(repro, "fetch", lambda *args: fetched.append(args) or (0, 0))
+    assert repro.main(_argv(tmp_path, command="fetch", out="o")) == 0
+    assert repro.main(_argv(tmp_path, command="fetch", out="o", bucket="b", prefix="/runs/")) == 0
+    proto = repro.load_protocol()
+    public = (proto["bucket"], proto["region"])
+    assert fetched == [(Path("o"), public[0], "", public), (Path("o"), "b", "runs", ("b", None))]
+    for argv in ([], _argv(tmp_path, command="fetch"), _argv(tmp_path, command="models", out="o")):
+        with pytest.raises(SystemExit, match="command|out"):
+            repro.main(argv)
 
 
 def test_review_arm_is_reported_when_present_but_not_in_the_published_protocol(tmp_path):

@@ -123,9 +123,9 @@ takes the final block of step lines. There are two scoring modes:
   (`</think>`, `[/THINK]`), a horizontal rule (`--` or longer) or a markdown heading
   still ends the block, so a draft above it is not scored.
 
-The drivers take `--scoring` (default `default`) and store it in each row.
-`notebooks/deduction/analysis/horn_results.py --data <data-dir> --scoring iclr|default`
-reports either mode from the same rows: `iclr` keeps the stored verdicts, and `default`
+The drivers take the key `scoring` (default `default`) and store it in each row.
+`notebooks/deduction/analysis/horn_results.py`, with a run such as
+`{data: <data-dir>, scoring: iclr}`, reports either mode from the same rows: `iclr` keeps the stored verdicts, and `default`
 uses each row's saved `scoring_default` verdict. On the 16-model roster, `default`
 changes gemma-4-e2b (both 45.7 to 62.3, disc 60.7 to 80.0) and Ministral-3B
 (lem 33.3 to 29.7), and every other model by 1.3 points or less.
@@ -140,10 +140,12 @@ added rules never fire and derive nothing new.
 ## 6. Rendering a rung
 
 ```
-python -m smolbench.deduction.horn.cli render --seeds 100-199 --m 12 --out rungs/m12
+python -m smolbench.deduction.horn.cli smolbench/deduction/horn/configs/cli.yaml m12
 ```
 
-writes `<out>/s<seed>/theory.json` and `<out>/s<seed>/<arm>/{prompt.md,system.md,meta.json}`
+runs `m12: {command: render, seeds: 100-199, out: rungs/m12}` (`m` defaults to 12; see
+[Run files](../../../README.md#run-files)). It writes
+`<out>/s<seed>/theory.json` and `<out>/s<seed>/<arm>/{prompt.md,system.md,meta.json}`
 for the four arms of every seed, and certifies each arm before it is written. Seeds are a
 comma list of numbers and `a-b` ranges. `meta.json` holds what the checker needs (rule
 ids by line, facts, goal), the certificate, the designed proof and the tree depths. The
@@ -156,12 +158,12 @@ same `m` gives the same files, byte for byte, on any machine. The same seed at d
 Served models: `scripts/deduction/horn/sweep.py` sends each cell (arm x seed x replicate)
 as one chat completion to an OpenAI-compatible endpoint (vLLM), with the system prompt,
 temperature 0.7, the roster model's thinking arguments, and no tools. The output cap is
-`--max-tokens` (default 32,768; the ICLR runs used 131,072), cut per cell so that prompt
-and output fit `--context-length` (131,072). The answer is extracted under `--scoring`
+`max_tokens` (default 32,768; the ICLR runs used 131,072), cut per cell so that prompt
+and output fit `context_length` (131,072). The answer is extracted under `scoring`
 (section 5), and `finish_reason = length` scores as a failure. Rows go to a JSONL file,
 keyed by (model, rung, arm, seed, replicate); rerunning the same command resumes, and a
 second sweep on the same file is refused. `bedrock_sweep.py` does the same over the AWS
-Bedrock Converse API (`--extra-fields '{"reasoning_effort": "high"}'` switches thinking
+Bedrock Converse API (`extra_fields: {reasoning_effort: high}` switches thinking
 on for GLM-4.7, DeepSeek-V3.1 and Nemotron-3).
 
 Design: 100 theories (seeds 100-199) x 3 replicates per arm, paired by theory. Per model,
@@ -171,7 +173,7 @@ calibrated relative in the same family), steps up the ladder m in {1, 2, 3, 4, 6
 12, 16, 20, 24, 32, 48, 64, 96, 192} while more than 8 of 10 pass and down while fewer than
 7 pass, and stops when 7 or 8 pass, when the target is bracketed by a level already run,
 or at the ladder's end. The pick is the level nearest the target crossing of a logistic
-fit over the levels run (`calibration_pick.py`; `--target` is 0.75 in `calibrate_m.py`
+fit over the levels run (`calibration_pick.py`; `target` is 0.75 in `calibrate_m.py`
 and 0.70 in `calibration_pick.py`). Two models ran this search: `deepseek-v4-flash` and
 `qwen3.5-397b-a17b` (whose m was then set by hand). The other 14 ran a longer ladder
 (up to 17 levels) on seeds 200-229, with up to 30 theories per level; the levels and
@@ -186,8 +188,8 @@ Unit: the per-seed pass rate (mean over replicates), paired by seed across arms
 difference in percentage points with a 95% percentile bootstrap CI over seeds and a
 two-sided sign-flip permutation p-value (exact up to 16 seeds, else 20,000 Monte Carlo
 draws). The reported contrasts are relative to `both` (low density): `lem − both`,
-`pad − both` and `disc − both`. `python -m smolbench.deduction.horn.repro report
-<rows.jsonl>...` prints them for any rows files. The paper tables and figures come from
+`pad − both` and `disc − both`. A `report` run of
+`repro.py` prints them for the files listed under `rows`. The paper tables and figures come from
 `notebooks/deduction/analysis/make_figures.py` (section 9).
 
 ## 9. Reproducing the ICLR 2027 results
@@ -199,8 +201,11 @@ paper's Horn table, and the calibration runs (`README.md` in the folder describe
 layout and fields). To regenerate the tables and figures:
 
 ```
-python notebooks/deduction/analysis/make_figures.py --data <results-folder> --out results
+python notebooks/deduction/analysis/make_figures.py notebooks/deduction/analysis/configs/iclr.yaml figures
 ```
+
+The run file expects the folder at `smolbench-horn-data-v1` in the repository root; change
+`data` if it is elsewhere.
 
 This checks the folder against its `MANIFEST.json`, then writes the paper table
 (`horn_table.tex`), the full table, the summary, the ladder figures, the proof-route
@@ -214,24 +219,24 @@ the submitted ones byte for byte (PDFs up to their embedded creation date).
 scoring, each model's chain length and serving settings (the pinned checkpoint revision
 of every self-hosted model, the Bedrock model id and request fields otherwise), a SHA-256
 digest of every served theory, and the published pass rates under both scoring modes.
-`repro.py` reads it.
+`repro.py` reads it. The runs below are in `configs/repro.yaml`; edit them for another model.
 
 1. Check the pipeline offline, with no model (about ten seconds):
 
    ```
-   python scripts/deduction/horn/demo.py --out /tmp/horn_demo
-   python scripts/deduction/horn/demo.py --out /tmp/horn_demo --style interleaved
+   python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml clean
+   python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml interleaved
    ```
 
    The demo renders a small rung, serves the designed proofs from a local
    OpenAI-compatible server, runs `sweep.py` under both scoring modes and prints the
-   report. With `--style interleaved` the answers carry a prose line between steps; they
+   report. With `style: interleaved` the answers carry a prose line between steps; they
    fail under `iclr` scoring and pass under `default`.
 
 2. List the models and their chain lengths:
 
    ```
-   python -m smolbench.deduction.horn.repro models
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml models
    ```
 
 3. Get a model's rung (seeds 100-199 at its `m`). The released results folder holds the
@@ -241,22 +246,23 @@ digest of every served theory, and the published pass rates under both scoring m
    was served:
 
    ```
-   python -m smolbench.deduction.horn.repro render --model glm-4.7 --out rungs/m48
-   python -m smolbench.deduction.horn.repro verify rungs/m48 --m 48
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml render
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml verify
    ```
 
-4. Print the commands that run the model with the protocol's settings. For a
-   self-hosted model, the first command serves the pinned checkpoint with vLLM (the image
-   digest is in `iclr.json`); for a Bedrock model, the sweep uses your AWS credentials:
+4. Print the sweep's run file and the commands that run the model with the protocol's
+   settings. For a self-hosted model, the first command serves the pinned checkpoint with
+   vLLM (the image digest is in `iclr.json`); for a Bedrock model, the sweep uses your AWS
+   credentials:
 
    ```
-   python -m smolbench.deduction.horn.repro command --model qwen3.5-27b --rung rungs/m64 --out rows.jsonl
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml command
    ```
 
 5. Compare the rows with the published values:
 
    ```
-   python -m smolbench.deduction.horn.repro report rows.jsonl
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml report
    ```
 
 Sampling runs at temperature 0.7, so a rerun reproduces the numbers up to sampling noise

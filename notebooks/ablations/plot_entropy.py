@@ -2,10 +2,10 @@
 
 Usage::
 
-    python notebooks/ablations/plot_entropy.py              # plot from the stored intervals
-    python notebooks/ablations/plot_entropy.py --recompute  # read the capture mirror first
+    python notebooks/ablations/plot_entropy.py  # plot from the stored intervals
+    python notebooks/ablations/plot_entropy.py notebooks/ablations/configs/plot_entropy.yaml recompute
 
-``--recompute`` reads the local mirror of the attention captures
+The second run (``recompute: true``) first reads the local mirror of the attention captures
 (``results/attention-v2``, see ``attention_replay.pull_captures``), bootstraps the
 intervals with ``attention_replay.entropy_ci`` and writes
 ``results/attention_ci--<model>.json``. Without it the figure is drawn from those files.
@@ -20,13 +20,13 @@ global-attention layers and the other models over all attention layers.
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from smolbench.core.plotting import save_fig, use_agg
+from smolbench.core.run_config import RunModel, run_from_argv
 
 _HERE = Path(__file__).resolve().parent
 RESULTS_DIR = _HERE / "results"
@@ -48,6 +48,13 @@ CONDITIONS: Tuple[Tuple[str, str, str], ...] = (
 #: Study key in the interval files, row title and index of its arm in ``CONDITIONS``.
 STUDIES: Tuple[Tuple[str, str, int], ...] = (("induction", "Induction", 1), ("horn", "Deduction", 2))
 N_BOOT = 10_000
+
+
+class PlotRun(RunModel):
+    """The keys of a plot run."""
+
+    #: Bootstrap the intervals from the capture mirror before plotting.
+    recompute: bool = False
 
 
 def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
@@ -82,7 +89,7 @@ def load_intervals(key: str) -> Dict[str, Dict[str, float]]:
     """
     path = RESULTS_DIR / f"attention_ci--{key}.json"
     if not path.exists():
-        raise FileNotFoundError(f"{path} is missing: run with --recompute")
+        raise FileNotFoundError(f"{path} is missing: run with recompute: true")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -137,12 +144,8 @@ def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    """Run the CLI and return the exit status."""
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--recompute", action="store_true",
-                        help="bootstrap the intervals from the capture mirror before plotting")
-    args = parser.parse_args(argv)
-    if args.recompute:
+    """Run the plot that ``[<config.yaml> [<run-name>]]`` describes and return the exit status."""
+    if run_from_argv(PlotRun, argv).recompute:
         recompute()
     for path in plot():
         print(f"wrote {path}")

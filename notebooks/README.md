@@ -17,7 +17,7 @@ notebooks/
     analysis/                   the study's design analyses and accuracy table
       study_design.py             roster, contrast tiers, test kernels and marks loader
       posterior_power.py          posterior-power and bootstrap estimators for the stats notebook
-      run_all.py                  runs power_analysis (then multiplicity_sim with --with-sim)
+      run_all.py                  runs power_analysis (then multiplicity_sim with with_sim: true)
       induction_results.py        the accuracy table, from a fetched or local results folder
   deduction/                  Horn-rule deduction benchmark
     analysis/                   tables and figures from the released results

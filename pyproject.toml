@@ -38,6 +38,15 @@ dependencies = [
     "tiktoken>=0.13",
     # Horn tables and figures (notebooks/deduction/analysis/horn_*.py).
     "matplotlib>=3.9",
+    # smolbench.core.run_config validates YAML run files against the model a
+    # driver declares (strict types, unknown keys refused).
+    "pydantic>=2.9",
+    # smolbench.core.run_config reads run files with ruamel.yaml because it
+    # refuses a repeated key; pydantic keeps the last one. smolbench.core.quiz
+    # reads and writes result files with it, and subclasses its resolver,
+    # constructor, representer and emitter to keep those files byte-identical,
+    # hence the pin to 0.19.x.
+    "ruamel.yaml>=0.19.1,<0.20",
 ]
 
 [project.optional-dependencies]
@@ -76,12 +85,7 @@ aws = [
 # stack.
 notebook = [
     "ipykernel>=7.2.0",
-    # Runtime libraries the checked-in notebooks import directly:
-    #   - PyYAML (`import yaml`) backs Marks.dump/Marks.load result
-    #     serialization. Pinned to a version with cp312 wheels so it installs
-    #     without libyaml.
-    #   - python-dotenv (`import dotenv`) loads provider keys from keys.env.
-    "PyYAML>=6.0.3",
+    # The checked-in notebooks load provider keys from keys.env with it.
     "python-dotenv>=1.0.1",
     # The notebooks provision AWS infrastructure (EC2 spot).
     "smolbench[aws]",

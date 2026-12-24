@@ -1,0 +1,7 @@
+# The Gemma attention replays, started from the repository root with
+#   python notebooks/ablations/run_attention.py notebooks/ablations/configs/attention.yaml <run-name>
+# This prints the plan; add --approved to launch the billed box. The keys are in run_attention.AttentionRun.
+defaults: {model: gemma-4-31b}
+runs:
+  induction: {mode: summary}
+  horn: {study: horn, seeds: 100-189, arms: [lem, pad, both, tjunk], reps: 0-2}

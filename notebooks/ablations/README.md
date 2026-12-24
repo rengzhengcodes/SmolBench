@@ -37,7 +37,8 @@ follow the ICLR rule.
 |---|---|
 | `bedrock_trio.ipynb` | The notebook: authenticate, force reasoning, check prompts, run, report |
 | `bedrock_trio.py` | Roster, endpoint switch, results store and reasoning checks over the existing run code |
-| `run_protocol.py` | The same two studies from the command line, one model and one region per process |
+| `run_protocol.py` | The same two studies as the runs of a YAML file, one model and one region per process |
+| `configs/` | [Run files](../../README.md#run-files); `protocol.yaml` is the published protocol |
 | `cap_probe.py` | Probes whether an endpoint honours an output cap above the model-card cap |
 | `attention_replay.py` | Replays stored induction and Horn transcripts through self-hosted checkpoints to capture attention (see below) |
 | `run_attention.py` | The replay from the command line: plan, launch (with `--approved`), audit |
@@ -264,16 +265,16 @@ Responses of one seed share their context, so a draw resamples whole seeds (30 f
 for Horn) and takes the mean over the responses of the drawn seeds.
 
 Every cell has all 270 responses. Twenty-four of them were captured in a second pass on
-2026-11-18 (`run_attention.py --job-ids ... --fill`):
+2026-11-18 (`run_attention.py` with `job_ids` and `fill: true`):
 
 - DeepSeek V3.1, 6 Horn cells of about 87,000 tokens: the first attempt stopped the engine,
   because vLLM bounds one model step at 300 s. The capture serve now sets
   `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS` to 3600.
 - DeepSeek V3.1, 7 Horn cells and 3 induction marks of 101,000 to 121,000 tokens: captured
-  with a 122,880-token context and `--gpu-memory-utilization 0.98`. A 131,072-token context
+  with a 122,880-token context and `gpu_memory_utilization: 0.98`. A 131,072-token context
   does not start on 8 x H200 (no memory is left for the cache).
 - Gemma 4 31B, 7 induction marks and 1 Horn cell: one rank had failed the self-check with a
-  relative error of 0.031 to 0.040. They were recaptured with `--gate-tol 0.05`; the failing
+  relative error of 0.031 to 0.040. They were recaptured with `gate_tol: 0.05`; the failing
   layers are sliding-window layers with small outputs, where the relative error is large for
   an ordinary absolute error. Their metas record the tolerance, and the audit refuses any
   tolerance above 0.05.
@@ -308,15 +309,31 @@ Open `notebooks/ablations/bedrock_trio.ipynb` with the `smolbench` kernel, set `
 cells. `SMOKE = True` runs 2 induction seeds and 2 Horn seeds × 1 replicate per model;
 `SMOKE = False` runs the full protocol. A rerun skips finished replicates and rows.
 
-The same runs from the command line, one model per process (the Horn options `--region`,
-`--rep-indices` and `--rows-label` let several regions run disjoint replicates of one
-model):
+The same runs without the notebook, one model per process. A YAML file describes the
+experiment and each process takes one entry of it:
 
 ```
-python notebooks/ablations/run_protocol.py induction --model gemma-4-31b --seeds 0-29
-python notebooks/ablations/run_protocol.py horn --model gemma-4-31b
-python notebooks/ablations/run_attention.py --model gemma-4-31b --study induction --mode summary
-python notebooks/ablations/run_attention.py --model gemma-4-31b --study horn --seeds 100-189 --arms lem pad both tjunk --reps 0-2
+python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.yaml gemma-4-31b-induction
+python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.yaml gemma-4-31b-horn
+```
+
+Leave out the run name to list the runs of a file. For a new experiment, copy
+`configs/protocol.yaml`; keys left out keep the protocol values, and the pydantic
+models `InductionRun` and `HornRun` in `run_protocol.py` list them all. Several regions can
+run disjoint replicates of one model:
+
+```yaml
+defaults: {study: horn, model: gemma-4-31b, deadline: "2026-11-16T10:30:00Z"}
+runs:
+  gemma-east-1: {rep_indices: [0, 2], rows_label: east-1}
+  gemma-east-2: {rep_indices: [1], rows_label: east-2, region: us-east-2}
+```
+
+The attention replay takes a run file too:
+
+```
+python notebooks/ablations/run_attention.py notebooks/ablations/configs/attention.yaml induction
+python notebooks/ablations/run_attention.py notebooks/ablations/configs/attention.yaml horn
 ```
 
 `run_attention.py` prints the plan and stops; it launches only with `--approved`.
@@ -324,8 +341,8 @@ python notebooks/ablations/run_attention.py --model gemma-4-31b --study horn --s
 Score the local mirror without the notebook (the notebook's report cells pull it first):
 
 ```
-python -m smolbench.induction.repro report notebooks/ablations/results/induction
-python -m smolbench.deduction.horn.repro report notebooks/ablations/results/horn/*.jsonl
+python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml report-bedrock
+python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml report-bedrock
 ```
 
 The offline tests are in `tests/ablations/`.
