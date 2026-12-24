@@ -1,0 +1,4 @@
+runs:
+  # Takes no keys. --terminate and --yes stay on the command line, so that a copied file
+  # cannot authorize a termination.
+  fleet: {}

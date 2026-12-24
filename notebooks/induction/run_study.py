@@ -101,19 +101,19 @@ def _parse_force_seeds(raw: str, full_range: range) -> Optional[frozenset[int]]:
 
 SHARD = _parse_shard("INDUCTION_SHARD")
 
-# ec2 freezes EC2_* constants at import, so imports follow load_dotenv.
+# The provider freezes EC2_* constants at its first EC2 call, so imports follow load_dotenv.
 # pylint: disable=wrong-import-position
-from smolbench.core import Numeric
-from smolbench.core.experiment import validate_experiment_tag
-from smolbench.core.ec2 import lifecycle as ec2
-from smolbench.core.run_config import RunModel, run_from_argv
-from smolbench.core.study_config import (
+from smolbench.common import Numeric
+from smolbench.experiments.experiment import validate_experiment_tag
+from smolbench.serving import provider
+from smolbench.experiments.run_config import RunModel, run_from_argv
+from smolbench.common.study_config import (
     StudyParams,
     load_study_config,
     roster_keys,
     tag_for,
 )
-from smolbench.core.tokenization import for_model
+from smolbench.serving.tokenization import for_model
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import (
     CONDITIONS,
@@ -202,7 +202,7 @@ def find_shared_context_limit(lengths: dict[str, int]) -> int:
 
 #: Derived from specs so model context cannot confound scaling.
 CONTEXT_LIMIT: int = find_shared_context_limit(
-    {key: ec2.get_model_context_length(key) for key in MODELS}
+    {key: provider.get_model_context_length(key) for key in MODELS}
 )
 
 #: The ``[study]`` section of study_config.toml, shared with the analysis chain

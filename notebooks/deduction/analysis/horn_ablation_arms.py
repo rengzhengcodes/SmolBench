@@ -27,7 +27,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.deduction.horn.stats import contrast, format_p, pass_rate
 
 ABLATIONS = Path(__file__).resolve().parents[1] / "ablations"

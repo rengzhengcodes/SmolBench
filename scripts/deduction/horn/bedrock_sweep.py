@@ -35,70 +35,8 @@ for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
 # pylint: disable=wrong-import-position
 import sweep  # noqa: E402  (scripts/deduction/horn/sweep.py, same directory)
 from smolbench.deduction.horn.render import Rendered  # noqa: E402
-from smolbench.core.llm_compat.client import ChatResult  # noqa: E402
-from smolbench.core.run_config import run_from_argv  # noqa: E402
-
-_STOP_TO_FINISH = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length"}
-
-
-class BedrockClient:
-    """Converse client for one region matching `ChatClient.complete` for `sweep.run_cell`.
-
-    Attributes:
-        client: `bedrock-runtime` client whose own config controls timeouts and retries.
-    """
-
-    def __init__(self, client: Any, region: str) -> None:
-        self.client = client
-        self.region = region
-
-    def complete(
-        self, prompt: str, model: str, seed: int, *, system: str, extra_args: dict, **_unused: Any
-    ) -> ChatResult:
-        """Run one streamed Converse call and collect it into a `ChatResult`.
-
-        Converse ignores `seed`.
-
-        Args:
-            extra_args: Dict with `max_tokens`, `temperature`, and `extra_fields` (or None).
-        """
-        del seed
-        kw = {
-            "modelId": model,
-            "system": [{"text": system}],
-            "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            "inferenceConfig": {
-                "maxTokens": extra_args["max_tokens"],
-                "temperature": extra_args["temperature"],
-            },
-        }
-        if extra_args["extra_fields"]:
-            kw["additionalModelRequestFields"] = extra_args["extra_fields"]
-        text: list[str] = []
-        reasoning: list[str] = []
-        stop = None
-        usage: dict = {}
-        for ev in self.client.converse_stream(**kw)["stream"]:
-            if "contentBlockDelta" in ev:
-                d = ev["contentBlockDelta"]["delta"]
-                if "text" in d:
-                    text.append(d["text"])
-                elif "reasoningContent" in d:
-                    reasoning.append(d["reasoningContent"].get("text", ""))
-            elif "messageStop" in ev:
-                stop = ev["messageStop"].get("stopReason")
-            elif "metadata" in ev:
-                usage = ev["metadata"].get("usage", {})
-        return ChatResult(
-            content="".join(text),
-            reasoning="".join(reasoning) or None,
-            prompt_tokens=usage.get("inputTokens", 0),
-            completion_tokens=usage.get("outputTokens", 0),
-            cached_prompt_tokens=usage.get("cacheReadInputTokens", 0),
-            total_tokens=usage.get("totalTokens"),
-            model=model,
-            finish_reason=_STOP_TO_FINISH.get(stop or "", stop or "unknown"),
-        )
+from smolbench.serving.bedrock import BedrockClient, converse_client  # noqa: E402
+from smolbench.experiments.run_config import run_from_argv  # noqa: E402
 
 
 def connect(region: str, st: sweep.Settings) -> BedrockClient:
@@ -107,17 +45,10 @@ def connect(region: str, st: sweep.Settings) -> BedrockClient:
     Loads `.env` from the repository root so `AWS_BEARER_TOKEN_BEDROCK` is used when set;
     otherwise falls back to the standard AWS credential chain (such as an `aws login` session).
     """
-    import boto3  # pylint: disable=import-outside-toplevel
-    from botocore.config import Config  # pylint: disable=import-outside-toplevel
     from dotenv import load_dotenv  # pylint: disable=import-outside-toplevel
 
     load_dotenv(REPO_ROOT / ".env")
-    config = Config(
-        read_timeout=st.timeout,
-        connect_timeout=30,
-        retries={"max_attempts": st.max_retries, "mode": "adaptive"},
-    )
-    return BedrockClient(boto3.client("bedrock-runtime", region_name=region, config=config), region)
+    return converse_client(region, st.timeout, st.max_retries)
 
 
 def run_cell(client: BedrockClient, cell: sweep.Cell, st: sweep.Settings) -> dict:

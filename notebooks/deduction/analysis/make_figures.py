@@ -27,7 +27,7 @@ import horn_reasoning_figure  # noqa: E402
 import horn_results  # noqa: E402
 import horn_routes  # noqa: E402
 
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.extract import SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.repro import check_data  # noqa: E402
 

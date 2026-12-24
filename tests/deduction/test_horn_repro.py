@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from smolbench.core.run_config import load_run
+from smolbench.experiments.run_config import load_run
 from smolbench.deduction.horn import repro
 from smolbench.deduction.horn.cli import parse_seeds
 from smolbench.deduction.horn.render import ARMS

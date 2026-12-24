@@ -4,7 +4,7 @@ The Bedrock ablation collected the induction arms (``intens``, ``noise_intens``,
 ``related_intens``) and the deduction (Horn) arms from three hosted models and stored only text:
 the query, reasoning, and response. Because those hosted models expose no attention, this module
 rebuilds each transcript's token sequence, sends it to a spot GPU box running the vLLM
-attention-capture plugin (``smolbench.core.attention`` is the store-agnostic client half), and
+attention-capture plugin (``smolbench.experiments.attention`` is the store-agnostic client half), and
 stores the attention arrays in a private S3 bucket. The offline reader (``read_captures``) computes
 the pad-mass ratio for the noise arm and the attention entropies; ``read_entropy_table`` returns
 both studies' entropies in one table.
@@ -200,10 +200,13 @@ from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Opti
 
 import numpy as np
 
-from smolbench.core import _aws, attention, attention_analysis, tokenization
-from smolbench.core.ec2 import specs
-from smolbench.core.quiz import Marks
-from smolbench.core.results_store import earliest_local_runs, format_run_ts, parse_s3_uri
+from smolbench.experiments import attention, attention_analysis
+from smolbench.serving import provider, tokenization
+from smolbench.serving import vllm as specs
+from smolbench.common.paths import parse_s3_uri
+from smolbench.io import objects
+from smolbench.io.result_files import marks_from_yaml
+from smolbench.io.results_store import earliest_local_runs, format_run_ts
 
 _HERE = Path(__file__).resolve().parent
 # notebooks/ablations/ is not a package; the guard covers a caller that loaded this file by path.
@@ -1909,7 +1912,7 @@ def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Ite
         base = run_of.get((seed, RELATED_BASE_ARM))
         if base is None:
             return None
-        return [m.query for m in Marks.loads(base.path.read_text(encoding="utf-8")).marks]
+        return [m.query for m in marks_from_yaml(base.path.read_text(encoding="utf-8")).marks]
 
     def prepare(run: Run, idx: int, mark: Any) -> _Inputs:
         _refuse_misdecoded(query=mark.query, reasoning=mark.reasoning, response=mark.response)
@@ -1940,7 +1943,7 @@ def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Ite
         )
 
     for run in runs:
-        for idx, mark in enumerate(Marks.loads(run.path.read_text(encoding="utf-8")).marks):
+        for idx, mark in enumerate(marks_from_yaml(run.path.read_text(encoding="utf-8")).marks):
             yield _Item(
                 f"{run.path}#q{idx}", run, idx, job_id_for(run, idx), f"q{idx}", mark.reasoning,
                 functools.partial(prepare, run, idx, mark),
@@ -2474,8 +2477,8 @@ def serve_settings(
         gate_tol: Self-consistency tolerance in ``(0, MAX_GATE_TOL]`` (finite real, non-bool).
             ``None`` uses ``PLUGIN_DEFAULT_GATE_TOL``.
         execute_model_timeout_s: Engine step timeout in seconds, an integer (non-bool) at least
-            ``ec2.MIN_CAPTURE_EXECUTE_TIMEOUT_S``. ``None`` uses
-            ``ec2.DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S``.
+            ``lifecycle.MIN_CAPTURE_EXECUTE_TIMEOUT_S``. ``None`` uses
+            ``provider.default_capture_execute_timeout_s()``.
         gpu_memory_utilization: Fraction of GPU memory for vLLM in ``(0, 1)`` (finite real,
             non-bool). ``None`` uses the spec's ``--gpu-memory-utilization`` value, or ``None``
             if absent.
@@ -2498,10 +2501,8 @@ def serve_settings(
             ...
         ValueError: gate_tol must be a finite number with 0 < gate_tol <= 0.05, got 0.06
     """
-    from smolbench.core.ec2 import lifecycle as ec2
-
     # Phase 1: the serve's own validation, then the tighter cap of a certified capture.
-    ec2.CaptureSettings(
+    provider.check_capture_settings(
         execute_model_timeout_s=execute_model_timeout_s, gate_tol=gate_tol, fill=fill,
         gpu_memory_utilization=gpu_memory_utilization,
     )
@@ -2519,7 +2520,7 @@ def serve_settings(
         share = float(gpu_memory_utilization)
     return {
         "execute_model_timeout_s": (
-            ec2.DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S if execute_model_timeout_s is None
+            provider.default_capture_execute_timeout_s() if execute_model_timeout_s is None
             else int(execute_model_timeout_s)
         ),
         "gate_tol": PLUGIN_DEFAULT_GATE_TOL if gate_tol is None else float(gate_tol),
@@ -3423,28 +3424,6 @@ def _audit_job(
     return duplicate
 
 
-#: S3 error codes that mean "this session cannot read the store", not "the object is bad".
-_ACCESS_ERROR_CODES = frozenset({
-    "ExpiredToken", "ExpiredTokenException", "RequestExpired", "InvalidToken", "TokenRefreshRequired",
-    "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "UnrecognizedClientException",
-    "SlowDown", "ServiceUnavailable", "InternalError", "RequestTimeout",
-})  # fmt: skip
-
-
-def _is_access_failure(exc: BaseException) -> bool:
-    """Return whether `exc` is a failure to reach or read S3, as opposed to a bad capture.
-
-    True for botocore transport and credential errors and for S3 answers that name an
-    expired or refused session or a throttled or unavailable service. A missing key
-    (``NoSuchKey``, 404) is False: a capture that lacks an object is a bad capture.
-    """
-    from botocore.exceptions import BotoCoreError, ClientError
-
-    if isinstance(exc, ClientError):
-        return exc.response.get("Error", {}).get("Code") in _ACCESS_ERROR_CODES
-    return isinstance(exc, BotoCoreError)
-
-
 def audit_captures(
     client_factory: Callable[[], Any],
     bucket: str,
@@ -3563,7 +3542,7 @@ def audit_captures(
         ValueError: When `arrays`, `mode`, or `workers` is invalid, or `config` has no
             readable attention shape.
         Exception: Whatever `client_factory` raises, or S3 access/credential failures
-            (``_is_access_failure``), cancelling unstarted jobs and letting running ones
+            (``objects.is_access_failure``), cancelling unstarted jobs and letting running ones
             finish.
     """
     if arrays not in ("sample", "all"):
@@ -3587,7 +3566,7 @@ def audit_captures(
                 local.client, bucket, job, tp, sampled, model, n_layers, n_heads, capture_version, mode
             )
         except Exception as exc:  # noqa: BLE001 -- recorded per job, none hidden
-            if _is_access_failure(exc):
+            if objects.is_access_failure(exc):
                 # Not a verdict on the capture: the store could not be read (expired
                 # session, no network). Manifests are append-only, so recording this
                 # as an audit failure would retire a good capture for good.
@@ -3637,7 +3616,7 @@ def write_manifest(client: Any, bucket: str, run_prefix: str, payload: Mapping[s
     """
     key = f"{run_prefix}manifest--{format_run_ts(datetime.now(timezone.utc))}.json"
     body = json.dumps(payload, indent=2, sort_keys=True, default=str).encode("utf-8")
-    bt.put_new(client, bucket, key, body, ContentType="application/json")
+    objects.put_new(client, bucket, key, body, ContentType="application/json")
     return key
 
 
@@ -3844,7 +3823,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         audit_workers: Jobs audited concurrently after shutdown (at least 1; peak memory scales
             with it). Each worker uses its own client from `s3_client_factory`.
         run_label: Distinguishes concurrent runs of one model in the tag and state file name.
-        ec2: Provider module or fake; defaults to ``smolbench.core.ec2.lifecycle``.
+        ec2: Provider module or fake; defaults to ``smolbench.serving.provider``.
         s3_client_factory: Returns a new S3 client per call; defaults to ``_default_s3_factory``.
         allow_horn_mass: Must be the singleton ``True`` for deduction mass mode (responses reach
             131072 tokens).
@@ -3856,7 +3835,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         gate_tol: Plugin self-consistency tolerance in ``(0, MAX_GATE_TOL]``; omitted from the
             serve call when ``None`` (keeps ``PLUGIN_DEFAULT_GATE_TOL``).
         execute_model_timeout_s: Engine step timeout in seconds, at least
-            ``ec2.MIN_CAPTURE_EXECUTE_TIMEOUT_S``; omitted from the serve call when ``None``.
+            ``lifecycle.MIN_CAPTURE_EXECUTE_TIMEOUT_S``; omitted from the serve call when ``None``.
         gpu_memory_utilization: vLLM GPU memory fraction in ``(0, 1)``; omitted from the serve
             call when ``None`` (keeps the spec's value).
         engine_log_dir: Folder for engine-death logs (created if absent); defaults to
@@ -3886,8 +3865,6 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     """
     # Phase 0: a bad selection, fill mode without an allow-list and a bad serve setting
     # are refused before anything is read or built (and so before the gate and every client).
-    from smolbench.core.ec2 import lifecycle as real_ec2
-
     sel = ReplaySelection(results_root=results_root, **select)
     # Design: fill needs an explicit allow-list. Fill adds objects under existing keys, so it
     # must never act on a whole seed range picked by omission.
@@ -3896,13 +3873,13 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             "fill=True needs job_ids: fill mode completes the named jobs only and must never "
             "re-send a whole seed range"
         )
-    # The REAL deploy spec, not the injected provider's: the settings are validated against the
-    # spec the serve will use, and the check must not depend on a fake. A KeyError for an unknown
-    # model surfaces here exactly as it does when the plan is built.
-    real_spec = specs.EC2_DEPLOY_SPECS[model_key]
+    # The roster's own deploy spec, which the provider serves too: the checks must not depend on
+    # an injected ``ec2``. A KeyError for an unknown model surfaces here exactly as it does when
+    # the plan is built.
+    spec = specs.EC2_DEPLOY_SPECS[model_key]
     serve = serve_settings(
-        spec=real_spec,
-        capture_max_model_len=capture_max_model_len(model_key, real_spec, sel.capture_max_model_len),
+        spec=spec,
+        capture_max_model_len=capture_max_model_len(model_key, spec, sel.capture_max_model_len),
         fill=fill, gate_tol=gate_tol, execute_model_timeout_s=execute_model_timeout_s,
         gpu_memory_utilization=gpu_memory_utilization,
     )
@@ -3911,7 +3888,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     bucket, prefix = parse_s3_uri(s3_uri)
     plan, planned = _plan_one(model_key, sel, prefix)
     types = tuple(instance_types or INSTANCE_TYPES.get(model_key, ()))
-    regions = tuple(getattr(ec2, "EC2_REGIONS", real_ec2.EC2_REGIONS))
+    regions = tuple((ec2 or provider).regions())
     print(_launch_summary(plan, types, regions))
 
     # Phase 2: the approval gate. Spend needs an explicit decision, so only the
@@ -3959,18 +3936,18 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     config = sel.audit_config(model_key)
 
     # Phase 3: bind the real collaborators now that the gate is passed.
-    ec2 = ec2 or real_ec2
+    ec2 = ec2 or provider
     # The fleet serves from its weight mirror. Without it the box fetches the checkpoint
     # from Hugging Face anonymously, and the vLLM workers failed at startup that way on
-    # 2026-11-16, after the instance was billed. The provider reads the variable at import.
-    if getattr(ec2, "EC2_S3_MODEL_CACHE", None) == "":
+    # 2026-11-16, after the instance was billed. The provider reads the variable once, at its
+    # first EC2 call. No default here: a provider without the function must fail, not pass.
+    if ec2.model_cache_uri() == "":
         raise RuntimeError(
             f"{model_key}: EC2_S3_MODEL_CACHE is not set, so the instance would have no "
             "weight mirror. Set it (and EC2_S3_CACHE_REGION) in the environment before "
             "Python starts, as the notebook's first cell does."
         )
     make_s3 = s3_client_factory or _default_s3_factory
-    spec = (getattr(ec2, "EC2_DEPLOY_SPECS", None) or specs.EC2_DEPLOY_SPECS)[model_key]
     max_len = capture_max_model_len(model_key, spec, sel.capture_max_model_len)
     report = ReplayReport(model_key, plan=plan, serve_settings=serve)
     report.over_context = [p.job.job_id for p in planned if p.job.n_tokens > max_len]
@@ -4231,16 +4208,10 @@ def _retry_shutdown_after_interrupt(ec2: Any) -> None:
 def _default_s3_factory() -> Any:
     """Return a fresh boto3 S3 client in ``REGION`` using Signature V4.
 
-    Configures ``signature_version="s3v4"`` because V2 presigned URLs silently drop
-    ``IfNoneMatch``. Builds a new ``Session`` on every call so rotated credentials are picked
-    up (``smolbench.core._aws.fresh_client`` accepts no client config).
+    Signature V4 because V2 presigned URLs silently drop ``IfNoneMatch``. Builds a new
+    ``Session`` on every call so rotated credentials are picked up.
     """
-    import boto3.session
-    from botocore.config import Config
-
-    return boto3.session.Session().client(
-        "s3", region_name=REGION, config=Config(signature_version="s3v4")
-    )
+    return objects.signing_client(REGION)
 
 
 def _group_by_run(planned: Sequence[PlannedJob]) -> Dict[Union[Run, HornRun], List[PlannedJob]]:
@@ -4462,7 +4433,7 @@ def audit_existing(
     work: List[Tuple[Union[Run, HornRun], List[PlannedJob], Dict[str, Any]]] = []
     for run, items in _group_by_run(planned).items():
         run_keys_prefix = run_prefix(prefix, run)
-        keys = [key for key, _size in bt.list_objects(client, bucket, run_keys_prefix)]
+        keys = [key for key, _size in objects.list_objects(client, bucket, run_keys_prefix)]
         audited = _audited_job_ids(client, bucket, [
             key for key in keys
             if key.startswith(run_keys_prefix + "manifest--") and key.endswith(".json")
@@ -4671,7 +4642,7 @@ def pull_captures(
     # With explicit models, one listing per model prefix; otherwise one
     # listing of the whole study folder, grouped by the model folder in the key.
     listings = [study_root + model + "/" for model in models] if models is not None else [study_root]
-    return sum(_aws.mirror_objects(client, bucket, listing, dest_of)[0] for listing in listings)
+    return sum(objects.mirror_objects(client, bucket, listing, dest_of)[0] for listing in listings)
 
 
 class _MirrorStore:

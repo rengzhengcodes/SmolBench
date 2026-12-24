@@ -18,10 +18,12 @@ from smolbench.deduction.horn import stats
 from smolbench.deduction.horn.checker import designed_proof
 from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.theory import Theory
-from smolbench.core.quiz import yaml_loads
-from smolbench.core.results_store import ReplicateAddress, S3ResultsStore
+from smolbench.io import objects
+from smolbench.io.result_files import yaml_loads
+from smolbench.io.results_store import ReplicateAddress, S3ResultsStore
 from smolbench.induction import repro as induction_repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
+from smolbench.serving import bedrock
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import FakeAws, attention_replay, client_error, raiser
 from conftest import StubTokenizer, chat_completion
@@ -47,7 +49,7 @@ def _final(content, reasoning=None, finish_reason="stop"):
 @pytest.fixture
 def mantle(stub_server, monkeypatch):
     """Point every mantle URL at the stub, keeping the per-model path."""
-    monkeypatch.setattr(bt, "MANTLE_URL", stub_server.base_url.removesuffix("/v1") + "{path}")
+    monkeypatch.setattr(bedrock, "MANTLE_URL", stub_server.base_url.removesuffix("/v1") + "{path}")
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
     for name in ROUTED_ENV:
         monkeypatch.delenv(name, raising=False)
@@ -270,10 +272,10 @@ def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(tmp
         s3 = FakeAws()
         s3.put_object = raiser(error)
         with pytest.raises(FileExistsError, match="append-only"):
-            bt.put_new(s3, "b", "k", b"x")
+            objects.put_new(s3, "b", "k", b"x")
     s3 = FakeAws({f"p/{i}": b"x" * i for i in range(5)})
     s3.page_size = 2
-    assert list(bt.list_objects(s3, "b", "p/")) == [(f"p/{i}", i) for i in range(5)]
+    assert list(objects.list_objects(s3, "b", "p/")) == [(f"p/{i}", i) for i in range(5)]
     assert len(s3.sent("list_objects_v2")) == 3
     # Parts are read in stamp order whatever order an endpoint lists them in: the first row wins.
     s3.list_objects_v2 = lambda **_kw: {"Contents": [{"Key": f"p/rows--{i}.jsonl", "Size": 1} for i in (2, 1)]}
@@ -281,7 +283,7 @@ def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(tmp
     pages = iter([{"Contents": [], "IsTruncated": True}] * 3)
     s3.list_objects_v2 = lambda **_kw: next(pages)  # the first page again and again is an error here
     with pytest.raises(KeyError, match="NextContinuationToken"):
-        list(bt.list_objects(s3, "b", "p/"))
+        list(objects.list_objects(s3, "b", "p/"))
 
 
 def _horn_run(rung, out, **kw):
@@ -616,6 +618,14 @@ def test_horn_periodic_push_failure_is_survived_and_the_final_one_is_raised(
     assert len(other.read_text().splitlines()) == 16 and not fake_s3.objects
     failures[0] = 0
     assert bt.push_horn_rows(NEMO.key, URI, out=other) and len(mantle.requests) == 16
+
+
+def test_horn_survives_a_failed_duplicate_count(mantle, fake_s3, tmp_path, monkeypatch, capsys):
+    """The rows are on disk and pushed by then; the count is only a warning."""
+    rung = _proof_response(mantle, tmp_path, reasoning="plan")
+    monkeypatch.setattr(bt, "count_horn_duplicates", raiser(client_error("ExpiredToken", "GetObject")))
+    assert len(_horn_run(rung, tmp_path / "a.jsonl", arms=("lem",), s3_uri=URI)) == 1 == len(_bucket_lines(fake_s3))
+    assert "could not count duplicate rows" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("kw, word", [

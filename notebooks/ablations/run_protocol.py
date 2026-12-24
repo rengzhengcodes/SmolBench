@@ -50,7 +50,7 @@ from pydantic import (
     AfterValidator, AwareDatetime, BeforeValidator, Field, NonNegativeInt, PositiveInt, model_validator,
 )
 
-from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.deduction.horn.cli import Seeds
 
 # ``bedrock_trio.py`` is not a package: its folder goes on ``sys.path``, as in the notebook

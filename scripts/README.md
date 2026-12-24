@@ -9,21 +9,29 @@ path to avoid collisions with test-loader module names.
 
 | File | What it's for |
 | --- | --- |
-| `run_fleet.py` | Fleet entry point: run file, lane selection, dry-run plan, lane gates, and resumable state. |
-| `lane_env.py` | Roster, per-lane environment/argv, and required `EC2_*` import order. |
-| `run_shards.py` | Supervises direct induction shard fleets. |
+| `run_fleet.py` | Fleet entry point: run file, lane selection, dry-run plan, preflight, gate lanes, and the check that a lane thinks. |
+| `lane_env.py` | Tiers and lanes, the job payload of each lane (command, environment, budget), and required `EC2_*` import order. |
+| `run_shards.py` | Launches direct induction shard fleets: one job payload per seed stride. |
 | `study_paths.py` | The induction driver path and fleet log folder that both entry points use. |
+| `status.py` | Read-only listing of the fleet's live instances. |
+| `teardown.py` | Lists the instances left by `run_fleet.py`; `--terminate` terminates them, after a prompt that `--yes` skips. |
 
-Keep these files together: they import each other as siblings.
+Keep these files together: they import each other as siblings. `status.py` and `teardown.py` run
+without a run file; `fleet/configs/` holds one for each.
 
-The code that is not specific to the study is in `smolbench/core/ec2/fleet/`:
+These scripts choose what to run and pass it as job payloads to `smolbench/serving/provider.py`
+(`submit_lanes`, `submit_shards`, `fleet_status`, `teardown_fleet`). The code behind the provider
+does not know which study it runs. It is in `smolbench/hosting/fleet/`:
 
 | Module | What it's for |
 | --- | --- |
+| `jobs.py` | The payload: `LaneJob` and `ShardJob`, each a command, an optional run file and an environment. |
+| `lanes.py` | Lane fleets: family gate, output check, instance sweep, status lines, and resumable state. |
+| `shards.py` | Shard fleets: adoption of live processes, and termination of a finished shard's box. |
 | `supervisor.py` | Shared supervision of lanes and shards: launch, poll, restarts, halt, and shutdown. |
 | `policy.py` | Shared reclaim/crash classification, relaunch caps, and backoff. |
-| `status.py` | Read-only live-instance listing; library and `python -m smolbench.core.ec2.fleet.status`. |
-| `teardown.py` | `python -m smolbench.core.ec2.fleet.teardown` lists the instances left by `run_fleet.py`; `--terminate` terminates them. |
+| `status.py` | Live-instance listing. |
+| `teardown.py` | Termination of listed instances that carry the fleet's tag prefix. |
 
 ## scripts/deduction/horn/ -- Horn sweep and calibration drivers
 
@@ -39,6 +47,7 @@ development on this repository; see the [runbook](cloud/README.md).
 | File | What it's for |
 | --- | --- |
 | `provision_results_bucket.py` | ADMIN-credentialed, one-time idempotent runbook that provisions the S3-backed results bucket. A [run file](../README.md#run-files) with `bucket` and `policy_name` provisions another private bucket of the same shape (`results/configs/provision_results_bucket.yaml`, used for `smolbench-rebuttals-414266451290`). |
+| `sync_results.py` | Copies the earliest surviving S3 runs into the local results layout, outside a notebook. Run as `sync_results.py <config.yaml> <run-name>`; `results/configs/sync_results.yaml` is an example. |
 | `audit_run_completeness.py` | Finds data faults that row/key counts miss. |
 | `snapshot_analysis_data.py` | Publishes current data with its repair audit trail. |
 
@@ -66,7 +75,7 @@ smoke_config=scripts/smoke/configs/ec2_lifecycle_smoke.yaml
 
 # 1. EC2 lifecycle (~15 min, ~$0.30): each step must print "OK".
 .venv/bin/python scripts/smoke/ec2_lifecycle_smoke.py $smoke_config provision   # fresh-launch branch, port threading, _wait_agent
-.venv/bin/python scripts/smoke/bedrock_smoke.py                   # (while it boots) llm_compat/bedrock.py: list_models, ctx default, seeded evaluate
+.venv/bin/python scripts/smoke/bedrock_smoke.py                   # (while it boots) serving/bedrock.py: list_models, ctx default, seeded evaluate
 .venv/bin/python scripts/smoke/ec2_lifecycle_smoke.py $smoke_config serve_eval  # vLLM port end-to-end; 4-question seeded evaluate
 .venv/bin/python scripts/smoke/ec2_lifecycle_smoke.py $smoke_config reattach    # state-file branch (must return in seconds)
 .venv/bin/python scripts/smoke/ec2_lifecycle_smoke.py $smoke_config recover     # deletes state file; tag-recovery branch must find the same instance

@@ -43,9 +43,9 @@ study name.
 **`notebooks/induction/run_study.py` is loaded and launched by literal path.**
 `scripts/fleet/study_paths.py` holds the path as `DRIVER`.
 `scripts/fleet/lane_env.py` (imported by `scripts/fleet/run_fleet.py`) loads
-it as a module and builds each lane's argv from that path.
-`scripts/fleet/run_shards.py` launches it and matches running
-shards with `pgrep -f notebooks/induction/run_study.py`.
+it as a module and builds each lane's command from that path.
+`scripts/fleet/run_shards.py` does the same for shards, and has the
+supervisor match running shards with `pgrep -f notebooks/induction/run_study.py`.
 `notebooks/induction/keys.env` must stay the driver's sibling: the driver
 loads it from its own directory.
 

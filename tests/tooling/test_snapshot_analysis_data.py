@@ -61,3 +61,9 @@ def test_a_dry_run_writes_nothing(monkeypatch, argv):
     monkeypatch.setattr(snap, "_s3", lambda: fake)
     assert snap.main([*argv, "--dry-run"]) == 0
     assert fake.sent("list_objects_v2") and not fake.puts and not fake.sent("copy_object")
+
+
+def test_the_client_comes_from_the_shared_factory(fake_s3, argv):
+    fake_s3.objects["induction/glm-4.7/seed=0/intens--x.yaml"] = b"x" * 10
+    assert snap.main([*argv, "--dry-run"]) == 0
+    assert fake_s3.sent("fresh_client") == [{"service": "s3", "region": None}]

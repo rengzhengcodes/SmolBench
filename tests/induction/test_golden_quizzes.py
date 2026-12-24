@@ -6,7 +6,7 @@ import pytest
 from conftest import StubTokenizer
 from tests.induction._periodic import NUMERIC_PROMPTER, TOF_PROMPTER, build_quizzes
 
-from smolbench.core.tokenization import TiktokenTokenizer
+from smolbench.serving.tokenization import TiktokenTokenizer
 from smolbench.induction.periodic import PeriodicConfig
 from tests._paths import FIXTURES
 

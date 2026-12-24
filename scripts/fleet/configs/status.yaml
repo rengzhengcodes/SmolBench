@@ -1,0 +1,3 @@
+runs:
+  # The listing takes no keys; [fleet] in smolbench/common/study_config.toml sets its scope.
+  fleet: {}

@@ -83,8 +83,8 @@ from pydantic import AfterValidator, Field, PositiveInt, model_validator
 
 _HERE = Path(__file__).resolve().parent
 
-#: Environment the EC2 provider reads WHEN IT IS IMPORTED (module-level constants), so
-#: it must be set before anything imports ``smolbench.core.ec2.lifecycle``. ``setdefault``
+#: Environment that ``smolbench.hosting.lifecycle`` reads WHEN IT IS IMPORTED (module-level
+#: constants), so it must be set before the provider's first EC2 call. ``setdefault``
 #: keeps a value the caller already exported. The mirror is the fleet's weight cache (an
 #: instance without it fetches the checkpoint anonymously from the hub and its workers
 #: failed that way); 240 minutes is the provider's lifetime backstop, matching an AWS
@@ -103,9 +103,9 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import attention_replay as ar  # noqa: E402 -- must follow the environment defaults above
-from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS  # noqa: E402
-from smolbench.core.results_store import format_run_ts, utcnow  # noqa: E402
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
+from smolbench.io.results_store import format_run_ts, utcnow  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.cli import Seeds  # noqa: E402
 
 #: Sub-folder of the destination holding the captures (the notebook's ``attention-v2``).

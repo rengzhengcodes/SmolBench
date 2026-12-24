@@ -1,0 +1,4 @@
+runs:
+  # Every key the script takes: the folder to fill, the tag of each model to copy, and the
+  # namespace prefix of the result folders (empty for the induction study).
+  induction: {results_dir: notebooks/induction/results, tags: {gemma-4-12b: gemma4_12b}, prefix: ""}

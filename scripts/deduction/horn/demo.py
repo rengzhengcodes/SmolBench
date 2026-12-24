@@ -30,7 +30,7 @@ for p in (str(REPO_ROOT), str(HERE)):
 
 # pylint: disable=wrong-import-position
 import sweep  # noqa: E402  (scripts/deduction/horn/sweep.py)
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.cli import Seeds  # noqa: E402
 from smolbench.deduction.horn.extract import SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.repro import render_rung, report  # noqa: E402

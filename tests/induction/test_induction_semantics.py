@@ -10,7 +10,7 @@ import pytest
 from conftest import StubTokenizer
 from tests.induction._periodic import TOF_PROMPTER, build_quizzes
 
-from smolbench.core import Numeric, ToF
+from smolbench.common import Numeric, ToF
 from smolbench.induction.periodic import (CONDITIONS, MAX_QUERIES_PER_POLARITY, Condition, PeriodicConfig, Prompter,
                                           get_periodic_prompts, numeric_count_query_gen,
                                           quizzes_from_prompts, random_labels)

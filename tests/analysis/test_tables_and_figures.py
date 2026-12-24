@@ -1,0 +1,84 @@
+"""The shared LaTeX tables (``smolbench.io.tables``) and the attention-entropy figure (``plot_entropy.py``)."""
+import json
+import math
+
+import pytest
+
+from smolbench.io import tables
+from tests._paths import NOTEBOOKS, load_by_path
+
+
+def _cell(mean, half=0.1):
+    return {"mean": mean, "sd": 0.25, "lo": mean and mean - half, "hi": mean and mean + half}
+
+
+def test_pass_rate_table_marks_the_full_layout_and_not_the_plain_one():
+    delta = {"mean": -12.34, "lo": -20.0, "hi": 1.0, "p": 0.004, "n_seeds": 9, "holm": True}
+    summary = {
+        "a": {"m": 6, "n": 27, "arms": {"x": _cell(0.5), "y": _cell(0.75)}, "deltas": {"x-y": delta}},
+        "b": {"m": 1, "n": 9, "arms": {"x": _cell(0.5), "y": _cell(None)}, "deltas": {"x-y": {"n_seeds": 0}}},
+    }
+    args = (summary, [("F", ("a", "gone")), ("G", ("b",))], {"a": "A", "b": "B", "gone": "Gone"},
+            {"x": "High", "y": "Low"}, {("x", "y"): "D"})
+    assert tables.pass_rate_table(*args, "ci", flags={"a": "ab", "b": ""}).splitlines() == [
+        r"\begin{tabular}{lrrccr}", r"\toprule", r"Model & $m$ & $n$ & High & Low & D \\", r"\midrule",
+        r"\multicolumn{6}{l}{\emph{F}} \\",
+        r"A$^{ab}$ & 6 & 27 & $\mathit{0.500 \pm 0.100}$ & $\mathbf{0.750 \pm 0.100}$"
+        r" & $-12.3^{**\dagger}$ {\scriptsize $[-20.0, +1.0]$} \\",
+        r"Gone & \multicolumn{5}{l}{\textit{not run}} \\",
+        r"\addlinespace", r"\multicolumn{6}{l}{\emph{G}} \\", r"B & 1 & 9 & $0.500 \pm 0.100$ & -- & -- \\",
+        r"\bottomrule", r"\end{tabular}"]
+    assert tables.pass_rate_table(*args, "sd", plain=True).splitlines() == [
+        r"\begin{tabular}{lccr}", r"\toprule", r"Model & High & Low & D \\", r"\midrule",
+        r"A & $0.500 \pm 0.250$ & $0.750 \pm 0.250$ & $-12.3$ \\", r"Gone & \multicolumn{3}{l}{\textit{not run}} \\",
+        r"B & $0.500 \pm 0.250$ & -- & -- \\", r"\bottomrule", r"\end{tabular}"]
+
+
+def test_accuracy_table_bolds_every_tied_best_and_separates_families():
+    def model(name, family, *means):
+        return {"name": name, "family": family, "arms": {a: {"mean": m, "sd": 0.1} for a, m in zip("xyz", means)},
+                "deltas": {"x-z": 1.25, "y-z": -3.0}}
+
+    text = tables.accuracy_table([model("A", "F", 0.5, 0.5, 0.25), model("Long", "G", 0.1, 0.2, 0.3)],
+                                 "xyz", ("x-z", "y-z"), "sd", "Cap.", "tab:t")
+    best, plain = r"$\mathbf{0.500 \pm 0.100}$", r"         $0.250 \pm 0.100$"
+    lines = text.splitlines()
+    assert rf"        A    & {best} & {best} & {plain} & 1.2 & $-3.0$ \\" in lines
+    assert lines[lines.index(r"        \addlinespace") + 1].startswith("        Long & ")
+    assert lines[-4:] == [r"    \end{tabular}", r"    \caption{Cap.}", r"    \label{tab:t}", r"\end{table}"]
+
+
+def test_markdown_helpers():
+    assert tables.md_table(["a", "b"], [["1", ""]]) == "| a | b |\n|---|---|\n| 1 | |\n"
+    assert [tables.stars(p) for p in (0.0005, 0.005, 0.03, 0.05, math.nan)] == ["***", "**", "*", "", ""]
+
+
+def test_entropy_plot_draws_one_labelled_bar_per_condition(tmp_path, monkeypatch):
+    pytest.importorskip("matplotlib")
+    from matplotlib.figure import Figure
+
+    plot = load_by_path(NOTEBOOKS / "ablations" / "plot_entropy.py", "plot_entropy_under_test")
+    monkeypatch.setattr(plot, "RESULTS_DIR", tmp_path)
+    with pytest.raises(FileNotFoundError, match="recompute: true"):
+        plot.plot(tmp_path / "figures")
+    value = 0.0
+    want = {}
+    for key, *_ in plot.MODELS:
+        cells = {}
+        for study, _, arm in plot.STUDIES:
+            for condition in plot.CONDITIONS:
+                value += 1.0
+                cells[f"{study}/{condition[arm]}"] = {"mean": value, "lower": value - 0.5, "upper": value + 0.25}
+            want[key, study] = [value - 3, value - 2, value - 1, value]
+        (tmp_path / f"attention_ci--{key}.json").write_text(json.dumps(cells))
+    saved = []
+    monkeypatch.setattr(Figure, "savefig", lambda fig, path, **_: saved.append((path, fig)))
+    paths = plot.plot(tmp_path / "figures")
+    assert [p.name for p in paths] == ["entropy_ci.pdf", "entropy_ci.png"] == [p.name for p, _ in saved]
+    axes = iter(saved[0][1].axes)
+    for study, *_ in plot.STUDIES:
+        for key, *_ in plot.MODELS:
+            ax = next(axes)
+            assert [bar.get_height() for bar in ax.patches] == want[key, study]
+            last = want[key, study][-1]
+            assert ax.texts[-1].get_text() == f"{last:.3f}\n[{last - 0.5:.3f}, {last + 0.25:.3f}]"

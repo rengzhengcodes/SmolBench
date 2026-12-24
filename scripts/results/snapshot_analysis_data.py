@@ -18,8 +18,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import PositiveInt
 
-from smolbench.core.results_store import resolve_results_location
-from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.io import objects
+from smolbench.io.results_store import resolve_results_location
+from smolbench.experiments.run_config import RunModel, run_from_argv
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -39,9 +40,7 @@ class SnapshotRun(RunModel):
 
 
 def _s3() -> Any:
-    import boto3
-
-    return boto3.client("s3")
+    return objects.fresh_client()
 
 
 def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, str, str, int]]:

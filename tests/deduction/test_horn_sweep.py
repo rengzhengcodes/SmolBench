@@ -9,10 +9,11 @@ import pytest
 from conftest import chat_completion
 
 from smolbench.deduction.horn.checker import designed_proof
-from smolbench.core.run_config import load_run
+from smolbench.experiments.run_config import load_run
 from smolbench.deduction.horn.cli import RenderRun, cmd_render
 from smolbench.deduction.horn.render import load_arm
-from tests._paths import SCRIPTS, load_by_path
+from smolbench.serving.bedrock import BedrockClient
+from tests._paths import REPO_ROOT, SCRIPTS, load_by_path
 from tests.fakes import FakeAws, horn_row, write_rows, write_rung
 
 
@@ -167,32 +168,18 @@ def test_abort_is_exception_retried_and_nonzero_exit(sweep, stub_server, tmp_pat
     assert len(stub_server.requests) == n_before + len(exc)
 
 
-def test_bedrock_converse_separates_reasoning_and_maps_stop_reasons():
-    bedrock = _load("bedrock_sweep")
-    effort = {"reasoning_effort": "high"}
-    args = {"max_tokens": 2048, "temperature": 0.7, "extra_fields": effort}
-    deltas = [{"reasoningContent": {"text": "thinking "}}, {"reasoningContent": {"text": "more"}},
-              {"text": "derive a(c) from b(c)\n"}, {"text": "derive g(c) from a(c)"}]
-    events = [{"contentBlockDelta": {"delta": delta}} for delta in deltas]
-    events.append({"messageStop": {"stopReason": "max_tokens"}})
-    events.append({"metadata": {"usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}})
-    fake = FakeAws(replies={"converse_stream": {"stream": events}})
-    result = bedrock.BedrockClient(fake, "us-east-2").complete("prompt", "m", 0, system="sys", extra_args=args)
-    assert result.reasoning == "thinking more"
-    assert result.content == "derive a(c) from b(c)\nderive g(c) from a(c)"
-    assert result.finish_reason == "length"
-    assert result.completion_tokens == 100 and result.prompt_tokens == 5
-    request = fake.sent("converse_stream")[0]
-    assert request["additionalModelRequestFields"] == effort
-    assert request["inferenceConfig"] == {"maxTokens": 2048, "temperature": 0.7}
-    assert request["system"] == [{"text": "sys"}]
-    assert request["messages"][0]["content"] == [{"text": "prompt"}]
-    events = [{"contentBlockDelta": {"delta": {"text": "x"}}}, {"messageStop": {"stopReason": "end_turn"}}]
-    fake = FakeAws(replies={"converse_stream": {"stream": events}})
-    result = bedrock.BedrockClient(fake, "r").complete(
-        "p", "m", 0, system="s", extra_args=args | {"extra_fields": None})
-    assert result.finish_reason == "stop" and result.reasoning is None
-    assert "additionalModelRequestFields" not in fake.sent("converse_stream")[0]
+def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(monkeypatch):
+    """The token of ``.env`` must be in the environment before the client is built."""
+    bedrock, built = _load("bedrock_sweep"), []
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "")
+    monkeypatch.setattr("dotenv.load_dotenv", lambda path: monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", f"from {path}"))
+    monkeypatch.setattr("boto3.client", lambda service, **kw: built.append(
+        (service, kw["region_name"], kw["config"], os.environ["AWS_BEARER_TOKEN_BEDROCK"])))
+    client = bedrock.connect("us-west-2", SimpleNamespace(timeout=77, max_retries=3))
+    ((service, region, config, token),) = built
+    assert (service, region, client.region) == ("bedrock-runtime", "us-west-2", "us-west-2")
+    assert (config.read_timeout, config.connect_timeout) == (77, 30)
+    assert config.retries == {"max_attempts": 3, "mode": "adaptive"} and token == f"from {REPO_ROOT / '.env'}"
 
 
 def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
@@ -203,7 +190,7 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
     proof = "\n".join(json.loads((rung / "s0000" / "lem" / "meta.json").read_text())["designed_proof"])
     events = [{"contentBlockDelta": {"delta": {"text": proof}}}, {"messageStop": {"stopReason": "end_turn"}}]
     fake = FakeAws(replies={"converse_stream": {"stream": events}})
-    monkeypatch.setattr(bedrock, "connect", lambda region, _st: bedrock.BedrockClient(fake, region))
+    monkeypatch.setattr(bedrock, "connect", lambda region, _st: BedrockClient(fake, region))
     keys = {"model": "id", "spec_key": "k", "rung_dir": rung, "arms": ["lem"], "out": out, "replicates": 1,
             "context_length": 4000, "extra_fields": {"a": 1}, "concurrency": 1}
     assert bedrock.main(_argv(tmp_path, **keys)) == 1  # seed 1 does not load

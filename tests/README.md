@@ -16,11 +16,19 @@ without a `tests/__init__.py`.
 Tests are grouped by subsystem under test:
 
 - `analysis/` -- the induction analysis chain (report rendering, statistics,
-  run_all driver) over synthetic result trees from `_trees.py`.
-- `tooling/` -- fleet and bucket provisioning, result audits and snapshots,
-  architecture tooling, and notebook/statistics integration.
-- `core/` -- harness infrastructure and providers (EC2, AWS, OpenAI-compat,
-  results store, marks I/O, tokenization/parsing).
+  run_all driver) over synthetic result trees from `_trees.py`, and the shared
+  LaTeX tables and entropy figure.
+- `tooling/` -- the import rules between layers, fleet and bucket provisioning,
+  result audits and snapshots, architecture tooling, and notebook/statistics
+  integration.
+- `common/` -- answer parsing and the study roster.
+- `storage/` -- the S3 bucket template, the raw run log, and the weights cache bucket.
+- `io/` -- result files and the results store.
+- `serving/` -- the OpenAI-compatible client, the provider, the Bedrock
+  adapter, vLLM model roster, tokenizers, and attention-capture polling.
+- `hosting/` -- EC2 lifecycle, instance payloads, and shared AWS helpers.
+- `experiments/` -- run files, the replicate runner, and attention capture jobs
+  and analysis.
 - `induction/` -- the induction benchmark (periodic quizzes,
   golden fixtures).
 - `deduction/` -- the Horn-rule benchmark (generator, checker, scoring
@@ -47,4 +55,5 @@ captures, stored runs and Horn cells. Fixtures that several files request are in
 Test module basenames must stay globally unique across all subdirectories
 (pytest's rootdir-relative test IDs assume this when there's no package
 marker). Do not add `__init__.py` or `conftest.py` inside `analysis/`,
-`tooling/`, `core/`, `induction/` or `deduction/`.
+`tooling/`, `common/`, `storage/`, `io/`, `serving/`, `hosting/`, `experiments/`,
+`induction/` or `deduction/`.

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import power_analysis
 import study_design
 
-from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.experiments.run_config import RunModel, run_from_argv
 
 
 class AnalysisRun(RunModel):

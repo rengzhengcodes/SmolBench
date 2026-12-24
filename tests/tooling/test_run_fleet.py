@@ -13,19 +13,24 @@ from typing import Any
 
 import pytest
 
-from smolbench.core import Mark, Marks
-from smolbench.core.ec2 import lifecycle as ec2
-from smolbench.core.ec2 import specs
-from smolbench.core.ec2.fleet import policy, status, teardown
-from smolbench.core.ec2.fleet import supervisor as sup
-from smolbench.core.quiz import COMPLIANT, yaml_dumps
-from smolbench.core.study_config import load_study_config, roster_keys, tag_for
+from smolbench.common import Mark, Marks
+from smolbench.hosting import instances
+from smolbench.hosting import lifecycle as ec2
+from smolbench.hosting.fleet import jobs, lanes as laneruns, policy, shards as shardruns, status, teardown
+from smolbench.hosting.fleet import supervisor as sup
+from smolbench.serving import vllm as specs
+from smolbench.storage import s3
+from smolbench.common.quiz import COMPLIANT
+from smolbench.io.result_files import yaml_dumps
+from smolbench.common.study_config import load_study_config, roster_keys, tag_for
 from tests._paths import NOTEBOOKS, REPO_ROOT, SCRIPTS, load_by_path
 from tests.fakes import FakeAws
 
 fleet, shards = (
     load_by_path(SCRIPTS / "fleet" / f"{stem}.py", f"_scaling_{stem}", snapshot_env=True, on_path=True)
     for stem in ("run_fleet", "run_shards"))
+status_cli, teardown_cli = (
+    load_by_path(SCRIPTS / "fleet" / f"{stem}.py", f"_fleet_{stem}_cli") for stem in ("status", "teardown"))
 laneenv = fleet.lane_env  # reached through its consumer to preserve module identity
 
 _CREDS = {"AWS_PROFILE": "rengz", "AWS_ACCESS_KEY_ID": "AKIA-test", "AWS_SECRET_ACCESS_KEY": "secret",
@@ -55,11 +60,13 @@ def _proc(rc: int | None) -> SimpleNamespace:
 
 
 def _lane_fleet(log_dir: Path, *keys: str) -> Any:
-    return fleet.LaneFleet({key: laneenv.LANES[key] for key in keys}, log_dir)
+    return laneruns.LaneFleet(
+        "run_fleet", [laneenv.lane_job(laneenv.LANES[key]) for key in keys], log_dir, first_tiers=fleet.FIRST_TIERS,
+        gated_tiers=fleet.GATED_TIERS, gate_keys=fleet.GATE_MODELS, check=fleet.check_cot)
 
 
 def _lane_run(log_dir: Path, key: str, **state: Any) -> Any:
-    return fleet.LaneRun(key=key, log_dir=log_dir, lane=laneenv.LANES[key], **state)
+    return laneruns.LaneRun(job=laneenv.lane_job(laneenv.LANES[key]), log_dir=log_dir, **state)
 
 
 @pytest.fixture(name="clock")
@@ -83,7 +90,7 @@ def _clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     clock.sleep, clock.jump = sleep, jump
     monkeypatch.setattr(sup, "time", clock)
-    monkeypatch.setattr(fleet, "time", clock)
+    monkeypatch.setattr(laneruns, "time", clock)
     return clock
 
 
@@ -111,7 +118,7 @@ def _fake_fleet(monkeypatch: pytest.MonkeyPatch, rc: int | None, log_text: str =
                 scripts: dict[str, list[tuple[int, str]]] | None = None) -> tuple[list, list]:
     """Fake the launches, the instance sweep, the results store and the shutdown command."""
     shutdowns: list[Any] = []
-    monkeypatch.setattr(fleet, "subprocess", SimpleNamespace(run=lambda cmd, **_k: shutdowns.append(cmd)))
+    monkeypatch.setattr(laneruns, "subprocess", SimpleNamespace(run=lambda cmd, env, **_k: shutdowns.append((cmd, env))))
     monkeypatch.setattr(status, "fleet_rows", lambda: [])
     monkeypatch.setattr(fleet, "build_results_store", lambda: SimpleNamespace(exists=lambda _addr: False))
     return _fake_launches(monkeypatch, rc, log_text, scripts), shutdowns
@@ -120,7 +127,7 @@ def _fake_fleet(monkeypatch: pytest.MonkeyPatch, rc: int | None, log_text: str =
 def test_lane_env_and_commands() -> None:
     env = laneenv.lane_env(
         laneenv.LANES["gemma-4-e2b"], base_env={**_CREDS, "IRRELEVANT": "dropped"})
-    # Exact equality: image resolution stays in ec2/lifecycle.py, so stale fleet copies cannot shadow it.
+    # Exact equality: image resolution stays in hosting/lifecycle.py, so stale fleet copies cannot shadow it.
     assert env == {
         **_CREDS, "INFERENCE_PROVIDER": "ec2", "EC2_EXPERIMENT_TAG": "scaling-gemma-4-e2b",
         "INDUCTION_STATE_FILE": ".ec2_state_scaling_gemma-4-e2b.json", "INDUCTION_MODELS": "gemma-4-e2b",
@@ -142,11 +149,34 @@ def test_lane_env_and_commands() -> None:
     assert len(tags) == len(states) == 21
     assert all(t.startswith("scaling-") for t in tags)
     assert all(s.startswith(".ec2_state_scaling_") and s.endswith(".json") for s in states)
-    assert laneenv.INDUCTION_CMD == [
+    job = laneenv.lane_job(laneenv.LANES["gemma-4-e2b"])
+    assert job.env == laneenv.lane_env(laneenv.LANES["gemma-4-e2b"])
+    assert (job.key, job.label, job.tier, job.budget_hours) == ("gemma-4-e2b", "induction", "A", 9)
+    assert job.argv == [
         str(REPO_ROOT / ".venv" / "bin" / "python"), str(NOTEBOOKS / "induction" / "run_study.py")]
-    assert laneenv.SHUTDOWN_CMD[1] == "-c" and "shutdown_instance" in laneenv.SHUTDOWN_CMD[2]
-    assert fleet.SERVE_HEALTHY_RE.search(_UP.format("gemma-4-e2b"))
-    assert not fleet.SERVE_HEALTHY_RE.search("INFO:root:serve_model: requesting 'gemma-4-e2b' ...")
+    assert job.shutdown_command[1] == "-c" and "shutdown_instance" in job.shutdown_command[2]
+    assert laneruns.SERVE_HEALTHY_RE.search(_UP.format("gemma-4-e2b"))
+    assert not laneruns.SERVE_HEALTHY_RE.search("INFO:root:serve_model: requesting 'gemma-4-e2b' ...")
+
+
+def test_a_job_with_a_run_file_launches_with_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ran = []
+    monkeypatch.setattr(sup, "subprocess", SimpleNamespace(
+        Popen=lambda cmd, **kwargs: ran.append((cmd, kwargs["env"])) or _proc(0), STDOUT=subprocess.STDOUT))
+    job = jobs.Job(key="any", command=("python", "study.py"), env={"SECRET": "s3cr3t"}, run_file="c.yaml",
+                   run_name="one")
+    sup.ChildRun(job=job, log_dir=tmp_path).launch()
+    assert ran == [(["python", "study.py", "c.yaml", "one"], {"SECRET": "s3cr3t"})]
+    assert "s3cr3t" not in repr(job), "the environment holds credentials"
+    with pytest.raises(ValueError, match="needs a run_file"):
+        jobs.Job(key="any", command=("python",), env={}, run_name="one")
+
+
+def test_a_lane_whose_tier_would_never_launch_is_refused(tmp_path: Path) -> None:
+    job = laneenv.lane_job(laneenv.LANES["glm-4.7"])
+    for first, gated in ((("A",), ("B",)), (("D",), ("D",))):
+        with pytest.raises(ValueError, match="'glm-4.7' has tier 'D'"):
+            laneruns.LaneFleet("any", [job], tmp_path, first_tiers=first, gated_tiers=gated, gate_keys=())
 
 
 def test_fleet_settings_come_from_the_study_config_and_name_no_bucket() -> None:
@@ -155,7 +185,7 @@ def test_fleet_settings_come_from_the_study_config_and_name_no_bucket() -> None:
     assert study.fleet.tag_prefix == "scaling-"
     assert laneenv.DEFAULT_REGIONS == ",".join(study.fleet.regions)
     assert {key: lane.tag for key, lane in laneenv.LANES.items()} == {k: tag_for(k) for k in roster_keys()}
-    assert shards.Supervisor is sup.Supervisor, "both supervisors share one restart policy"
+    assert shardruns.Supervisor is laneruns.Supervisor is sup.Supervisor, "both share one restart policy"
     sources = [*(SCRIPTS / "fleet").glob("*.py"), *Path(status.__file__).parent.glob("*.py")]
     assert sources and not [s.name for s in sources if "smolbench-results-414266451290" in s.read_text()]
 
@@ -181,8 +211,8 @@ def test_tier_table(name: str) -> None:
 ])
 def test_a_tier_that_disagrees_with_ec2s_hardware_table_fails_at_import(
         monkeypatch: pytest.MonkeyPatch, itype: str, gpu: tuple[str, int] | None, message: str) -> None:
-    gpu_info = specs.gpu_info
-    monkeypatch.setattr(specs, "gpu_info", lambda t: gpu if t == itype else gpu_info(t))
+    gpu_info = instances.gpu_info  # the provider looks it up there
+    monkeypatch.setattr(instances, "gpu_info", lambda t: gpu if t == itype else gpu_info(t))
     for module in ("induction_run_study", "_scaling_lane_env_bad"):
         monkeypatch.setitem(laneenv.sys.modules, module, None)  # restored after the reload
     with pytest.raises(SystemExit, match=message):
@@ -315,14 +345,16 @@ def test_run_shards_refuses_a_bad_plan_before_any_launch(
     assert not launches
 
 
-def test_an_allowed_fleet_prefix_tag_launches(
+def test_an_allowed_fleet_prefix_tag_launches_every_shard_that_is_not_already_live(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace) -> None:
     launches = _fake_launches(monkeypatch, rc=0)
-    monkeypatch.setattr(shards, "find_adoptable", lambda model, selector: None)
+    monkeypatch.setattr(shardruns, "find_adoptable", lambda pattern, env: (
+        2**30 if env["INDUCTION_SHARD"] == "1/3" else None))  # a process that ends before the first poll
+    (tmp_path / "gemma-4-12b-s1of3.log").write_text("INDUCTION STUDY RUN COMPLETE\n")
     monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
-    monkeypatch.setattr(shards.ShardRun, "shutdown", lambda self: None)
+    monkeypatch.setattr(shardruns.ShardRun, "shutdown", lambda self: None)
     assert shards.main([*_argv(tmp_path, **_SHARDS, tag="scaling"), "--allow-fleet-prefix"]) == 0
-    assert clock.slept and len(launches) == 3
+    assert clock.slept and len(launches) == 2
 
 
 @pytest.mark.parametrize("given,gate", [([], True), (["--no-gate"], False)])
@@ -330,11 +362,14 @@ def test_run_fleet_launches_the_named_lanes_and_gates_unless_told_not_to(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, given: list[str], gate: bool) -> None:
     seen: list[Any] = []
     monkeypatch.setattr(fleet, "preflight", lambda lanes: seen.append([lane.key for lane in lanes]))
-    monkeypatch.setattr(fleet.LaneFleet, "run", lambda self, *, gate: seen.append((self.state_path, gate)))
+    monkeypatch.setattr(laneruns.LaneFleet, "run", lambda self, *, gate: seen.append(
+        (list(self.runs), self.state_path, gate, self.first_tiers, self.gated_tiers, self.gate_keys, self.check)))
     argv = _argv(tmp_path, lanes=["glm-4.7", "gemma-4-e2b"], log_dir=str(tmp_path / "logs"))
     assert fleet.main([*argv, *given]) == 0
     roster_order = [key for key in laneenv.LANES if key in ("glm-4.7", "gemma-4-e2b")]
-    assert seen == [roster_order, (tmp_path / "logs" / "fleet_state.json", gate)]
+    # The supervisor gets only the selected lanes: one more would bill a box nobody asked for.
+    assert seen == [roster_order, (roster_order, tmp_path / "logs" / "fleet_state.json", gate, ("D", "A"),
+                                   ("B", "C"), fleet.GATE_MODELS, fleet.check_cot)]
     for bad in ({"lanes": ["glm-9"]}, {"lanes": []}, {"no_gate": True}, {"dry_run": True}):
         with pytest.raises(SystemExit, match=next(iter(bad))):
             fleet.main(_argv(tmp_path, **bad))
@@ -529,7 +564,7 @@ def test_a_store_outage_leaves_the_lane_unchecked_instead_of_halting_it(
     store = FakeAws(replies={"build_store": RuntimeError("no credentials")})
     monkeypatch.setattr(fleet, "build_results_store", store.build_store)
     lanes = _lane_fleet(tmp_path, "gemma-4-e2b")
-    lanes.check_cot()
+    lanes.check_output()
     run = lanes.runs["gemma-4-e2b"]
     assert store.sent("build_store") and not run.halted and not run.cot_checked
 
@@ -543,14 +578,14 @@ def test_a_lane_that_does_not_think_is_halted_and_stopped(
     stopped = []
     run = lanes.runs["gemma-4-e2b"]
     run.proc = SimpleNamespace(poll=lambda: None, terminate=lambda: stopped.append(True))
-    lanes.check_cot()
+    lanes.check_output()
     assert run.halted and run.cot_checked and stopped == [True]
     assert run.halt_reason == "CoT-ON check failed: 0.0% < 50%"
 
 
 def _shard_fleet(tmp_path: Path, **state: Any) -> tuple[Any, Any]:
-    shard = shards.ShardRun(key="m-s0of1", log_dir=tmp_path, model="m", selector="0/1",
-                            env={"INDUCTION_MODELS": "m"}, state_file=tmp_path / ".st.json", **state)
+    plan = shards.ShardPlan(model="m", count=1, types="g6e.12xlarge", regions="us-east-2")
+    shard = shardruns.ShardRun(job=shards.shard_job(plan, 0), log_dir=tmp_path, **state)
     return shard, sup.Supervisor("run_shards", {shard.key: shard}, poll_seconds=30, stagger_seconds=5)
 
 
@@ -559,9 +594,9 @@ def test_a_shard_reclaim_is_capped_and_backed_off_like_a_fleet_lane(
     launched_at = []
     launches = _fake_launches(
         monkeypatch, rc=1, log_text="ERROR:root:No spot capacity for any (instance type, region)\n")
-    real_launch = shards.ShardRun.launch
+    real_launch = shardruns.ShardRun.launch
     monkeypatch.setattr(
-        shards.ShardRun, "launch", lambda self: (launched_at.append(clock.now), real_launch(self)))
+        shardruns.ShardRun, "launch", lambda self: (launched_at.append(clock.now), real_launch(self)))
     shard, supervisor = _shard_fleet(tmp_path)
     supervisor.launch([shard.key])
     assert "MAX_RECLAIM_RELAUNCHES" in supervisor.supervise()[shard.key]
@@ -582,9 +617,9 @@ def test_an_adopted_shard_infers_its_exit_from_the_log_and_terminates_its_box(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace,
         log_text: str, relaunches: int) -> None:
     terminated: list[Any] = []
-    monkeypatch.setattr(shards.ShardRun, "shutdown", lambda self: terminated.append(self))
+    monkeypatch.setattr(shardruns.ShardRun, "shutdown", lambda self: terminated.append(self))
     launches = _fake_launches(monkeypatch, rc=0)
-    monkeypatch.setattr(shards, "find_adoptable", lambda model, selector: 2**30)  # no such process
+    monkeypatch.setattr(shardruns, "find_adoptable", lambda pattern, env: 2**30)  # no such process
     shard, supervisor = _shard_fleet(tmp_path)
     shard.log.write_text(log_text)
     assert shard.adopt()
@@ -625,13 +660,14 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
         return _proc(1)
 
     monkeypatch.setattr(sup, "subprocess", SimpleNamespace(Popen=popen, STDOUT=subprocess.STDOUT))
-    monkeypatch.setattr(shards, "find_adoptable", lambda model, selector: None)
+    monkeypatch.setattr(shardruns, "find_adoptable", lambda pattern, env: None)
     monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
     config = tmp_path / "config"
     config.mkdir()
     assert shards.main(_argv(config, **_SHARDS, only_shards=[2, 0, 2])) == 1
-    assert clock.slept[0] == shards.LAUNCH_STAGGER_SECONDS
-    cmd = [laneenv.INDUCTION_CMD[0], "-u", laneenv.INDUCTION_CMD[1]]
+    assert clock.slept[0] == shardruns.LAUNCH_STAGGER_SECONDS
+    python, driver = laneenv.lane_job(laneenv.LANES["gemma-4-12b"]).argv
+    cmd = [python, "-u", driver]
     assert calls[:2] == [(cmd, f"{i}/3", str(REPO_ROOT), True) for i in (0, 2)]
     assert len(calls) == 2 * (1 + policy.MAX_CRASH_RELAUNCHES)
     assert sorted(p.name for p in tmp_path.glob("*.log")) == ["gemma-4-12b-s0of3.log", "gemma-4-12b-s2of3.log"]
@@ -677,7 +713,7 @@ def test_a_resumed_supervisor_continues_with_the_persisted_counters(
     run = resumed.runs["glm-4.7"]
     assert clock.monotonic() - run.lane_started_at == 7200
     assert run.pending_relaunch_at - clock.monotonic() == 600
-    for name in fleet.PERSISTED_CLOCKS:
+    for name in laneruns.PERSISTED_CLOCKS:
         setattr(run, name, state[name])
     # Process handles cannot be persisted; resume skip prevents rebilling.
     assert resumed.runs == saved.runs
@@ -690,8 +726,8 @@ def test_the_first_state_file_format_still_loads(tmp_path: Path, clock: SimpleNa
     lanes = _lane_fleet(tmp_path, "glm-4.7")
     assert lanes.load() == 1
     run = lanes.runs["glm-4.7"]
-    assert {name: getattr(run, name) for name in fleet.PERSISTED} == {
-        name: entry[name] for name in fleet.PERSISTED}
+    assert {name: getattr(run, name) for name in laneruns.PERSISTED} == {
+        name: entry[name] for name in laneruns.PERSISTED}
     assert (run.lane_started_at + clock.origin, run.pending_relaunch_at + clock.origin) == (
         entry["lane_started_at_epoch"], entry["pending_relaunch_at_epoch"])
 
@@ -709,9 +745,9 @@ def test_a_resumed_lane_is_launched_at_most_once(
     entry = _state_entry(**state)
     (tmp_path / "fleet_state.json").write_text(json.dumps({"lanes": {"glm-4.7": entry}}))
     launches, shutdowns = _fake_fleet(monkeypatch, rc=0)
-    real_launch, launched_at = fleet.LaneRun.launch, []
+    real_launch, launched_at = laneruns.LaneRun.launch, []
     monkeypatch.setattr(
-        fleet.LaneRun, "launch", lambda self: (launched_at.append(clock.now), real_launch(self)))
+        laneruns.LaneRun, "launch", lambda self: (launched_at.append(clock.now), real_launch(self)))
     lanes = _lane_fleet(tmp_path, "glm-4.7")
     halted = lanes.run(gate=True)
     assert launched_at == launch_times
@@ -744,19 +780,18 @@ def test_a_completed_induction_lane_shuts_down_its_box(
     # One crash first, so that the state is seen to be rewritten on both ticks.
     _, shutdowns = _fake_fleet(monkeypatch, rc=None, scripts={"glm-4.7": [(1, _CRASH), (0, "")]})
     saved, replace = [], os.replace
-    monkeypatch.setattr(fleet.os, "replace", lambda src, dst: (
+    monkeypatch.setattr(laneruns.os, "replace", lambda src, dst: (
         saved.append(json.loads(src.read_text())["lanes"]["glm-4.7"]), replace(src, dst)))
     assert not _lane_fleet(tmp_path, "glm-4.7").run(gate=False)
-    assert clock.slept == [fleet.MONITOR_INTERVAL_SECONDS] * 2
+    assert clock.slept == [laneruns.MONITOR_INTERVAL_SECONDS] * 2
     assert [(entry["crash_relaunches"], entry["done"]) for entry in saved] == [(1, False), (1, True)]
-    assert len(shutdowns) == 1
-    assert "shutdown_instance" in " ".join(shutdowns[0])
+    job = laneenv.lane_job(laneenv.LANES["glm-4.7"])
+    assert shutdowns == [(job.shutdown_command, job.env)], "the shutdown must find the lane's own box"
     state = json.loads((tmp_path / "fleet_state.json").read_text())
     assert state["lanes"]["glm-4.7"]["done"] is True
 
 
-def test_teardown_terminates_by_tag_and_deletes_nothing(
-        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_teardown_terminates_by_tag() -> None:
     rows = [
         {"region": "us-east-2", "instance_id": "i-ours", "lane": "glm-4.7",
          "experiment_tag": "scaling-glm-4.7"},
@@ -767,15 +802,73 @@ def test_teardown_terminates_by_tag_and_deletes_nothing(
     assert [r["instance_id"] for r in terminated] == ["i-ours"]
     assert clients["us-east-2"].calls == [("terminate_instances", {"InstanceIds": ["i-ours"]})]
     assert not clients["us-east-1"].calls
-    fake_status = SimpleNamespace(fleet_rows=lambda: rows[:1], format_fleet_table=lambda r: "TABLE\n")
-    monkeypatch.setattr(teardown, "status", fake_status)
-    monkeypatch.setattr(teardown, "terminate_fleet", lambda found, **kwargs: found)
-    assert teardown.main(["--terminate", "--yes"]) == 0
-    assert "Terminated 1 instance(s)" in capsys.readouterr().out
+
+
+def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The default client factory: a wrong one would list nothing while the boxes bill."""
+    box = {"InstanceId": "i-ours", "Tags": [{"Key": "smolbench:experiment", "Value": "scaling-glm-4.7"}]}
+    aws = FakeAws(replies={"describe_instances": {"Reservations": [{"Instances": [box]}]},
+                           "terminate_instances": None})
+    monkeypatch.setattr(s3, "fresh_client", aws.fresh)
+    regions = list(status.FLEET.regions)
+    assert status_cli.main([]) == 0 and capsys.readouterr().out.count("i-ours") == len(regions) > 1
+    assert teardown_cli.main(["--terminate", "--yes"]) == 0
+    assert f"Terminated {len(regions)} instance(s)" in capsys.readouterr().out
+    # Listed by status, listed again by teardown, then terminated in each row's own region.
+    assert aws.sent("fresh_client") == [{"service": "ec2", "region": r} for r in regions * 3]
+    assert aws.sent("terminate_instances") == [{"InstanceIds": ["i-ours"]}] * len(regions)
+
+
+def test_the_status_and_teardown_scripts_act_through_the_provider_only_when_told_to(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    row = {"region": "us-east-2", "instance_id": "i-ours", "lane": "glm-4.7", "instance_type": "p5e.48xlarge",
+           "availability_zone": "us-east-2b", "state": "running", "age_hours": 3.5, "experiment_tag": "scaling-glm-4.7"}
+    ec2_client = FakeAws(replies={"terminate_instances": None})
+    monkeypatch.setattr(status, "fleet_rows", lambda: [row])
+    monkeypatch.setattr(status, "_default_client_factory", lambda region: ec2_client)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
-    assert teardown.main(["--terminate"]) == 1
-    assert teardown.main(["--yes"]) == teardown.main([]) == 0
+    configs = SCRIPTS / "fleet" / "configs"
+    assert status_cli.main([]) == status_cli.main([str(configs / "status.yaml"), "fleet"]) == 0
+    assert capsys.readouterr().out.count("i-ours") == 2
+    assert teardown_cli.main([str(configs / "teardown.yaml"), "fleet"]) == 0
+    assert teardown_cli.main(["--yes"]) == teardown_cli.main([]) == 0
+    assert teardown_cli.main(["--terminate"]) == 1
     for argv in (["--terminat"], ["--terminate", "--yes", "glm-4.7"]):
         with pytest.raises(SystemExit):
-            teardown.main(argv)
-    assert "Terminated" not in capsys.readouterr().out
+            teardown_cli.main(argv)
+    assert "Terminated" not in capsys.readouterr().out and not ec2_client.calls
+    assert teardown_cli.main(["--terminate", "--yes"]) == 0
+    assert "Terminated 1 instance(s)" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda _prompt: "Y")
+    assert teardown_cli.main(["--terminate"]) == 0
+    assert ec2_client.calls == [("terminate_instances", {"InstanceIds": ["i-ours"]})] * 2
+
+
+@pytest.mark.parametrize("environ,found", [
+    ({"INDUCTION_MODELS": "m", "INDUCTION_SHARD": "0/2"}, True),
+    ({"INDUCTION_MODELS": "m", "INDUCTION_SHARD": "1/2"}, False),
+    ({"INDUCTION_MODELS": "m"}, False),
+    ({"INDUCTION_MODELS": "other", "INDUCTION_SHARD": "0/2"}, False),
+])
+def test_only_a_live_driver_of_the_same_shard_is_adopted(
+        monkeypatch: pytest.MonkeyPatch, environ: dict[str, str], found: bool) -> None:
+    asked = []
+    with subprocess.Popen(["cat"], env={**environ, "PATH": os.environ["PATH"]},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            # /proc/<pid>/environ is complete only once the child runs, which its echo proves.
+            proc.stdin.write(b"x\n")
+            proc.stdin.flush()
+            assert proc.stdout.readline() == b"x\n"
+            monkeypatch.setattr(shardruns, "subprocess", SimpleNamespace(
+                run=lambda cmd, **_k: asked.append(cmd) or SimpleNamespace(stdout=f"{proc.pid}\n")))
+            job = shards.shard_job(shards.ShardPlan(**_SHARDS | {"model": "m", "count": 2}), 0)
+            solo = shards.shard_job(shards.ShardPlan(
+                **_SHARDS | {"model": "m", "count": 1, "no_shard": True, "state_file": "x"}), 0)
+            matches = [shardruns.find_adoptable(j.process_pattern, j.process_env) == proc.pid for j in (job, solo)]
+        finally:
+            proc.kill()
+    # An unsharded run is the one with no shard variable at all.
+    assert matches == [found, environ == {"INDUCTION_MODELS": "m"}]
+    assert asked == [["pgrep", "-f", "notebooks/induction/run_study.py"]] * 2

@@ -1,6 +1,6 @@
-"""Supervise direct ``run_study.py`` shard fleets.
+"""Launch direct ``run_study.py`` shard fleets.
 
-Adopts or relaunches shards with the shared supervisor and terminates
+``smolbench/hosting/fleet/shards.py`` adopts or relaunches the shards and terminates
 clean-exit boxes, because direct runs have no teardown and would idle about
 30 minutes for the watchdog. Default tags stay outside fleet teardown's
 scope. Launch detached (``setsid nohup ... &``) after sourcing
@@ -17,34 +17,20 @@ and ``shard_env`` only layers onto it.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import subprocess
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence
+from typing import Dict, Optional, Sequence
 
 from pydantic import Field, model_validator
-from study_paths import DRIVER, LOG_DIR
+from study_paths import DRIVER, LOG_DIR, REPO_ROOT
 
-from smolbench.core import _aws
-from smolbench.core.ec2.fleet.supervisor import (
-    REPO_ROOT,
-    VENV_PYTHON,
-    ChildRun,
-    Supervisor,
-)
-from smolbench.core.run_config import RunModel, run_from_argv
-from smolbench.core.study_config import load_study_config
+from smolbench.common.study_config import load_study_config
+from smolbench.experiments.run_config import RunModel, run_from_argv
+from smolbench.serving import provider
 
 FLEET = load_study_config().fleet
-
-#: Seconds between passes; policy controls relaunch delays.
-POLL_SECONDS = 30
-#: Stagger cold launches gently.
-LAUNCH_STAGGER_SECONDS = 5
 
 
 class ShardPlan(RunModel):
@@ -83,85 +69,6 @@ class ShardPlan(RunModel):
         return self
 
 
-@dataclass(kw_only=True)
-class ShardRun(ChildRun):
-    """One seed stride of a model's direct ``run_study.py`` run on its own box.
-
-    A shard is launched (``proc``) or adopted (``adopted_pid``), never both.
-    Adopted PID reuse can falsely report liveness.
-
-    Attributes:
-        selector: ``"i/n"`` value ``find_adoptable`` matches, or ``None`` for
-            an unsharded run.
-        env: Complete child environment, not a parent overlay.
-    """
-
-    command: ClassVar[Sequence[str]] = (str(VENV_PYTHON), "-u", str(DRIVER))
-    # A new session prevents a supervisor-group signal from killing a paid GPU run.
-    popen_options: ClassVar[Mapping[str, Any]] = {
-        "cwd": str(REPO_ROOT),
-        "start_new_session": True,
-    }
-
-    model: str
-    selector: Optional[str]
-    env: Mapping[str, str] = field(repr=False)  # holds AWS/HF credentials
-    state_file: Path
-    adopted_pid: Optional[int] = None
-
-    def environment(self) -> Mapping[str, str]:
-        """Return the environment captured when the shard was built."""
-        return self.env
-
-    def adopt(self) -> bool:
-        """Take over this shard's live driver, if one is running."""
-        self.adopted_pid = find_adoptable(self.model, self.selector)
-        if self.adopted_pid is None:
-            return False
-        logging.info(f"{self.key}: adopted live pid {self.adopted_pid}")
-        return True
-
-    def poll(self) -> Optional[int]:
-        """Return the exit status, inferring it for an adopted process.
-
-        Adopted processes infer success from the completion line; an unreadable
-        log fails, preferring a bounded relaunch to a false completed run.
-        """
-        if self.adopted_pid is None:
-            return super().poll()
-        if Path(f"/proc/{self.adopted_pid}").exists():
-            return None
-        return 0 if "INDUCTION STUDY RUN COMPLETE" in self.tail_chars(4000) else 1
-
-    def exit_evidence(self) -> str:
-        """Return the log's last 2,000 characters, however many lines they span."""
-        return self.tail_chars(2000)
-
-    def launch(self) -> None:
-        """Start the driver; from here on this shard owns a real process handle."""
-        super().launch()
-        self.adopted_pid = None
-
-    def shutdown(self) -> None:
-        """Best-effort terminate the completed shard's instance via its state file.
-
-        Uses the shard's carried file so termination targets what it launched.
-        Unlinks it after success so reattach cannot latch onto a terminated
-        instance ID.
-        """
-        try:
-            state = json.loads(self.state_file.read_text(encoding="utf-8"))
-            _aws.fresh_client("ec2", state["region"]).terminate_instances(
-                InstanceIds=[state["instance_id"]]
-            )
-            logging.info(
-                f"{self.key}: terminated {state['instance_id']} ({state['region']})"
-            )
-            self.state_file.unlink(missing_ok=True)
-        except Exception as exc:  # noqa: BLE001 -- watchdog is the backstop
-            logging.warning(f"{self.key}: box termination skipped ({exc})")
-
-
 def shard_env(plan: ShardPlan, index: int) -> Dict[str, str]:
     """Build the complete child environment for shard ``index``.
 
@@ -188,38 +95,6 @@ def shard_env(plan: ShardPlan, index: int) -> Dict[str, str]:
     return env
 
 
-def find_adoptable(model: str, shard: Optional[str]) -> Optional[int]:
-    """Return the PID of a live ``run_study.py`` process for ``(model, shard)``, or ``None``.
-
-    Matches ``INDUCTION_MODELS`` and ``INDUCTION_SHARD`` in
-    ``/proc/<pid>/environ``; first match wins because launch discipline permits
-    at most one per pair.
-    """
-    try:
-        pids = subprocess.run(
-            ["pgrep", "-f", "notebooks/induction/run_study.py"],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.split()
-    except OSError:
-        return None
-    for pid in pids:
-        try:
-            environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-        except OSError:
-            continue
-        kv = dict(
-            e.decode(errors="replace").split("=", 1) for e in environ if b"=" in e
-        )
-        if kv.get("INDUCTION_MODELS") != model:
-            continue
-        if kv.get("INDUCTION_SHARD") != shard:
-            continue
-        return int(pid)
-    return None
-
-
 def state_file_for(plan: ShardPlan, index: int) -> Path:
     """Return shard ``index``'s EC2 state file path, anchored at the repo root.
 
@@ -232,6 +107,28 @@ def state_file_for(plan: ShardPlan, index: int) -> Path:
     if plan.no_shard:
         return REPO_ROOT / plan.state_file
     return REPO_ROOT / f".ec2_state_induction-{plan.model}-s{index}of{plan.count}.json"
+
+
+def shard_job(plan: ShardPlan, index: int) -> provider.ShardJob:
+    """Return the fleet's payload for shard ``index``, with the environment as it is now.
+
+    The driver takes no run file: ``shard_env`` selects the model and the seeds.
+
+    Args:
+        index: Zero-based shard index.
+    """
+    return provider.ShardJob(
+        key=plan.model if plan.no_shard else f"{plan.model}-s{index}of{plan.count}",
+        command=(str(provider.VENV_PYTHON), "-u", str(DRIVER)),
+        env=shard_env(plan, index),
+        state_file=state_file_for(plan, index),
+        process_pattern="notebooks/induction/run_study.py",
+        process_env={
+            "INDUCTION_MODELS": plan.model,
+            "INDUCTION_SHARD": None if plan.no_shard else f"{index}/{plan.count}",
+        },
+        done_marker="INDUCTION STUDY RUN COMPLETE",
+    )
 
 
 def refuse_fleet_prefix_tag(plan: ShardPlan, allow: bool) -> None:
@@ -254,7 +151,7 @@ def refuse_fleet_prefix_tag(plan: ShardPlan, allow: bool) -> None:
             f"error: tag {plan.tag!r}: shard tags become "
             f"'{plan.tag}-<model>-s<i>of<n>', which starts with the fleet's "
             f"{FLEET.tag_prefix!r} prefix -- these shard boxes would "
-            "sit inside smolbench.core.ec2.fleet.teardown --terminate's blast radius, so a "
+            "sit inside scripts/fleet/teardown.py --terminate's blast radius, so a "
             "routine fleet teardown would terminate them. Set a tag outside "
             "that prefix (the default, 'induction-scaling', already is), or "
             "pass --allow-fleet-prefix to launch anyway."
@@ -289,27 +186,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
 
     # Snapshot the inherited launch environment once.
-    runs = {}
-    for index in selected:
-        key = plan.model if plan.no_shard else f"{plan.model}-s{index}of{plan.count}"
-        runs[key] = ShardRun(
-            key=key,
-            log_dir=LOG_DIR,
-            model=plan.model,
-            selector=None if plan.no_shard else f"{index}/{plan.count}",
-            env=shard_env(plan, index),
-            state_file=state_file_for(plan, index),
-        )
-    logging.info(f"run_shards[{plan.model}]: supervising {len(runs)} shard(s)")
-
-    shards = Supervisor(
-        "run_shards",
-        runs,
-        poll_seconds=POLL_SECONDS,
-        stagger_seconds=LAUNCH_STAGGER_SECONDS,
-    )
-    shards.launch([key for key, run in runs.items() if not run.adopt()])
-    return 1 if shards.supervise() else 0
+    jobs = [shard_job(plan, index) for index in selected]
+    logging.info(f"run_shards[{plan.model}]: supervising {len(jobs)} shard(s)")
+    return 1 if provider.submit_shards("run_shards", jobs, LOG_DIR) else 0
 
 
 if __name__ == "__main__":

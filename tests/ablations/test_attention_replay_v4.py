@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from smolbench.core import attention_analysis
+from smolbench.experiments import attention_analysis
 from tests.fakes import (
     DS_SPECIALS, DSV31, PAD, CaptureBox, CharTokenizer, FakeAws, attention_replay, audit, build_jobs, capture_job,
     capture_npz, chat_template, edit_npz, load_stored, read_mirrored, replay, store_capture, stubs, synthetic_capture,

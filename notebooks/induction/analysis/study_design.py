@@ -16,12 +16,9 @@ from typing import Optional, Union
 import numpy as np
 from scipy.stats import binom, chi2
 
-from smolbench.core.results_store import (
-    LocalResultsStore,
-    ReplicateAddress,
-    repo_root,
-)
-from smolbench.core.study_config import load_study_config
+from smolbench.common.paths import repo_root
+from smolbench.io.results_store import LocalResultsStore, ReplicateAddress
+from smolbench.common.study_config import load_study_config
 from smolbench.induction.periodic import CONDITIONS
 
 # The committed study_config.toml, the same declaration run_study.py collects

@@ -46,8 +46,9 @@ from pydantic import Field
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
-from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.io import tables  # noqa: E402
+from smolbench.io.figures import LadderPanel, Series, ladder_figure, use_agg  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.extract import DEFAULT_SCORING, SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.stats import contrast  # noqa: E402
 from smolbench.induction.repro import load_protocol  # noqa: E402
@@ -114,16 +115,6 @@ ALPHA = 0.05
 MIN_CHECK_CELLS = 300
 #: A point or delta with fewer seeds than this is left off the figures (still in the table).
 MIN_PLOT_SEEDS = 10
-
-# Categorical slots 1-4 of the validated default palette.
-ARM_COLOR = {"lem": "#2a78d6", "pad": "#eb6834", "disc": "#1baf7a", "both": "#eda100"}
-ARM_MARKER = {"lem": "o", "pad": "s", "disc": "^", "both": "D"}
-DELTA_COLOR = ("#2a78d6", "#eb6834", "#1baf7a")
-DELTA_MARKER = ("o", "s", "^")
-INK = "#0b0b0b"
-MUTED = "#898781"
-GRID = "#e1e0d9"
-AXIS = "#c3c2b7"
 
 
 # ----------------------------------------------------------------------------- loading
@@ -304,13 +295,6 @@ def diagnostics(models: dict[str, ModelRows]) -> dict[str, dict[str, dict]]:
     return out
 
 
-def md_table(heads: list[str], rows: list[list[str]]) -> str:
-    """Format a newline-terminated markdown table; empty cells render as one space."""
-    lines = ["| " + " | ".join(heads) + " |", "|" + "|".join(["---"] * len(heads)) + "|"]
-    lines += ["|" + "".join(f" {c} |" if c else " |" for c in row) for row in rows]
-    return "\n".join(lines) + "\n"
-
-
 def diagnostics_markdown(diag: dict[str, dict[str, dict]], only: set[str] | None = None) -> str:
     heads = ["Model", "arm", "n", "success", "length", "invalid_step", "incomplete", "no_answer", "missing", "mean out tok", "mean in tok"]
     rows = []
@@ -328,16 +312,10 @@ def diagnostics_markdown(diag: dict[str, dict[str, dict]], only: set[str] | None
     note = ("\n`length` = verdict length (output cap hit before an answer). Cells whose finish_reason is "
             "length but that still parsed an answer keep their checker verdict. `missing` = cell never written by a run "
             "that stopped just short of 1200, counted as a failure. Token means are over the arm's cells.\n")
-    return md_table(heads, rows) + note
+    return tables.md_table(heads, rows) + note
 
 
 # ------------------------------------------------------------------------------ tables
-
-
-def stars(p: float) -> str:
-    if p != p:
-        return ""
-    return "***" if p < 0.001 else "**" if p < 0.01 else "*" if p < 0.05 else ""
 
 
 def flags(s: dict) -> str:
@@ -353,13 +331,6 @@ def flags(s: dict) -> str:
     return f
 
 
-def best_worst(arms: dict[str, dict]) -> tuple[str | None, str | None]:
-    vals = {a: s["mean"] for a, s in arms.items() if s["mean"] is not None}
-    if len(vals) < 2 or len(set(vals.values())) == 1:
-        return None, None
-    return max(vals, key=vals.get), min(vals, key=vals.get)
-
-
 def latex_table(summary: dict[str, dict], spread: str, with_n: bool, layout: str = "full") -> str:
     """Format the summary as a LaTeX tabular environment.
 
@@ -373,64 +344,14 @@ def latex_table(summary: dict[str, dict], spread: str, with_n: bool, layout: str
             ``PAPER_DELTAS`` as plain point values with no bold, italic, stars,
             daggers, flags, or CIs.
     """
-    paper = layout == "paper"
-    arms = PAPER_ARMS if paper else ARMS
-    deltas = PAPER_DELTAS if paper else DELTAS
-    with_m = not paper
-    with_n = with_n and not paper
-    ncol = 1 + (1 if with_m else 0) + (1 if with_n else 0) + len(arms) + len(deltas)
-    heads = ["Model"] + (["$m$"] if with_m else []) + (["$n$"] if with_n else [])
-    heads += [ARM_NAME[a] if paper else a for a in arms]
-    heads += [DELTA_NAME[(a, b)] if paper else f"{a}$-${b}" for a, b in deltas]
-    align = "l" + ("r" if with_m else "") + ("r" if with_n else "") + "c" * len(arms) + "r" * len(deltas)
-    lines = [f"\\begin{{tabular}}{{{align}}}", "\\toprule", " & ".join(heads) + " \\\\", "\\midrule"]
-    first = True
-    for family, models in FAMILIES:
-        if not paper:
-            if not first:
-                lines.append("\\addlinespace")
-            lines.append(f"\\multicolumn{{{ncol}}}{{l}}{{\\emph{{{family}}}}} \\\\")
-        first = False
-        for model in models:
-            s = summary.get(model)
-            name = PAPER_NAME[model] if paper else DISPLAY[model]
-            if s is None:
-                lines.append(f"{name} & \\multicolumn{{{ncol - 1}}}{{l}}{{\\textit{{not run}}}} \\\\")
-                continue
-            f = flags(s)
-            if f and not paper:
-                name += f"$^{{{f}}}$"
-            row = [name] + ([str(s["m"])] if with_m else []) + ([str(s["n"])] if with_n else [])
-            best, worst = best_worst({a: s["arms"][a] for a in arms})
-            for arm in arms:
-                st = s["arms"][arm]
-                if st["mean"] is None:
-                    row.append("--")
-                    continue
-                pm = st["sd"] if spread == "sd" or paper else (st["hi"] - st["lo"]) / 2
-                cell = f"{st['mean']:.3f} \\pm {pm:.3f}"
-                if paper:
-                    row.append(f"${cell}$")
-                    continue
-                if arm == best:
-                    cell = f"\\mathbf{{{cell}}}"
-                elif arm == worst:
-                    cell = f"\\mathit{{{cell}}}"
-                row.append(f"${cell}$")
-            for a, b in deltas:
-                d = s["deltas"][f"{a}-{b}"]
-                if d["n_seeds"] == 0:
-                    row.append("--")
-                    continue
-                mark = stars(d["p"]) + ("\\dagger" if d.get("holm") else "")
-                sup = f"^{{{mark}}}" if mark else ""
-                if paper:
-                    row.append(f"${d['mean']:.1f}$")
-                else:
-                    row.append(f"${d['mean']:+.1f}{sup}$ {{\\scriptsize $[{d['lo']:+.1f}, {d['hi']:+.1f}]$}}")
-            lines.append(" & ".join(row) + " \\\\")
-    lines += ["\\bottomrule", "\\end{tabular}"]
-    return "\n".join(lines) + "\n"
+    if layout == "paper":
+        arms = {a: ARM_NAME[a] for a in PAPER_ARMS}
+        deltas = {d: DELTA_NAME[d] for d in PAPER_DELTAS}
+        return tables.pass_rate_table(summary, FAMILIES, PAPER_NAME, arms, deltas, "sd", plain=True)
+    return tables.pass_rate_table(
+        summary, FAMILIES, DISPLAY, {a: a for a in ARMS}, {(a, b): f"{a}$-${b}" for a, b in DELTAS}, spread,
+        flags={model: flags(s) for model, s in summary.items()}, with_n=with_n,
+    )
 
 
 def markdown_table(summary: dict[str, dict], spread: str) -> str:
@@ -445,14 +366,13 @@ def markdown_table(summary: dict[str, dict], spread: str) -> str:
                 continue
             name = DISPLAY[model] + (f" ^{flags(s)}" if flags(s) else "")
             row = [family, name, str(s["m"]), str(s["n"])]
-            best, worst = best_worst(s["arms"])
+            best, worst = tables.best_worst(s["arms"])
             for arm in ARMS:
                 st = s["arms"][arm]
                 if st["mean"] is None:
                     row.append("—")
                     continue
-                pm = st["sd"] if spread == "sd" else (st["hi"] - st["lo"]) / 2
-                cell = f"{st['mean']:.3f} ± {pm:.3f} ({st['n']})"
+                cell = f"{st['mean']:.3f} ± {tables.half_width(st, spread):.3f} ({st['n']})"
                 if arm == best:
                     cell = f"**{cell}**"
                 elif arm == worst:
@@ -463,7 +383,7 @@ def markdown_table(summary: dict[str, dict], spread: str) -> str:
                 if d["n_seeds"] == 0:
                     row.append("—")
                     continue
-                mark = stars(d["p"]) + ("†" if d.get("holm") else "")
+                mark = tables.stars(d["p"]) + ("†" if d.get("holm") else "")
                 row.append(f"{d['mean']:+.1f}{mark} [{d['lo']:+.1f}, {d['hi']:+.1f}]")
             rows.append(row)
     note = (
@@ -474,114 +394,53 @@ def markdown_table(summary: dict[str, dict], spread: str) -> str:
         f"(n < {N_FULL} cells), b = m set by hand, c = below floor (lem < 60% at m=1 on "
         "calibration seeds), d = a few missing cells counted as failures.\n"
     )
-    return md_table(heads, rows) + note
+    return tables.md_table(heads, rows) + note
 
 
 # ----------------------------------------------------------------------------- figures
 
 
-def _style(ax) -> None:
-    ax.spines[["top", "right"]].set_visible(False)
-    for side in ("left", "bottom"):
-        ax.spines[side].set_color(AXIS)
-    ax.tick_params(colors=MUTED, labelsize=8, length=3)
-    ax.yaxis.grid(True, color=GRID, linewidth=0.6)
-    ax.set_axisbelow(True)
+def _series(summary: dict[str, dict], models: tuple[str, ...], kind: str, key: str, label: str) -> Series:
+    """Collect ``summary[model][kind][key]`` (``kind`` is ``arms`` or ``deltas``) along one family.
 
-
-def _tick_labels(models: tuple[str, ...], summary: dict[str, dict]) -> list[str]:
-    return [
-        re.sub(r"-A\d+B$", "", DISPLAY[mo]) + (f"\nm={summary[mo]['m']}" if mo in summary else "\n(not run)")
-        for mo in models
-    ]
-
-
-def _ladder_figure(
-    summary: dict[str, dict], out: Path, stem: str, draw_panel, legend_panel, legend_title: str, ylabel: str, title: str
-) -> list[Path]:
-    """Save one panel per family ladder filled by ``draw_panel(ax, models)``.
-
-    The spare panel takes the legend from ``legend_panel(axes)``, or none if that
-    returns None.
+    Models without at least ``MIN_PLOT_SEEDS`` seeds are left out.
     """
-    import matplotlib.pyplot as plt
+    points = [(i, summary.get(model, {}).get(kind, {}).get(key)) for i, model in enumerate(models)]
+    points = [(i, d) for i, d in points if d and d["n_seeds"] >= MIN_PLOT_SEEDS]
+    return Series(label, [i for i, _ in points], *([d[k] for _, d in points] for k in ("mean", "lo", "hi")))
 
-    fig, axes = plt.subplots(2, 4, figsize=(11, 5.4), sharey=True)
-    axes = axes.ravel()
-    for ax in axes[len(FAMILIES):]:
-        ax.axis("off")
-    for ax, (family, models) in zip(axes, FAMILIES):
-        _style(ax)
-        draw_panel(ax, models)
-        ax.set_xticks(np.arange(len(models)), _tick_labels(models, summary))
-        ax.set_xlim(-0.5, len(models) - 0.5)
-        ax.set_title(family, fontsize=10, color=INK, loc="left")
-    for ax in axes[::4]:
-        ax.set_ylabel(ylabel, color=INK, fontsize=9)
-    source = legend_panel(axes)
-    if source is not None:
-        handles, labels = source.get_legend_handles_labels()
-        axes[-1].legend(handles, labels, loc="center", frameon=False, fontsize=9, title=legend_title, title_fontsize=9)
-    fig.suptitle(title, fontsize=11, color=INK, x=0.01, ha="left")
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
-    return save_fig(fig, out, stem, dpi=200)
+
+def _panels(summary: dict[str, dict], kind: str, labels: dict[str, str]) -> list[LadderPanel]:
+    """Return one panel per family ladder with a series per entry of ``labels`` (key -> legend label)."""
+    return [
+        LadderPanel(
+            title=family,
+            ticks=[
+                re.sub(r"-A\d+B$", "", DISPLAY[mo]) + (f"\nm={summary[mo]['m']}" if mo in summary else "\n(not run)")
+                for mo in models
+            ],
+            series=[_series(summary, models, kind, key, label) for key, label in labels.items()],
+        )
+        for family, models in FAMILIES
+    ]
 
 
 def figure_arms(summary: dict[str, dict], out: Path) -> list[Path]:
     """Save arm pass rates along each family ladder as PDF and PNG under ``out``."""
-
-    def panel(ax, models):
-        for k, arm in enumerate(ARMS):
-            off = (k - 1.5) * 0.08
-            y, lo, hi, x = [], [], [], []
-            for i, model in enumerate(models):
-                st = summary.get(model, {}).get("arms", {}).get(arm)
-                if not st or st["mean"] is None or st["n_seeds"] < MIN_PLOT_SEEDS:
-                    continue
-                x.append(i + off)
-                y.append(st["mean"])
-                lo.append(st["mean"] - st["lo"])
-                hi.append(st["hi"] - st["mean"])
-            if x:
-                ax.errorbar(x, y, yerr=[lo, hi], color=ARM_COLOR[arm], marker=ARM_MARKER[arm], markersize=5,
-                            linewidth=1.5, capsize=2, elinewidth=1, label=arm)
-        ax.set_ylim(0, 1.02)
-
-    return _ladder_figure(summary, out, "horn_ladder_arms", panel, lambda axes: axes[0], "arm", "pass@1",
-                          "Horn bench: pass rate per arm along each family ladder (95% CI over seeds)")
+    return ladder_figure(
+        _panels(summary, "arms", {arm: arm for arm in ARMS}), out, "horn_ladder_arms", bands=False,
+        legend_title="arm", ylabel="pass@1",
+        title="Horn bench: pass rate per arm along each family ladder (95% CI over seeds)",
+    )
 
 
 def figure_deltas(summary: dict[str, dict], out: Path) -> list[Path]:
     """Save the three deltas along each family ladder with CI bands under ``out``."""
-
-    def panel(ax, models):
-        ax.axhline(0, color=AXIS, linewidth=1)
-        for k, (a, b) in enumerate(DELTAS):
-            name = f"{a}-{b}"
-            x, y, lo, hi = [], [], [], []
-            for i, model in enumerate(models):
-                d = summary.get(model, {}).get("deltas", {}).get(name)
-                if not d or d["n_seeds"] < MIN_PLOT_SEEDS:
-                    continue
-                x.append(i)
-                y.append(d["mean"])
-                lo.append(d["lo"])
-                hi.append(d["hi"])
-            if not x:
-                continue
-            color = DELTA_COLOR[k]
-            if len(x) == 1:
-                ax.errorbar(x, y, yerr=[[y[0] - lo[0]], [hi[0] - y[0]]], color=color, capsize=2, elinewidth=1, linewidth=0)
-            else:
-                ax.fill_between(x, lo, hi, color=color, alpha=0.15, linewidth=0)
-            ax.plot(x, y, color=color, marker=DELTA_MARKER[k], markersize=5, linewidth=1.5, label=f"{a} − {b}")
-
-    def first_with_all(axes):
-        return next((ax for ax in axes if len(ax.get_legend_handles_labels()[1]) == len(DELTAS)), None)
-
-    return _ladder_figure(summary, out, "horn_ladder_deltas", panel, first_with_all, "contrast",
-                          "Δ pass@1 (points) vs both",
-                          "Horn bench: arm minus both along each family ladder (band = seed-paired 95% CI)")
+    return ladder_figure(
+        _panels(summary, "deltas", {f"{a}-{b}": f"{a} − {b}" for a, b in DELTAS}), out, "horn_ladder_deltas",
+        bands=True, legend_title="contrast", ylabel="Δ pass@1 (points) vs both",
+        title="Horn bench: arm minus both along each family ladder (band = seed-paired 95% CI)",
+    )
 
 
 # -------------------------------------------------------------------------------- main

@@ -9,7 +9,7 @@ import textwrap
 
 import pytest
 
-from smolbench.core.run_config import load_run
+from smolbench.experiments.run_config import load_run
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import (
     DSV31, GEMMA, HORN_PROMPTS, S3_URI, CaptureBox, FakeAws, attention_replay, build_jobs, horn_row, raiser,
@@ -100,13 +100,16 @@ def test_the_provider_defaults_are_set_before_the_provider_is_imported(env, want
         socket.socket.connect = socket.getaddrinfo = refuse
         import botocore.client
         botocore.client.ClientCreator.create_client = refuse
-        assert "smolbench.core.ec2.lifecycle" not in sys.modules
+        assert "smolbench.hosting.lifecycle" not in sys.modules
         spec = importlib.util.spec_from_file_location("run_attention_probe", {str(CLI_PATH)!r})
         module = importlib.util.module_from_spec(spec)
         sys.modules["run_attention_probe"] = module
         spec.loader.exec_module(module)
-        from smolbench.core.ec2 import lifecycle as ec2
-        print(json.dumps([ec2.EC2_S3_MODEL_CACHE, ec2.EC2_S3_CACHE_REGION, ec2.EC2_MAX_LIFETIME_MIN]))
+        assert not {{"boto3", "smolbench.hosting.lifecycle", "smolbench.serving.ec2"}} & set(sys.modules)
+        from smolbench.serving import provider
+        cache = provider.model_cache_uri()  # the driver's own way to the lifecycle
+        from smolbench.hosting import lifecycle as ec2
+        print(json.dumps([cache, ec2.EC2_S3_CACHE_REGION, ec2.EC2_MAX_LIFETIME_MIN]))
     """)
     clean = {k: v for k, v in os.environ.items()
              if k not in ("EC2_S3_MODEL_CACHE", "EC2_S3_CACHE_REGION", "EC2_MAX_LIFETIME_MIN")}

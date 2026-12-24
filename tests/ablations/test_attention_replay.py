@@ -17,8 +17,10 @@ import numpy as np
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from smolbench.core import attention
-from smolbench.core.quiz import Marks
+from smolbench.experiments import attention
+from smolbench.hosting import lifecycle
+from smolbench.io import objects
+from smolbench.io.result_files import marks_from_yaml
 from tests.fakes import (
     CONFIG, DS_SPECIALS, DSV31, GEMMA, NEMO, PAD, S3_PREFIX, S3_URI, STAMP_A, STAMP_B, CaptureBox,
     CharTokenizer, FakeAws, attention_replay, audit, audit_existing, build_jobs, cached_checkpoint, chat_template,
@@ -164,7 +166,7 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
 
 
 def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_and_never_sent(tmp_path) -> None:
-    from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
+    from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
     assert ar.CAPTURE_MAX_MODEL_LEN[DSV31] == 49152 < EC2_DEPLOY_SPECS[DSV31]["max_model_len"] == 131072
     write_run(tmp_path, "intens", ["ab", "x" * 50_000], model=DSV31)  # one token per character
@@ -235,7 +237,7 @@ def test_a_misdecoded_mark_is_reported_and_not_planned(tmp_path: Path) -> None:
     rows = [("ab", "r", "1"), ("ab", "r", "â\u0086\u0092"),  # q1: "→" read as latin-1
             ("a → b", "r", "1"), ("ab", "x Ã©", "1"), ("a á»« b", "r", "1")]
     path = write_run(tmp_path, "intens", rows, model=DSV31)
-    assert Marks.loads(path.read_text()).marks[1].response == "â\u0086\u0092"  # stored as-is
+    assert marks_from_yaml(path.read_text()).marks[1].response == "â\u0086\u0092"  # stored as-is
     jobs, errors = build_jobs(tmp_path, model=DSV31)
     assert [j.mark_index for j in jobs] == [0, 2]
     assert len(errors) == 3, errors
@@ -289,12 +291,36 @@ def test_replay_refuses_a_bad_call_before_the_box_is_provisioned(tmp_path, kw, w
 
 def test_replay_refuses_a_missing_weight_mirror(tmp_path) -> None:
     s3, box = _replay_fakes(tmp_path)
-    box.EC2_S3_MODEL_CACHE = ""
+    box.model_cache_uri = lambda: ""
     with pytest.raises(RuntimeError, match="EC2_S3_MODEL_CACHE"):
         replay(tmp_path, box, s3)
     assert box.calls == []
-    box.EC2_S3_MODEL_CACHE = "s3://mirror/hf"
+    del box.model_cache_uri
     assert replay(tmp_path, box, s3).verified
+
+
+def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(tmp_path, monkeypatch) -> None:
+    """Every call on the instance is intercepted at the lifecycle; a missed one would reach AWS or the network."""
+    s3, box = _replay_fakes(tmp_path)
+    monkeypatch.setattr(ar, "STATE_DIR", tmp_path / "state")
+    fakes = {
+        # A box with two GPUs, so that the provider's own ``derive_tp`` gives the fake's two ranks.
+        "provision_spot_instance": lambda types, *_defaults:
+            box.provision_spot_instance(types) | {"instance_type": "g7.12xlarge"},
+        "serve_model": lambda model, spec, heads, list_models, timeout_min, force, capture, max_model_len, **kw:
+            box.serve_model(model, capture=capture, max_model_len=max_model_len, **kw),
+        "shutdown_instance": lambda wait: box.shutdown_instance(wait),
+        "attn_start": box.attn_start, "attn_status": box.attn_status, "EC2_S3_MODEL_CACHE": "",
+    }
+    for name, fake in fakes.items():
+        monkeypatch.setattr(lifecycle, name, fake)
+    with pytest.raises(RuntimeError, match="EC2_S3_MODEL_CACHE is not set"):
+        replay(tmp_path, None, s3)
+    assert box.calls == []
+    monkeypatch.setattr(lifecycle, "EC2_S3_MODEL_CACHE", "s3://mirror/hf")
+    report = replay(tmp_path, None, s3)
+    assert len(report.verified) == 3 and report.tp == box.tp
+    assert box.calls == ["provision:" + ",".join(ar.INSTANCE_TYPES[GEMMA]), f"serve:{GEMMA}:capture=True", "shutdown"]
 
 
 @pytest.mark.parametrize("kw, workers, arrays, mode, version", [
@@ -1052,9 +1078,9 @@ def test_the_default_s3_client_signs_the_no_overwrite_condition(monkeypatch) -> 
         monkeypatch.setenv(name, "/dev/null")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x" * 40)
-    url = attention.presign_put(ar._default_s3_factory(), ar.BUCKET,
-                                "bedrock-trio/attention/induction/m/seed=0/intens--t/q0.r0.npz",
-                                "application/octet-stream", 60)
+    url = objects.presign_put(ar._default_s3_factory(), ar.BUCKET,
+                              "bedrock-trio/attention/induction/m/seed=0/intens--t/q0.r0.npz",
+                              "application/octet-stream", 60)
     signed = parse_qs(urlsplit(url).query).get("X-Amz-SignedHeaders", [""])[0].split(";")
     assert "if-none-match" in signed, url
 

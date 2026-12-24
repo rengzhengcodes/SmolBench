@@ -52,7 +52,7 @@ from study_design import (
     mcnemar_exact_p,
 )
 
-from smolbench.core.results_store import LocalResultsStore
+from smolbench.io.results_store import LocalResultsStore
 
 #: Depths the eq_R search may advance to; the last is its ceiling.
 _EQ_R_DEPTHS = (

@@ -1,7 +1,7 @@
 """Run the induction and Horn studies on Amazon Bedrock for three ladder models.
 
 The notebook ``bedrock_trio.ipynb`` drives this module. Everything here reuses the
-existing run code: ``llm_compat.bedrock`` (bedrock-mantle, OpenAI-compatible) sends the
+existing run code: ``serving.bedrock`` (bedrock-mantle, OpenAI-compatible) sends the
 requests, ``ReplicateHarness`` and ``notebooks/induction/run_study.make_quizzes`` run
 the induction study, and ``scripts/deduction/horn/sweep.py`` runs and scores the Horn
 cells. This module adds only what Bedrock needs on top: the model roster, a per-model
@@ -37,21 +37,21 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
-import requests
-
 from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.stats import model_key
-from smolbench.core import Marks, _aws
-from smolbench.core.quiz import yaml_loads
-from smolbench.core.results_store import (
+from smolbench.common import Marks
+from smolbench.common.paths import parse_s3_uri
+from smolbench.io import objects
+from smolbench.io.result_files import marks_from_yaml, marks_to_yaml, yaml_loads
+from smolbench.io.results_store import (
     ReplicateAddress,
     ResultsStore,
     S3ResultsStore,
     format_run_ts,
-    parse_s3_uri,
     utcnow,
 )
-from smolbench.core.tokenization import WHITESPACE_UNITS
+from smolbench.serving import bedrock
+from smolbench.serving.tokenization import WHITESPACE_UNITS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ABLATIONS_DIR = REPO_ROOT / "notebooks" / "ablations"
@@ -63,7 +63,6 @@ RUNGS_DIR = ABLATIONS_DIR / "rungs"
 # ``tjunk`` cells (Converse API, us-east-2, 131,072-token output cap).
 ABLATION_CELLS = REPO_ROOT / "notebooks" / "deduction" / "ablations" / "bedrock_cells.csv"
 
-MANTLE_URL = "https://bedrock-mantle.{region}.api.aws{path}"
 DEFAULT_REGION = "us-east-1"
 #: The three induction arms of the ICLR table (``zero`` is left out, as there).
 INDUCTION_PAPER_ARMS = ("intens", "noise_intens", "extens")
@@ -127,7 +126,7 @@ class BedrockModel:
     context_length: int
     #: Request fields that switch reasoning on, tried in order by ``pick_reasoning_args``.
     reasoning_candidates: tuple[dict, ...]
-    #: Harness tag (``smolbench/core/study_config.toml``).
+    #: Harness tag (``smolbench/common/study_config.toml``).
     tag: str
 
 
@@ -209,21 +208,7 @@ def mint_token(region: str = DEFAULT_REGION) -> str:
 
 def base_url(model: BedrockModel, region: str) -> str:
     """Return the model's bedrock-mantle base URL (``.../v1`` or ``.../openai/v1``)."""
-    return MANTLE_URL.format(region=region, path=model.base_path)
-
-
-def list_mantle_models(region: str, path: str = "/v1") -> list[str]:
-    """Return model IDs from ``GET /models`` on one bedrock-mantle path.
-
-    Reads ``AWS_BEARER_TOKEN_BEDROCK`` for the bearer token.
-    """
-    resp = requests.get(
-        f"{MANTLE_URL.format(region=region, path=path)}/models",
-        headers={"Authorization": f"Bearer {os.environ['AWS_BEARER_TOKEN_BEDROCK']}"},
-        timeout=60,
-    )
-    resp.raise_for_status()
-    return [m["id"] for m in resp.json().get("data", [])]
+    return bedrock.mantle_url(region, model.base_path)
 
 
 def resolve_ids(
@@ -259,9 +244,9 @@ def _env(**env: str) -> Iterator[None]:
 
 
 def use_model(model: BedrockModel, region: str, stream: bool = True) -> contextlib.AbstractContextManager:
-    """Route ``smolbench.core.llm_compat.provider`` calls to this model on bedrock-mantle.
+    """Route ``smolbench.serving.provider`` calls to this model on bedrock-mantle.
 
-    ``llm_compat.bedrock`` reads these environment variables on each request, so the roster key
+    ``serving.bedrock`` reads these environment variables on each request, so the roster key
     stays the model name everywhere else (harness tags, tokenizer, result paths) while the
     request body carries the Bedrock ID. Streaming defaults to ``True`` because long
     reasoning responses can outlast an idle non-streamed connection.
@@ -300,7 +285,7 @@ def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> 
         Dict with ``ok``, ``reasoned``, and either ``error`` or ``content``,
         ``reasoning_chars``, ``finish_reason``, and ``completion_tokens``.
     """
-    from smolbench.core.llm_compat import provider  # pylint: disable=import-outside-toplevel
+    from smolbench.serving import provider  # pylint: disable=import-outside-toplevel
 
     with use_model(model, region):
         try:
@@ -352,47 +337,7 @@ def _join_key(*parts: str) -> str:
 
 def _s3(region: str) -> Any:
     """Return an uncached S3 client (matching ``S3ResultsStore``) so rotated credentials apply."""
-    return _aws.fresh_client("s3", region)
-
-
-#: Re-exported for ``attention_replay``.
-list_objects = _aws.list_objects
-
-
-def _key_exists(client: Any, bucket: str, key: str) -> bool:
-    """Return whether ``key`` exists, using one listing so errors are not read as absence."""
-    # Design: an exact key sorts before every longer key that shares it as a prefix, so
-    # ``MaxKeys=1`` is enough to see it.
-    resp = client.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1)
-    return any(obj["Key"] == key for obj in resp.get("Contents", []))
-
-
-def put_new(client: Any, bucket: str, key: str, body: bytes, **put_args: Any) -> None:
-    """Write ``body`` to ``key``, refusing to replace an existing object.
-
-    The put sends ``IfNoneMatch="*"``, so S3 rejects a key that appears after the existence
-    check.
-
-    Args:
-        put_args: Additional ``put_object`` arguments, such as ``ContentType``.
-
-    Raises:
-        FileExistsError: If the key already exists.
-    """
-    from botocore.exceptions import ClientError  # pylint: disable=import-outside-toplevel
-
-    exists = FileExistsError(f"refusing to overwrite s3://{bucket}/{key}: the bucket is append-only")
-    if _key_exists(client, bucket, key):
-        raise exists
-    try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **put_args)
-    except ClientError as err:
-        if (
-            err.response.get("Error", {}).get("Code") == "PreconditionFailed"
-            or err.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412
-        ):
-            raise exists from err
-        raise
+    return objects.fresh_client(region)
 
 
 def check_bucket(s3_uri: str, region: str = RESULTS_S3_REGION) -> None:
@@ -409,15 +354,9 @@ def check_bucket(s3_uri: str, region: str = RESULTS_S3_REGION) -> None:
             network).
         ValueError: If ``s3_uri`` is malformed.
     """
-    from botocore.exceptions import (  # pylint: disable=import-outside-toplevel
-        BotoCoreError,
-        ClientError,
-    )
-
     bucket, base = parse_s3_uri(s3_uri)
-    try:
-        _s3(region).list_objects_v2(Bucket=bucket, Prefix=f"{base}/" if base else "", MaxKeys=1)
-    except (BotoCoreError, ClientError) as err:
+    err = objects.listing_error(bucket, f"{base}/" if base else "", region)
+    if err is not None:
         raise RuntimeError(
             f"cannot list {s3_uri} in {region}: {type(err).__name__}: {err}. "
             "Refresh the AWS credentials, or set RESULTS_S3 = None to keep results local."
@@ -443,7 +382,7 @@ def push_file(path: Path, s3_uri: str, rel_key: str, region: str = RESULTS_S3_RE
         raise ValueError("rel_key must not be empty")
     bucket, base = parse_s3_uri(s3_uri)
     key = _join_key(base, rel_key)
-    put_new(_s3(region), bucket, key, Path(path).read_bytes())
+    objects.put_new(_s3(region), bucket, key, Path(path).read_bytes())
     return key
 
 
@@ -477,13 +416,13 @@ class ReproLayoutStore(ResultsStore):
             raise ValueError(f"refusing to write {addr!r}: the layout is keyed by model")
         path = self._seed_dir(addr.model, addr.seed) / f"{addr.info}--{format_run_ts(run_ts)}.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(marks.dumps(), encoding="utf-8")
+        path.write_text(marks_to_yaml(marks), encoding="utf-8")
 
     def load_marks(self, addr: ReplicateAddress) -> Marks:
         runs = self._runs(addr)
         if not runs:
             raise FileNotFoundError(f"no run for {addr!r} under {self.root}")
-        return Marks.loads(runs[0].read_text(encoding="utf-8"))
+        return marks_from_yaml(runs[0].read_text(encoding="utf-8"))
 
     def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
         if model is None:
@@ -569,7 +508,7 @@ def induction_harness(
         ``ReplicateHarness`` backed by ``S3ResultsStore`` (if ``s3_uri`` is set) or
         ``ReproLayoutStore``.
     """
-    from smolbench.core.replicates import (  # pylint: disable=import-outside-toplevel
+    from smolbench.experiments.replicates import (  # pylint: disable=import-outside-toplevel
         ReplicateHarness,
     )
 
@@ -625,7 +564,7 @@ def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR, region: str = R
         rest = key[len(root) :]
         return results_dir / "induction" / "induction" / rest if _INDUCTION_KEY.fullmatch(rest) else None
 
-    return _aws.mirror_objects(_s3(region), bucket, root, dest_of)[0]
+    return objects.mirror_objects(_s3(region), bucket, root, dest_of)[0]
 
 
 def induction_budget(key: str) -> int:
@@ -1075,7 +1014,7 @@ def _horn_parts(client: Any, bucket: str, prefix: str) -> list[str]:
     """Return row-part keys under ``prefix`` in key (stamp) order."""
     return sorted(
         key
-        for key, _size in list_objects(client, bucket, prefix)
+        for key, _size in objects.list_objects(client, bucket, prefix)
         if re.fullmatch(r"rows--[^/]*\.jsonl", key[len(prefix) :])
     )
 
@@ -1174,10 +1113,10 @@ def push_horn_rows(
     if not new:
         return None
     when = utcnow()
-    while _key_exists(client, bucket, f"{prefix}rows--{format_run_ts(when)}.jsonl"):
+    while objects.key_exists(client, bucket, f"{prefix}rows--{format_run_ts(when)}.jsonl"):
         when += timedelta(seconds=1)
     part = f"{prefix}rows--{format_run_ts(when)}.jsonl"
-    put_new(client, bucket, part, "".join(f"{line}\n" for line in new).encode("utf-8"))
+    objects.put_new(client, bucket, part, "".join(f"{line}\n" for line in new).encode("utf-8"))
     return part
 
 
@@ -1386,15 +1325,6 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         HornRunStopped: If ``max_consecutive_failures`` consecutive ``exception`` rows
             occurred (raised after the final push).
     """
-    from botocore.exceptions import (  # pylint: disable=import-outside-toplevel
-        BotoCoreError,
-        ClientError,
-    )
-
-    from smolbench.core.llm_compat.client import (  # pylint: disable=import-outside-toplevel
-        ChatClient,
-    )
-
     if push_every < 1:
         raise ValueError(f"push_every must be >= 1, got {push_every}")
     if max_consecutive_failures < 0:
@@ -1411,6 +1341,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
             raise ValueError(f"ramp_start must be between 1 and concurrency ({concurrency}), got {ramp_start}")
         if not 0 < ramp_minutes < float("inf"):
             raise ValueError(f"ramp_minutes must be positive and finite, got {ramp_minutes}")
+    push_errors = objects.aws_errors()
     sweep = load_sweep()
     out = out or horn_rows_path(model.key)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1424,12 +1355,11 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         max_retries=8,
         system_prompt=None,
     )
-    url = f"{base_url(model, region)}/chat/completions"
-    client = ChatClient(
+    client = bedrock.mantle_client(
+        base_url(model, region),
         name="horn-bedrock",
         env_prefix="HORN",
-        connection=lambda _: (url, os.environ["AWS_BEARER_TOKEN_BEDROCK"]),
-        context_length=lambda _: HORN_CONTEXT_LENGTH,
+        context_length=HORN_CONTEXT_LENGTH,
         retry_backoff_s=30,
         read_timeout_s=st.timeout,
     )
@@ -1527,7 +1457,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                         try:
                             push_horn_rows(model.key, s3_uri, region=s3_region, out=out)
                             unpushed = 0
-                        except (BotoCoreError, ClientError) as err:
+                        except push_errors as err:
                             print(f"{model.key}: periodic push failed, continuing: {err}")
             finally:
                 # Cells that have not started are dropped, so an interrupt does not bill
@@ -1547,7 +1477,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                 if s3_uri is not None:
                     try:
                         push_horn_rows(model.key, s3_uri, region=s3_region, out=out)
-                    except (BotoCoreError, ClientError) as err:
+                    except push_errors as err:
                         # A run stopped by failures usually has expired credentials, and the
                         # push fails with them. The stop is the error to report.
                         if not stopped:
@@ -1562,7 +1492,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                     f"{model.key}: {dups} of {len(rows)} rows written by this call duplicate "
                     f"cells that another row in the bucket covers"
                 )
-            except (BotoCoreError, ClientError) as err:
+            except push_errors as err:
                 print(f"{model.key}: could not count duplicate rows: {err}")
         # Every future is done here (the pool has shut down); a cell that returned
         # ``None`` or was cancelled never started.

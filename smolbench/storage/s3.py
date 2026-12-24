@@ -1,0 +1,421 @@
+"""The S3 bucket template every other layer uses: clients, listing, mirroring, append-only
+writes, presigned uploads and bucket setup.
+
+Call these through the module (``s3.fresh_client(...)``), so that a test which replaces a
+name here reaches every caller. ``boto3`` and ``botocore`` are imported inside the functions
+so that inference paths need neither credentials nor the SDK.
+"""
+
+import json
+import shutil
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Iterator, List, Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
+
+
+def fresh_client(service: str, region: Optional[str] = None):
+    """Build a boto3 client from a new ``boto3.session.Session``.
+
+    Avoids ``boto3.client(...)`` because the process-wide default session resolves
+    ``~/.aws/credentials`` once and never re-reads it. Long-lived callers (such as
+    notebook kernels running multi-hour evals) outlive short-lived IdP sessions and
+    would otherwise fail with ``RequestExpired``/``ExpiredToken`` until restarted.
+    A fresh session per call (without reusing clients) picks up rotated credentials
+    on the next call.
+
+    Args:
+        region: If ``None``, defers to boto3's resolution order (used for IAM, a
+            global service).
+    """
+    import boto3  # lazy: keep the inference paths boto3-free
+
+    return boto3.session.Session().client(service, region_name=region)
+
+
+def signing_client(region: str) -> Any:
+    """Return a fresh S3 client in ``region`` that uses Signature V4.
+
+    V2 presigned URLs silently drop ``IfNoneMatch``. Builds a new ``Session`` on every call so
+    rotated credentials are picked up.
+    """
+    import boto3.session
+    from botocore.config import Config
+
+    return boto3.session.Session().client(
+        "s3", region_name=region, config=Config(signature_version="s3v4")
+    )
+
+
+def bulk_client(region: Optional[str], workers: int, anonymous: bool) -> Any:
+    """Return an S3 client whose connection pool serves ``workers`` parallel requests.
+
+    Args:
+        region: Bucket region, or ``None`` to use boto3's resolution chain.
+        anonymous: Send unsigned requests, which a public bucket accepts without credentials.
+    """
+    import boto3  # pylint: disable=import-outside-toplevel
+    from botocore import UNSIGNED  # pylint: disable=import-outside-toplevel
+    from botocore.config import Config  # pylint: disable=import-outside-toplevel
+
+    config = Config(
+        signature_version=UNSIGNED if anonymous else None,
+        max_pool_connections=workers,
+    )
+    return boto3.client("s3", region_name=region, config=config)
+
+
+def aws_errors() -> tuple[type[Exception], ...]:
+    """Return the exception types of a failed AWS call, for an ``except`` clause.
+
+    ``BotoCoreError`` covers transport and credential errors, ``ClientError`` an error answer.
+    """
+    from botocore.exceptions import (  # pylint: disable=import-outside-toplevel
+        BotoCoreError,
+        ClientError,
+    )
+
+    return BotoCoreError, ClientError
+
+
+def error_code(err: Exception) -> str:
+    """Return ``err.response["Error"]["Code"]``, or ``""`` if absent.
+
+    Accepts any exception: a missing, ``None``, or non-mapping ``.response`` or
+    ``Error`` returns ``""`` instead of raising. Callers run this inside ``except``
+    blocks to classify AWS errors, where a new exception would mask the original
+    failure and abort remaining cleanup in teardown paths.
+    """
+    response = getattr(err, "response", None)
+    error = response.get("Error") if isinstance(response, dict) else None
+    return error.get("Code", "") if isinstance(error, dict) else ""
+
+
+def list_objects(client: Any, bucket: str, prefix: str) -> Iterator[tuple[str, int]]:
+    """Yield ``(key, size)`` of every object under ``prefix``, following pagination.
+
+    Raises:
+        KeyError: If a truncated page names no next page (it would be fetched forever).
+    """
+    token: dict = {}
+    while True:
+        page = client.list_objects_v2(Bucket=bucket, Prefix=prefix, **token)
+        for obj in page.get("Contents") or []:
+            yield obj["Key"], int(obj["Size"])
+        if not page.get("IsTruncated"):
+            return
+        token = {"ContinuationToken": page["NextContinuationToken"]}
+
+
+def list_keys(client: Any, bucket: str, prefix: str) -> List[str]:
+    """Return every key under `prefix` in listing order, following pagination. Read-only."""
+    return [key for key, _size in list_objects(client, bucket, prefix)]
+
+
+def mirror_objects(
+    client: Any, bucket: str, prefix: str, dest_of: Callable[[str], Optional[Path]], workers: int = 1
+) -> Tuple[int, int]:
+    """Copy objects under ``prefix`` to local files; return ``(files written, files kept)``.
+
+    A local file matching the listed size is kept. Other files are written to
+    ``<name>.<random>.part`` and renamed, so an interrupted copy never leaves a partial
+    file under its final name.
+
+    Args:
+        dest_of: Maps an object key to its local path, or ``None`` to skip it.
+        workers: Parallel downloads.
+    """
+    todo, kept = [], 0
+    for key, size in list_objects(client, bucket, prefix):
+        dest = dest_of(key)
+        if dest is None:
+            continue
+        if dest.is_file() and dest.stat().st_size == size:
+            kept += 1
+        else:
+            todo.append((key, dest))
+
+    def get(job: Tuple[str, Path]) -> None:
+        key, dest = job
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.part")
+        try:
+            with part.open("xb") as out:
+                shutil.copyfileobj(client.get_object(Bucket=bucket, Key=key)["Body"], out)
+            part.replace(dest)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+
+    with ThreadPoolExecutor(workers) as pool:
+        list(pool.map(get, todo))
+    return len(todo), kept
+
+
+def key_exists(client: Any, bucket: str, key: str) -> bool:
+    """Return whether ``key`` exists, using one listing so errors are not read as absence."""
+    # Design: an exact key sorts before every longer key that shares it as a prefix, so
+    # ``MaxKeys=1`` is enough to see it.
+    resp = client.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1)
+    return any(obj["Key"] == key for obj in resp.get("Contents", []))
+
+
+def put_new(client: Any, bucket: str, key: str, body: bytes, **put_args: Any) -> None:
+    """Write ``body`` to ``key``, refusing to replace an existing object.
+
+    The put sends ``IfNoneMatch="*"``, so S3 rejects a key that appears after the existence
+    check.
+
+    Args:
+        put_args: Additional ``put_object`` arguments, such as ``ContentType``.
+
+    Raises:
+        FileExistsError: If the key already exists.
+    """
+    from botocore.exceptions import ClientError  # pylint: disable=import-outside-toplevel
+
+    exists = FileExistsError(f"refusing to overwrite s3://{bucket}/{key}: the bucket is append-only")
+    if key_exists(client, bucket, key):
+        raise exists
+    try:
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **put_args)
+    except ClientError as err:
+        if (
+            err.response.get("Error", {}).get("Code") == "PreconditionFailed"
+            or err.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412
+        ):
+            raise exists from err
+        raise
+
+
+def presign_put(client: Any, bucket: str, key: str, content_type: str, ttl_s: int) -> str:
+    """Return a presigned PUT URL for `key` in `bucket` that refuses to overwrite.
+
+    Signs `Content-Type` and `If-None-Match: *`, so S3 rejects uploads with a different type
+    or header and returns 412 when the key already exists.
+
+    Args:
+        client: S3 client built with SigV4, such as `signing_client`. SigV2 silently drops
+            `IfNoneMatch`, allowing overwrites. The URL dies with the signing credentials.
+        bucket: Destination bucket name.
+        key: Destination object key.
+        content_type: Required `Content-Type` header for the upload.
+        ttl_s: URL lifetime in seconds.
+
+    Returns:
+        Presigned URL whose `X-Amz-SignedHeaders` includes `if-none-match`.
+
+    Raises:
+        ValueError: If the minted URL does not sign `if-none-match`.
+    """
+    url = client.generate_presigned_url(
+        "put_object",
+        Params={
+            "Bucket": bucket,
+            "Key": key,
+            "ContentType": content_type,
+            "IfNoneMatch": "*",
+        },
+        ExpiresIn=ttl_s,
+    )
+    # Check the URL itself, not the client's config: a client of any type is
+    # accepted, and only the minted URL shows whether the header got signed.
+    signed = parse_qs(urlsplit(url).query).get("X-Amz-SignedHeaders", [""])[0]
+    if "if-none-match" not in signed.split(";"):
+        raise ValueError(
+            "presigned PUT URL does not sign If-None-Match, so it could replace an "
+            "existing object; build the S3 client with "
+            'botocore.config.Config(signature_version="s3v4")'
+        )
+    return url
+
+
+def listing_error(bucket: str, prefix: str, region: str) -> Optional[Exception]:
+    """Return the AWS error of one listing (``MaxKeys=1``) under ``prefix``, or ``None``.
+
+    Covers a client that cannot be built, no credentials, no access, a wrong region and no
+    network.
+    """
+    try:
+        fresh_client("s3", region).list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=1)
+    except aws_errors() as err:
+        return err
+    return None
+
+
+#: S3 error codes that mean "this session cannot read the store", not "the object is bad".
+_ACCESS_ERROR_CODES = frozenset({
+    "ExpiredToken", "ExpiredTokenException", "RequestExpired", "InvalidToken", "TokenRefreshRequired",
+    "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "UnrecognizedClientException",
+    "SlowDown", "ServiceUnavailable", "InternalError", "RequestTimeout",
+})  # fmt: skip
+
+
+def is_access_failure(exc: BaseException) -> bool:
+    """Return whether `exc` is a failure to reach or read S3, as opposed to a bad capture.
+
+    True for botocore transport and credential errors and for S3 answers that name an
+    expired or refused session or a throttled or unavailable service. A missing key
+    (``NoSuchKey``, 404) is False: a capture that lacks an object is a bad capture.
+    """
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    if isinstance(exc, ClientError):
+        return exc.response.get("Error", {}).get("Code") in _ACCESS_ERROR_CODES
+    return isinstance(exc, BotoCoreError)
+
+
+#: Access-denied `ClientError` codes.
+_ACCESS_DENIED_CODES = frozenset(
+    {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}
+)
+
+
+def policy_document(bucket: str) -> dict:
+    """Build the IAM policy document granting read/write access on ``bucket``.
+
+    ``ListBucket`` requires the bucket ARN, while object actions require ``/*``. Key
+    order is pinned because reviewers diff the rendered ``json.dumps`` against this
+    shape.
+
+    Returns:
+        Read/write IAM policy document.
+    """
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": ["s3:ListBucket"],
+                "Resource": f"arn:aws:s3:::{bucket}",
+            },
+            {
+                "Effect": "Allow",
+                "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+                "Resource": f"arn:aws:s3:::{bucket}/*",
+            },
+        ],
+    }
+
+
+def ensure_bucket(client: Any, bucket: str, region: str) -> None:
+    """Create ``bucket`` in ``region``, ignoring already-provisioned errors.
+
+    Supplies ``LocationConstraint`` because ``create_bucket`` otherwise targets
+    ``us-east-1``.
+    """
+    from botocore.exceptions import ClientError
+
+    try:
+        client.create_bucket(
+            Bucket=bucket,
+            CreateBucketConfiguration={"LocationConstraint": region},
+        )
+    except ClientError as err:
+        if error_code(err) not in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
+            raise
+
+
+def ensure_policy(iam: Any, bucket: str, name: str) -> str:
+    """Create or reuse the managed policy granting read/write access on ``bucket``.
+
+    Reuses an existing policy rather than updating it to preserve IAM's five-version
+    policy budget.
+
+    Returns:
+        Created or existing policy ARN.
+
+    Raises:
+        RuntimeError: If IAM reports ``EntityAlreadyExists`` but the policy is absent
+            from ``list_policies(Scope='Local')``.
+    """
+    from botocore.exceptions import ClientError
+
+    try:
+        response = iam.create_policy(
+            PolicyName=name,
+            PolicyDocument=json.dumps(policy_document(bucket)),
+        )
+        return response["Policy"]["Arn"]
+    except ClientError as err:
+        if error_code(err) != "EntityAlreadyExists":
+            raise
+
+    for page in iam.get_paginator("list_policies").paginate(Scope="Local"):
+        for policy in page.get("Policies", []):
+            if policy["PolicyName"] == name:
+                return policy["Arn"]
+
+    raise RuntimeError(
+        f"IAM reported EntityAlreadyExists for policy {name!r}, but it is not "
+        f"present in list_policies(Scope='Local')"
+    )
+
+
+def provision_bucket(
+    bucket: str, region: str, policy_name: str, group_name: str, report: Callable[[str], None]
+) -> Optional[str]:
+    """Create a private, versioned bucket and grant an IAM group read/write access to it.
+
+    Every step is idempotent. ``report`` receives one line before each step.
+
+    Returns:
+        The AWS operation that was denied, which ends the setup, or ``None``.
+    """
+    from botocore.exceptions import ClientError
+
+    client = fresh_client("s3", region)
+    iam = fresh_client("iam")
+
+    # (progress label, AWS operation for denial output, call on the previous step's result).
+    # The two ``ensure_*`` calls tolerate "already exists"; the rest are idempotent as they are.
+    steps = (
+        (
+            "ensure bucket",
+            "s3:CreateBucket",
+            lambda _: ensure_bucket(client, bucket, region),
+        ),
+        (
+            "block public access",
+            "s3:PutPublicAccessBlock",
+            lambda _: client.put_public_access_block(
+                Bucket=bucket,
+                PublicAccessBlockConfiguration={
+                    "BlockPublicAcls": True,
+                    "IgnorePublicAcls": True,
+                    "BlockPublicPolicy": True,
+                    "RestrictPublicBuckets": True,
+                },
+            ),
+        ),
+        (
+            "enable versioning",  # makes overwrites and deletes recoverable
+            "s3:PutBucketVersioning",
+            lambda _: client.put_bucket_versioning(
+                Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+            ),
+        ),
+        (
+            "ensure IAM policy",
+            "iam:CreatePolicy",
+            lambda _: ensure_policy(iam, bucket, policy_name),
+        ),
+        (
+            "attach policy to group",
+            "iam:AttachGroupPolicy",
+            lambda policy_arn: iam.attach_group_policy(
+                GroupName=group_name, PolicyArn=policy_arn
+            ),
+        ),
+    )
+    result: Any = None
+    for label, operation, call in steps:
+        report(f"-> {label}")
+        try:
+            result = call(result)
+        except ClientError as err:
+            if error_code(err) not in _ACCESS_DENIED_CODES:
+                raise
+            return operation
+    return None

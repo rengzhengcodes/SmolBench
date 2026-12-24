@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 from scipy.stats import chi2, norm
 
-from smolbench.core import Marks, study_config
+from smolbench.common import study_config
+from smolbench.io.result_files import read_marks, write_marks
 from tests.analysis._trees import (
     FIRST_CELL, INFOS, MODELS, N_HARMONICS, N_PRIMARY, N_REPLICATES, build_tree, multiplicity_sim,
     power_analysis, run_captured, study_design,
@@ -53,8 +54,8 @@ def test_load_marks_rejects_an_extra_seed_and_a_partial_replicate(tmp_path: Path
     with pytest.raises(SystemExit, match=str(N_REPLICATES)):
         study_design.load_marks(tmp_path)
     extra.rename(path)
-    marks = Marks.load(path)
-    replace(marks, marks=marks.marks[:-1]).dump(path)
+    marks = read_marks(path)
+    write_marks(replace(marks, marks=marks.marks[:-1]), path)
     with pytest.raises(SystemExit, match=rf"{path}.*{N_HARMONICS}"):
         study_design.load_marks(tmp_path)
 
@@ -65,7 +66,7 @@ def test_the_pilot_loader_reads_only_the_base_seed(tmp_path: Path) -> None:
     (cell_dir / "rep_1.yaml").write_text("not a replicate")  # beyond the pilot: never opened
     outcomes = power_analysis.load_outcomes(tmp_path)
     assert list(outcomes) == [(model, info) for model in MODELS for info in INFOS]
-    expected = [float(mark.score == 1) for mark in Marks.load(cell_dir / "rep_0.yaml").marks]
+    expected = [float(mark.score == 1) for mark in read_marks(cell_dir / "rep_0.yaml").marks]
     assert outcomes[FIRST_CELL].tolist() == expected and outcomes[FIRST_CELL].dtype == float
     (cell_dir / "rep_0.yaml").unlink()
     with pytest.raises(SystemExit, match="with seed 0"):

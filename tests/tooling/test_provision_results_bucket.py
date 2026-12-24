@@ -7,7 +7,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from scripts.results import provision_results_bucket as p
-from smolbench.core import _aws
+from smolbench.storage import s3
 from tests._paths import SCRIPTS
 from tests.fakes import FakeAws, client_error
 
@@ -18,7 +18,7 @@ def fake_aws(monkeypatch):
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3", raising=False)
     client = FakeAws(replies={"create_policy": {"Policy": {"Arn": "arn:new-policy"}}},
                      default=lambda _op, **_kw: {})
-    monkeypatch.setattr(_aws, "fresh_client", client.fresh)
+    monkeypatch.setattr(s3, "fresh_client", client.fresh)
     return client
 
 
@@ -53,10 +53,10 @@ def test_main_sends_exactly_these_calls(argv, bucket, policy, fake_aws):
 def test_ensure_bucket_tolerates_only_an_existing_bucket(fake_aws):
     for code in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
         fake_aws.replies["create_bucket"] = client_error(code, "CreateBucket")
-        p.ensure_bucket(fake_aws, "any-bucket")
+        s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
     fake_aws.replies["create_bucket"] = client_error("InvalidBucketName", "CreateBucket")
     with pytest.raises(ClientError):
-        p.ensure_bucket(fake_aws, "any-bucket")
+        s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
 
 
 def test_main_provisions_the_bucket_smolbench_results_s3_names(fake_aws, monkeypatch):
@@ -64,7 +64,7 @@ def test_main_provisions_the_bucket_smolbench_results_s3_names(fake_aws, monkeyp
     assert p.main([]) == 0
     assert fake_aws.sent("create_bucket")[0]["Bucket"] == "redirected-bucket"
     document = json.loads(fake_aws.sent("create_policy")[0]["PolicyDocument"])
-    assert document == p.policy_document("redirected-bucket")
+    assert document == s3.policy_document("redirected-bucket")
 
 
 def test_a_new_bucket_without_its_own_policy_name_is_refused(fake_aws, tmp_path):
@@ -84,7 +84,7 @@ def test_ensure_policy_reuses_an_existing_policy_without_new_versions(fake_aws):
     }
     fake_aws.get_paginator = lambda op: SimpleNamespace(
         paginate=lambda **kwargs: [getattr(fake_aws, op)(**kwargs)])
-    assert p.ensure_policy(fake_aws, "any-bucket") == existing
+    assert s3.ensure_policy(fake_aws, "any-bucket", "SmolbenchResultsBucketRW") == existing
     assert not fake_aws.sent("create_policy_version")  # IAM caps a policy at 5 versions
 
 

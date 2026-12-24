@@ -32,7 +32,7 @@ to the store, so a script's depth affects only where it reads from.
 ## Study driver
 
 - `run_study.py` -- headless driver for the study; derives the roster
-  (`MODELS`, `COT_ARGS`) from `smolbench/core/study_config.toml` and owns
+  (`MODELS`, `COT_ARGS`) from `smolbench/common/study_config.toml` and owns
   the sweep config. The analysis scripts do NOT use `run_study.py` -- they
   take their own `MODELS` from `analysis/study_design.py`.
 - `induction_eval.ipynb` -- the notebook for exploring and
@@ -43,7 +43,7 @@ to the store, so a script's depth affects only where it reads from.
 
 Each script puts `analysis/` on `sys.path` for its sibling imports, so it runs and
 loads by path from any directory. Marks are read through
-`Marks.load`, never scraped. A lane with no replicates (for `power_analysis.py`,
+`LocalResultsStore.load_marks`, never scraped. A lane with no replicates (for `power_analysis.py`,
 no pilot replicate) exits with a `sync_down()` hint, and an incomplete lane is
 compared on its common seeds.
 
@@ -54,7 +54,7 @@ because it is a slow Monte Carlo study.
 
 | File | What it's for |
 | --- | --- |
-| `study_design.py` | The study design as read from `smolbench/core/study_config.toml` (roster, `[study]` parameters, `[analysis]` constants), the contrast tiers, the correction thresholds and the multiplicity corrections. Also the CMH/McNemar/GCMH/sign-flip kernels and the marks loader. Owns `MODELS`, `INFOS` and `RESULTS_DIR` for the whole `analysis/` chain. |
+| `study_design.py` | The study design as read from `smolbench/common/study_config.toml` (roster, `[study]` parameters, `[analysis]` constants), the contrast tiers, the correction thresholds and the multiplicity corrections. Also the CMH/McNemar/GCMH/sign-flip kernels and the marks loader. Owns `MODELS`, `INFOS` and `RESULTS_DIR` for the whole `analysis/` chain. |
 | `power_analysis.py` | Sizing scans and the power report for the family-ladder scaling study. |
 | `multiplicity_sim.py` | Monte Carlo study of TEST and CORRECTION choice for this study. Reads the tree only for PART 2's measured design effect and writes its checkpoint into it as `multiplicity_sim_results.json`. |
 | `posterior_power.py` | Posterior verdicts and paired bootstrap intervals for `notebooks/statistical_analyses.ipynb`. |

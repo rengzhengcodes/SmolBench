@@ -60,9 +60,9 @@ from smolbench.deduction.horn.extract import (  # noqa: E402
 from smolbench.deduction.horn.cli import Seeds  # noqa: E402
 from smolbench.deduction.horn.render import ARMS, Rendered, load_arm  # noqa: E402
 from smolbench.deduction.horn.theory import Theory  # noqa: E402
-from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS  # noqa: E402
-from smolbench.core.llm_compat.client import ChatClient, ChatResult  # noqa: E402
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
+from smolbench.serving.client import ChatClient, ChatResult  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 
 _FINAL_REASONS = ("stop", "length")
 
@@ -87,7 +87,7 @@ def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
         return {}
     if mode == "on":
         return {"chat_template_kwargs": {"enable_thinking": True}}
-    from smolbench.core.study_config import (  # pylint: disable=import-outside-toplevel
+    from smolbench.common.study_config import (  # pylint: disable=import-outside-toplevel
         roster_keys,
     )
 

@@ -26,8 +26,10 @@ import numpy as np
 import pytest
 from botocore.exceptions import ClientError
 
-from smolbench.core import Mark, Marks, Numeric, attention, attention_analysis
-from smolbench.core.quiz import COMPLIANT
+from smolbench.common import Mark, Marks, Numeric
+from smolbench.experiments import attention, attention_analysis
+from smolbench.common.quiz import COMPLIANT
+from smolbench.io.result_files import marks_to_yaml
 from tests._paths import REPO_ROOT, load_by_path
 
 GEMMA, NEMO, DSV31 = "gemma-4-31b", "nemotron-3-super-120b-a12b", "deepseek-v3.1"
@@ -92,7 +94,7 @@ class FakeAws:
         self.calls: list[tuple[str, dict]] = []
 
     def fresh(self, service: str, region: str | None = None) -> FakeAws:
-        """Stand in for ``_aws.fresh_client``."""
+        """Stand in for ``storage.s3.fresh_client``."""
         self.calls.append(("fresh_client", {"service": service, "region": region}))
         return self
 
@@ -416,7 +418,7 @@ def load_stored(s3: FakeAws, tp: int = 2, *, load: Callable[..., dict] = attenti
 # ------------------------------------------------------------------ the capture instance
 
 class CaptureBox:
-    """Fake ``ec2`` module: records the lifecycle calls; ``/attn`` uploads as the plugin does.
+    """Fake EC2 provider: records the lifecycle calls; ``/attn`` uploads as the plugin does.
 
     Provision and serve take only the arguments of the real provider. ``provisions`` holds the
     (experiment tag, state file) of each provision, ``serve_kwargs`` each serve's arguments and
@@ -434,8 +436,6 @@ class CaptureBox:
     error. ``provision_exc`` and ``attn_exc`` break their calls and ``shutdown_script`` lists
     what each shutdown raises (None = nothing).
     """
-
-    EC2_REGIONS = ("us-east-1",)
 
     def __init__(self, s3: FakeAws, tp: int = 2, *, lost: dict[str, Sequence[int]] | None = None,
                  gate_failures: Sequence[str] = (), bad_shape: Sequence[str] = (),
@@ -467,9 +467,15 @@ class CaptureBox:
     @staticmethod
     def _bind(name: str, *args: Any, **kwargs: Any) -> None:
         """``TypeError`` for a call the real provider function would refuse."""
-        from smolbench.core.ec2 import lifecycle as ec2
+        from smolbench.serving import provider
 
-        inspect.signature(getattr(ec2, name)).bind(*args, **kwargs)
+        inspect.signature(getattr(provider, name)).bind(*args, **kwargs)
+
+    def regions(self):
+        return ("us-east-1",)
+
+    def model_cache_uri(self):
+        return "s3://mirror/hf"
 
     def provision_spot_instance(self, instance_types=None, **kw):
         self._bind("provision_spot_instance", instance_types, **kw)
@@ -481,6 +487,7 @@ class CaptureBox:
         return {"instance_type": "p5.48xlarge", "public_ip": "x"}
 
     def derive_tp(self, model, instance_type, spec):
+        self._bind("derive_tp", model, instance_type, spec)
         return self.tp
 
     @contextlib.contextmanager
@@ -628,8 +635,8 @@ def cached_checkpoint(model: str, monkeypatch: Any) -> tuple[Any, Any]:
     """
     from huggingface_hub import try_to_load_from_cache
 
-    from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
-    from smolbench.core.tokenization import HFTokenizer, _pinned_revision
+    from smolbench.serving.vllm import EC2_DEPLOY_SPECS
+    from smolbench.serving.tokenization import HFTokenizer, _pinned_revision
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     spec = EC2_DEPLOY_SPECS[model]
@@ -687,9 +694,9 @@ def write_run(root: Path, arm: str, marks: Sequence[Any], *, model: str = GEMMA,
     rows = [(m, reasoning, "1") if isinstance(m, str) else m for m in marks]
     path = root / "induction" / model / f"seed={seed}" / f"{arm}--{stamp}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(Marks(model=model, marks=tuple(
+    path.write_text(marks_to_yaml(Marks(model=model, marks=tuple(
         Mark(query=q, answer=1, response=a, score=1, compliance=COMPLIANT, reasoning=r)
-        for q, r, a in rows)).dumps())
+        for q, r, a in rows))))
     return path
 
 
@@ -759,7 +766,7 @@ def horn_plan(horn: dict, **kw: Any) -> Any:
 
 def horn_replay(tmp_path: Path, horn: dict, box: CaptureBox, s3: FakeAws | None, monkeypatch: Any, **kw: Any) -> Any:
     """``replay`` of the deduction cells, with the state files under ``tmp_path``."""
-    from smolbench.core.ec2 import specs
+    from smolbench.serving import vllm as specs
 
     monkeypatch.setattr(attention_replay(), "STATE_DIR", tmp_path / "state")
     # The resume check expects every rank of the plan's tp (derived from the real specs

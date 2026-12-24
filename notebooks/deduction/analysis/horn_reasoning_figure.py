@@ -25,8 +25,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import horn_results as hr  # noqa: E402
 
-from smolbench.core.plotting import save_fig, use_agg  # noqa: E402
-from smolbench.core.run_config import run_from_argv  # noqa: E402
+from smolbench.io.figures import ratio_figure, use_agg  # noqa: E402
+from smolbench.experiments.run_config import run_from_argv  # noqa: E402
 
 #: Induction reasoning-length table: model -> (high density, high density + whitespace,
 #: low density) mean output tokens in thousands.
@@ -90,24 +90,13 @@ def combined_ratios(res: hr.Results) -> dict[str, dict[str, tuple[float, float, 
 
 def figure(res: hr.Results, out: Path):
     """Save the figure under out and return the combined ratios it draws."""
-    import matplotlib.pyplot as plt
-
     detail = combined_ratios(res)
-    arms = (("pad", "high density + irrelevant"), ("both", "low density"))
-    labels = list(detail) + ["geomean"]
-    xs = np.arange(len(labels))
-    width = 0.4
-    fig, ax = plt.subplots(figsize=(12, 4))
-    for k, (arm, label) in enumerate(arms):
+    ratios = {}
+    for arm, label in (("pad", "high density + irrelevant"), ("both", "low density")):
         ys = [v[arm][2] if arm in v else np.nan for v in detail.values()]
-        ys.append(float(np.exp(np.nanmean(np.log(ys)))))
-        ax.bar(xs + (k - 0.5) * width, ys, width=width, label=label)
-    ax.axhline(1.0, linestyle=":", color="black", label="high density")
-    ax.set_xticks(xs, labels, rotation=45, ha="right")
-    ax.set_ylabel("normalized reasoning tokens")
-    ax.set_ylim(bottom=0)
-    ax.legend()
-    save_fig(fig, out, "reasoning_length_increase", bbox_inches="tight")
+        ratios[label] = [*ys, float(np.exp(np.nanmean(np.log(ys))))]
+    ratio_figure([*detail, "geomean"], ratios, "high density", "normalized reasoning tokens", out,
+                 "reasoning_length_increase")
     return detail
 
 

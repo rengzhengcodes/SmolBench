@@ -25,8 +25,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from smolbench.core.plotting import save_fig, use_agg
-from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.io.figures import interval_grid_figure, use_agg
+from smolbench.experiments.run_config import RunModel, run_from_argv
 
 _HERE = Path(__file__).resolve().parent
 RESULTS_DIR = _HERE / "results"
@@ -96,51 +96,21 @@ def load_intervals(key: str) -> Dict[str, Dict[str, float]]:
 def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
     """Draw entropy_ci.pdf and entropy_ci.png under out_dir and return their paths."""
     use_agg()
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
-
-    # Design: bars from a zero baseline in the default matplotlib colour cycle, one colour
-    # per condition, the same in every panel. The tick labels name the conditions, so
-    # colour is never the only cue. Induction is the first row. Each bar is labelled with
-    # its mean and its interval, because most intervals are too narrow to read off the
-    # error bar.
-    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    fig, axes = plt.subplots(
-        len(STUDIES), len(MODELS), figsize=(12.0, 6.4), sharex=True, constrained_layout=True
-    )
-    for col, (key, name, layers) in enumerate(MODELS):
-        intervals = load_intervals(key)
-        for row, (study, study_name, arm_index) in enumerate(STUDIES):
-            ax = axes[row][col]
-            top = 0.0
-            for x, condition in enumerate(CONDITIONS):
-                cell = intervals[f"{study}/{condition[arm_index]}"]
-                lower, upper = cell["mean"] - cell["lower"], cell["upper"] - cell["mean"]
-                ax.bar(x, cell["mean"], width=0.72, color=colors[x], edgecolor="white", linewidth=1.0)
-                ax.errorbar(
-                    x, cell["mean"], yerr=[[lower], [upper]], fmt="none", ecolor="black",
-                    capsize=4, elinewidth=1.2, capthick=1.2,
-                )
-                ax.annotate(
-                    f"{cell['mean']:.3f}\n[{cell['lower']:.3f}, {cell['upper']:.3f}]",
-                    (x, cell["upper"]), textcoords="offset points", xytext=(0, 3),
-                    ha="center", va="bottom", fontsize=7, color="0.15", linespacing=1.15,
-                )
-                top = max(top, cell["upper"])
-            ax.set_xlim(-0.6, len(CONDITIONS) - 0.4)
-            ax.set_ylim(0.0, top * 1.22)  # headroom for the two-line labels
-            ax.grid(axis="y", color="0.9", linewidth=0.8)
-            ax.set_axisbelow(True)
-            ax.spines[["top", "right"]].set_visible(False)
-            if row == 0:
-                scope = "global layers" if layers == "global" else "all layers"
-                ax.set_title(f"{name}\n({scope})", fontsize=10)
-            if col == 0:
-                ax.set_ylabel(f"{study_name}\nprompt entropy (nats)", fontsize=9)
-            ax.set_xticks(range(len(CONDITIONS)), [c[0] for c in CONDITIONS], fontsize=8)
-            ax.tick_params(axis="y", labelsize=8)
-    fig.suptitle("Mean prompt entropy of response tokens (label: mean [95% bootstrap interval])", fontsize=11)
+    intervals = [load_intervals(key) for key, _name, _layers in MODELS]
+    scopes = {"global": "global layers", "all": "all layers"}
     out_dir.mkdir(parents=True, exist_ok=True)
-    return save_fig(fig, out_dir, "entropy_ci", dpi=200)
+    return interval_grid_figure(
+        columns=[f"{name}\n({scopes[layers]})" for _key, name, layers in MODELS],
+        rows=[f"{study_name}\nprompt entropy (nats)" for _study, study_name, _arm_index in STUDIES],
+        conditions=[condition[0] for condition in CONDITIONS],
+        cells=[
+            [[model[f"{study}/{condition[arm_index]}"] for condition in CONDITIONS] for model in intervals]
+            for study, _study_name, arm_index in STUDIES
+        ],
+        title="Mean prompt entropy of response tokens (label: mean [95% bootstrap interval])",
+        out=out_dir,
+        stem="entropy_ci",
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:

@@ -10,8 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
-from smolbench.core import Mark, Marks
-from smolbench.core.quiz import COMPLIANT
+from smolbench.common import Mark, Marks
+from smolbench.common.quiz import COMPLIANT
+from smolbench.io.result_files import write_marks
 from tests._paths import NOTEBOOKS
 
 sys.path.insert(0, str(NOTEBOOKS / "induction" / "analysis"))
@@ -50,4 +51,4 @@ def build_tree(root: Path, depth: int, rate: float = 0.90, invalid: float = 0.0)
                      compliance=COMPLIANT)
                 for i in range(N_HARMONICS)
             )
-            Marks(model="stub-model", marks=marks).dump(cell_dir / f"rep_{seed}.yaml")
+            write_marks(Marks(model="stub-model", marks=marks), cell_dir / f"rep_{seed}.yaml")

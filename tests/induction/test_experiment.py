@@ -7,12 +7,13 @@ import sys
 
 import pytest
 
-from smolbench.core import Marks
-from smolbench.core.ec2 import lifecycle as ec2
-from smolbench.core.replicates import ReplicateHarness, provider
-from smolbench.core.results_store import LocalResultsStore, repo_root
+from smolbench.experiments.replicates import ReplicateHarness
+from smolbench.common.paths import repo_root
+from smolbench.io.result_files import read_marks
+from smolbench.io.results_store import LocalResultsStore
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import CONDITIONS
+from smolbench.serving import provider
 from tests.fakes import graded_marks, make_quizzes
 
 NO_KWARGS = {"extra_args": None, "max_parallel": None, "request_timeout": None}
@@ -58,9 +59,10 @@ def test_the_state_file_replaces_another_experiments(monkeypatch, exp, state_fil
     assert os.environ["EC2_STATE_FILE"] == str(repo_root() / expected)
 
 
-def test_importing_experiment_does_not_import_ec2():
+def test_importing_experiment_does_not_import_the_lifecycle_or_boto3():
     code = ("import sys, smolbench.induction.experiment; "
-            "sys.exit('smolbench.core.ec2.lifecycle' in sys.modules)")
+            "assert 'smolbench.serving.provider' in sys.modules; "
+            "sys.exit(any(m in sys.modules for m in ('smolbench.hosting.lifecycle', 'smolbench.serving.ec2', 'boto3')))")
     assert subprocess.run([sys.executable, "-c", code], cwd=repo_root(), check=False).returncode == 0
 
 
@@ -72,7 +74,7 @@ def test_replicates_are_built_per_seed_and_stored_per_arm(monkeypatch, exp, tmp_
     monkeypatch.setattr(provider, "evaluate", lambda quiz, model, seed, **kwargs: graded_marks(quiz, model))
     exp.harness.run_replicates("stub-model")
     assert calls == [(seed, "stub-model") for seed in (0, 1, 2)]
-    stored = {str(p.relative_to(tmp_path)): [m.query for m in Marks.load(p).marks] for p in tmp_path.rglob("*.yaml")}
+    stored = {str(p.relative_to(tmp_path)): [m.query for m in read_marks(p).marks] for p in tmp_path.rglob("*.yaml")}
     assert stored == {f"decode_{arm}/rep_{seed}.yaml": [q.prompt for q in make_quizzes(seed, "stub-model")[arm]]
                       for arm in ("intens", "extens") for seed in (0, 1, 2)}
 
@@ -91,7 +93,7 @@ def test_run_serves_then_runs_replicates_then_exits(monkeypatch, exp, kwargs, ex
         events.append(("run", model))
         captured.update(kw)
 
-    monkeypatch.setattr(ec2, "serve_model", fake_serve_model)
+    monkeypatch.setattr(provider, "serve_model", fake_serve_model)
     monkeypatch.setattr(ReplicateHarness, "has_outstanding", lambda self, model: True)
     monkeypatch.setattr(ReplicateHarness, "run_replicates", fake_run)
     exp.run("stub-model", **kwargs)
@@ -102,7 +104,7 @@ def test_run_serves_then_runs_replicates_then_exits(monkeypatch, exp, kwargs, ex
 
 
 def test_run_skips_serving_when_nothing_is_outstanding(monkeypatch, exp):
-    monkeypatch.setattr(ec2, "serve_model", lambda m: pytest.fail("must not serve with no work"))
+    monkeypatch.setattr(provider, "serve_model", lambda m: pytest.fail("must not serve with no work"))
     monkeypatch.setattr(ReplicateHarness, "has_outstanding", lambda self, model: False)
     monkeypatch.setattr(ReplicateHarness, "run_replicates", lambda *a, **k: pytest.fail("must not run"))
     exp.run("stub-model")
@@ -120,10 +122,10 @@ def test_summarize_delegates_to_the_harness(monkeypatch, exp):
     ("agent_status", "agent_status", {"healthy": True}),
     ("teardown", "shutdown_instance", None),
 ])
-def test_ec2_delegates(monkeypatch, exp, capsys, method, ec2_fn, returns):
-    """Apply environment before EC2 delegation; ``provision`` also prints its receipt."""
+def test_the_provider_is_called(monkeypatch, exp, capsys, method, ec2_fn, returns):
+    """Apply environment before the provider call; ``provision`` also prints its receipt."""
     calls = []
-    monkeypatch.setattr(ec2, ec2_fn, lambda: calls.append(ec2_fn) or returns)
+    monkeypatch.setattr(provider, ec2_fn, lambda: calls.append(ec2_fn) or returns)
     assert getattr(exp, method)() is returns
     assert calls == [ec2_fn]
     assert os.environ["INFERENCE_PROVIDER"] == "ec2"

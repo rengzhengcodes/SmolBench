@@ -45,7 +45,7 @@ from calibration_pick import (  # noqa: E402
     read_rows,
     tally,
 )
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 
 #: Sweep keys that a calibration run passes on as they are; a null one is left to the sweep's default.
 SWEEP_KEYS = {

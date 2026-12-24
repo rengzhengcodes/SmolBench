@@ -5,11 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
-from smolbench.core.quiz import yaml_dumps, yaml_loads
-from smolbench.core.run_config import load_run
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
+from smolbench.io.result_files import yaml_dumps, yaml_loads
+from smolbench.experiments.run_config import load_run
 from smolbench.induction import repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
+from smolbench.io.tables import fmt_delta
 from tests._paths import NOTEBOOKS, REPO_ROOT, load_by_path
 from tests.fakes import FakeAws
 
@@ -131,12 +132,19 @@ def test_fetch_keeps_the_layout_and_resumes(tmp_path):
     assert [call["Key"] for call in client.sent("get_object")] == [key]
 
 
+def test_only_the_public_bucket_is_read_without_credentials(monkeypatch):
+    monkeypatch.setattr(repro.objects, "bulk_client", lambda *args, **kw: (*args, kw))
+    public = repro.load_protocol()["bucket"]
+    assert repro.s3_client(public, "r") == ("r", 32, {"anonymous": True})
+    assert repro.s3_client("mine", None) == (None, 32, {"anonymous": False})
+
+
 def test_results_script_checks_the_data_then_writes_the_tables(data, tmp_path, capsys):
     mod = load_by_path(NOTEBOOKS / "induction" / "analysis" / "induction_results.py", "induction_results")
     assert mod.spread_of(0.1, 30, "ci") == pytest.approx(2.045 * 0.1 / 30**0.5)
     assert mod.spread_of(0.1, 30, "2sd") == pytest.approx(0.2)
     assert mod.spread_of(0.1, 4, "ci") == pytest.approx(3.182 * 0.1 / 2)
-    assert mod.fmt_delta(-0.4) == "$-0.4$" and mod.fmt_delta(3.0) == "3.0"
+    assert fmt_delta(-0.4) == "$-0.4$" and fmt_delta(3.0) == "3.0"
     out = tmp_path / "out"
     keys = {"data": str(data), "out": str(out)}
     assert mod.main(_argv(tmp_path, **keys)) == 1

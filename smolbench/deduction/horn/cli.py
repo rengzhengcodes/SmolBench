@@ -24,7 +24,7 @@ from typing import Annotated, Literal, Union
 
 from pydantic import AfterValidator, BeforeValidator, Field, NonNegativeInt
 
-from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.experiments.run_config import RunModel, run_from_argv
 
 from .checker import certify, designed_proof, verify
 from .render import ARMS, Rendered, Tokenizer, check_arm, render

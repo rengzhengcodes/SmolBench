@@ -1,4 +1,4 @@
-"""Define fleet lanes, their environments, and subprocess commands.
+"""Define the induction study's fleet lanes: their tiers, environments, and jobs.
 
 Loads the induction driver before `lifecycle` so its dotenv setup precedes `lifecycle`'s
 environment-derived constants. `lane_env` returns a fresh allowlisted environment, keeping dry-run offline and lanes
@@ -16,8 +16,7 @@ from typing import Mapping, Optional
 
 from study_paths import DRIVER
 
-from smolbench.core.ec2.fleet.supervisor import VENV_PYTHON
-from smolbench.core.study_config import load_study_config, roster_keys
+from smolbench.common.study_config import load_study_config, roster_keys
 
 # Must precede run_study's module-scope logging, which fixes the root handler.
 logging.basicConfig(level=logging.INFO)
@@ -29,16 +28,16 @@ run_study = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = run_study
 _spec.loader.exec_module(run_study)
 
-# This import follows run_study's dotenv setup, which lifecycle reads at import time.
-from smolbench.core.ec2.lifecycle import EC2_VLLM_IMAGE  # noqa: E402
-from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS, gpu_info  # noqa: E402
+# These follow run_study's dotenv setup, which lifecycle reads when fleet_image imports it.
+from smolbench.serving import provider  # noqa: E402
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
 
 STUDY = load_study_config()
 #: Every tier hunts the configured fleet regions, in order. Tier D has no literal
 #: of its own because B200 placement is shifting.
 DEFAULT_REGIONS = ",".join(STUDY.fleet.regions)
-# Alias lifecycle's resolved image so fleet and provider cannot pin different digests; bump it there.
-FLEET_IMAGE = EC2_VLLM_IMAGE
+# Alias the provider's resolved image so fleet and provider cannot pin different digests.
+FLEET_IMAGE = provider.fleet_image()
 # V4 runs digest-pinned v0.27.1 because its SM90 serving path uses Marlin MXFP4
 # plus FLASHMLA_SPARSE_DSV4; see the DeepSeek block in EC2_DEPLOY_SPECS.
 LANE_IMAGE_OVERRIDES = {
@@ -59,7 +58,7 @@ class Tier:
     """One hardware tier and the checkpoints it serves.
 
     Every type in `instance_types` has one GPU count, preserving
-    `specs.derive_tp` = gcd(attention heads, GPU count) across reclaims.
+    `vllm.derive_tp` = gcd(attention heads, GPU count) across reclaims.
 
     Attributes:
         require_gpu: `EC2_REQUIRE_GPU` pin `"<name>:<count>"`; an empty name accepts any silicon.
@@ -154,19 +153,19 @@ class Lane:
 
 
 def _gpu_pin_guard() -> None:
-    """Reject a tier whose GPU pin is not the one the hardware table of ec2/specs.py gives its types.
+    """Reject a tier whose GPU pin is not the one the GPU table of hosting/instances.py gives its types.
 
     A pin names the silicon only where every type shares it. Raises SystemExit
     instead of asserting because `python -O` strips assertions.
     """
     for tier in TIERS:
         types = tier.instance_types.split(",")
-        gpus = {itype: gpu_info(itype) for itype in types}
+        gpus = {itype: provider.gpu_info(itype) for itype in types}
         unmapped = [itype for itype, gpu in gpus.items() if gpu is None]
         if unmapped:
             raise SystemExit(
                 f"run_fleet: tier {tier.name!r} hunts instance type(s) {unmapped} that "
-                "ec2/specs.py's _INSTANCE_GPUS cannot map, so it cannot be pinned. Add them "
+                "hosting/instances.py's _INSTANCE_GPUS cannot map, so it cannot be pinned. Add them "
                 "there, or drop them from TIERS in lane_env.py."
             )
         counts = {count for _, count in gpus.values()}
@@ -289,16 +288,17 @@ def lane_env(
     return env
 
 
-# Shutdown resolves the lane state file from the repo root, never cwd.
-_SHUTDOWN_SNIPPET = (
-    "import os; "
-    "from smolbench.core.results_store import repo_root; "
-    "os.environ['EC2_STATE_FILE'] = str(repo_root() / os.environ['INDUCTION_STATE_FILE']); "
-    "from smolbench.core.ec2.lifecycle import shutdown_instance; "
-    "shutdown_instance()"
-)
+def lane_job(lane: Lane) -> provider.LaneJob:
+    """Return the fleet's payload for a lane, with the environment as it is now.
 
-#: Subprocess commands. Shutdown needs the lane's environment too, so that
-#: ``EC2_EXPERIMENT_TAG`` and ``EC2_STATE_FILE`` resolve to that lane's box.
-INDUCTION_CMD: list[str] = [str(VENV_PYTHON), str(DRIVER)]
-SHUTDOWN_CMD: list[str] = [str(VENV_PYTHON), "-c", _SHUTDOWN_SNIPPET]
+    The driver takes no run file: `lane_env` selects the lane's model.
+    """
+    return provider.LaneJob(
+        key=lane.key,
+        command=(str(provider.VENV_PYTHON), str(DRIVER)),
+        env=lane_env(lane),
+        label="induction",
+        tier=lane.tier.name,
+        budget_hours=lane.tier.budget_hours,
+        state_file_env="INDUCTION_STATE_FILE",
+    )

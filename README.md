@@ -121,7 +121,7 @@ What you set up yourself:
    `p5.48xlarge`, each using 192 vCPUs. In each hunted region request a Spot P-instance
    vCPU quota of at least 192, or the On-Demand quota when `EC2_MARKET=on-demand`.
    The default regions come from `[fleet].regions` in
-   `smolbench/core/study_config.toml` with `AWS_REGION` prepended; override them with
+   `smolbench/common/study_config.toml` with `AWS_REGION` prepended; override them with
    `EC2_REGIONS`.
 4. **Results bucket.** Create your own S3 bucket with Block Public Access enabled and
    versioning enabled, or run
@@ -141,7 +141,7 @@ What you set up yourself:
    `iam:ListPolicies`, and `iam:AttachGroupPolicy`. Alternatively, provision the bucket
    yourself. Point the store at it with `SMOLBENCH_RESULTS_S3=s3://<your-bucket>` and
    `SMOLBENCH_RESULTS_S3_REGION`, or set `[results].bucket` and `[results].region` in
-   `smolbench/core/study_config.toml`.
+   `smolbench/common/study_config.toml`.
 5. **Optional settings.** `EC2_KEY_NAME` names an existing key pair for SSH;
    `HF_TOKEN` is needed only for gated models; `EC2_S3_MODEL_CACHE` is an `s3://` URI
    for the model-weight cache.
@@ -150,7 +150,7 @@ What you set up yourself:
    Bedrock console for those model IDs in that region. `bedrock_sweep.py` loads
    `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key) from the repository-root `.env`, or
    uses boto3's standard chain, which needs Bedrock `InvokeModelWithResponseStream`
-   access for its `converse_stream` call. For the `smolbench.core.llm_compat` client, set
+   access for its `converse_stream` call. For the `smolbench.serving` client, set
    `INFERENCE_PROVIDER=aws` and provide `AWS_BEARER_TOKEN_BEDROCK` or
    `AWS_INFERENCE_API_KEY`; that client authenticates with a bearer key, not IAM
    access keys.
@@ -352,7 +352,7 @@ which the table leaves out.
    ```
 
    `INDUCTION_MODELS` takes a comma-separated list. Leave it out to run the whole roster
-   in `smolbench/core/study_config.toml`, which also holds models outside the table.
+   in `smolbench/common/study_config.toml`, which also holds models outside the table.
    The module docstring of `run_study.py` lists the other settings.
 
 1. Run the study, then terminate the instance:
@@ -424,14 +424,19 @@ The tests run offline. They use stub model servers and need no credentials.
 
 | Path | Contents |
 |---|---|
-| `smolbench/core/` | Shared model client, serving specs, EC2 lifecycle and fleet supervision, results storage, and tokenizers |
+| `smolbench/common/` | Quiz and marks types, answer parsing, and the study roster (`study_config.toml`) |
+| `smolbench/storage/` | S3 access: clients, listing, append-only writes, presigned uploads, bucket setup, the raw run log, and the model-weights cache bucket |
+| `smolbench/io/` | Result files, the results store, S3 access for experiment code, LaTeX tables, and figures |
+| `smolbench/hosting/` | EC2 lifecycle, the instance GPU table, instance payloads, shared AWS helpers, and fleet supervision |
+| `smolbench/serving/` | The provider (model calls, the EC2 instance's start, status and stop, and fleet jobs), the model client, Bedrock adapter, vLLM model roster, tokenizers, and attention-capture polling |
+| `smolbench/experiments/` | Run files, the replicate runner, and attention capture jobs and analysis |
 | `smolbench/induction/` | The induction task generator, reproduction CLI, and `iclr.json` |
 | `smolbench/deduction/horn/` | The Horn benchmark: theory generator, arms, checker, scoring modes, statistics, reproduction CLI, and `iclr.json` |
 | `scripts/deduction/horn/` | Sweep drivers for vLLM and Bedrock, chain-length calibration, and the demo |
 | `notebooks/induction/` | The induction study driver, its analysis chain, and the induction table |
 | `notebooks/statistical_analyses.ipynb` | The induction study's cross-cutting statistics |
-| `scripts/fleet/` | Launch and supervise the induction study's EC2 fleet |
-| `scripts/results/` | Results-bucket provisioning, completeness audits, and analysis-data snapshots |
+| `scripts/fleet/` | Launch, supervise, list and terminate the induction study's EC2 fleet |
+| `scripts/results/` | Results-bucket provisioning, results sync, completeness audits, and analysis-data snapshots |
 | `scripts/arch/` | The model-architecture facts pipeline |
 | `notebooks/deduction/analysis/` | Horn tables and figures |
 | `notebooks/ablations/` | Ablations over both studies: Bedrock serving, attention entropy, output cap |

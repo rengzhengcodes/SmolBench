@@ -19,7 +19,7 @@ than once keeps its earliest surviving run, as ``S3ResultsStore.load_marks`` doe
 ``report`` also scores the ablation arms in ``ABLATION_ARMS`` when a folder holds them,
 without published values; ``check-data`` covers the protocol arms only. The
 files are read as plain YAML because the released ones predate the ``server_config`` and
-``regraded_from`` fields ``Marks.loads`` requires.
+``regraded_from`` fields ``marks_from_yaml`` requires.
 """
 
 from __future__ import annotations
@@ -33,10 +33,10 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
 
-from smolbench.core import _aws
-from smolbench.core.quiz import yaml_loads
-from smolbench.core.results_store import earliest_local_runs
-from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.io import objects
+from smolbench.io.result_files import yaml_loads
+from smolbench.io.results_store import earliest_local_runs
+from smolbench.experiments.run_config import RunModel, run_from_argv
 
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
 #: (a, b) -> delta "a-b", both relative to the low-density arm.
@@ -239,16 +239,8 @@ def s3_client(bucket: str, region: Optional[str]) -> Any:
     Args:
         region: Bucket region, or ``None`` to use boto3's resolution chain.
     """
-    import boto3  # pylint: disable=import-outside-toplevel
-    from botocore import UNSIGNED  # pylint: disable=import-outside-toplevel
-    from botocore.config import Config  # pylint: disable=import-outside-toplevel
-
     public = bucket == load_protocol()["bucket"]
-    config = Config(
-        signature_version=UNSIGNED if public else None,
-        max_pool_connections=FETCH_WORKERS,
-    )
-    return boto3.client("s3", region_name=region, config=config)
+    return objects.bulk_client(region, FETCH_WORKERS, anonymous=public)
 
 
 def fetch(out: Path, bucket: str, prefix: str, client: Any) -> tuple[int, int]:
@@ -269,7 +261,7 @@ def fetch(out: Path, bucket: str, prefix: str, client: Any) -> tuple[int, int]:
     study = load_protocol()["prefix"]
     root = "/".join(p for p in (prefix, study) if p) + "/"
     keep = len(root) - len(study) - 1
-    return _aws.mirror_objects(client, bucket, root, lambda key: out / key[keep:], FETCH_WORKERS)
+    return objects.mirror_objects(client, bucket, root, lambda key: out / key[keep:], FETCH_WORKERS)
 
 
 class ModelsRun(RunModel):

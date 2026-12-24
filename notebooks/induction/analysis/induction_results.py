@@ -39,7 +39,8 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
 # pylint: disable=wrong-import-position
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.io.tables import accuracy_table  # noqa: E402
 from smolbench.induction.repro import (  # noqa: E402
     DELTAS,
     cell_stats,
@@ -86,19 +87,6 @@ CAPTION_NOTE = (
     "one sample standard deviation across seeds, as in the 1 SD table here; the captions "
     "below state what each ± is."
 )
-HEADER = r"""\begin{table}[t]
-    \centering
-    \footnotesize
-    LLM Induction Accuracy
-    \begin{tabular}{lcccrr}
-        \toprule
-        Model
-            & \makecell{high density}
-            & \makecell{high density \\ $+$ irrelevant}
-            & \makecell{low density}
-            & \makecell{$\Delta$ (high \\ $-$ low)}
-            & \makecell{$\Delta$ (irrelevant \\ $-$ low)} \\
-        \hline"""
 CAPTION = (
     "For induction, LLMs with high density information generally outperform low "
     "density information, even when context length is accounted for by appending "
@@ -172,18 +160,6 @@ def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]
     return summary
 
 
-def fmt_delta(points: float) -> str:
-    """Format a delta to one decimal place, wrapping negatives in math mode.
-
-    Args:
-        points: Delta in points.
-
-    Returns:
-        LaTeX string for the cell.
-    """
-    return f"{points:.1f}" if points >= 0 else f"$-{abs(points):.1f}$"
-
-
 def latex_table(summary: dict[str, dict], spread: str = "sd") -> str:
     """Render the paper table in LaTeX for one kind of ``±`` spread.
 
@@ -194,39 +170,10 @@ def latex_table(summary: dict[str, dict], spread: str = "sd") -> str:
     Returns:
         The LaTeX ``table`` environment.
     """
-    rows = []
-    previous = None
-    for s in summary.values():
-        best = max(a["mean"] for a in s["arms"].values())
-        cells = [s["name"]]
-        for arm in ARMS:
-            a = s["arms"][arm]
-            body = f"{a['mean']:.3f} \\pm {a[spread]:.3f}"
-            cells.append(f"$\\mathbf{{{body}}}$" if a["mean"] == best else f"${body}$")
-        cells += [fmt_delta(s["deltas"][f"{a}-{b}"]) for a, b in DELTAS]
-        rows.append(
-            (r"\addlinespace" if previous not in (None, s["family"]) else None, cells)
-        )
-        previous = s["family"]
-    widths = [max(len(cells[i]) for _, cells in rows) for i in range(6)]
-    lines = [HEADER]
-    for rule, cells in rows:
-        if rule:
-            lines.append(f"        {rule}")
-        padded = [cells[0].ljust(widths[0])] + [
-            c.rjust(w) for c, w in zip(cells[1:], widths[1:])
-        ]
-        lines.append("        " + " & ".join(padded) + r" \\")
     seeds = sorted({s["n"] for s in summary.values()})
     _, text, label = SPREADS[spread]
-    lines += [
-        r"        \bottomrule",
-        r"    \end{tabular}",
-        f"    \\caption{{{CAPTION.format(n='/'.join(map(str, seeds)), spread=text)}}}",
-        f"    \\label{{{label}}}",
-        r"\end{table}",
-    ]
-    return "\n".join(lines) + "\n"
+    caption = CAPTION.format(n="/".join(map(str, seeds)), spread=text)
+    return accuracy_table(summary.values(), ARMS, [f"{a}-{b}" for a, b in DELTAS], spread, caption, label)
 
 
 def latex_tables(summary: dict[str, dict]) -> str:

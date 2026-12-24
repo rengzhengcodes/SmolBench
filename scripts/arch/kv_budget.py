@@ -18,7 +18,7 @@ _HERE = Path(__file__).resolve().parent
 _CONFIGS = _HERE / "arch_configs_raw.json"
 sys.path.insert(0, str(_HERE.parent.parent))
 
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 
 BYTES_BF16 = 2
 
@@ -181,7 +181,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     """Print the roster's naive and corrected KV-cache budgets."""
     ctx = run_from_argv(BudgetRun, argv).ctx
 
-    from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
+    from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
     raw = json.loads(_CONFIGS.read_text())
     gib = 1e9  # decimal GB

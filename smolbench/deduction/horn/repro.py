@@ -26,8 +26,8 @@ from typing import Annotated, Literal, Optional, Union
 from pydantic import Field, model_validator
 from ruamel.yaml import YAML
 
-from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS
-from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
+from smolbench.experiments.run_config import RunModel, run_from_argv
 
 from .cli import Seeds, build_theory, parse_seeds, write_seed
 from .render import ARMS, Tokenizer
@@ -142,7 +142,7 @@ def model_entry(key: str) -> dict:
 def serve_command(key: str) -> list[str]:
     """Build the `vllm serve` command for a self-hosted model.
 
-    Reads serving arguments from `smolbench.core.ec2.specs.EC2_DEPLOY_SPECS` and removes
+    Reads serving arguments from `smolbench.serving.vllm.EC2_DEPLOY_SPECS` and removes
     single-sequence settings (`--max-num-seqs 1`, `--enforce-eager`) because Horn runs batch
     requests.
     """

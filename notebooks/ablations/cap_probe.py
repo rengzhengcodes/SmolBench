@@ -31,8 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bedrock_trio as bt  # noqa: E402  pylint: disable=wrong-import-position
 
 # pylint: disable=wrong-import-position
-from smolbench.core.results_store import format_run_ts, utcnow  # noqa: E402
-from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.io.results_store import format_run_ts, utcnow  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.cli import Seeds  # noqa: E402
 
 PROBE_DIR = bt.RESULTS_DIR / "cap_probe"

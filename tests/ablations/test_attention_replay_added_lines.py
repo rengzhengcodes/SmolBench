@@ -10,7 +10,7 @@ import pytest
 
 from smolbench.deduction.horn import render as horn_render
 from smolbench.deduction.horn.theory import Theory
-from smolbench.core import attention, attention_analysis
+from smolbench.experiments import attention, attention_analysis
 from tests.fakes import (
     CONFIG, DS_SPECIALS, DSV31, GEMMA, GEMMA_SPECIALS, NEMO, S3_URI, TWO_LAYERS, CaptureBox, CharTokenizer, FakeAws,
     attention_replay, audit_existing, build_jobs, cached_checkpoint, capture_npz, chat_template, edit_npz,

@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from smolbench.core.run_config import load_run
+from smolbench.experiments.run_config import load_run
 from smolbench.deduction.horn.cli import build_theory, write_seed
 from smolbench.deduction.horn.render import ARMS, Tokenizer
 from smolbench.deduction.horn.repro import check_data, seed_digest

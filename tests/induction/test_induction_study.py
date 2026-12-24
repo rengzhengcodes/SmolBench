@@ -8,10 +8,10 @@ from types import ModuleType
 import pytest
 from conftest import StubTokenizer, import_run_study
 
-from smolbench.core import study_config
-from smolbench.core.ec2.lifecycle import get_model_context_length
-from smolbench.core.replicates import ReplicateHarness
-from smolbench.core.results_store import experiment_name
+from smolbench.common import study_config
+from smolbench.serving.provider import get_model_context_length
+from smolbench.experiments.replicates import ReplicateHarness
+from smolbench.io.results_store import experiment_name
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import CONDITIONS, RenderedQuery
 from tests._paths import NOTEBOOKS
