@@ -1,0 +1,3 @@
+# The Horn tables and figures of the submission, run from the repository root (keys: make_figures.FiguresRun).
+runs:
+  figures: {data: smolbench-horn-data-v1, out: results}

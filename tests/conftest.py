@@ -13,8 +13,9 @@ from typing import Any, Iterator
 
 import pytest
 
-from smolbench.evals.tokenization import Tokenizer
+from smolbench.core.tokenization import Tokenizer
 from tests._paths import NOTEBOOKS
+from tests.fakes import FakeAws, attention_replay, raiser
 
 
 def import_run_study(
@@ -227,23 +228,23 @@ class MergeEverythingTokenizer(Tokenizer):
 
 
 @pytest.fixture(autouse=True)
-def no_real_aws_in_rebuttal_tests(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail a test under ``tests/rebuttal`` that would build a real AWS client.
+def no_real_aws_in_ablation_tests(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail a test under ``tests/ablations`` that would build a real AWS client.
 
-    The rebuttal code writes to an append-only bucket, and a test run can happen while the
+    The ablation code writes to an append-only bucket, and a test run can happen while the
     operator's credentials are valid. A test that needs S3 replaces ``_aws.fresh_client``
     or passes its own client factory; fixtures requested by the test run after this one.
     A client built under the fake key ``AKIDEXAMPLE`` is allowed: it can only sign.
     """
-    if "rebuttal" not in request.node.path.parts:
+    if "ablations" not in request.node.path.parts:
         return
     import boto3
     import botocore.session
 
-    from smolbench.evals import _aws
+    from smolbench.core import _aws
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError(f"a rebuttal test tried to build a real AWS client: {args} {kwargs}")
+        raise AssertionError(f"an ablation test tried to build a real AWS client: {args} {kwargs}")
 
     real_create = botocore.session.Session.create_client
 
@@ -262,8 +263,45 @@ def no_real_aws_in_rebuttal_tests(request: pytest.FixtureRequest, monkeypatch: p
 def stub_server() -> Iterator[StubServer]:
     """Start and stop the shared stub server."""
     server = StubServer()
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield server
     server.shutdown()
     thread.join(timeout=5)
+
+
+@pytest.fixture
+def fake_s3(monkeypatch: pytest.MonkeyPatch) -> FakeAws:
+    """Route ``_aws.fresh_client`` to an in-memory, append-only bucket."""
+    from smolbench.core import _aws
+
+    client = FakeAws(append_only=True)
+    monkeypatch.setattr(_aws, "fresh_client", client.fresh)
+    return client
+
+
+@pytest.fixture(scope="module")
+def run_study() -> ModuleType:
+    """The induction driver, imported once per test file without leaking its environment."""
+    module, exc, _env = import_run_study("induction_run_study")
+    assert exc is None, exc
+    assert isinstance(module, ModuleType)
+    return module
+
+
+@pytest.fixture
+def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every way of reaching EC2 or a real AWS client fail the test.
+
+    ``audit_existing`` needs only the static tables of ``ec2/specs.py``; what must never
+    happen is a call that provisions, serves, talks to or terminates a box, or builds a
+    real client.
+    """
+    from smolbench.core.ec2 import lifecycle as ec2
+
+    refuse = raiser(AssertionError("audit_existing reached EC2 or built a real AWS client"))
+    for name in ("provision_spot_instance", "serve_model", "shutdown_instance", "attn_start", "attn_status",
+                 "attn_full_status", "agent_status"):
+        monkeypatch.setattr(ec2, name, refuse)
+    monkeypatch.setattr(attention_replay(), "_default_s3_factory", refuse)
+    monkeypatch.setattr("boto3.session.Session", refuse)

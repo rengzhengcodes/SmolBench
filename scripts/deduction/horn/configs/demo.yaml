@@ -1,0 +1,5 @@
+# The offline demo under clean and prose-interleaved answers (keys: demo.DemoRun).
+defaults: {out: /tmp/horn_demo}
+runs:
+  clean: {}
+  interleaved: {style: interleaved}

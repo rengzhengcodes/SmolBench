@@ -1,11 +1,11 @@
 """Accuracy table for the induction study, from a results folder.
 
-    python notebooks/induction/analysis/induction_results.py --data <results folder> --out <dir>
+    python notebooks/induction/analysis/induction_results.py notebooks/induction/analysis/configs/iclr.yaml table
 
 Reads ``<data>/induction/<model>/seed=<seed>/<arm>--<run stamp>.yaml``: the released
-results, or a ``run_study.py`` run, as ``python -m smolbench.induction.repro fetch``
-downloads them. Checks the folder against the published runs (``--skip-check`` for your
-own run), then writes:
+results, or a ``run_study.py`` run, as a ``fetch`` run of ``smolbench.induction.repro``
+downloads them. Checks the folder against the published runs (``skip_check: true`` for
+your own run), then writes:
 
 * ``induction_table.tex``: the paper table (``tab:induction-results``) three times, with
   the ``±`` as one sample standard deviation across seeds, two, and the half-width of the
@@ -23,20 +23,23 @@ marks scored correct; a ``null`` score is wrong. A cell is the mean over seeds a
 sample standard deviation over seeds. Bold marks the row's highest mean, ties included. A
 delta is ``100 x (a - b)`` in points from the means rounded to three decimals, as printed.
 
-usage: induction_results.py --data DIR --out DIR [--skip-check]
+``TableRun`` lists the keys of a run.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import Field
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
 # pylint: disable=wrong-import-position
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
 from smolbench.induction.repro import (  # noqa: E402
     DELTAS,
     cell_stats,
@@ -105,21 +108,15 @@ CAPTION = (
 
 
 def spread_of(sd: float, n: int, spread: str) -> float:
-    """The ``±`` of one cell.
+    """Return the ``±`` spread for one cell.
 
-    Parameters
-    ----------
-    sd : float
-        Sample standard deviation over seeds.
-    n : int
-        Number of seeds.
-    spread : str
-        A ``SPREADS`` key.
+    Args:
+        sd: Sample standard deviation over seeds.
+        n: Number of seeds.
+        spread: A ``SPREADS`` key.
 
-    Returns
-    -------
-    float
-        ``sd``, ``2 * sd`` or the 95% t half-width ``t * sd / sqrt(n)``, with the
+    Returns:
+        ``sd``, ``2 * sd``, or the 95% t half-width ``t * sd / sqrt(n)``, with the
         two-sided t quantile for ``n - 1`` degrees of freedom rounded to three decimals
         (2.045 for 30 seeds).
     """
@@ -133,20 +130,18 @@ def spread_of(sd: float, n: int, spread: str) -> float:
 
 
 def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]:
-    """Per-model cell statistics and deltas, in ladder order.
+    """Compute per-model cell statistics and deltas in ladder order.
 
     Models outside the roster follow the roster, in name order.
 
-    Parameters
-    ----------
-    cells : dict[tuple[str, str], dict[int, float]]
-        ``(model, arm)`` -> ``{seed: accuracy}``, from ``repro.load_cells``.
+    Args:
+        cells: Mapping of ``(model, arm)`` to ``{seed: accuracy}``, from
+            ``repro.load_cells``.
 
-    Returns
-    -------
-    dict[str, dict]
-        Model -> ``{"name", "family", "n", "arms", "deltas"}``; ``arms[arm]`` holds the
-        ``mean``, the ``sd`` and the ``±`` under every other ``SPREADS`` key.
+    Returns:
+        Mapping of model to ``{"name", "family", "n", "arms", "deltas"}``. Each
+        ``arms[arm]`` holds ``mean`` and the ``±`` spread under every ``SPREADS`` key
+        (including ``sd``).
     """
     names = {key: e["name"] for key, e in load_protocol()["models"].items()}
     family = {m: f for f, ms in FAMILIES for m in ms}
@@ -178,35 +173,26 @@ def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]
 
 
 def fmt_delta(points: float) -> str:
-    """One-decimal delta, with a negative wrapped in math mode for the minus sign.
+    """Format a delta to one decimal place, wrapping negatives in math mode.
 
-    Parameters
-    ----------
-    points : float
-        Delta in points.
+    Args:
+        points: Delta in points.
 
-    Returns
-    -------
-    str
-        LaTeX for the cell.
+    Returns:
+        LaTeX string for the cell.
     """
     return f"{points:.1f}" if points >= 0 else f"$-{abs(points):.1f}$"
 
 
 def latex_table(summary: dict[str, dict], spread: str = "sd") -> str:
-    """LaTeX for the paper table with one kind of ``±``.
+    """Render the paper table in LaTeX for one kind of ``±`` spread.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``; every model needs all three arms.
-    spread : str
-        A ``SPREADS`` key.
+    Args:
+        summary: Output of ``summarise``; every model needs all three arms.
+        spread: A ``SPREADS`` key.
 
-    Returns
-    -------
-    str
-        The ``table`` environment.
+    Returns:
+        The LaTeX ``table`` environment.
     """
     rows = []
     previous = None
@@ -244,17 +230,13 @@ def latex_table(summary: dict[str, dict], spread: str = "sd") -> str:
 
 
 def latex_tables(summary: dict[str, dict]) -> str:
-    """``CAPTION_NOTE`` as a comment, then the paper table under every ``SPREADS`` key.
+    """Render ``CAPTION_NOTE`` as a comment, then the LaTeX table for each ``SPREADS`` key.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
+    Args:
+        summary: Output of ``summarise``.
 
-    Returns
-    -------
-    str
-        The contents of ``induction_table.tex``.
+    Returns:
+        Contents of ``induction_table.tex``.
     """
     parts = [f"% {CAPTION_NOTE}\n"]
     parts += [
@@ -265,18 +247,13 @@ def latex_tables(summary: dict[str, dict]) -> str:
 
 
 def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
-    """The paper table in markdown, with the seeds per model.
+    """Render the paper table in markdown, with the seed count per model.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
-    spread : str
-        A ``SPREADS`` key.
+    Args:
+        summary: Output of ``summarise``.
+        spread: A ``SPREADS`` key.
 
-    Returns
-    -------
-    str
+    Returns:
         A markdown table.
     """
     head = "| Model | n | high density | high density + irrelevant | low density | Δ (high − low) | Δ (irrelevant − low) |"
@@ -295,17 +272,13 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
 
 
 def markdown_tables(summary: dict[str, dict]) -> str:
-    """``CAPTION_NOTE``, then the markdown table under every ``SPREADS`` key.
+    """Render ``CAPTION_NOTE``, then the markdown table for each ``SPREADS`` key.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
+    Args:
+        summary: Output of ``summarise``.
 
-    Returns
-    -------
-    str
-        The contents of ``induction_table.md``.
+    Returns:
+        Contents of ``induction_table.md``.
     """
     parts = [f"> {CAPTION_NOTE}\n"]
     parts += [
@@ -316,16 +289,12 @@ def markdown_tables(summary: dict[str, dict]) -> str:
 
 
 def published_mismatches(summary: dict[str, dict]) -> tuple[int, list[str]]:
-    """Compare the printed cells (mean, sd, deltas) with the published table.
+    """Compare printed cells (mean, sd, deltas) with the published table.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
+    Args:
+        summary: Output of ``summarise``.
 
-    Returns
-    -------
-    tuple[int, list[str]]
+    Returns:
         ``(cells compared, one line per cell that differs)``.
     """
     compared, diffs = 0, []
@@ -347,19 +316,14 @@ def published_mismatches(summary: dict[str, dict]) -> tuple[int, list[str]]:
 
 
 def write_outputs(summary: dict[str, dict], out: Path) -> list[Path]:
-    """Write the tables and the JSON summary under ``out``.
+    """Write the LaTeX table, markdown table, and JSON summary under ``out``.
 
-    Parameters
-    ----------
-    summary : dict[str, dict]
-        Output of ``summarise``.
-    out : Path
-        Output directory, created if missing.
+    Args:
+        summary: Output of ``summarise``.
+        out: Output directory, created if missing.
 
-    Returns
-    -------
-    list[Path]
-        The files written.
+    Returns:
+        The paths of the files written.
     """
     out.mkdir(parents=True, exist_ok=True)
     written = [
@@ -380,36 +344,32 @@ def write_outputs(summary: dict[str, dict], out: Path) -> list[Path]:
     return written
 
 
+class TableRun(RunModel):
+    """The keys of this script."""
+
+    #: The results folder.
+    data: Annotated[Path, Field(strict=False)]
+    out: Annotated[Path, Field(strict=False)]
+    #: Do not check the data against the published runs.
+    skip_check: bool = False
+
+
 def main(argv: list[str] | None = None) -> int:
     """Check the data, then write and print the tables.
 
-    Parameters
-    ----------
-    argv : list[str] | None
-        Arguments; ``None`` reads ``sys.argv``.
+    Args:
+        argv: ``<config.yaml> <run-name>``; ``None`` reads ``sys.argv``.
 
-    Returns
-    -------
-    int
-        Exit status: 1 when the data check fails.
+    Returns:
+        Exit status: 1 when the data check fails, 0 otherwise.
     """
-    ap = argparse.ArgumentParser(
-        description=(__doc__ or "").split("\n\n", maxsplit=1)[0]
-    )
-    ap.add_argument("--data", type=Path, required=True, help="the results folder")
-    ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument(
-        "--skip-check",
-        action="store_true",
-        help="do not check the data against the published runs",
-    )
-    a = ap.parse_args(argv)
+    a = run_from_argv(TableRun, argv)
     if not a.skip_check:
         problems = check_data(a.data)
         if problems:
             for p in problems[:20]:
                 print(f"data: {p}")
-            print(f"data: {len(problems)} problems; pass --skip-check for your own run")
+            print(f"data: {len(problems)} problems; set skip_check: true for your own run")
             return 1
         print(f"data: {a.data} matches the published runs")
     summary = summarise(load_cells(a.data))

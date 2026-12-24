@@ -4,18 +4,22 @@ Copy into ``<dest>/<leg>/<model>/...`` without modifying sources; matching-size
 objects resume safely. Server-side copying keeps ~4.5 GB across ~55k objects
 off this host. Include superseded, stale, and broken files as the repair audit trail.
 Write ``<dest>/MANIFEST.json`` with computed counts only, no prose.
-    scripts/results/snapshot_analysis_data.py [--dry-run] [--dest analysis/2026-08-16]
+    scripts/results/snapshot_analysis_data.py [<config.yaml> [<run-name>]] [--dry-run]
+
+``SnapshotRun`` lists the keys of a run file. ``--dry-run`` lists the objects and writes nothing.
 """
 
-import argparse
 import collections
 import concurrent.futures
 import json
 import logging
 import pathlib
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from smolbench.evals.results_store import resolve_results_location
+from pydantic import PositiveInt
+
+from smolbench.core.results_store import resolve_results_location
+from smolbench.core.run_config import RunModel, run_from_argv
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -23,6 +27,15 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SKIP_SUBSTRINGS = ("canary", "/_verify/", "live_smoke")
 #: Provenance documents copied alongside the induction data.
 PROVENANCE_DOCS = ("notebooks/README.md",)
+
+
+class SnapshotRun(RunModel):
+    """The keys of a snapshot."""
+
+    #: Destination prefix inside the study bucket.
+    dest: str = "analysis/2026-08-16"
+    #: Concurrent copies; the work is pure network wait.
+    workers: PositiveInt = 32
 
 
 def _s3() -> Any:
@@ -34,19 +47,8 @@ def _s3() -> Any:
 def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, str, str, int]]:
     """Return ``(leg, model, source_key, size)`` per induction object.
 
-    Exclude `SKIP_SUBSTRINGS`. Keep `bucket` parameterized for redirects.
-
-    Parameters
-    ----------
-    client : Any
-        S3 client.
-    bucket : str
-        Study-object bucket.
-
-    Returns
-    -------
-    List[Tuple[str, str, str, int]]
-        Leg, model, source key, and size tuples.
+    Excludes ``SKIP_SUBSTRINGS`` and stray objects directly under
+    ``induction/``. Keeps ``bucket`` parameterized for redirects.
     """
     out: List[Tuple[str, str, str, int]] = []
     paginator = client.get_paginator("list_objects_v2")
@@ -65,32 +67,15 @@ def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, str, str, i
 
 
 def copy_one(client: Any, bucket: str, src_key: str, dest_key: str, size: int) -> str:
-    """Copy one object server-side within `bucket`, and verify its size.
+    """Copy one object server-side within ``bucket`` and verify its size.
 
-    Skip an existing destination only when its size matches the source.
+    Skips an existing destination only when its size matches ``size``.
 
-    Parameters
-    ----------
-    client : Any
-        S3 client.
-    bucket : str
-        Source and destination bucket.
-    src_key : str
-        Source key.
-    dest_key : str
-        Destination key.
-    size : int
-        Expected source size.
-
-    Returns
-    -------
-    str
+    Returns:
         ``"skipped"`` or ``"copied"``.
 
-    Raises
-    ------
-    RuntimeError
-        Copied size differs from source.
+    Raises:
+        RuntimeError: If the copied size differs from ``size``.
     """
     try:
         head = client.head_object(Bucket=bucket, Key=dest_key)
@@ -112,22 +97,9 @@ def copy_one(client: Any, bucket: str, src_key: str, dest_key: str, size: int) -
     return "copied"
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     """Copy the analysis snapshot and write its computed manifest."""
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
-        "--dest",
-        default="analysis/2026-08-16",
-        help="destination prefix inside the study bucket",
-    )
-    ap.add_argument(
-        "--workers",
-        type=int,
-        default=32,
-        help="concurrent copies; the work is pure network wait (default 32)",
-    )
-    ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
+    run, given = run_from_argv(SnapshotRun, argv, switches=("--dry-run",))
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
@@ -149,14 +121,14 @@ def main() -> int:
     total_bytes = sum(r[3] for r in rows)
     logging.info(
         f"{total_objects} object(s), {total_bytes/1e9:.2f} GB across "
-        f"{len({m for _l, m in per_model})} model(s), 1 leg -> s3://{bucket}/{args.dest}/"
+        f"{len({m for _l, m in per_model})} model(s), 1 leg -> s3://{bucket}/{run.dest}/"
     )
     for (leg, model), agg in sorted(per_model.items()):
         logging.info(
             f"  {leg:<10} {model:<30} {agg['objects']:>6} obj  {agg['bytes']/1e6:>9.1f} MB"
         )
 
-    if args.dry_run:
+    if "--dry-run" in given:
         logging.info("--dry-run: nothing written.")
         return 0
 
@@ -169,9 +141,9 @@ def main() -> int:
         leg, model, key, size = item
         prefix = "induction/"
         tail = key[len(prefix) :].split("/", 1)[1]
-        return copy_one(client, bucket, key, f"{args.dest}/{leg}/{model}/{tail}", size)
+        return copy_one(client, bucket, key, f"{run.dest}/{leg}/{model}/{tail}", size)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=run.workers) as pool:
         for result in pool.map(_one, rows):
             counts[result] += 1
             done += 1
@@ -184,7 +156,7 @@ def main() -> int:
     for doc in PROVENANCE_DOCS:
         path = REPO_ROOT / doc
         if path.exists():
-            dest_key = f"{args.dest}/provenance/{path.name}"
+            dest_key = f"{run.dest}/provenance/{path.name}"
             client.put_object(
                 Bucket=bucket,
                 Key=dest_key,
@@ -194,7 +166,7 @@ def main() -> int:
             provenance_keys.append(dest_key)
 
     manifest = {
-        "snapshot_prefix": args.dest,
+        "snapshot_prefix": run.dest,
         "source_bucket": bucket,
         "total_objects": total_objects,
         "total_bytes": total_bytes,
@@ -208,10 +180,10 @@ def main() -> int:
     }
     client.put_object(
         Bucket=bucket,
-        Key=f"{args.dest}/MANIFEST.json",
+        Key=f"{run.dest}/MANIFEST.json",
         Body=json.dumps(manifest, indent=2).encode(),
     )
-    logging.info(f"done: {dict(counts)}; MANIFEST.json written to {args.dest}/")
+    logging.info(f"done: {dict(counts)}; MANIFEST.json written to {run.dest}/")
     return 0
 
 

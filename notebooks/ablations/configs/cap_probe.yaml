@@ -1,0 +1,6 @@
+# Output-cap probes over both transports (keys: cap_probe.ProbeRun). Neither run uploads its rows;
+# add `push: true` to a run to upload them to the results bucket.
+runs:
+  deepseek-mantle: {transport: mantle, region: us-east-1, model: deepseek-v3.1, arm: lem, max_tokens: 65536}
+  nemotron-converse:
+    {transport: converse, region: us-east-2, model: nemotron-3-super-120b-a12b, arm: pad, max_tokens: 131072, seeds: 100-103}

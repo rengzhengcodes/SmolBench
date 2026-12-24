@@ -1,19 +1,18 @@
 """Fetch normalized architecture facts for the family-ladder roster.
 
-Use deploy-spec revision pins so moving branch tips cannot alter audited KV
+Uses deploy-spec revision pins so moving branch tips cannot alter audited KV
 figures; config wins over model cards because it matches served weights.
-Keep pinned and resolved SHAs to detect moved or deleted pins. ``--check``
-writes nothing on a mismatch, so disagreement preserves prior audit files.
+Retains pinned and resolved SHAs to detect moved or deleted pins. ``check: true``
+writes nothing on a mismatch, preserving prior audit files.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 # Use the documented API to resolve revision pins to commit SHAs.
 from huggingface_hub import HfApi, hf_hub_download
@@ -23,7 +22,8 @@ _HERE = Path(__file__).resolve().parent
 _REPO_ROOT = _HERE.parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 
-from smolbench.evals.providers.ec2 import EC2_DEPLOY_SPECS  # noqa: E402
+from smolbench.core.ec2.specs import EC2_DEPLOY_SPECS  # noqa: E402
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
 
 #: Exclude the smoke-test entry from the study roster.
 _SMOKE_KEY = "qwen2.5-1.5b"
@@ -191,22 +191,13 @@ def _fetch(
 ) -> Tuple[Optional[Any], Optional[str], Optional[str]]:
     """Fetch one JSON file from a Hugging Face repo at a pinned revision.
 
-    This is the named seam offline tests patch, so `collect` never calls
-    `huggingface_hub` directly. Never raise: one failure must not abort the roster sweep.
+    Acts as the named seam offline tests patch so ``collect`` never calls
+    ``huggingface_hub`` directly. Never raises, so one failure does not abort
+    the roster sweep.
 
-    Parameters
-    ----------
-    repo : str
-        Hugging Face repository.
-    filename : str
-        JSON filename.
-    revision : str
-        Pinned revision.
-
-    Returns
-    -------
-    Tuple[Optional[Any], Optional[str], Optional[str]]
-        Payload, resolved revision, and error; absent files return ``"absent"``.
+    Returns:
+        ``(payload, resolved_revision, error)``; absent files return
+        ``"absent"`` as the error.
     """
     try:
         path = hf_hub_download(repo_id=repo, filename=filename, revision=revision)
@@ -245,17 +236,11 @@ def _rle(items: List[Any]) -> List[Dict[str, Any]]:
 def _motif(items: List[Any]) -> Optional[Dict[str, Any]]:
     """Find the shortest repeating motif that tiles ``items`` exactly.
 
-    Report the motif and multiplier rather than 61 individual layers.
+    Reports the motif and multiplier rather than 61 individual layers.
 
-    Parameters
-    ----------
-    items : List[Any]
-        Layer sequence.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        Motif metadata, or None for an irregular sequence.
+    Returns:
+        ``{"pattern": ..., "repeats": ...}``, or ``None`` for an irregular or
+        empty sequence.
     """
     n = len(items)
     if n == 0:
@@ -270,20 +255,14 @@ def _motif(items: List[Any]) -> Optional[Dict[str, Any]]:
 
 
 def _hoist(config: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
-    """Hoist a multimodal wrapper's ``text_config`` up, returning it and any sibling towers.
+    """Hoist a multimodal wrapper's ``text_config`` up with any sibling towers.
 
-    Serve ``text_config`` for wrappers because the study uses
-    ``--language-model-only``; top-level keys override collisions as wrapper metadata.
+    Serves ``text_config`` for wrappers because the study uses
+    ``--language-model-only``; top-level keys override collisions as wrapper
+    metadata.
 
-    Parameters
-    ----------
-    config : Dict[str, Any]
-        Model configuration.
-
-    Returns
-    -------
-    Tuple[Dict[str, Any], List[str]]
-        Hoisted configuration and sibling tower names.
+    Returns:
+        ``(hoisted_config, sibling_tower_names)``.
     """
     text_config = config.get("text_config")
     if not isinstance(text_config, dict):
@@ -331,17 +310,7 @@ def _classify(config: Dict[str, Any]) -> Dict[str, Any]:
 def _layer_view(config: Dict[str, Any]) -> Dict[str, Any]:
     """Derive the drawable layer sequence: run-length runs plus a motif.
 
-    Normalize ``layer_types`` and ``hybrid_override_pattern`` to one sequence.
-
-    Parameters
-    ----------
-    config : Dict[str, Any]
-        Model configuration.
-
-    Returns
-    -------
-    Dict[str, Any]
-        Drawable layer metadata.
+    Normalizes ``layer_types`` and ``hybrid_override_pattern`` to one sequence.
     """
     view: Dict[str, Any] = {}
     layer_types = config.get("layer_types")
@@ -367,24 +336,12 @@ def _layer_view(config: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def spec_revision(spec: Dict[str, Any]) -> str:
-    """Return the commit SHA a deploy spec pins with its ``--revision`` flag.
+    """Return the commit SHA a deploy spec pins with ``--revision``.
 
-    Reject missing pins rather than auditing the moving ``main`` branch.
+    Rejects missing pins rather than auditing the moving ``main`` branch.
 
-    Parameters
-    ----------
-    spec : Dict[str, Any]
-        Deploy specification.
-
-    Returns
-    -------
-    str
-        ``--revision`` commit SHA.
-
-    Raises
-    ------
-    ValueError
-        Missing ``--revision`` or its SHA.
+    Raises:
+        ValueError: If ``--revision`` or its SHA is missing from ``vllm_args``.
     """
     vllm_args = spec.get("vllm_args", [])
     repo = spec.get("hf_model_id", "<unknown repo>")
@@ -407,17 +364,10 @@ _FetchFn = Callable[[str, str, str], Tuple[Optional[Any], Optional[str], Optiona
 
 
 def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
-    """Fetch every roster rung and build both the raw and normalised records.
+    """Fetch every roster rung and build raw and normalized records.
 
-    Parameters
-    ----------
-    fetch : Optional[_FetchFn], optional
-        Optional fetch implementation.
-
-    Returns
-    -------
-    Dict[str, Any]
-        Timestamp, raw results, and normalized facts.
+    Returns:
+        Dict with ``fetched_at``, ``raw``, and ``facts`` keys.
     """
     fetch = fetch or _fetch
     roster = {key: spec for key, spec in EC2_DEPLOY_SPECS.items() if key != _SMOKE_KEY}
@@ -478,20 +428,14 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
 
 
 def cross_check(facts: Dict[str, Any]) -> List[str]:
-    """Run both cross-checks: fixture agreement and pin-vs-resolved revision.
+    """Check fixture agreement and pinned-vs-resolved revision equality.
 
-    Compare the four fields shared with the fixture; a mismatch means the upstream
-    checkpoint moved under the study. Independently compare pinned and resolved revisions.
+    Compares the four fields shared with the fixture; a mismatch means the
+    upstream checkpoint moved under the study. Independently compares pinned
+    and resolved revisions for every fact.
 
-    Parameters
-    ----------
-    facts : Dict[str, Any]
-        Facts keyed by roster specification.
-
-    Returns
-    -------
-    List[str]
-        Problems, if any.
+    Returns:
+        Problem descriptions, empty when all checks pass.
     """
     problems: List[str] = []
 
@@ -542,22 +486,23 @@ def cross_check(facts: Dict[str, Any]) -> List[str]:
     return problems
 
 
-def main() -> int:
+class FetchRun(RunModel):
+    """The one key of a run file."""
+
+    #: Compare with ``tests/fixtures/roster_configs.json``, and each record's pinned with its
+    #: resolved revision.
+    check: bool = False
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
     """Fetch architecture facts and optionally cross-check their pinned revisions."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--check",
-        action="store_true",
-        help="cross-check against tests/fixtures/roster_configs.json "
-        "and each record's pinned vs. resolved revision",
-    )
-    args = parser.parse_args()
+    run = run_from_argv(FetchRun, argv)
 
     bundle = collect()
     failures = [k for k, v in bundle["facts"].items() if "error" in v]
 
     # Check first so mismatches preserve prior audit files.
-    if args.check:
+    if run.check:
         problems = cross_check(bundle["facts"])
         if problems:
             print("\nCROSS-CHECK MISMATCHES:")

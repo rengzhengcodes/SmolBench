@@ -4,41 +4,31 @@ Exits 1 for an empty grid or any missing or unexpected seed.
     scripts/results/audit_run_completeness.py
 """
 
-import argparse
-import functools
-import importlib.util
+import logging
 import os
 import pathlib
-import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Optional, Sequence
 
-from smolbench.evals.results_store import S3ResultsStore, resolve_results_location
+from dotenv import load_dotenv
+
+from smolbench.core.results_store import S3ResultsStore, resolve_results_location
+from smolbench.core.run_config import RunModel, run_from_argv
+from smolbench.core.study_config import load_study_config, roster_keys, tag_for
+from smolbench.induction.periodic import CONDITIONS
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+#: The induction driver's environment file; it can redirect the results bucket.
+INDUCTION_KEYS_ENV = REPO_ROOT / "notebooks" / "induction" / "keys.env"
 
 #: Induction study ``S3ResultsStore.experiment`` segment.
 INDUCTION_EXPERIMENT = "induction"
 
 
-@functools.lru_cache(maxsize=1)
-def _induction_driver() -> Any:
-    """Load ``notebooks/induction/run_study.py`` by file path; cached.
-
-    Load lazily until the audit needs the configured seed grid; path loading
-    avoids ambiguity with other ``run_study.py`` modules.
-    """
-    path = REPO_ROOT / "notebooks" / "induction" / "run_study.py"
-    spec = importlib.util.spec_from_file_location("induction_run_study", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 def _induction_store() -> S3ResultsStore:
-    """Build the ``S3ResultsStore`` `audit_induction` reads real seeds from.
+    """Build the S3ResultsStore used to list induction seeds.
 
-    Region follows ``SMOLBENCH_RESULTS_S3_REGION``, then ``AWS_REGION``.
+    Region follows SMOLBENCH_RESULTS_S3_REGION, then AWS_REGION.
     """
     bucket, base_prefix = resolve_results_location()
     region = (
@@ -54,102 +44,46 @@ def _induction_store() -> S3ResultsStore:
     )
 
 
-def audit_induction(
-    models: Optional[List[str]] = None, *, store: Any = None
-) -> Tuple[Dict[str, Dict[str, Dict[str, List[int]]]], int]:
-    """Report induction ``(model, arm)`` seed-set mismatches against the pinned grid.
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Audit induction seed coverage against the configured model and arm grid.
 
-    Walk the expected grid so absent S3 cells are reported; backend errors
-    propagate rather than reading as zero seeds. Unrecognized `models` raise
-    `SystemExit` rather than silently auditing nothing.
+    Walks the configured grid so absent S3 cells are reported; backend errors propagate
+    rather than reading as zero seeds.
 
-    Parameters
-    ----------
-    models : Optional[List[str]], optional
-        Model keys to audit.
-    store : Any, optional
-        Store providing ``list_seeds``.
-
-    Returns
-    -------
-    Tuple[Dict[str, Dict[str, Dict[str, List[int]]]], int]
-        Mismatches by model and arm, plus grid cells examined.
+    Returns:
+        1 for an empty grid or any missing or unexpected seed, else 0.
     """
-    driver = _induction_driver()
-    roster: Dict[str, str] = driver.MODELS
-    info_types: Tuple[str, ...] = tuple(driver.INFO_TYPES)
-    base_seed: int = driver.BASE_SEED
-    n_replicates: int = driver.N_REPLICATES
+    run_from_argv(RunModel, argv)  # takes no parameters
+    logging.basicConfig(level=logging.INFO)  # shows the default-bucket notice
+    load_dotenv(INDUCTION_KEYS_ENV, verbose=True)
 
-    selected = list(roster) if models is None else list(models)
-    bad = [m for m in selected if m not in roster]
-    if bad:
-        raise SystemExit(
-            f"audit_induction: unknown induction model key(s) {bad!r} -- valid "
-            f"MODELS keys are {sorted(roster)!r}"
-        )
-
-    if store is None:
-        store = _induction_store()
-
-    expected = set(range(base_seed, base_seed + n_replicates))
-    out: Dict[str, Dict[str, Dict[str, List[int]]]] = {}
-    for model in selected:
-        tag = roster[model]
-        for info in info_types:
-            # Propagate backend errors; never read them as empty seeds.
-            landed = set(store.list_seeds(model, tag, info))
-            missing = sorted(expected - landed)
-            unexpected = sorted(landed - expected)
-            if missing or unexpected:
-                out.setdefault(model, {})[info] = {
-                    "missing": missing,
-                    "unexpected": unexpected,
-                }
-    return out, len(selected) * len(info_types)
-
-
-def main() -> int:
-    """Audit induction seed coverage."""
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.parse_args()
-
-    gaps, examined = audit_induction()
+    cells = [(model, arm) for model in roster_keys() for arm in CONDITIONS]
     print("\nINDUCTION seed coverage:")
-    failures: List[str] = []
-    if examined == 0:
+    if not cells:
         print("\n*** AUDITED NOTHING: the induction model/arm grid was empty ***")
         print("An empty grid is not a pass. Check the configured induction roster.")
-        failures.append("induction: audited 0 (model, arm) cells")
-    elif gaps:
-        for model, arms in sorted(gaps.items()):
-            worst_missing = max(len(a["missing"]) for a in arms.values())
-            unexpected_seeds = sorted(
-                {s for a in arms.values() for s in a["unexpected"]}
-            )
-            failures.append(
-                f"{model}: induction missing up to {worst_missing} seed(s) per arm"
-                + (
-                    f", unexpected seed(s) {unexpected_seeds}"
-                    if unexpected_seeds
-                    else ""
-                )
-            )
-            print(f"  FAULT {model}: missing/unexpected seeds per arm -> {arms}")
-    else:
-        driver = _induction_driver()
-        base_seed, n_replicates = driver.BASE_SEED, driver.N_REPLICATES
-        print(
-            f"  ok: every (model, arm) of the {examined} examined has seeds "
-            f"{base_seed}..{base_seed + n_replicates - 1}"
-        )
-
-    if failures:
-        print("\n*** COMPLETENESS FAULTS ***")
-        for f in failures:
-            print(f"  - {f}")
         return 1
-    print("\nAll audited induction seeds are complete.")
+
+    study = load_study_config().study
+    expected = set(range(study.base_seed, study.base_seed + study.n_replicates))
+    store = _induction_store()
+    faults = 0
+    for model, arm in cells:
+        landed = set(store.list_seeds(model, tag_for(model), arm))
+        if landed != expected:
+            faults += 1
+            print(
+                f"  FAULT {model} {arm}: missing seeds {sorted(expected - landed)}, "
+                f"unexpected seeds {sorted(landed - expected)}"
+            )
+
+    if faults:
+        print(f"\n*** COMPLETENESS FAULTS in {faults} of {len(cells)} (model, arm) cells ***")
+        return 1
+    print(
+        f"  ok: every (model, arm) of the {len(cells)} examined has seeds "
+        f"{min(expected)}..{max(expected)}"
+    )
     return 0
 
 

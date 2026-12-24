@@ -1,0 +1,1215 @@
+"""smolbench_attn: capture the answer tokens' attention rows inside vLLM's prefill.
+
+A vLLM *general plugin* (entry point ``smolbench_attn = smolbench_attn:register``,
+loaded in every process including tensor-parallel workers). It wraps
+``Attention.forward`` so that, while a job is armed, the post-RoPE queries and
+keys the layer receives are turned into the softmax rows of the job's
+positions -- the very rows the kernel used, because causal attention at a
+position depends only on the prefix and this is the same checkpoint in the
+same serving stack that generated the sequence.
+
+Contract: ``smolbench/evals/payloads/ATTENTION_CAPTURE_CONTRACT.md``. In short:
+the box's agent writes ``$SMOLBENCH_ATTN_DIR/current.json`` (job id, seq,
+n_tokens, positions, per-rank presigned PUT URLs) and then sends ONE
+completions request whose prompt is the stored token ids with
+``max_tokens=1``. The serve is ``--enforce-eager`` (this wrapper is plain
+Python; it cannot live inside a fullgraph compile), ``--max-num-seqs 1`` and
+``--max-num-batched-tokens <max_model_len>`` (one un-chunked prefill), so
+``query.shape[0] == n_tokens`` identifies the job's forward.
+
+Per layer the rows honour: the impl's ``scale``; the layer's sliding window
+(vLLM/flash-attn convention ``window=(w-1, 0)``: keys ``j >= p-(w-1)``);
+grouped-query head mapping; ``logits_soft_cap`` (tanh) when the impl has one;
+attention sinks (gpt-oss: one extra softmax column per head, its mass stored
+separately so the row over tokens is exactly the kernel's); KV sharing
+(Gemma-4: ``key is None`` -- the target layer's keys/values, cached earlier in
+the same forward, are used). Mamba blocks never call in; the captured layer
+indices are recorded.
+
+Multi-head latent attention (DeepSeek-V3.1): ``MLAAttention.forward`` is wrapped
+as well, with the same job protocol and the same gate. That layer receives the
+post-RoPE queries ``q [T, H, P+R]``, the latent ``kv_c_normed [T, L]`` and the
+shared rotated ``k_pe [T, 1, R]``, so the per-head keys and values are rebuilt
+the way vLLM's prefill path builds them: the layer's own ``kv_b_proj`` expands
+the latent into ``[k_nope | v]`` per head and ``k_pe`` is broadcast over the
+heads. The layer's ``num_kv_heads``/``head_size`` describe the latent cache, not
+these keys, so an ``_MLAView`` carries the per-head shapes and the scale (read
+from the layer, never recomputed) into the shared row, mass and gate code.
+Every condition under which the rebuilt keys could differ from the kernel's
+(decode tokens in the batch, chunked context, FP8 prefill, context parallelism,
+sparse attention, a sliding window, a quantised output, an inconsistent scale or
+unexpected shapes) fails the job through its done file; the reason starts with
+``MLA guard <name>``. The meta then records ``attention`` ("mha", "mla" or
+"mixed"); a job with MLA layers also records ``qk_head_dim``, ``v_head_dim``,
+``kv_lora_rank`` and ``head_order`` (how the ranks' heads concatenate).
+
+Self-consistency gate, every layer, every job: ``rows @ V`` at the captured
+positions must match the kernel's own output rows from the same forward
+(max relative difference <= ``SMOLBENCH_ATTN_GATE_TOL``, default 3e-2 for
+bf16). A failed gate fails the job: nothing is uploaded, the done file says
+why. The gate is what proves the wrapper read the right tensors with the
+right masks, sinks and scale; without it a silently wrong capture would look
+exactly like a right one.
+
+Mode ``mass`` (the study's actual question -- do response tokens attend to
+the whitespace padding less than uniform dispersion predicts?): the job also
+carries a key CLASS per token and ``query_start``; for EVERY completion query
+the row is reduced on the box to its mass per class (4 classes), its entropy
+(over tokens plus the sink column), the sink mass and its prompt entropy (the
+attention restricted to the prompt keys, renormalised to 1; the sink is not a
+prompt key; NaN where no prompt key is attendable), in query chunks that
+keep the float32 logits under ~1 GB. The gate rows at ``positions`` validate
+the same arithmetic. No T x T matrix ever leaves the GPU.
+
+Mode ``summary`` (same job fields as ``mass``): the per-row statistics of mass
+mode are not stored. They are summed over the P completion rows on the box, in
+float64 and from the unrounded float32 chunk values, so the upload is
+independent of P (deduction responses run to 10k-120k tokens, where mass mode's
+``[L, P, H, ...]`` arrays grow past what a bucket should hold). The sums, the
+exact integer counts of the rows each one covers and the three chain-rule sums
+of the grouping audit are stored per layer and head, and the prompt entropy is
+also stored split by prompt key class (``sum_prompt_entropy_by_class``, capture
+version 4). A job may label the answer tokens (the response after the reasoning)
+class 4: every statistic counts class 4 as class 3, and summary mode adds the sums
+over the answer rows (``*_answer``, and ``rows_answer``). Mass and summary modes share one row reduction (``_row_chunks``), so
+a summary is the sum of the very rows mass mode would have stored (before its
+float16 rounding).
+
+Fill mode (``SMOLBENCH_ATTN_FILL=1``, read at each upload): the buckets are
+append-only and the replay is a deterministic teacher-forced prefill, so a
+recapture of a partly stored job goes under the same keys. A 412 on the first
+attempt of a PUT then means an earlier run stored that object: it counts as
+stored (``"412-exists"``), is not replaced, and an existing npz is marked in the
+meta as ``npz_put: "existing"``. Only the exact string "1" enables it.
+
+``register()`` logs ``VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS`` (vLLM's bound on one
+model step, which a capture of a very long sequence can exceed) and the fill mode.
+
+Never raises into vLLM: every failure is recorded in the job's done file and
+serving continues.
+"""
+import io
+import json
+import math
+import os
+import re
+import threading
+import time
+import types
+
+_STATE = {
+    "patched": False,
+    "job": None,          # the armed job dict (from current.json), or None
+    "job_mtime": None,    # mtime of current.json when `job` was read
+    "session": None,      # per-forward capture in progress
+    "done_seq": -1,       # seq of the last job finalised (ok or failed) on this rank
+    "lock": threading.Lock(),
+}
+
+_LAYER_IDX = re.compile(r"\.layers\.(\d+)\.")
+
+
+def _attn_dir():
+    return os.environ.get("SMOLBENCH_ATTN_DIR", "/root/.cache/huggingface/attn")
+
+
+def _gate_tol():
+    return float(os.environ.get("SMOLBENCH_ATTN_GATE_TOL", "3e-2"))
+
+
+def _rank():
+    try:
+        from vllm.distributed.parallel_state import get_tensor_model_parallel_rank
+
+        return int(get_tensor_model_parallel_rank())
+    except Exception:  # noqa: BLE001 -- single-process fallback (tests, tp=1 before init)
+        return 0
+
+
+def _log(msg):
+    print("[smolbench_attn r%d] %s" % (_rank(), msg), flush=True)
+
+
+# --------------------------------------------------------------------------- jobs
+def _read_job():
+    """Return the armed job (re-read when current.json changed), else None."""
+    path = os.path.join(_attn_dir(), "current.json")
+    try:
+        mtime = os.stat(path).st_mtime_ns
+    except OSError:
+        _STATE["job"] = None
+        _STATE["job_mtime"] = None
+        return None
+    if mtime != _STATE["job_mtime"]:
+        try:
+            with open(path) as fh:
+                job = json.load(fh)
+            job["positions"] = [int(p) for p in job["positions"]]
+            job["n_tokens"] = int(job["n_tokens"])
+            job["seq"] = int(job["seq"])
+            job["mode"] = str(job.get("mode") or "rows")
+            if job["mode"] in ("mass", "summary"):
+                job["query_start"] = int(job["query_start"])
+                job["classes"] = [int(c) for c in job["classes"]]
+                if len(job["classes"]) != job["n_tokens"]:
+                    raise ValueError("classes has %d entries for %d tokens"
+                                     % (len(job["classes"]), job["n_tokens"]))
+                # 0..3 are the key classes; 4 marks an answer token (a response token
+                # after the reasoning), counted as 3 by every key statistic.
+                bad = sorted({c for c in job["classes"] if not 0 <= c <= ANSWER_CLASS})
+                if bad:
+                    raise ValueError("classes %r outside 0..%d" % (bad, ANSWER_CLASS))
+                if not (0 <= job["query_start"] < job["n_tokens"]):
+                    raise ValueError("query_start %d outside sequence" % job["query_start"])
+            elif job["mode"] != "rows":
+                raise ValueError("unknown mode %r" % job["mode"])
+            _STATE["job"] = job
+        except Exception as exc:  # noqa: BLE001 -- a half-written file is retried next call
+            _log("current.json unreadable: %r" % (exc,))
+            _STATE["job"] = None
+        _STATE["job_mtime"] = mtime
+    job = _STATE["job"]
+    if job is not None and job["seq"] <= _STATE["done_seq"]:
+        return None
+    return job
+
+
+def _write_done(job, ok, error=None, gate_max_rel=None, nbytes=0, uploaded=False, http=None):
+    done_dir = os.path.join(_attn_dir(), "done")
+    os.makedirs(done_dir, exist_ok=True)
+    path = os.path.join(done_dir, "%s.r%d.json" % (job["job_id"], _rank()))
+    body = {"ok": bool(ok), "error": error, "gate_max_rel": gate_max_rel,
+            "bytes": int(nbytes), "uploaded": bool(uploaded), "http_status": http,
+            "seq": job["seq"], "rank": _rank()}
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(body, fh)
+    os.replace(tmp, path)
+    _STATE["done_seq"] = max(_STATE["done_seq"], job["seq"])
+    _STATE["session"] = None
+
+
+# --------------------------------------------------------------------------- rows
+def _layer_index(name):
+    m = _LAYER_IDX.search(name)
+    return int(m.group(1)) if m else -1
+
+
+def _attention_layers(classes):
+    """All layers of the given classes in the static forward context, in model order.
+
+    Parameters
+    ----------
+    classes : tuple of type
+        The attention classes whose instances are captured (``Attention``, and
+        ``MLAAttention`` when vLLM has it).
+
+    Returns
+    -------
+    (list of str, dict)
+        The layer names in ``no_compile_layers`` (dict) order, and the layers by name.
+        The union over all classes: a job finalizes only after every one of them.
+    """
+    from vllm.forward_context import get_forward_context
+
+    layers = get_forward_context().no_compile_layers
+    names = [n for n, layer in layers.items() if isinstance(layer, classes)]
+    return names, {n: layers[n] for n in names}
+
+
+def _rows_for(layer, q3, k3, positions):
+    """Softmax rows of `positions` over all keys, honouring window, GQA, softcap, sinks.
+
+    Returns (rows float32 [P, H, T], sink float32 [P, H] or None).
+    """
+    import torch
+
+    n = q3.shape[0]
+    heads = layer.num_heads
+    kv_heads = layer.num_kv_heads
+    group = heads // kv_heads
+    pos = torch.tensor(positions, device=q3.device, dtype=torch.long)
+    qp = q3[pos].float()                                   # [P, H, D]
+    qp = qp.view(len(positions), kv_heads, group, -1)       # [P, Hkv, g, D]
+    kf = k3.float().permute(1, 0, 2)                        # [Hkv, T, D]
+    scale = float(getattr(layer.impl, "scale", layer.head_size ** -0.5))
+    logits = torch.einsum("pkgd,knd->pkgn", qp, kf) * scale  # [P, Hkv, g, T]
+    logits = logits.reshape(len(positions), heads, n)       # [P, H, T]
+    cap = float(getattr(layer.impl, "logits_soft_cap", 0) or 0)
+    if cap > 0:
+        logits = cap * torch.tanh(logits / cap)
+    j = torch.arange(n, device=q3.device)
+    mask = j[None, :] > pos[:, None]                        # future keys
+    window = layer.sliding_window
+    if window is not None and int(window) > 0:
+        mask |= j[None, :] < (pos[:, None] - (int(window) - 1))
+    logits = logits.masked_fill(mask[:, None, :], float("-inf"))
+    sinks = getattr(layer.impl, "sinks", None) if getattr(layer, "has_sink", False) else None
+    if sinks is not None:
+        s = sinks.detach().float().view(1, heads, 1).expand(len(positions), heads, 1)
+        full = torch.softmax(torch.cat([logits, s], dim=-1), dim=-1)
+        return full[..., :n], full[..., n]
+    return torch.softmax(logits, dim=-1), None
+
+
+#: Float32 logits elements per query chunk (~1 GB); chunks keep P x T off the GPU.
+MASS_CHUNK_ELEMENTS = 1 << 28
+N_CLASSES = 4
+#: Class label of an answer token: a response token after the reasoning block. It is a
+#: label of the job's rows, not a key class: every key statistic counts it as class 3
+#: (``mass`` keeps 4 columns, ``n_classes`` stays 4), and summary mode adds the sums over
+#: the rows whose own token is class 4 (the ``*_answer`` arrays).
+ANSWER_CLASS = 4
+#: Capture format version written to every meta json. Version 2 added the
+#: mass-mode `prompt_entropy` array; a meta without the field is version 1.
+CAPTURE_VERSION = 2
+#: Capture format version of summary mode. The kinds are told apart by version
+#: alone: 1 = mass without `prompt_entropy`, 2 = mass with it (and rows), 3 = summary,
+#: 4 = summary with `sum_prompt_entropy_by_class` (what this plugin writes).
+SUMMARY_CAPTURE_VERSION = 4
+#: Prompt key classes the prompt entropy is split into (0 informative, 1 pad or added
+#: lines, 2 template); class 3 (response) never lies before `query_start`.
+N_PROMPT_CLASSES = 3
+#: Arrays of a summary npz that are stacked over layers (float64 sums, int64 counts).
+SUMMARY_FIELDS = ("sum_entropy", "sum_prompt_entropy", "n_prompt_entropy", "sum_mass", "sum_sink",
+                  "sum_pad_ratio", "n_pad_ratio", "sum_m_hp", "sum_chain_hi", "sum_chain_lo",
+                  "sum_prompt_entropy_by_class", "sum_prompt_entropy_answer", "n_prompt_entropy_answer",
+                  "sum_prompt_entropy_by_class_answer", "sum_entropy_answer", "sum_mass_answer")
+PUT_LANDED_EARLIER = "412-landed-earlier"  # 412 after an unclear try: it stored
+# In fill mode (SMOLBENCH_ATTN_FILL=1) a 412 on the FIRST attempt means an earlier
+# run stored this object; it counts as stored and is never replaced.
+PUT_EXISTS = "412-exists"
+
+
+def _logits_for(layer, q3, k3, pos):
+    """Masked, scaled, soft-capped logits [P, H, T] for query positions `pos` (a tensor)."""
+    import torch
+
+    n = q3.shape[0]
+    heads = layer.num_heads
+    kv_heads = layer.num_kv_heads
+    group = heads // kv_heads
+    qp = q3[pos].float().view(len(pos), kv_heads, group, -1)
+    kf = k3.float().permute(1, 0, 2)
+    scale = float(getattr(layer.impl, "scale", layer.head_size ** -0.5))
+    logits = torch.einsum("pkgd,knd->pkgn", qp, kf) * scale
+    logits = logits.reshape(len(pos), heads, n)
+    cap = float(getattr(layer.impl, "logits_soft_cap", 0) or 0)
+    if cap > 0:
+        logits = cap * torch.tanh(logits / cap)
+    j = torch.arange(n, device=q3.device)
+    mask = j[None, :] > pos[:, None]
+    window = layer.sliding_window
+    if window is not None and int(window) > 0:
+        mask |= j[None, :] < (pos[:, None] - (int(window) - 1))
+    return logits.masked_fill(mask[:, None, :], float("-inf"))
+
+
+def _row_chunks(layer, q3, k3, query_start, classes, by_class=False):
+    """Reduce every completion row to its statistics, one query chunk at a time.
+
+    The single row reduction behind mass and summary modes. For the queries
+    ``query_start .. n - 1`` it computes, in chunks that keep the float32 logits
+    under ``MASS_CHUNK_ELEMENTS`` elements, the masked logits, the prompt entropy
+    (a log-softmax over the prompt keys' logits, taken before the sink column
+    joins: the sink is not a prompt key), the softmax over tokens (+ the sink
+    column), its entropy, and the per-class mass. With `by_class` it also splits
+    the prompt entropy by prompt key class: with ``p_j`` the renormalised prompt
+    attention of the row, class ``c`` contributes ``-sum_{j in c} p_j ln p_j``.
+
+    Design: one generator, not two copies of the arithmetic, so the two modes can
+    never drift apart; it yields the float32 values BEFORE any float16 cast, so
+    mass mode rounds exactly as it always did and summary mode sums unrounded
+    values. Row indices are relative to ``query_start`` (row ``i`` is the query
+    at absolute position ``query_start + i``).
+
+    Memory: the class split reuses the ``p ln p`` tensor the prompt entropy is
+    summed from and reduces it with the ``[query_start, 3]`` class one-hot, so it
+    adds no tensor of the chunk's size; ``logp`` and ``pp`` are freed before the
+    reduction (and the ``p ln p`` tensor before the softmax), so the chunk's peak
+    is unchanged and the softmax stage holds two fewer prompt-sized tensors than
+    before. Mass mode passes ``by_class=False`` and does no extra work.
+
+    Parameters
+    ----------
+    layer : object
+        The layer, or its ``_MLAView`` (``num_heads``, ``num_kv_heads``,
+        ``head_size``, ``sliding_window``, ``has_sink``, ``impl``).
+    q3, k3 : torch.Tensor
+        Post-RoPE queries ``[T, H, D]`` and keys ``[T, Hkv, D]``.
+    query_start : int
+        First completion index, ``0 <= query_start < T``.
+    classes : torch.Tensor
+        ``[T]`` int64 class label (0..4) of every token; class 4 (an answer token)
+        counts as class 3 here, so the statistics do not depend on it. Contract: the prompt
+        keys ``[0, query_start)`` are classes 0..2 (the client's ``token_classes``
+        gives class 3 to completion tokens only); a class-3 prompt key would be
+        left out of the class split, and the offline audit of the identity below
+        refuses such a capture.
+    by_class : bool, optional
+        Also compute the prompt entropy by prompt key class (default False).
+
+    Yields
+    ------
+    (int, int, torch.Tensor, torch.Tensor, torch.Tensor or None, torch.Tensor, torch.Tensor or None)
+        ``(lo, hi, mass, entropy, sink, prompt_entropy, prompt_entropy_by_class)``
+        for rows ``lo <= i < hi``, all float32: ``mass [p, H, 4]``, ``entropy [p, H]``
+        (nats), ``sink [p, H]`` (None when the layer has no sink), ``prompt_entropy
+        [p, H]`` (nats; NaN where the row has no attendable prompt key),
+        ``prompt_entropy_by_class [p, H, 3]`` (nats, the contribution of prompt
+        classes 0, 1, 2; exactly 0 on a row with no attendable prompt key and for a
+        class without an attendable key; None unless `by_class`). Up to float32
+        summation order, ``prompt_entropy_by_class.sum(-1) == prompt_entropy`` on
+        the rows where the latter is finite. The chunks cover every row once, in order.
+    """
+    import torch
+
+    n = q3.shape[0]
+    heads = layer.num_heads
+    onehot = torch.zeros(n, N_CLASSES, device=q3.device, dtype=torch.float32)
+    # Class 4 (answer) is a response key like class 3: the key masses are unchanged by it.
+    onehot[torch.arange(n, device=q3.device), classes.clamp(max=N_CLASSES - 1)] = 1.0
+    # The prompt keys' class one-hot, [query_start, 3]: the class split's only reduce matrix.
+    # Built once per layer (it is small), contiguous so the einsum reads it without a copy.
+    prompt_onehot = onehot[:query_start, :N_PROMPT_CLASSES].contiguous() if by_class else None
+    sinks = getattr(layer.impl, "sinks", None) if getattr(layer, "has_sink", False) else None
+    s = sinks.detach().float().view(1, heads, 1) if sinks is not None else None
+    chunk = max(1, MASS_CHUNK_ELEMENTS // (heads * n))
+    for start in range(query_start, n, chunk):
+        pos = torch.arange(start, min(start + chunk, n), device=q3.device)
+        logits = _logits_for(layer, q3, k3, pos)                       # [p, H, T]
+        # Prompt entropy: a softmax over a key subset is the renormalised subset
+        # of the full softmax, so use the subset's logits (log-softmax), taken
+        # before the sink column joins: the sink is not a prompt key. Masked
+        # keys are -inf and must add exactly 0 (0 * -inf would be nan). A row
+        # whose subset logsumexp is not finite (empty subset, or every prompt
+        # key masked by the window) has no defined value: NaN.
+        pl = logits[..., :query_start]
+        pe_c = None
+        if query_start > 0:
+            lse = torch.logsumexp(pl, dim=-1, keepdim=True)             # [p, H, 1]
+            ok = torch.isfinite(lse)
+            logp = pl - torch.where(ok, lse, torch.zeros_like(lse))
+            pp = torch.exp(logp)
+            # p ln p of every prompt key, [p, H, query_start]: the same tensor the
+            # prompt entropy was always summed from (so its values are unchanged),
+            # now bound to a name so the class split can reuse it. Peak memory of
+            # the chunk is set here (logits, logp, pp, the product, the zeros and
+            # this result), exactly as before.
+            plogp = torch.where(pp > 0, pp * logp, torch.zeros_like(pp))
+            del logp, pp
+            pe = -plogp.sum(-1)
+            pe = torch.where(ok[..., 0], pe, torch.full_like(pe, float("nan")))
+            if by_class:
+                # [p, H, 3]: a reduction against the one-hot, no chunk-sized temporary.
+                # A row with no attendable prompt key has p ln p = 0 on every key (pp
+                # is exp(-inf) = 0 there), so its class split is exactly 0. Each term is
+                # <= 0 and the weights are 0 or 1, so every value is >= 0 exactly.
+                pe_c = -torch.einsum("phn,nc->phc", plogp, prompt_onehot)
+            del plogp
+        else:
+            pe = torch.full(logits.shape[:2], float("nan"), device=q3.device)
+            if by_class:
+                pe_c = torch.zeros(len(pos), heads, N_PROMPT_CLASSES, device=q3.device)
+        del pl
+        if s is not None:
+            logits = torch.cat([logits, s.expand(len(pos), heads, 1)], dim=-1)
+        probs = torch.softmax(logits, dim=-1)
+        ent = -(probs * torch.log(probs.clamp_min(1e-30))).sum(-1)      # [p, H]
+        tok = probs[..., :n]
+        m = torch.einsum("phn,nc->phc", tok, onehot)
+        # clone: a slice of probs would keep the chunk's whole probability block
+        # alive while the consumer works on the yielded values.
+        sink = probs[..., n].clone() if s is not None else None
+        del logits, probs, tok
+        yield start - query_start, start - query_start + len(pos), m, ent, sink, pe, pe_c
+        del m, ent, sink, pe, pe_c
+
+
+def _mass_for(layer, q3, k3, query_start, classes):
+    """Per-class attention mass and row entropies for every query >= query_start.
+
+    Consumes ``_row_chunks`` and stores each chunk's float32 statistics as
+    float16 (the mass-mode storage format).
+
+    Returns (mass float16 [P, H, C], entropy float16 [P, H], sink float16 [P, H] or None,
+    prompt_entropy float16 [P, H]). prompt_entropy is the entropy in nats of the
+    row restricted to the prompt keys [0, query_start) and renormalised to 1
+    (NaN where the row has no attendable prompt key).
+    """
+    import torch
+
+    n = q3.shape[0]
+    heads = layer.num_heads
+    has_sink = getattr(layer.impl, "sinks", None) is not None and getattr(layer, "has_sink", False)
+    total = n - query_start
+    mass = torch.empty(total, heads, N_CLASSES, dtype=torch.float16, device=q3.device)
+    entropy = torch.empty(total, heads, dtype=torch.float16, device=q3.device)
+    prompt_entropy = torch.empty(total, heads, dtype=torch.float16, device=q3.device)
+    sink = torch.empty(total, heads, dtype=torch.float16, device=q3.device) if has_sink else None
+    for lo, hi, m, ent, sk, pe, _pe_c in _row_chunks(layer, q3, k3, query_start, classes):
+        mass[lo:hi] = m.to(torch.float16)
+        entropy[lo:hi] = ent.to(torch.float16)
+        prompt_entropy[lo:hi] = pe.to(torch.float16)
+        if sink is not None:
+            sink[lo:hi] = sk.to(torch.float16)
+    return mass, entropy, sink, prompt_entropy
+
+
+def _plogp(x):
+    """``x ln x`` elementwise with ``0 ln 0 = 0`` (a zero must not give ``0 * -inf = nan``)."""
+    import torch
+
+    return torch.where(x > 0, x * torch.log(x.clamp_min(1e-300)), torch.zeros_like(x))
+
+
+def _summary_for(layer, q3, k3, query_start, classes):
+    """Sums over the completion rows of the mass-mode statistics, per local head.
+
+    Consumes the same ``_row_chunks`` generator as ``_mass_for`` and accumulates
+    float64 sums from the float32 chunk values (cast to float64 first, never
+    through float16). Row ``i`` (``0 <= i < P``, ``P = T - query_start``) is the
+    query at absolute position ``p = query_start + i``. With ``m`` = mass of
+    classes 0+1+2, ``r`` = mass of class 3, ``s`` = sink mass (0 without a sink),
+    ``H`` the whole-row entropy, ``Hp`` the prompt entropy and
+    ``G = -(m ln m + r ln r + s ln s)`` (``0 ln 0 = 0``):
+
+    * ``sum_entropy``: sum of ``H`` over all rows.
+    * ``sum_prompt_entropy`` / ``n_prompt_entropy``: sum and count of ``Hp`` over
+      the rows where it is finite; an undefined row adds 0 to both.
+    * ``sum_prompt_entropy_by_class`` ``[H, 3]``: over the same rows, the sum of
+      ``Hp_c = -sum over prompt keys j of class c of p_j ln p_j`` (``p_j`` the
+      renormalised prompt attention), c = 0, 1, 2; an undefined row adds exactly 0.
+      ``Hp_0 + Hp_1 + Hp_2 = Hp``, so the three sums add up to ``sum_prompt_entropy``
+      up to float32 summation order (both come from the same float32 ``p ln p``
+      values, summed per row in a different order).
+    * ``sum_mass`` ``[H, 4]``, ``sum_sink``: sums of the per-class and sink mass.
+    * ``sum_pad_ratio`` / ``n_pad_ratio``: class-1 mass over the uniform baseline
+      ``(class-1 count in classes[:p+1]) / (p + 1)``, summed and counted over the
+      rows whose baseline is positive (the count is the same for every head).
+    * Over the rows where ``Hp`` is finite: ``sum_m_hp`` = sum of ``m * Hp``,
+      ``sum_chain_hi`` = sum of ``H - G``, ``sum_chain_lo`` = sum of
+      ``H - G - r ln(i + 1)``; an audit checks
+      ``sum_chain_lo <= sum_m_hp <= sum_chain_hi`` without the rows.
+    * Over the answer rows only (the rows whose own token, at ``query_start + i``,
+      is class 4): ``sum_prompt_entropy_answer`` / ``n_prompt_entropy_answer`` and
+      ``sum_prompt_entropy_by_class_answer`` ``[H, 3]`` (the rows where ``Hp`` is also
+      finite), ``sum_entropy_answer`` (``H``) and ``sum_mass_answer`` ``[H, 4]``. All
+      zero for a job without a class-4 token. Each is the sum of a subset of the
+      non-negative terms of its all-rows counterpart, summed in the same order with
+      the other terms replaced by 0, so it never exceeds that counterpart.
+
+    Design: float64 sums so that ~1e5 rows of float32 values accumulate without
+    visible rounding error; int64 counts because they are compared exactly with
+    the window geometry offline. The accumulators stay on the device and are
+    copied once at the end.
+
+    Parameters
+    ----------
+    layer, q3, k3, query_start, classes
+        As for ``_row_chunks``.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        Keys ``sum_entropy, sum_prompt_entropy, sum_sink, sum_pad_ratio,
+        sum_m_hp, sum_chain_hi, sum_chain_lo`` float64 ``[H]``; ``sum_mass``
+        float64 ``[H, 4]``; ``sum_prompt_entropy_by_class`` float64 ``[H, 3]``;
+        ``n_prompt_entropy, n_pad_ratio`` int64 ``[H]``; ``sum_prompt_entropy_answer,
+        sum_entropy_answer`` float64 ``[H]``, ``n_prompt_entropy_answer`` int64 ``[H]``,
+        ``sum_prompt_entropy_by_class_answer`` float64 ``[H, 3]``, ``sum_mass_answer``
+        float64 ``[H, 4]``.
+    """
+    import torch
+
+    n = q3.shape[0]
+    heads = layer.num_heads
+    dev = q3.device
+    f64 = torch.float64
+    names = ("sum_entropy", "sum_prompt_entropy", "sum_sink", "sum_pad_ratio",
+             "sum_m_hp", "sum_chain_hi", "sum_chain_lo", "sum_prompt_entropy_answer",
+             "sum_entropy_answer")
+    acc = {nm: torch.zeros(heads, dtype=f64, device=dev) for nm in names}
+    acc["sum_mass"] = torch.zeros(heads, N_CLASSES, dtype=f64, device=dev)
+    acc["sum_mass_answer"] = torch.zeros(heads, N_CLASSES, dtype=f64, device=dev)
+    acc["sum_prompt_entropy_by_class"] = torch.zeros(heads, N_PROMPT_CLASSES, dtype=f64, device=dev)
+    acc["sum_prompt_entropy_by_class_answer"] = torch.zeros(heads, N_PROMPT_CLASSES, dtype=f64, device=dev)
+    acc["n_prompt_entropy"] = torch.zeros(heads, dtype=torch.int64, device=dev)
+    acc["n_prompt_entropy_answer"] = torch.zeros(heads, dtype=torch.int64, device=dev)
+    acc["n_pad_ratio"] = torch.zeros(heads, dtype=torch.int64, device=dev)
+    # Class-1 count of every causal prefix; exact in float64 (integers below 2**53).
+    pad_prefix = torch.cumsum((classes == 1).to(f64), dim=0)
+    # Answer rows: the row's own token is class 4. A [T] mask, sliced per chunk to [p]:
+    # the answer sums select rows of the already-reduced [p, H] values, never a key axis.
+    is_answer = classes == ANSWER_CLASS
+    for lo, hi, m32, ent32, sink32, pe32, pec32 in _row_chunks(
+            layer, q3, k3, query_start, classes, by_class=True):
+        m, ent, pe = m32.to(f64), ent32.to(f64), pe32.to(f64)
+        s = sink32.to(f64) if sink32 is not None else torch.zeros_like(ent)
+        defined = torch.isfinite(pe)                                  # [p, H]
+        zero = torch.zeros_like(ent)
+        pe0 = torch.where(defined, pe, zero)
+        acc["sum_entropy"] += ent.sum(0)
+        acc["sum_prompt_entropy"] += pe0.sum(0)
+        acc["n_prompt_entropy"] += defined.sum(0)
+        # The same rows as sum_prompt_entropy: an undefined row adds exactly 0 (its
+        # split is already 0; the mask states the rule rather than relying on that).
+        pec = pec32.to(f64)
+        acc["sum_prompt_entropy_by_class"] += torch.where(
+            defined[..., None], pec, torch.zeros_like(pec)).sum(0)
+        acc["sum_mass"] += m.sum(0)
+        acc["sum_sink"] += s.sum(0)
+        # Pad ratio: baseline of row i is n_pad(p) / (p + 1) with p = query_start + i.
+        absolute = torch.arange(query_start + lo, query_start + hi, device=dev)
+        baseline = pad_prefix[absolute] / (absolute.to(f64) + 1.0)    # [p]
+        has_pad = baseline > 0
+        ratio = m[..., 1] / torch.where(has_pad, baseline, torch.ones_like(baseline))[:, None]
+        acc["sum_pad_ratio"] += torch.where(has_pad[:, None], ratio, zero).sum(0)
+        acc["n_pad_ratio"] += int(has_pad.sum())
+        # Chain-rule sums, over the rows where the prompt entropy is defined.
+        mp = m[..., 0] + m[..., 1] + m[..., 2]
+        r = m[..., 3]
+        hi_term = ent + (_plogp(mp) + _plogp(r) + _plogp(s))          # H - G
+        ln_resp = torch.log(torch.arange(lo + 1, hi + 1, device=dev, dtype=f64))[:, None]
+        acc["sum_m_hp"] += torch.where(defined, mp * pe0, zero).sum(0)
+        acc["sum_chain_hi"] += torch.where(defined, hi_term, zero).sum(0)
+        acc["sum_chain_lo"] += torch.where(defined, hi_term - r * ln_resp, zero).sum(0)
+        # Answer rows of this chunk: a [p] mask on the reduced per-row values.
+        ans = is_answer[query_start + lo:query_start + hi]           # [p]
+        ans_defined = defined & ans[:, None]                          # [p, H]
+        acc["sum_prompt_entropy_answer"] += torch.where(ans_defined, pe0, zero).sum(0)
+        acc["n_prompt_entropy_answer"] += ans_defined.sum(0)
+        acc["sum_prompt_entropy_by_class_answer"] += torch.where(
+            ans_defined[..., None], pec, torch.zeros_like(pec)).sum(0)
+        acc["sum_entropy_answer"] += torch.where(ans[:, None], ent, zero).sum(0)
+        acc["sum_mass_answer"] += torch.where(ans[:, None, None], m, torch.zeros_like(m)).sum(0)
+        del m32, ent32, sink32, pe32, pec32, m, ent, pe, s, pec
+    return {nm: v.cpu().numpy() for nm, v in acc.items()}
+
+
+def _gate(layer, rows, v3, out_p):
+    """Max abs/relative difference between rows @ V and the kernel's output rows."""
+    import torch
+
+    heads = layer.num_heads
+    kv_heads = layer.num_kv_heads
+    group = heads // kv_heads
+    p = rows.shape[0]
+    r = rows.view(p, kv_heads, group, -1)                    # [P, Hkv, g, T]
+    vf = v3.float().permute(1, 0, 2)                        # [Hkv, T, Dv]
+    o = torch.einsum("pkgn,knd->pkgd", r, vf).reshape(p, heads, -1)
+    ref = out_p.float().reshape(p, heads, -1)
+    diff = (o - ref).abs()
+    max_abs = float(diff.max())
+    denom = float(ref.abs().max()) + 1e-6
+    return max_abs, max_abs / denom
+
+
+# --------------------------------------------------------------------------- capture
+def _capture_prelude(classes, layer, n):
+    """Shared start of a capture: the armed job and this forward's session, or None.
+
+    Runs for every wrapped layer on every forward, so it returns before touching
+    anything else unless the forward is the job's own (``n == n_tokens``).
+
+    Parameters
+    ----------
+    classes : tuple of type
+        Attention classes of the model; their instances' count decides when the
+        job is complete.
+    layer : object
+        The layer being called (only ``layer_name`` is read).
+    n : int
+        Number of tokens of this forward (the leading dimension of its queries).
+
+    Returns
+    -------
+    (dict, dict) or None
+        ``(job, session)``; None when nothing is armed, the length differs, the
+        positions are invalid (the job is then failed), the session already
+        failed, or this layer was already captured.
+    """
+    job = _read_job()
+    if job is None:
+        return None
+    if n != job["n_tokens"]:
+        return None
+    if not job["positions"] or max(job["positions"]) >= n or min(job["positions"]) < 0:
+        _write_done(job, False, error="positions %r outside sequence of %d tokens"
+                    % (job["positions"], n))
+        return None
+
+    session = _STATE["session"]
+    if session is None or session["seq"] != job["seq"]:
+        names, layers = _attention_layers(classes)
+        targets = {
+            getattr(layers[nm], "kv_sharing_target_layer_name", None) for nm in names
+        }
+        targets.discard(None)
+        session = {"seq": job["seq"], "job": job, "names": names, "targets": targets,
+                   "kv": {}, "captured": {}, "gate": {}, "t0": time.time(),
+                   "failed": None}
+        _STATE["session"] = session
+    if session["failed"] is not None:
+        return None
+    if layer.layer_name in session["captured"]:
+        return None  # a second forward with the same token count; ignore
+    return job, session
+
+
+def _attention_adapter(layer, job, session, n, query, key, value, output):
+    """Adapter for a plain ``Attention`` layer: its tensors in the shared tail's form.
+
+    Returns
+    -------
+    tuple or None
+        ``(view, q3, k3, v3, out2d, shared_from)``; the view is the layer itself.
+        None after failing the job (a KV-sharing layer whose target was not cached).
+    """
+    name = layer.layer_name
+    heads, head_size = layer.num_heads, layer.head_size
+    head_size_v = getattr(layer, "head_size_v", head_size)
+    q3 = query.view(n, heads, head_size)
+    if key is None or value is None:
+        target = getattr(layer, "kv_sharing_target_layer_name", None)
+        if target is None or target not in session["kv"]:
+            session["failed"] = "layer %s has no key/value and no cached KV target (%r)" % (name, target)
+            _write_done(job, False, error=session["failed"])
+            return None
+        k3, v3 = session["kv"][target]
+        shared_from = _layer_index(target)
+    else:
+        k3 = key.view(n, layer.num_kv_heads, head_size)
+        v3 = value.view(n, layer.num_kv_heads, head_size_v)
+        shared_from = -1
+        if name in session["targets"]:
+            session["kv"][name] = (k3, v3)
+    return layer, q3, k3, v3, output.view(n, heads * head_size_v), shared_from
+
+
+def _MLAView(layer):
+    """Per-head view of an ``MLAAttention`` layer for the shared row/mass/gate code.
+
+    The raw layer must never reach those helpers: its ``num_kv_heads`` (1) and
+    ``head_size`` (``kv_lora_rank + qk_rope_head_dim``) describe the latent
+    cache, not the per-head keys the kernel's logits were computed from. The
+    view states the per-head shapes instead (every head has its own rebuilt key,
+    so ``num_kv_heads == num_heads``), has no sink, window or soft cap, and
+    carries the scale READ from the layer: the gate then proves it is the scale
+    the kernel used, which a recomputed ``head_size ** -0.5`` could not.
+
+    Parameters
+    ----------
+    layer : object
+        A vLLM ``MLAAttention`` (this rank's shard: ``num_heads`` is local).
+
+    Returns
+    -------
+    types.SimpleNamespace
+        ``layer_name, num_heads, num_kv_heads, head_size`` (= ``P + R``),
+        ``head_size_v``, ``sliding_window, has_sink, kv_sharing_target_layer_name,
+        impl`` (``scale, logits_soft_cap, sinks``), ``attention`` ("mla"),
+        ``qk_head_dim, v_head_dim, kv_lora_rank``.
+    """
+    p, r = int(layer.qk_nope_head_dim), int(layer.qk_rope_head_dim)
+    return types.SimpleNamespace(
+        layer_name=layer.layer_name,
+        num_heads=int(layer.num_heads),
+        num_kv_heads=int(layer.num_heads),
+        head_size=p + r,
+        head_size_v=int(layer.v_head_dim),
+        sliding_window=None,
+        has_sink=False,
+        kv_sharing_target_layer_name=None,
+        impl=types.SimpleNamespace(scale=float(layer.impl.scale), logits_soft_cap=0, sinks=None),
+        attention="mla",
+        qk_head_dim=int(layer.qk_head_dim),
+        v_head_dim=int(layer.v_head_dim),
+        kv_lora_rank=int(layer.kv_lora_rank),
+    )
+
+
+def _mla_kv(layer, kv_c_normed, k_pe, n):
+    """Per-head keys and values of the first ``n`` tokens, as vLLM's prefill builds them.
+
+    The layer's own ``kv_b_proj`` expands the latent into ``[k_nope | v]`` per
+    head, and the shared rotated ``k_pe`` is broadcast over the heads. It is the
+    same GEMM the kernel's keys came from, so the rebuilt keys match the
+    kernel's; the absorbed ``W_UK_T``/``W_UV`` matrices belong to the
+    decode path and are not used.
+
+    Parameters
+    ----------
+    layer : object
+        The ``MLAAttention`` layer (``kv_b_proj``, ``num_heads``, head dims).
+    kv_c_normed : torch.Tensor
+        ``[>= n, L]`` normalised latent.
+    k_pe : torch.Tensor
+        ``[>= n, 1, R]`` (or ``[>= n, R]``) rotated positional key.
+    n : int
+        Number of tokens to rebuild.
+
+    Returns
+    -------
+    (torch.Tensor, torch.Tensor)
+        ``k [n, H, P + R]`` and ``v [n, H, V]``.
+    """
+    import torch
+
+    heads = int(layer.num_heads)
+    p, r, v_dim = int(layer.qk_nope_head_dim), int(layer.qk_rope_head_dim), int(layer.v_head_dim)
+    kv = layer.kv_b_proj(kv_c_normed[:n])[0].view(n, heads, p + v_dim)
+    k_nope, v = kv.split([p, v_dim], dim=-1)
+    k = torch.empty(n, heads, p + r, dtype=k_nope.dtype, device=k_nope.device)
+    k[..., :p] = k_nope
+    # reshape, not view: k_pe may be a non-contiguous slice; it is a view when it can be.
+    k[..., p:] = k_pe[:n].reshape(n, 1, r)
+    return k, v
+
+
+def _mla_layer_metadata(name):
+    """The per-layer attention metadata of the current forward, or None when absent.
+
+    vLLM keeps it in the forward context as a dict by layer name, as a list whose
+    first item is that dict (speculative decoding), or as one object.
+    """
+    from vllm.forward_context import get_forward_context
+
+    md = get_forward_context().attn_metadata
+    if isinstance(md, (list, tuple)):
+        md = md[0] if md else None
+    if isinstance(md, dict):
+        return md.get(name)
+    return md
+
+
+def _mla_guard(layer, q, kv_c_normed, k_pe, output, n):
+    """First failed MLA guard as ``(guard_name, detail)``, or None when every guard passes.
+
+    Each guard names a condition under which the keys rebuilt from the latent
+    could differ from the keys the kernel used while the self-consistency gate
+    still passes or never runs; the order is fixed so a job fails with the
+    most basic reason first.
+    """
+    import torch
+
+    name = layer.layer_name
+    md = _mla_layer_metadata(name)
+    if md is None:
+        return "prefill-only", "no attention metadata for this layer in the forward context"
+    if getattr(md, "num_decode_tokens", None) != 0:
+        return "prefill-only", "num_decode_tokens=%r, expected 0" % (getattr(md, "num_decode_tokens", None),)
+    prefill = getattr(md, "prefill", None)
+    if prefill is None:
+        return "prefill-only", "metadata has no prefill part"
+    if getattr(prefill, "chunked_context", None) is not None:
+        return "chunked-context", "the prefill reads its context in chunks"
+    q_dtype = getattr(prefill, "q_data_type", None)
+    if layer.kv_cache_dtype != "auto":
+        return "fp8-prefill", "kv_cache_dtype=%r, expected 'auto'" % (layer.kv_cache_dtype,)
+    if q_dtype is not None and q_dtype != q.dtype:
+        return "fp8-prefill", "prefill q_data_type=%s but q is %s" % (q_dtype, q.dtype)
+    if layer.dcp_q_replicate:
+        return "dcp", "dcp_q_replicate is set"
+    dcp = getattr(layer.impl, "dcp_world_size", None)
+    if dcp != 1:
+        return "dcp", "impl.dcp_world_size=%r, expected 1" % (dcp,)
+    if layer.use_pcp:
+        return "pcp", "use_pcp is set"
+    if layer.use_sparse:
+        return "sparse", "use_sparse is set"
+    if layer.sliding_window is not None:
+        return "sliding-window", "sliding_window=%r" % (layer.sliding_window,)
+    if output.dtype != torch.bfloat16:
+        return "output-dtype", "output is %s, expected torch.bfloat16" % (output.dtype,)
+    scale = getattr(layer.impl, "scale", None)
+    try:
+        scale = float(scale)
+    except (TypeError, ValueError):
+        return "scale", "impl.scale=%r is not a number" % (scale,)
+    if not (math.isfinite(scale) and scale > 0):
+        return "scale", "impl.scale=%r is not a finite positive number" % (scale,)
+    layer_scale = getattr(layer, "scale", None)
+    if layer_scale is not None and abs(float(layer_scale) - scale) > 1e-6 * scale:
+        return "scale", "layer.scale=%r differs from impl.scale=%r" % (layer_scale, scale)
+    heads = int(layer.num_heads)
+    p, r = int(layer.qk_nope_head_dim), int(layer.qk_rope_head_dim)
+    v_dim, lora = int(layer.v_head_dim), int(layer.kv_lora_rank)
+    if tuple(q.shape) != (n, heads, p + r):
+        return "shape", "q.shape=%s, expected %s" % (tuple(q.shape), (n, heads, p + r))
+    if kv_c_normed.shape[0] < n or kv_c_normed.shape[-1] != lora:
+        return "shape", "kv_c_normed.shape=%s, expected [>=%d, %d]" % (tuple(kv_c_normed.shape), n, lora)
+    if k_pe.shape[0] < n or k_pe[:n].numel() != n * r:
+        return "shape", "k_pe.shape=%s, expected [>=%d, 1, %d] or [>=%d, %d]" % (
+            tuple(k_pe.shape), n, r, n, r)
+    if output.numel() != n * heads * v_dim:
+        return "shape", "output.numel()=%d, expected %d" % (output.numel(), n * heads * v_dim)
+    return None
+
+
+def _mla_adapter(layer, job, session, n, q, kv_c_normed, k_pe, output):
+    """Adapter for an ``MLAAttention`` layer: guards, then rebuilt per-head keys and values.
+
+    Returns
+    -------
+    tuple or None
+        ``(view, q3, k3, v3, out2d, shared_from)`` with ``shared_from == -1``.
+        None after failing the job with ``MLA guard <name> failed at <layer>: <detail>``.
+    """
+    import torch
+
+    failed = _mla_guard(layer, q, kv_c_normed, k_pe, output, n)
+    if failed is not None:
+        session["failed"] = "MLA guard %s failed at %s: %s" % (failed[0], layer.layer_name, failed[1])
+        _log(session["failed"])
+        _write_done(job, False, error=session["failed"])
+        return None
+    heads = int(layer.num_heads)
+    p, r = int(layer.qk_nope_head_dim), int(layer.qk_rope_head_dim)
+    with torch.no_grad():
+        k3, v3 = _mla_kv(layer, kv_c_normed, k_pe, n)
+    return _MLAView(layer), q.view(n, heads, p + r), k3, v3, output.view(n, heads * int(layer.v_head_dim)), -1
+
+
+def _capture_tail(layer, job, session, n, view, q3, k3, v3, out2d, shared_from):
+    """Rows, mass or summary of the job's positions for one layer, the gate, and finalization.
+
+    Everything past the layer-class adapters is shared: the view stands in for
+    the layer in the row, mass and gate helpers.
+    """
+    import torch
+
+    name = layer.layer_name
+    with torch.no_grad():
+        rows, sink = _rows_for(view, q3, k3, job["positions"])
+        out_p = out2d[
+            torch.tensor(job["positions"], device=out2d.device, dtype=torch.long)
+        ]
+        max_abs, max_rel = _gate(view, rows, v3, out_p)
+        entry = {
+            "index": _layer_index(name),
+            "has_sink": sink is not None,
+            "window": int(view.sliding_window or 0),
+            "kv_shared_from": shared_from,
+            "attention": getattr(view, "attention", "mha"),
+            "view": view,
+        }
+        if job["mode"] == "mass":
+            # The gate rows above validate the same q/k/mask/sink arithmetic
+            # the mass reduction uses; only the reduced statistics are kept.
+            classes = torch.tensor(job["classes"], device=q3.device, dtype=torch.long)
+            mass, entropy, msink, pentropy = _mass_for(view, q3, k3, job["query_start"], classes)
+            entry["mass"] = mass.cpu().numpy()
+            entry["entropy"] = entropy.cpu().numpy()
+            entry["prompt_entropy"] = pentropy.cpu().numpy()
+            entry["sink"] = msink.cpu().numpy() if msink is not None else None
+            del mass, entropy, msink, pentropy
+        elif job["mode"] == "summary":
+            # Same gate and same row reduction as mass mode; only the per-layer
+            # sums are kept, so the entry does not grow with P.
+            classes = torch.tensor(job["classes"], device=q3.device, dtype=torch.long)
+            entry["summary"] = _summary_for(view, q3, k3, job["query_start"], classes)
+        else:
+            entry["rows"] = rows.to(torch.float16).cpu().numpy()
+            entry["sink"] = sink.to(torch.float16).cpu().numpy() if sink is not None else None
+    session["captured"][name] = entry
+    session["gate"][name] = {"max_abs": max_abs, "max_rel": max_rel}
+    if not max_rel <= _gate_tol():  # a NaN error fails the gate too
+        session["failed"] = "gate failed at %s: max_rel=%.3g > tol=%.3g (max_abs=%.3g)" % (
+            name, max_rel, _gate_tol(), max_abs)
+        _log(session["failed"])
+        _write_done(job, False, error=session["failed"], gate_max_rel=max_rel)
+        return
+    if len(session["captured"]) == len(session["names"]):
+        _finalize(view, session)
+
+
+def _maybe_capture(classes, layer, query, key, value, output):
+    """Capture hook for a plain ``Attention`` layer (called after its kernel ran).
+
+    Parameters
+    ----------
+    classes : tuple of type
+        All captured attention classes of the model (see ``_attention_layers``).
+    layer, query, key, value, output
+        What ``Attention.forward`` received and returned; ``key``/``value`` are
+        None for a KV-sharing layer.
+    """
+    n = int(query.shape[0])
+    ctx = _capture_prelude(classes, layer, n)
+    if ctx is None:
+        return
+    job, session = ctx
+    parts = _attention_adapter(layer, job, session, n, query, key, value, output)
+    if parts is not None:
+        _capture_tail(layer, job, session, n, *parts)
+
+
+def _maybe_capture_mla(classes, layer, q, kv_c_normed, k_pe, output):
+    """Capture hook for an ``MLAAttention`` layer (called after its kernel ran).
+
+    Same protocol as ``_maybe_capture``; the keys and values are rebuilt from
+    the latent and the MLA guards run first (on the job's forward only, never on
+    a warm-up or other-length forward).
+    """
+    n = int(q.shape[0])
+    ctx = _capture_prelude(classes, layer, n)
+    if ctx is None:
+        return
+    job, session = ctx
+    parts = _mla_adapter(layer, job, session, n, q, kv_c_normed, k_pe, output)
+    if parts is not None:
+        _capture_tail(layer, job, session, n, *parts)
+
+
+def _finalize(view, session):
+    """Write the job's arrays and meta (upload, then done file) once every layer is captured.
+
+    ``view`` is the last captured layer's view (the layer itself for ``Attention``);
+    the per-rank head counts and head size in the meta are read from it. Entries
+    carry the ``attention`` kind of their layer, summarised in the meta as "mla",
+    "mha" or "mixed".
+    """
+    import numpy as np
+
+    job = session["job"]
+    order = sorted(session["captured"].values(), key=lambda e: e["index"])
+    mode = job["mode"]
+    arrays = {}
+    if mode == "summary":
+        # [L, H] sums and counts; sum_mass and sum_mass_answer are [L, H, 4],
+        # sum_prompt_entropy_by_class and its _answer form [L, H, 3]. No per-row array exists.
+        for name in SUMMARY_FIELDS:
+            arrays[name] = np.stack([e["summary"][name] for e in order])
+        heads_local = arrays["sum_entropy"].shape[1]
+        rows = job["n_tokens"] - job["query_start"]
+        arrays["rows"] = np.asarray(rows, dtype=np.int64)
+        # The answer rows the *_answer sums cover: class-4 tokens among the response rows.
+        arrays["rows_answer"] = np.asarray(
+            sum(1 for c in job["classes"][job["query_start"]:] if c == ANSWER_CLASS), dtype=np.int64)
+        arrays["capture_version"] = np.asarray(SUMMARY_CAPTURE_VERSION, dtype=np.int32)
+        arrays["classes"] = np.asarray(job["classes"], dtype=np.uint8)
+        arrays["query_start"] = np.asarray(job["query_start"], dtype=np.int32)
+        # The shape of the per-row statistics that were summed (what mass mode
+        # would have stored); kept so the offline shape check reads the same field.
+        main_shape = [len(order), rows, heads_local, N_CLASSES]
+    elif mode == "mass":
+        arrays["mass"] = np.stack([e["mass"] for e in order])         # [L, P, H, C]
+        arrays["entropy"] = np.stack([e["entropy"] for e in order])   # [L, P, H]
+        arrays["prompt_entropy"] = np.stack([e["prompt_entropy"] for e in order])   # [L, P, H]
+        lead = arrays["entropy"].shape[1:]
+        arrays["classes"] = np.asarray(job["classes"], dtype=np.uint8)
+        arrays["query_start"] = np.asarray(job["query_start"], dtype=np.int32)
+        main_shape = list(arrays["mass"].shape)
+    else:
+        arrays["rows"] = np.stack([e["rows"] for e in order])         # [L, P, H, T]
+        lead = arrays["rows"].shape[1:3]
+        main_shape = list(arrays["rows"].shape)
+    if mode != "summary":
+        sink = np.stack([e["sink"] if e["sink"] is not None
+                         else np.zeros(lead, dtype=np.float16) for e in order])
+        arrays["sink"] = sink
+    layers = np.asarray([e["index"] for e in order], dtype=np.int32)
+    kinds = {e["attention"] for e in order}
+    kind = kinds.pop() if len(kinds) == 1 else "mixed"
+    meta = {
+        "job_id": job["job_id"], "seq": job["seq"], "rank": _rank(),
+        "tp": len(job.get("put_urls", [])) or 1,
+        "n_tokens": job["n_tokens"], "positions": list(job["positions"]),
+        "layers": layers.tolist(), "num_heads_local": int(view.num_heads),
+        "num_kv_heads_local": int(view.num_kv_heads), "head_size": int(view.head_size),
+        "capture_version": SUMMARY_CAPTURE_VERSION if mode == "summary" else CAPTURE_VERSION,
+        "attention": kind,
+        "dtype": "float64" if mode == "summary" else "float16", "rows_shape": main_shape, "mode": mode,
+        "query_start": job.get("query_start"),
+        "n_classes": N_CLASSES if mode in ("mass", "summary") else None,
+        "gate": {nm: session["gate"][nm] for nm in session["gate"]},
+        "gate_tol": _gate_tol(),
+        "gate_max_rel": max(g["max_rel"] for g in session["gate"].values()),
+        "vllm_commit": os.environ.get("VLLM_BUILD_COMMIT"),
+        "model": os.environ.get("SMOLBENCH_ATTN_MODEL"),
+        "wall_s": time.time() - session["t0"],
+    }
+    mla_views = [e["view"] for e in order if e["attention"] == "mla"]
+    if mla_views:
+        # Per-layer head dims are identical across a model's MLA layers.
+        meta["qk_head_dim"] = int(mla_views[0].qk_head_dim)
+        meta["v_head_dim"] = int(mla_views[0].v_head_dim)
+        meta["kv_lora_rank"] = int(mla_views[0].kv_lora_rank)
+        meta["head_order"] = ("local head j of rank r is global head r * num_heads_local + j: "
+                              "concatenate the ranks' arrays in rank order along the head axis")
+    buf = io.BytesIO()
+    np.savez(
+        buf, layers=layers, **arrays,
+        positions=np.asarray(job["positions"], dtype=np.int32),
+        has_sink=np.asarray([e["has_sink"] for e in order], dtype=bool),
+        sliding_window=np.asarray([e["window"] for e in order], dtype=np.int32),
+        kv_shared_from=np.asarray([e["kv_shared_from"] for e in order], dtype=np.int32),
+    )
+    blob = buf.getvalue()
+    meta["bytes"] = len(blob)
+    rank = _rank()
+    try:
+        put_url = job["put_urls"][rank]
+        meta_url = job["meta_put_urls"][rank]
+    except (KeyError, IndexError, TypeError):
+        _write_done(job, False, error="no presigned URLs for rank %d" % rank,
+                    gate_max_rel=meta["gate_max_rel"], nbytes=len(blob))
+        return
+    # The array goes first and the meta only after it landed: a meta json
+    # without its npz is a permanently partial job in an append-only bucket
+    # (the key exists, so it can never be re-sent), whereas an npz without a
+    # meta fails the audit and is reported.
+    # Design: when fill mode finds the npz already stored, the meta says so
+    # (`npz_put: "existing"`). That npz came from an earlier replay of the same
+    # deterministic prefill, so its size can differ from `bytes` (the blob built
+    # now); a consumer skips only the size-equality check for such a rank. A fresh
+    # upload adds no key, so ordinary metas are unchanged.
+    statuses = [_put(put_url, blob, "application/octet-stream")]
+    if statuses[0] == PUT_EXISTS:
+        meta["npz_put"] = "existing"
+    if _landed(statuses[0]):
+        statuses.append(_put(meta_url, json.dumps(meta).encode(), "application/json"))
+    ok = len(statuses) == 2 and all(_landed(s) for s in statuses)
+    _log("job %s (%s): %d layers, shape %s, %.1f MB, gate max_rel=%.3g, upload=%s"
+         % (job["job_id"], mode, len(order), main_shape, len(blob) / 1e6,
+            meta["gate_max_rel"], statuses))
+    _write_done(job, ok, error=None if ok else "upload failed: %r" % (statuses,),
+                gate_max_rel=meta["gate_max_rel"], nbytes=len(blob), uploaded=ok,
+                http=statuses)
+
+
+def _landed(status):
+    """True when a PUT status means the object is stored (2xx, landed earlier, or existing)."""
+    return status in (PUT_LANDED_EARLIER, PUT_EXISTS) or 200 <= status < 300
+
+
+def _fill_mode():
+    """True when ``SMOLBENCH_ATTN_FILL`` is exactly "1" (read at call time, not at import).
+
+    Fill mode completes a partly stored capture: a first-attempt 412 means the
+    object came from an earlier run and counts as stored. Only the string "1"
+    enables it; "0", "", "true" and unset keep the strict behaviour.
+    """
+    return os.environ.get("SMOLBENCH_ATTN_FILL") == "1"
+
+
+def _put(url, data, content_type):
+    import requests
+
+    last, shaky = 0, False
+    for attempt in range(3):
+        try:
+            resp = requests.put(url, data=data, timeout=900, headers={
+                "Content-Type": content_type, "If-None-Match": "*"})
+            last = resp.status_code
+            if 200 <= last < 300:
+                return last
+            if last == 412 and not attempt and _fill_mode():
+                _log("PUT: the object exists from an earlier run (fill mode)")
+                return PUT_EXISTS
+            if last == 412 and attempt:
+                if not shaky:
+                    return last
+                _log("PUT: an earlier attempt landed")
+                return PUT_LANDED_EARLIER
+            if last == 412:
+                return last
+            shaky = shaky or last >= 500
+        except Exception as exc:  # noqa: BLE001 -- retried
+            _log("PUT attempt %d failed: %r" % (attempt, exc))
+            last, shaky = -1, True
+        time.sleep(2 * (attempt + 1))
+    return last
+
+
+# --------------------------------------------------------------------------- entry
+def _mla_prefill_short_sequences():
+    """Make vLLM send short sequences through the MLA prefill path, so they are captured.
+
+    vLLM's flash-attention MLA metadata builder classifies a request of up to
+    ``reorder_batch_threshold = 512`` tokens as decode. That path feeds latents
+    to the kernel, which guard ``prefill-only`` refuses, so a job of 512 tokens
+    or fewer could never be captured. With the threshold at 1 (the value of
+    vLLM's other MLA builders) only single-token steps are decode. A builder
+    reads the class attribute when it is constructed, which is after plugins
+    load. Never raises: a vLLM without that builder keeps its own behaviour and
+    the guard still protects the capture.
+    """
+    try:
+        from vllm.v1.attention.backends.mla.flashattn_mla import FlashAttnMLAMetadataBuilder as builder
+    except Exception as exc:  # noqa: BLE001 -- serving must never break
+        _log("MLA decode threshold left alone (%r)" % (exc,))
+        return
+    old = getattr(builder, "reorder_batch_threshold", None)
+    if isinstance(old, int) and old > 1:
+        builder.reorder_batch_threshold = 1
+        _log("MLA decode threshold %d -> 1: short sequences take the prefill path" % (old,))
+
+
+def register():
+    """vLLM general-plugin entry point: wrap ``Attention.forward`` (and ``MLAAttention.forward``) once.
+
+    ``MLAAttention`` is imported defensively: a vLLM without the module (or
+    without that class at the pinned path) still gets the plain ``Attention``
+    capture. Both wrappers share one ``classes`` tuple so every layer of either
+    kind is counted before a job finalizes. Idempotent: ``_STATE["patched"]``
+    guards both wraps, so a second call leaves both class attributes unchanged.
+    """
+    if _STATE["patched"]:
+        return
+    from vllm.model_executor.layers.attention.attention import Attention
+
+    try:
+        from vllm.model_executor.layers.attention.mla_attention import MLAAttention
+    except ImportError as exc:
+        _log("MLAAttention not importable (%r): capturing Attention layers only" % (exc,))
+        MLAAttention = None
+    classes = (Attention,) if MLAAttention is None else (Attention, MLAAttention)
+
+    original = Attention.forward
+
+    def forward(self, query, key, value, output_shape=None, output_dtype=None):
+        output = original(self, query, key, value, output_shape=output_shape,
+                          output_dtype=output_dtype)
+        try:
+            _maybe_capture(classes, self, query, key, value, output)
+        except Exception as exc:  # noqa: BLE001 -- serving must never break
+            _capture_error(self, exc)
+        return output
+
+    Attention.forward = forward
+    if MLAAttention is not None:
+        mla_original = MLAAttention.forward
+
+        def mla_forward(self, *args, **kwargs):
+            # Same arguments through untouched; q, kv_c_normed, k_pe are read by
+            # position or keyword so the call convention of vLLM may change freely.
+            output = mla_original(self, *args, **kwargs)
+            try:
+                names = ("q", "kv_c_normed", "k_pe")
+                q, kv_c_normed, k_pe = (args[i] if len(args) > i else kwargs[nm]
+                                        for i, nm in enumerate(names))
+                _maybe_capture_mla(classes, self, q, kv_c_normed, k_pe, output)
+            except Exception as exc:  # noqa: BLE001 -- serving must never break
+                _capture_error(self, exc)
+            return output
+
+        MLAAttention.forward = mla_forward
+        _mla_prefill_short_sequences()
+    _STATE["patched"] = True
+    # vLLM bounds one model step by this variable; logging it shows from the
+    # server log which bound the engine ran under.
+    _log("registered (attn dir %s, gate tol %g, classes %s, "
+         "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=%s, fill mode %s)"
+         % (_attn_dir(), _gate_tol(), [c.__name__ for c in classes],
+            os.environ.get("VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS", "unset"),
+            "on" if _fill_mode() else "off"))
+
+
+def _capture_error(layer, exc):
+    """Record an unexpected capture failure (log, and fail the job when one is running)."""
+    job = _STATE["job"]
+    _log("capture error at %s: %r" % (getattr(layer, "layer_name", "?"), exc))
+    if job is not None and _STATE["session"] is not None:
+        _write_done(job, False, error="%s: %s" % (type(exc).__name__, exc))

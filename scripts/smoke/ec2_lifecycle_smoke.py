@@ -1,20 +1,30 @@
 """Run a staged live smoke test of the smolbench EC2 provider.
 
-Invoke as ``ec2_lifecycle_smoke.py <step>``. The provisioning code reads its
-most provisioning configuration at IMPORT time, so EC2_INSTANCE_TYPES,
-EC2_REGIONS, EC2_ROOT_VOLUME_GB and EC2_IDLE_TIMEOUT_MIN must be set in the
-environment before the script starts; EC2_EXPERIMENT_TAG and EC2_STATE_FILE
-are read at call time, but every step shares one, so set them up front too.
+Invoke as ``ec2_lifecycle_smoke.py scripts/smoke/configs/ec2_lifecycle_smoke.yaml <step>``.
+Most provisioning configuration is read at import time, so EC2_INSTANCE_TYPES, EC2_REGIONS, EC2_ROOT_VOLUME_GB, and
+EC2_IDLE_TIMEOUT_MIN must be set in the environment before the script starts.
+EC2_EXPERIMENT_TAG and EC2_STATE_FILE are read at call time, but every step shares
+one, so set them up front too.
 """
 import json
 import os
 import sys
 import time
 from pathlib import Path
+from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-STEP = sys.argv[1]
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+
+
+class SmokeStep(RunModel):
+    """The one key of a run file."""
+
+    step: Literal["provision", "serve_eval", "reattach", "recover", "shutdown"]
+
+
+STEP = run_from_argv(SmokeStep).step
 T0 = time.time()
 
 
@@ -23,8 +33,8 @@ def log(msg: str) -> None:
     print(f"[{time.time() - T0:7.1f}s] {msg}", flush=True)
 
 
-from smolbench.evals.providers import (  # noqa: E402  (the shell already set env vars)
-    ec2,
+from smolbench.core.ec2 import (  # noqa: E402  (the shell already set env vars)
+    lifecycle as ec2,
 )
 
 log(f"tag={ec2.experiment_tag()} types={ec2.EC2_INSTANCE_TYPES} "
@@ -36,7 +46,8 @@ if STEP == "provision":
         f"region={state['region']} ip={state['public_ip']}")
 elif STEP == "serve_eval":
     os.environ["INFERENCE_PROVIDER"] = "ec2"
-    from smolbench.evals import ToF, provider
+    from smolbench.core import ToF
+    from smolbench.core.llm_compat import provider
     quiz = (
         ToF(prompt="Is 7 a prime number? Answer True or False only.", answer=True),
         ToF(prompt="Is 8 a prime number? Answer True or False only.", answer=False),
@@ -67,6 +78,4 @@ elif STEP == "recover":
 elif STEP == "shutdown":
     ec2.shutdown_instance()
     log("shutdown_instance() returned")
-else:
-    raise SystemExit(f"unknown step {STEP}")
 log(f"step {STEP}: OK")

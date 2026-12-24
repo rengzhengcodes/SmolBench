@@ -24,16 +24,18 @@ N_SIGN_FLIP = 20000
 
 
 def model_key(row: dict) -> str:
-    """The roster key when the row has one, else the served model name."""
+    """Return the roster key when present in row, otherwise the served model name."""
     return row.get("spec_key") or row["model"]
 
 
 def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
     """Group rows by model and rung, one row per (model, rung, arm, seed, rep).
 
-    ``exception`` rows are infrastructure failures and are dropped. When a cell appears
-    more than once (a resumed run, a back-fill file), the first row read wins.
-    Returns the cells and counts of dropped rows by reason.
+    Exception rows are infrastructure failures and are dropped. When a cell appears more
+    than once (a resumed run or back-fill file), the first row read wins.
+
+    Returns:
+        A pair (cells, dropped) mapping cells and counts of dropped rows by reason.
     """
     seen: set[tuple] = set()
     dropped: collections.Counter = collections.Counter()
@@ -62,7 +64,7 @@ def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
 
 
 def pass_rate(arm: dict[int, list[bool]]) -> float:
-    """Mean over seeds of the per-seed pass rate, in percent."""
+    """Return the mean over seeds of the per-seed pass rate, in percent."""
     if not arm:
         return float("nan")
     return 100 * sum(sum(v) / len(v) for v in arm.values()) / len(arm)
@@ -71,11 +73,12 @@ def pass_rate(arm: dict[int, list[bool]]) -> float:
 def contrast(
     a: dict[int, list[bool]], b: dict[int, list[bool]], rng: random.Random
 ) -> tuple[float, float, float, float, int]:
-    """Seed-paired difference ``a - b`` in percentage points.
+    """Compute the seed-paired difference a - b in percentage points.
 
-    Returns the mean difference, a 95% percentile bootstrap CI over seeds, a two-sided
-    sign-flip permutation p-value (exact up to 16 seeds, else Monte Carlo), and the
-    number of shared seeds.
+    Returns:
+        A tuple (mean, lo, hi, p, n_seeds) with the mean difference, a 95% percentile
+        bootstrap CI over seeds, a two-sided sign-flip permutation p-value (exact up to
+        16 seeds, else Monte Carlo), and the number of shared seeds.
     """
     seeds = sorted(set(a) & set(b))
     d = [100 * (sum(a[s]) / len(a[s]) - sum(b[s]) / len(b[s])) for s in seeds]
@@ -102,12 +105,15 @@ def contrast(
 
 
 def format_p(p: float, n_seeds: int) -> str:
-    """A p-value for print. A Monte Carlo p of 0 means below one in ``N_SIGN_FLIP``."""
+    """Format a p-value for printing.
+
+    A Monte Carlo p-value of 0 indicates p < 1 / N_SIGN_FLIP.
+    """
     if p == 0 and n_seeds > 16:
         return f"p<{1 / N_SIGN_FLIP:.0e}"
     return f"p={p:.4f}"
 
 
 def arm_order(arm: str) -> int:
-    """Sort key: the four arms in their standard order, anything else last."""
+    """Return the sort key placing standard arms in order and anything else last."""
     return ARMS.index(arm) if arm in ARMS else len(ARMS)

@@ -5,9 +5,9 @@ BH sizing. Rates shrink toward condition means because sparse pilot harmonics ca
 degenerate.
 
 Every sizing here powers the pre-registered harmonic-stratified CMH test on
-independent per-harmonic Bernoulli streams. The PRIMARY inference in
-`significance_report` is the exact seed-level sign-flip, whose power depends on
-within-seed dependence a one-replicate pilot cannot estimate; these tables are
+independent per-harmonic Bernoulli streams. The study's PRIMARY inference is the
+exact seed-level sign-flip (`study_design.signflip_exact_p`), whose power depends
+on within-seed dependence a one-replicate pilot cannot estimate; these tables are
 therefore the pre-registration sizing check and a descriptive sensitivity
 analysis, not a power statement about the sign-flip test.
 """
@@ -19,20 +19,20 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Optional
 
-# Bare-name imports: sibling scripts from this directory, ``_power_common`` from ``notebooks/``.
+# The sibling scripts import each other by bare name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import numpy as np
 import statsmodels.api as sm
-from _power_common import ALPHA, EQUIVALENCE_DELTAS, POWER_TARGETS, SEED
 from scipy.stats import chi2, fisher_exact, norm
 from statsmodels.tools.sm_exceptions import PerfectSeparationWarning
 from study_design import (
+    ALPHA,
     ALPHA_OMNIBUS,
     ALPHA_PRIMARY,
     ALPHA_SECONDARY,
     BASE_SEED,
+    EQUIVALENCE_DELTAS,
     FAMILIES,
     INFOS,
     MODELS,
@@ -44,16 +44,18 @@ from study_design import (
     N_REPLICATES,
     N_RUNGS,
     N_SECONDARY,
+    POWER_TARGETS,
     Q_SECONDARY,
     RESULTS_DIR,
+    SEED,
+    CellKey,
     Contrast,
     build_primary_contrasts,
     build_secondary_contrasts,
     cmh_stat,
     gcmh_stat,
+    load_marks,
 )
-
-from smolbench.evals.results_store import LocalResultsStore, ReplicateAddress
 
 N_SIMS = 10_000  # Monte Carlo SE of a power estimate <= 0.005.
 #: 200 keeps two GLM passes affordable (worst-case MC SE 0.035).
@@ -71,7 +73,7 @@ DF_INTERACTION = (len(MODELS) - 1) * (N_INFOS - 1)
 
 #: One length-`N_HARMONICS` vector per ``(model tag, info)`` cell: pilot marks or
 #: per-harmonic rates.
-CellVectors = dict[tuple[str, str], np.ndarray]
+CellVectors = dict[CellKey, np.ndarray]
 
 
 def load_outcomes(results_dir: Path = RESULTS_DIR) -> CellVectors:
@@ -79,42 +81,17 @@ def load_outcomes(results_dir: Path = RESULTS_DIR) -> CellVectors:
 
     Only ``Mark.score`` is read: a harmonic counts as a success when its score is 1.
 
-    Parameters
-    ----------
-    results_dir : Path, optional
-        Local results tree in the ``rep_<seed>.yaml`` layout.
+    Args:
+        results_dir: Local results tree in the ``rep_<seed>.yaml`` layout.
 
-    Returns
-    -------
-    CellVectors
+    Returns:
         One length-`N_HARMONICS` 0/1 vector per ``(model, info)`` cell.
 
-    Raises
-    ------
-    SystemExit
-        If a pilot replicate is missing or does not have `N_HARMONICS` marks.
+    Raises:
+        SystemExit: If a pilot replicate is missing or does not have `N_HARMONICS` marks.
     """
-    outcomes: CellVectors = {}
-    store = LocalResultsStore(results_dir)
-    for model in MODELS:
-        for info in INFOS:
-            addr = ReplicateAddress(tag=model, info=info, seed=BASE_SEED)
-            path = store.path(addr)
-            if not path.exists():
-                # sync_down() pulls S3 results into the rep_{seed}.yaml layout this script reads.
-                raise SystemExit(
-                    f"No pilot replicate for ({model}, {info}) at {path}\n"
-                    "Run the pilot in notebooks/induction/run_study.py first, or "
-                    "InductionExperiment.harness.sync_down() if it ran elsewhere."
-                )
-            scores = [m.score for m in store.load_marks(addr).marks]
-            if len(scores) != N_HARMONICS:
-                raise SystemExit(
-                    f"Pilot replicate {path} has {len(scores)} marks, "
-                    f"expected {N_HARMONICS}; the sync is incomplete."
-                )
-            outcomes[(model, info)] = np.array([s == 1 for s in scores], float)
-    return outcomes
+    pilot = load_marks(results_dir, only_seed=BASE_SEED)
+    return {cell: reps[BASE_SEED].astype(float) for cell, reps in pilot.correct.items()}
 
 
 def shrunk_rates(y: np.ndarray) -> np.ndarray:
@@ -125,26 +102,14 @@ def shrunk_rates(y: np.ndarray) -> np.ndarray:
 #: Power target -> smallest R from which power stays at or above it; ``None`` when
 #: the target is not sustained within `MAX_REPLICATES`.
 _Needed = Mapping[float, Optional[int]]
-_SizingScan = tuple[_Needed, Mapping[int, float]]
 
 
 def _cumulative_successes(
     rng: np.random.Generator, rates: np.ndarray, n_sims: int
 ) -> np.ndarray:
-    """Cumulative successes of one `MAX_REPLICATES`-long Bernoulli stream per harmonic.
+    """Return cumulative successes of one `MAX_REPLICATES`-long Bernoulli stream per harmonic.
 
-    Parameters
-    ----------
-    rng : np.random.Generator
-        Random-number generator the trials are drawn from.
-    rates : np.ndarray
-        Per-harmonic success rates.
-    n_sims : int
-        Number of simulated streams.
-
-    Returns
-    -------
-    np.ndarray
+    Returns:
         Cumulative successes shaped ``(n_sims, MAX_REPLICATES, rates.size)``.
     """
     trials = rng.random((n_sims, MAX_REPLICATES, rates.size), dtype=np.float32) < rates
@@ -156,36 +121,26 @@ def replicates_needed(
     rates_a: tuple[float, ...],
     rates_b: tuple[float, ...],
     alpha: float = ALPHA_PRIMARY,
-) -> _SizingScan:
+) -> _Needed:
     """Find the smallest replicate count for each power target.
 
     Memoized on the rate tuples (hence tuples, not arrays) and seeded per scan,
-    so cache hits and recomputations agree; the mappings are read-only because
-    the cache hands every caller the same objects. Common random numbers: the
+    so cache hits and recomputations agree; the mapping is read-only because
+    the cache hands every caller the same object. Common random numbers: the
     R-replicate design is the first R trials of one `MAX_REPLICATES`-long
     Bernoulli stream per harmonic and arm, so successive R share their noise and
     sampling error cannot reorder neighbouring R. Each target's R is the
     `_sustained_crossing`, so the maximum over contrasts powers every contrast
     at that R.
 
-    Parameters
-    ----------
-    rates_a : tuple[float, ...]
-        Per-harmonic rates for the first condition.
-    rates_b : tuple[float, ...]
-        Per-harmonic rates for the second condition.
-    alpha : float, optional
-        Per-test significance threshold.
+    Args:
+        alpha: Per-test significance threshold.
 
-    Returns
-    -------
-    _SizingScan
-        ``(needed, curve)``: power target -> smallest R from which power stays at or above it, and power by R.
+    Returns:
+        Power target -> smallest R from which power stays at or above it.
 
-    Raises
-    ------
-    ValueError
-        If `rates_a` and `rates_b` differ in length.
+    Raises:
+        ValueError: If `rates_a` and `rates_b` differ in length.
     """
     if len(rates_a) != len(rates_b):
         raise ValueError(
@@ -204,8 +159,7 @@ def replicates_needed(
             n_reps,
         )
         curve[n_reps] = float((stat > crit).mean())
-    needed = {t: _sustained_crossing(curve, t) for t in POWER_TARGETS}
-    return MappingProxyType(needed), MappingProxyType(curve)
+    return MappingProxyType({t: _sustained_crossing(curve, t) for t in POWER_TARGETS})
 
 
 def _sustained_crossing(curve: dict[int, float], target: float) -> Optional[int]:
@@ -214,16 +168,10 @@ def _sustained_crossing(curve: dict[int, float], target: float) -> Optional[int]
     A first noisy crossing could dip back below the target at a larger R set by
     another contrast; the sustained crossing cannot.
 
-    Parameters
-    ----------
-    curve : dict[int, float]
-        Power at each R in ``1..MAX_REPLICATES``.
-    target : float
-        Power level to sustain.
+    Args:
+        curve: Power at each R in ``1..MAX_REPLICATES``.
 
-    Returns
-    -------
-    Optional[int]
+    Returns:
         Smallest sustaining R, or ``None`` when `curve` ends below `target`.
     """
     needed = None
@@ -241,21 +189,11 @@ def fisher_check(
 
     Each distinct count pair is tested once to limit SciPy calls.
 
-    Parameters
-    ----------
-    rates_a : np.ndarray
-        Per-harmonic rates for the first condition.
-    rates_b : np.ndarray
-        Per-harmonic rates for the second condition.
-    n_reps : int
-        Replicates per harmonic.
-    rng : np.random.Generator
-        Random-number generator for simulations.
+    Args:
+        n_reps: Replicates per harmonic.
 
-    Returns
-    -------
-    float
-        The fraction of `N_SIMS` simulations rejecting at `ALPHA_PRIMARY`.
+    Returns:
+        Fraction of `N_SIMS` simulations rejecting at `ALPHA_PRIMARY`.
     """
     total = n_reps * N_HARMONICS
     succ_a = rng.binomial(n_reps, rates_a, size=(N_SIMS, rates_a.size)).sum(axis=1)
@@ -279,22 +217,12 @@ def _equivalence_power_curve(
 ) -> dict[int, float]:
     """Estimate nested Agresti–Caffo equivalence power at every replicate count.
 
-    Parameters
-    ----------
-    common : np.ndarray
-        Per-harmonic rates both arms are simulated at.
-    delta : float
-        Equivalence margin.
-    rng : np.random.Generator
-        Random-number generator for simulations.
-    alpha : float
-        One-sided test significance threshold.
-    n_sims : int
-        Number of simulated experiments.
+    Args:
+        common: Per-harmonic rates both arms are simulated at.
+        delta: Equivalence margin.
+        alpha: One-sided test significance threshold.
 
-    Returns
-    -------
-    dict[int, float]
+    Returns:
         Power at each R in ``1..MAX_REPLICATES``.
     """
     z = norm.isf(alpha)
@@ -327,25 +255,12 @@ def equivalence_replicates(
     Power uses common random numbers across nested replicate counts and the
     `_sustained_crossing` of the first `POWER_TARGETS` target.
 
-    Parameters
-    ----------
-    rates_a : np.ndarray
-        Assumed per-harmonic rates for the first condition.
-    rates_b : np.ndarray
-        Assumed per-harmonic rates for the second condition.
-    delta : float
-        Equivalence margin.
-    rng : np.random.Generator
-        Random-number generator for simulations.
-    alpha : float, optional
-        One-sided test significance threshold.
-    n_sims : int, optional
-        Number of simulated experiments.
+    Args:
+        delta: Equivalence margin.
+        alpha: One-sided test significance threshold.
 
-    Returns
-    -------
-    Optional[int]
-        Smallest replicate count reaching the requested power.
+    Returns:
+        Smallest replicate count reaching the requested power, or ``None``.
     """
     common = (rates_a + rates_b) / 2.0
     curve = _equivalence_power_curve(common, delta, rng, alpha, n_sims)
@@ -359,20 +274,11 @@ def omnibus_power(
 
     Use uniform trials across rungs and strata because generalized CMH requires it.
 
-    Parameters
-    ----------
-    rates : CellVectors
-        Shrunk-toward-mean rates keyed like `load_outcomes`'s return value.
-    family : str
-        Family whose rungs form the omnibus test.
-    n_reps : int
-        Replicates per rung and stratum.
-    rng : np.random.Generator
-        Random-number generator for simulations.
+    Args:
+        rates: Shrunk-toward-mean rates keyed like `load_outcomes`'s return value.
+        n_reps: Replicates per rung and stratum.
 
-    Returns
-    -------
-    float
+    Returns:
         Estimated omnibus-gate rejection fraction over `N_SIMS` simulations.
     """
     rungs = FAMILIES[family]
@@ -393,16 +299,10 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
     at 1.0 with a divergent coefficient. The deviance still converges, so every
     simulation counts; statsmodels 0.14 fits such a model with a finite llf.
 
-    Parameters
-    ----------
-    rates : CellVectors
-        Rates keyed by model and info type.
-    n_reps : int
-        Replicates per cell.
+    Args:
+        n_reps: Replicates per cell.
 
-    Returns
-    -------
-    float
+    Returns:
         Rejection fraction over `N_SIMS_OMNIBUS_DIAGNOSTIC` simulations.
     """
     # Isolate diagnostic draws from sizing draws.
@@ -458,7 +358,7 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
 
 
 #: A `Contrast` with its R per power target under the shrunk, then the pooled, rates.
-_SizingResult = tuple[str, tuple[str, str], tuple[str, str], _Needed, _Needed]
+_SizingResult = tuple[str, CellKey, CellKey, _Needed, _Needed]
 
 
 def _compute_sizing_results(
@@ -466,20 +366,12 @@ def _compute_sizing_results(
 ) -> list[_SizingResult]:
     """Size every contrast under the shrunk and the pooled rates, in input order.
 
-    Parameters
-    ----------
-    contrasts : list[Contrast]
-        Contrasts to size.
-    rates : CellVectors
-        Shrunk-toward-mean rates keyed by ``(model, info)`` cell.
-    pooled : CellVectors
-        Condition-mean-only rates keyed the same way.
-    alpha : float
-        Per-test significance threshold.
+    Args:
+        rates: Shrunk-toward-mean rates keyed by ``(model, info)`` cell.
+        pooled: Condition-mean-only rates keyed the same way.
+        alpha: Per-test significance threshold.
 
-    Returns
-    -------
-    list[_SizingResult]
+    Returns:
         One `_SizingResult` per contrast.
     """
     return [
@@ -487,14 +379,14 @@ def _compute_sizing_results(
             name,
             key_a,
             key_b,
-            replicates_needed(tuple(rates[key_a]), tuple(rates[key_b]), alpha)[0],
-            replicates_needed(tuple(pooled[key_a]), tuple(pooled[key_b]), alpha)[0],
+            replicates_needed(tuple(rates[key_a]), tuple(rates[key_b]), alpha),
+            replicates_needed(tuple(pooled[key_a]), tuple(pooled[key_b]), alpha),
         )
         for name, key_a, key_b in contrasts
     ]
 
 
-def _fmt_r(r: Optional[int]) -> str:
+def fmt_r(r: Optional[int]) -> str:
     """Format a replicate count; ``None`` means the scan cap was reached short of the target."""
     return f">{MAX_REPLICATES}" if r is None else str(r)
 
@@ -504,12 +396,9 @@ def _print_sizing_table(
 ) -> None:
     """Print the sizing column header, then each ``(caption, rows)`` section.
 
-    Parameters
-    ----------
-    sections : list[tuple[Optional[str], list[_SizingResult]]]
-        Captioned row groups; ``None`` prints the rows without a caption.
-    outcomes : CellVectors
-        Pilot 0/1 marks keyed by ``(model, info)`` cell, for the rates column.
+    Args:
+        sections: Captioned row groups; ``None`` prints the rows without a caption.
+        outcomes: Pilot 0/1 marks keyed by ``(model, info)`` cell, for the rates column.
     """
     label_w = max(len(name) for _, rows in sections for name, *_ in rows)
     header = (
@@ -527,8 +416,8 @@ def _print_sizing_table(
             extra = "n/a" if r80 is None else str((r80 - 1) * N_HARMONICS)
             obs = f"{outcomes[key_a].mean():.2f} vs {outcomes[key_b].mean():.2f}"
             print(
-                f"{name:{label_w}s} {obs:13s} {_fmt_r(r80):>7s} {_fmt_r(r90):>7s} "
-                f"{_fmt_r(needed_pooled[POWER_TARGETS[0]]):>11s} {extra:>15s}"
+                f"{name:{label_w}s} {obs:13s} {fmt_r(r80):>7s} {fmt_r(r90):>7s} "
+                f"{fmt_r(needed_pooled[POWER_TARGETS[0]]):>11s} {extra:>15s}"
             )
     print()
 
@@ -566,7 +455,7 @@ def render_design_banner() -> None:
         f"{N_SIMS} sims per point, seed={SEED}.\n"
         "Sizing test: harmonic-stratified CMH on independent per-harmonic "
         "Bernoulli streams (the pre-registered sizing). The PRIMARY inference "
-        "is the exact seed-level sign-flip (significance_report.py); all R "
+        "is the exact seed-level sign-flip (study_design.signflip_exact_p); all R "
         "figures below are descriptive sensitivity for that test, whose power "
         "also depends on within-seed dependence the R=1 pilot cannot estimate.\n"
         f"Assumed rates: per-harmonic outcomes shrunk toward condition mean "
@@ -581,22 +470,16 @@ def primary_contrasts_table(rates: CellVectors, pooled: CellVectors) -> dict:
     `r_star` is the smallest R that powers every contrast that is powerable
     within `MAX_REPLICATES`; `n_censored` counts the contrasts it leaves unpowered.
 
-    Parameters
-    ----------
-    rates : CellVectors
-        Shrunk-rate assumption for PRIMARY sizing.
-    pooled : CellVectors
-        Condition-mean-only sensitivity assumption.
+    Args:
+        rates: Shrunk-rate assumption for PRIMARY sizing.
+        pooled: Condition-mean-only sensitivity assumption.
 
-    Returns
-    -------
-    dict
-        With keys `results`, `r_star`, `n_censored`, `label_w`.
+    Returns:
+        Dict with keys `results`, `r_star`, `n_censored`, `label_w`.
 
-    Raises
-    ------
-    SystemExit
-        If no PRIMARY contrast reaches ``POWER_TARGETS[0]`` power within `MAX_REPLICATES`.
+    Raises:
+        SystemExit: If no PRIMARY contrast reaches ``POWER_TARGETS[0]`` power
+            within `MAX_REPLICATES`.
     """
     results = _compute_sizing_results(
         build_primary_contrasts(), rates, pooled, ALPHA_PRIMARY
@@ -720,18 +603,13 @@ def render_recommended_replicates(primary: dict) -> None:
 def render_equivalence_checks(
     primary_results: list[_SizingResult], rates: CellVectors, label_w: int, r_star: int
 ) -> None:
-    """Print the Fisher cross-check at `r_star`, then TOST sizing for the near-tie PRIMARY contrasts.
+    """Print the Fisher cross-check at `r_star` and TOST sizing for near-tie PRIMARY contrasts.
 
-    Parameters
-    ----------
-    primary_results : list[_SizingResult]
-        PRIMARY sizing results in input order.
-    rates : CellVectors
-        Shrunk rates keyed by model and information type.
-    label_w : int
-        Contrast label column width.
-    r_star : int
-        Replicate count for the Fisher cross-check.
+    Args:
+        primary_results: PRIMARY sizing results in input order.
+        rates: Shrunk rates keyed by model and information type.
+        label_w: Contrast label column width.
+        r_star: Replicate count for the Fisher cross-check.
     """
     print(
         f"Cross-check at R={r_star} (pooled two-sided Fisher exact, PRIMARY "
@@ -782,7 +660,7 @@ def render_equivalence_checks(
             )
             for delta in EQUIVALENCE_DELTAS
         ]
-        print(f"{name:{label_w}s} " + " ".join(f"{_fmt_r(c):>10s}" for c in cells))
+        print(f"{name:{label_w}s} " + " ".join(f"{fmt_r(c):>10s}" for c in cells))
 
 
 def render_interaction_diagnostic(rates: CellVectors, r_star: int) -> None:
@@ -799,10 +677,8 @@ def render_interaction_diagnostic(rates: CellVectors, r_star: int) -> None:
 def main(results_dir: Path = RESULTS_DIR) -> None:
     """Run and print the family-ladder power analysis.
 
-    Parameters
-    ----------
-    results_dir : Path, optional
-        Local results tree in the ``rep_<seed>.yaml`` layout.
+    Args:
+        results_dir: Local results tree in the ``rep_<seed>.yaml`` layout.
     """
     outcomes = load_outcomes(results_dir)
     rates = {key: shrunk_rates(y) for key, y in outcomes.items()}

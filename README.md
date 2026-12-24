@@ -48,6 +48,38 @@ You need the following:
 The commands on this page assume the virtual environment is active
 (`source .venv/bin/activate`), or that you prefix them with `uv run`.
 
+## Run files
+
+Every script that takes parameters reads them from a YAML file, and the command line names
+one run of it:
+
+```
+python <script> <config.yaml> <run-name>
+```
+
+```yaml
+defaults: {command: render, seeds: 100-199}   # optional, laid under every run
+runs:
+  m12: {m: 12, out: rungs/m12}                # a run is a name and its keys
+  m24: {m: 24, out: rungs/m24}
+```
+
+- Leave out the run name to list the runs of a file. A script whose keys all have defaults
+  also runs with no file.
+- The pydantic model in each script (a subclass of `RunModel`) lists its keys and their
+  defaults. Every run in the file is checked before one starts, and an unknown key, a
+  repeated key or a bad value is an error that names the key.
+- The `configs/` folder next to a script holds the run files this repository uses. Copy one
+  for a new experiment.
+- Words that authorize or withhold an action for one launch stay on the command line, such as
+  `--approved`, `--terminate` and `--dry-run`. They are refused as keys, so a copied file
+  can't carry them.
+- Secrets stay in the environment (for example `HORN_API_KEY` or `AWS_BEARER_TOKEN_BEDROCK`),
+  never in a run file.
+
+Run the commands on this page from the repository root; the paths in the run files are
+relative to it.
+
 ## Set up AWS
 
 The code provisions these resources on first use when your credentials permit it:
@@ -58,8 +90,6 @@ The code provisions these resources on first use when your credentials permit it
 - Only when `EC2_S3_MODEL_CACHE` is set, the code creates the cache bucket if absent
   and the `smolbench-ec2-role` role/profile (`EC2_INSTANCE_ROLE_NAME`). The role gets
   list/read/write access to that cache bucket and `AmazonSSMManagedInstanceCore`.
-- On SageMaker endpoint provisioning, the code creates `smolbench-sm-exec-role`
-  (`SAGEMAKER_EXEC_ROLE_NAME`) and attaches `AmazonSageMakerFullAccess`.
 - The AMI is resolved from the public Deep Learning AMI SSM parameter configured by
   `EC2_AMI_SSM_PARAM`.
 
@@ -69,10 +99,9 @@ What you set up yourself:
    chain is used with fresh sessions/clients, so updated credentials files apply on the
    next operation. First-time role creation needs `iam:CreateRole`,
    `iam:AttachRolePolicy`, `iam:PutRolePolicy`, `iam:CreateInstanceProfile`, and
-   `iam:AddRoleToInstanceProfile`; the existing SageMaker-role path also calls
-   `iam:GetRole`. For the EC2 model-cache path, `AccessDenied` on `iam:CreateRole`
-   makes the code assume the role/profile already exist; that fallback does not apply
-   to SageMaker role creation. Allow these EC2 actions:
+   `iam:AddRoleToInstanceProfile`. For the EC2 model-cache path, `AccessDenied` on
+   `iam:CreateRole` makes the code assume the role/profile already exist. Allow these
+   EC2 actions:
    `ec2:DescribeInstances`, `ec2:DescribeSecurityGroups`, `ec2:DescribeVpcs`,
    `ec2:DescribeSubnets`, `ec2:DescribeSpotPriceHistory`,
    `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeInstanceAttribute`,
@@ -83,8 +112,7 @@ What you set up yourself:
    `iam:PassRole` on `EC2_INSTANCE_ROLE_NAME` when the model cache is enabled. Results
    storage needs `s3:ListBucket`, `s3:GetObject`, and `s3:PutObject` on your results
    bucket (`ListBucket` on the bucket, `GetObject` and `PutObject` on its objects).
-   SageMaker endpoint creation also needs `iam:PassRole` on
-   `SAGEMAKER_EXEC_ROLE_NAME`. If the optional cache bucket must be created, the
+   If the optional cache bucket must be created, the
    caller also needs `s3:CreateBucket`; its `HeadBucket` check uses `s3:ListBucket`.
 2. **Networking.** Keep a default VPC with at least one subnet in every region you
    hunt. The provisioner looks up only the default VPC and its subnets; a region without
@@ -93,15 +121,14 @@ What you set up yourself:
    `p5.48xlarge`, each using 192 vCPUs. In each hunted region request a Spot P-instance
    vCPU quota of at least 192, or the On-Demand quota when `EC2_MARKET=on-demand`.
    The default regions come from `[fleet].regions` in
-   `smolbench/evals/study_config.toml` with `AWS_REGION` prepended; override them with
-   `EC2_REGIONS`. For SageMaker endpoints, request Service Quota for the selected
-   endpoint instance type (`ml.g5.2xlarge` or `ml.p5.48xlarge`) in the target region;
-   multi-GPU endpoint quotas default to zero.
+   `smolbench/core/study_config.toml` with `AWS_REGION` prepended; override them with
+   `EC2_REGIONS`.
 4. **Results bucket.** Create your own S3 bucket with Block Public Access enabled and
    versioning enabled, or run
    `.venv/bin/python scripts/results/provision_results_bucket.py`.
    With no arguments the script resolves the bucket from `SMOLBENCH_RESULTS_S3` or
-   `[results].bucket` (`--bucket` with `--policy-name` provisions another private
+   `[results].bucket` (a [run file](#run-files) with `bucket` and `policy_name`, such as
+   `scripts/results/configs/provision_results_bucket.yaml`, provisions another private
    bucket of the same shape), creates it in `us-west-2` (tolerating an existing bucket), enables
    all four public-access blocks and versioning. It creates or reuses the
    `SmolbenchResultsBucketRW` policy (`ListBucket`, `GetObject`, `PutObject`, and
@@ -114,7 +141,7 @@ What you set up yourself:
    `iam:ListPolicies`, and `iam:AttachGroupPolicy`. Alternatively, provision the bucket
    yourself. Point the store at it with `SMOLBENCH_RESULTS_S3=s3://<your-bucket>` and
    `SMOLBENCH_RESULTS_S3_REGION`, or set `[results].bucket` and `[results].region` in
-   `smolbench/evals/study_config.toml`.
+   `smolbench/core/study_config.toml`.
 5. **Optional settings.** `EC2_KEY_NAME` names an existing key pair for SSH;
    `HF_TOKEN` is needed only for gated models; `EC2_S3_MODEL_CACHE` is an `s3://` URI
    for the model-weight cache.
@@ -123,7 +150,7 @@ What you set up yourself:
    Bedrock console for those model IDs in that region. `bedrock_sweep.py` loads
    `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key) from the repository-root `.env`, or
    uses boto3's standard chain, which needs Bedrock `InvokeModelWithResponseStream`
-   access for its `converse_stream` call. For the evals client, set
+   access for its `converse_stream` call. For the `smolbench.core.llm_compat` client, set
    `INFERENCE_PROVIDER=aws` and provide `AWS_BEARER_TOKEN_BEDROCK` or
    `AWS_INFERENCE_API_KEY`; that client authenticates with a bearer key, not IAM
    access keys.
@@ -135,10 +162,13 @@ table: 16 models, 4 arms, 100 theories, and 3 replicates, with full generations.
 holds the calibration runs that chose each model's chain length. The folder's
 `README.md` describes its layout and fields.
 
+The run files below expect the folder at `smolbench-horn-data-v1` in the repository root.
+If it is elsewhere, change `data` in them.
+
 1. Check the folder against its manifest of checksums:
 
    ```
-   python -m smolbench.deduction.horn.repro check-data path/to/smolbench-horn-data-v1
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml check-data
    ```
 
    The command prints `OK` when every file matches.
@@ -147,7 +177,7 @@ holds the calibration runs that chose each model's chain length. The folder's
 
    ```
    python notebooks/deduction/analysis/make_figures.py \
-       --data path/to/smolbench-horn-data-v1 --out results
+       notebooks/deduction/analysis/configs/iclr.yaml figures
    ```
 
    This takes about four minutes. It writes the outputs twice, once per scoring mode:
@@ -177,14 +207,14 @@ small benchmark, answers every prompt with a correct proof from a local stub ser
 the sweep driver under both scoring modes, and prints the results:
 
 ```
-python scripts/deduction/horn/demo.py --out /tmp/horn_demo
+python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml clean
 ```
 
 Every cell passes. To see how the two scoring modes differ, write a line of prose between
 proof steps:
 
 ```
-python scripts/deduction/horn/demo.py --out /tmp/horn_demo --style interleaved
+python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml interleaved
 ```
 
 The answers then fail under `iclr` scoring and pass under `default` scoring.
@@ -193,12 +223,14 @@ The answers then fail under `iclr` scoring and pass under `default` scoring.
 
 `smolbench/deduction/horn/iclr.json` records the protocol of the submission's runs: the
 seeds, replicates, sampling settings, each model's chain length and serving settings,
-and the published pass rates. The `repro` commands read it.
+and the published pass rates. The `repro` commands read it. Their runs are in
+`smolbench/deduction/horn/configs/repro.yaml`; edit `model`, `rung`, `out` and `rows` there
+for your model.
 
 1. List the models and their chain lengths:
 
    ```
-   python -m smolbench.deduction.horn.repro models
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml models
    ```
 
 1. Get the model's prompts. The results folder holds the served prompts in
@@ -207,19 +239,19 @@ and the published pass rates. The `repro` commands read it.
    model was served:
 
    ```
-   python -m smolbench.deduction.horn.repro render --model glm-4.7 --out rungs/m48
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml render
    ```
 
 1. Print the commands that run the model with the submission's settings:
 
    ```
-   python -m smolbench.deduction.horn.repro command \
-       --model qwen3.5-27b --rung rungs/m64 --out rows.jsonl
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml command
    ```
 
-   For a self-hosted model, the output has two commands. The first serves the pinned
-   checkpoint with vLLM; the second runs the sweep against it. For a Bedrock model, the
-   output is one sweep command (see [Set up AWS](#set-up-aws)).
+   For a self-hosted model, the output has two steps. The first serves the pinned
+   checkpoint with vLLM; the second writes the sweep's run file and runs the sweep against
+   it. For a Bedrock model, the output is the sweep step alone (see
+   [Set up AWS](#set-up-aws)).
 
 1. Run the printed commands. The sweep writes one JSONL row per cell. If it stops,
    rerun the same command to resume.
@@ -227,7 +259,7 @@ and the published pass rates. The `repro` commands read it.
 1. Compare your results with the published values:
 
    ```
-   python -m smolbench.deduction.horn.repro report rows.jsonl
+   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml report
    ```
 
 Sampling runs at temperature 0.7, so a rerun matches the published numbers up to
@@ -239,23 +271,23 @@ Render a rung at any chain length, then point the sweep driver at any
 OpenAI-compatible endpoint:
 
 ```
-python -m smolbench.deduction.horn.cli render --seeds 100-199 --m 12 --out rungs/m12
-python scripts/deduction/horn/sweep.py --endpoint http://localhost:8000/v1 \
-    --model my-model --thinking on --rung-dir rungs/m12 --replicates 3 --out rows.jsonl
+python -m smolbench.deduction.horn.cli smolbench/deduction/horn/configs/cli.yaml m12
+python scripts/deduction/horn/sweep.py scripts/deduction/horn/configs/sweep.yaml my-model
 ```
 
-`scripts/deduction/horn/README.md` lists the sweep driver's options.
+`scripts/deduction/horn/README.md` describes the sweep driver's main keys.
 
 ## Rebuild the induction table
 
 The results folder holds every result file behind the paper's induction table: 16
 models, 3 arms, and 30 seeds, one YAML file of 9 graded answers per replicate. Install
-the dependencies with `uv sync --extra notebook` first.
+the dependencies with `uv sync --extra notebook` first. The run files below keep the folder
+at `smolbench-induction-data` in the repository root.
 
 1. Download the folder from the public bucket:
 
    ```
-   python -m smolbench.induction.repro fetch --out path/to/smolbench-induction-data
+   python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml fetch
    ```
 
    This downloads 1,440 files (about 1.1 GB). If it stops, rerun the same command.
@@ -263,7 +295,7 @@ the dependencies with `uv sync --extra notebook` first.
 1. Check the folder against the published runs:
 
    ```
-   python -m smolbench.induction.repro check-data path/to/smolbench-induction-data
+   python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml check-data
    ```
 
    The command prints `OK` when every replicate matches.
@@ -272,7 +304,7 @@ the dependencies with `uv sync --extra notebook` first.
 
    ```
    python notebooks/induction/analysis/induction_results.py \
-       --data path/to/smolbench-induction-data --out results/induction
+       notebooks/induction/analysis/configs/iclr.yaml table
    ```
 
    This takes about ten seconds. It checks the folder again, writes the outputs, and
@@ -305,7 +337,7 @@ which the table leaves out.
 1. List the models and their checkpoints:
 
    ```
-   python -m smolbench.induction.repro models
+   python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml models
    ```
 
 1. Create an S3 bucket for the results (see [Set up AWS](#set-up-aws)), then write
@@ -320,7 +352,7 @@ which the table leaves out.
    ```
 
    `INDUCTION_MODELS` takes a comma-separated list. Leave it out to run the whole roster
-   in `smolbench/evals/study_config.toml`, which also holds models outside the table.
+   in `smolbench/core/study_config.toml`, which also holds models outside the table.
    The module docstring of `run_study.py` lists the other settings.
 
 1. Run the study, then terminate the instance:
@@ -334,10 +366,19 @@ which the table leaves out.
    result yet. `scripts/fleet/run_fleet.py` runs the full roster as a supervised fleet
    instead (see `scripts/README.md`).
 
-1. Download your results. If `SMOLBENCH_RESULTS_S3` has a path, pass it as `--prefix`:
+1. Write a run file for your results, here `myrun.yaml`. If `SMOLBENCH_RESULTS_S3` has a
+   path, add it to `fetch` as `prefix`:
+
+   ```yaml
+   runs:
+     fetch: {command: fetch, bucket: <your-bucket>, out: myrun}
+     report: {command: report, data: myrun}
+   ```
+
+1. Download your results:
 
    ```
-   python -m smolbench.induction.repro fetch --bucket <your-bucket> --out myrun
+   python -m smolbench.induction.repro myrun.yaml fetch
    ```
 
    Reads from your bucket use your AWS credentials.
@@ -345,13 +386,30 @@ which the table leaves out.
 1. Compare your results with the published values:
 
    ```
-   python -m smolbench.induction.repro report myrun
+   python -m smolbench.induction.repro myrun.yaml report
    ```
 
-   To build the table from them, run `induction_results.py --data myrun --skip-check`.
+   To build the table from them, give `induction_results.py` a file of its own with the run
+   `table: {data: myrun, out: results/myrun, skip_check: true}`.
 
 vLLM does not guarantee identical outputs across runs, so a rerun matches the published
 numbers up to sampling noise, not replicate for replicate.
+
+## Ablations
+
+The ablations vary one thing about the two studies and reuse their run code. They are not part
+of the published tables.
+
+| Ablation | Question | Where |
+|---|---|---|
+| Serving stack | Do both studies give the same picture on Amazon Bedrock, for three ladder models from three labs? | `notebooks/ablations/bedrock_trio.ipynb`, `run_protocol.py` |
+| Added induction arm | Does length-matched padding with irrelevant rules (`related_intens`), not whitespace, change accuracy? | `smolbench/induction/periodic.py` (`ABLATION_CONDITIONS`), run by the Bedrock notebook |
+| Added Horn arms | Which part of the low-density prompt costs: line count (`rep`), rule structure (`tjunk`), leaf connection (`fwd`) or not knowing the lemmas (`marked-lemma`)? | `smolbench/deduction/horn/render.py` (`ABLATION_ARMS`), `notebooks/deduction/ablations/` |
+| Attention entropy | How does the entropy of attention over the prompt differ between conditions? | `notebooks/ablations/attention_replay.py`, `run_attention.py`, `plot_entropy.py` |
+| Output cap | Does an endpoint honour an output cap above the model-card cap? | `notebooks/ablations/cap_probe.py` |
+
+`notebooks/ablations/README.md` gives the results, caveats and run commands;
+`notebooks/deduction/ablations/README.md` covers the added Horn arms.
 
 ## Run the tests
 
@@ -366,7 +424,7 @@ The tests run offline. They use stub model servers and need no credentials.
 
 | Path | Contents |
 |---|---|
-| `smolbench/evals/` | Shared model client, serving specs, results storage, and tokenizers |
+| `smolbench/core/` | Shared model client, serving specs, EC2 lifecycle and fleet supervision, results storage, and tokenizers |
 | `smolbench/induction/` | The induction task generator, reproduction CLI, and `iclr.json` |
 | `smolbench/deduction/horn/` | The Horn benchmark: theory generator, arms, checker, scoring modes, statistics, reproduction CLI, and `iclr.json` |
 | `scripts/deduction/horn/` | Sweep drivers for vLLM and Bedrock, chain-length calibration, and the demo |
@@ -376,4 +434,6 @@ The tests run offline. They use stub model servers and need no credentials.
 | `scripts/results/` | Results-bucket provisioning, completeness audits, and analysis-data snapshots |
 | `scripts/arch/` | The model-architecture facts pipeline |
 | `notebooks/deduction/analysis/` | Horn tables and figures |
+| `notebooks/ablations/` | Ablations over both studies: Bedrock serving, attention entropy, output cap |
+| `notebooks/deduction/ablations/` | Cells and tables of the added Horn arms |
 | `tests/` | The test suite |

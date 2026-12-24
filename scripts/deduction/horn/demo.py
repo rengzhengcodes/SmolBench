@@ -4,23 +4,23 @@ Renders a small rung, starts a local OpenAI-compatible server that answers every
 with the rung's designed proof, runs ``sweep.py`` against it under both scoring modes,
 and prints the report. Every cell should pass under ``default`` scoring.
 
-    python scripts/deduction/horn/demo.py --out /tmp/horn_demo
-    python scripts/deduction/horn/demo.py --out /tmp/horn_demo --style interleaved
+    python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml clean
+    python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml interleaved
 
-``--style interleaved`` writes a prose line between proof steps, the pattern that
+``style: interleaved`` writes a prose line between proof steps, the pattern that
 ``iclr`` scoring drops (see ``smolbench/deduction/horn/extract.py``): the ``iclr`` rows
 then fail and the ``default`` rows pass.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Literal
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
@@ -30,7 +30,8 @@ for p in (str(REPO_ROOT), str(HERE)):
 
 # pylint: disable=wrong-import-position
 import sweep  # noqa: E402  (scripts/deduction/horn/sweep.py)
-from smolbench.deduction.horn.cli import parse_seeds  # noqa: E402
+from smolbench.core.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.deduction.horn.cli import Seeds  # noqa: E402
 from smolbench.deduction.horn.extract import SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.repro import render_rung, report  # noqa: E402
 
@@ -38,13 +39,13 @@ ECHO = "A step applies one library rule with x set to one constant."
 
 
 class Oracle(BaseHTTPRequestHandler):
-    """Answer a chat completion with the designed proof of the prompt's theory."""
+    """HTTP handler that answers each chat completion with the prompt's designed proof."""
 
     proofs: dict[str, list[str]] = {}
     style = "clean"
 
     def do_POST(self):  # noqa: N802  # pylint: disable=invalid-name
-        """One non-streaming chat completion."""
+        """Handle one non-streaming chat completion request."""
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = body["messages"][-1]["content"]
         steps = self.proofs[hashlib.sha256(prompt.encode()).hexdigest()]
@@ -68,7 +69,7 @@ class Oracle(BaseHTTPRequestHandler):
 
 
 def load_proofs(rung: Path) -> dict[str, list[str]]:
-    """``sha256(prompt) -> designed proof steps`` for every rendered arm."""
+    """Return sha256(prompt) -> designed proof steps for every rendered arm."""
     out = {}
     for meta in rung.glob("s*/*/meta.json"):
         prompt = (meta.parent / "prompt.md").read_text(encoding="utf-8")
@@ -77,18 +78,25 @@ def load_proofs(rung: Path) -> dict[str, list[str]]:
     return out
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Render, serve, sweep and report."""
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", maxsplit=1)[0])
-    ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--m", type=int, default=4, help="chain length")
-    ap.add_argument("--seeds", default="0-4")
-    ap.add_argument("--replicates", type=int, default=1)
-    ap.add_argument("--style", choices=["clean", "interleaved"], default="clean")
-    a = ap.parse_args(argv)
+class DemoRun(RunModel):
+    """The keys of a demo."""
 
-    rung = a.out / f"m{a.m}"
-    render_rung(rung, a.m, parse_seeds(a.seeds))
+    out: str
+    #: Chain length.
+    m: int = 4
+    seeds: Seeds = list(range(5))
+    replicates: int = 1
+    #: ``interleaved`` writes a prose line between proof steps.
+    style: Literal["clean", "interleaved"] = "clean"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Render a rung, serve the oracle, run both scoring modes, and print reports."""
+    a = run_from_argv(DemoRun, argv)
+    folder = Path(a.out)
+
+    rung = folder / f"m{a.m}"
+    render_rung(rung, a.m, a.seeds)
     Oracle.proofs = load_proofs(rung)
     Oracle.style = a.style
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Oracle)
@@ -97,19 +105,13 @@ def main(argv: list[str] | None = None) -> int:
     rows = []
     try:
         for mode in SCORING_MODES:
-            out = a.out / f"rows_{a.style}_{mode}.jsonl"
+            out = folder / f"rows_{a.style}_{mode}.jsonl"
             out.unlink(missing_ok=True)
-            rc = sweep.main(
-                [
-                    "--endpoint", endpoint,
-                    "--model", "oracle",
-                    "--thinking", "off",
-                    "--rung-dir", str(rung),
-                    "--replicates", str(a.replicates),
-                    "--no-stream",
-                    "--scoring", mode,
-                    "--out", str(out),
-                ]
+            rc = sweep.run(
+                sweep.EndpointRun(
+                    endpoint=endpoint, model="oracle", thinking="off", rung_dir=str(rung),
+                    replicates=a.replicates, stream=False, scoring=mode, out=str(out),
+                )
             )  # fmt: skip
             if rc:
                 print(f"sweep failed under {mode} scoring (exit {rc})")
