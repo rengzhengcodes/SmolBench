@@ -130,13 +130,12 @@ def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]
 
 
 def latex_tables(summary: dict[str, dict]) -> str:
-    """Render ``CAPTION_NOTE`` as a comment, then the LaTeX table for each ``SPREADS`` key.
+    """Return the contents of ``induction_table.tex``.
+
+    ``CAPTION_NOTE`` as a comment, then the LaTeX table for each ``SPREADS`` key.
 
     Args:
         summary: Output of ``summarise``; every model needs all three arms.
-
-    Returns:
-        Contents of ``induction_table.tex``.
     """
     seeds = "/".join(map(str, sorted({s["n"] for s in summary.values()})))
     deltas = [f"{a}-{b}" for a, b in DELTAS]
@@ -149,14 +148,11 @@ def latex_tables(summary: dict[str, dict]) -> str:
 
 
 def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
-    """Render the paper table in markdown, with the seed count per model.
+    """Return the paper table in markdown, with the seed count per model.
 
     Args:
         summary: Output of ``summarise``.
         spread: A ``SPREADS`` key.
-
-    Returns:
-        A markdown table.
     """
     head = "| Model | n | high density | high density + irrelevant | low density | Δ (high − low) | Δ (irrelevant − low) |"
     lines = [head, "|---|---:|---:|---:|---:|---:|---:|"]
@@ -174,13 +170,12 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
 
 
 def markdown_tables(summary: dict[str, dict]) -> str:
-    """Render ``CAPTION_NOTE``, then the markdown table for each ``SPREADS`` key.
+    """Return the contents of ``induction_table.md``.
+
+    ``CAPTION_NOTE``, then the markdown table for each ``SPREADS`` key.
 
     Args:
         summary: Output of ``summarise``.
-
-    Returns:
-        Contents of ``induction_table.md``.
     """
     parts = [f"> {CAPTION_NOTE}\n"]
     parts += [
