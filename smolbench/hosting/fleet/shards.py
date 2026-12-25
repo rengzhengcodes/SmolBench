@@ -110,12 +110,11 @@ def find_adoptable(pattern: str, env: Mapping[str, Optional[str]]) -> Optional[i
         return None
     for pid in pids:
         try:
-            environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+            environ = Path(f"/proc/{pid}/environ").read_bytes()
         except OSError:
             continue
-        kv = dict(
-            e.decode(errors="replace").split("=", 1) for e in environ if b"=" in e
-        )
+        entries = environ.decode(errors="replace").split("\0")
+        kv = dict(e.split("=", 1) for e in entries if "=" in e)
         if all(kv.get(name) == value for name, value in env.items()):
             return int(pid)
     return None

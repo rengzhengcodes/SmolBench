@@ -198,8 +198,7 @@ class LaneFleet(Supervisor):
                 "lane's counters restart from zero)."
             ) from exc
         for key, state in resumed.items():
-            for name, value in state.items():
-                setattr(self.runs[key], name, value)
+            vars(self.runs[key]).update(state)
         halted = [key for key in resumed if self.runs[key].halted]
         logging.info(
             f"{self.name}: resumed {len(resumed)} lane(s) from {path}; starting clean: "

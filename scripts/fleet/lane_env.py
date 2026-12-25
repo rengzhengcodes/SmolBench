@@ -8,7 +8,6 @@ isolated.
 from __future__ import annotations
 
 import importlib.util
-import logging
 import os
 import sys
 from dataclasses import dataclass
@@ -18,11 +17,8 @@ from study_paths import DRIVER
 
 from smolbench.common.study_config import load_study_config, roster_keys
 
-# Must precede run_study's module-scope logging, which fixes the root handler.
-logging.basicConfig(level=logging.INFO)
-
-# Load the induction driver by path: notebooks/ is not a package.
-# Its dotenv setup supplies the allowlisted AWS and cache variables.
+# Load the induction driver by path: notebooks/ is not a package. It sets up
+# logging, and its dotenv file supplies the allowlisted AWS and cache variables.
 _spec = importlib.util.spec_from_file_location("induction_run_study", DRIVER)
 run_study = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = run_study
@@ -261,27 +257,23 @@ def lane_env(
     if base_env is None:
         base_env = os.environ
 
-    env: dict[str, str] = {
-        key: base_env[key] for key in PASSTHROUGH_ENV if key in base_env
+    env = {key: base_env[key] for key in PASSTHROUGH_ENV if key in base_env}
+    env |= {
+        "INFERENCE_PROVIDER": "ec2",
+        "EC2_EXPERIMENT_TAG": lane.experiment_tag,
+        # A private state file prevents cross-lane reattachment.
+        "INDUCTION_STATE_FILE": lane.state_file,
+        "INDUCTION_MODELS": lane.key,
+        "EC2_INSTANCE_TYPES": lane.tier.instance_types,
+        "EC2_REGIONS": DEFAULT_REGIONS,
+        "EC2_REQUIRE_GPU": lane.tier.require_gpu,
+        # vLLM serves one sequence, so client fan-out only increases latency.
+        "EC2_MAX_PARALLEL_REQUESTS": "1",
+        "EC2_MAX_LIFETIME_MIN": MAX_LIFETIME_MIN,
+        "EC2_REQUEST_TIMEOUT_SECONDS": LANE_REQUEST_TIMEOUT_OVERRIDES.get(
+            lane.key, REQUEST_TIMEOUT_SECONDS
+        ),
     }
-    env.update(
-        {
-            "INFERENCE_PROVIDER": "ec2",
-            "EC2_EXPERIMENT_TAG": lane.experiment_tag,
-            # A private state file prevents cross-lane reattachment.
-            "INDUCTION_STATE_FILE": lane.state_file,
-            "INDUCTION_MODELS": lane.key,
-            "EC2_INSTANCE_TYPES": lane.tier.instance_types,
-            "EC2_REGIONS": DEFAULT_REGIONS,
-            "EC2_REQUIRE_GPU": lane.tier.require_gpu,
-            # vLLM serves one sequence, so client fan-out only increases latency.
-            "EC2_MAX_PARALLEL_REQUESTS": "1",
-            "EC2_MAX_LIFETIME_MIN": MAX_LIFETIME_MIN,
-            "EC2_REQUEST_TIMEOUT_SECONDS": LANE_REQUEST_TIMEOUT_OVERRIDES.get(
-                lane.key, REQUEST_TIMEOUT_SECONDS
-            ),
-        }
-    )
     if lane.key in LANE_IMAGE_OVERRIDES:
         # V4's known-good image must override a fleet-wide export.
         env["EC2_VLLM_IMAGE"] = LANE_IMAGE_OVERRIDES[lane.key]

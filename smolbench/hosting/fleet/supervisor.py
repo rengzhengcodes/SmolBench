@@ -190,28 +190,24 @@ class Supervisor:
             if run.pending_relaunch_at is not None:
                 if now >= run.pending_relaunch_at:
                     run.launch()
-                continue
-            rc = run.poll()
-            if rc is None:
-                continue
-            if rc == 0:
+            elif (rc := run.poll()) == 0:
                 logging.info(
                     f"{self.name}[{key}]: complete; shutting down its instance."
                 )
                 run.shutdown()
                 run.done = True
-                continue
-            decision = policy.count_and_decide(
-                run, run.exit_evidence(), self.present(key), rc
-            )
-            if decision.delay_seconds is None:
-                self.halt(run, decision.reason)
-                continue
-            logging.warning(f"{self.name}[{key}]: {decision.reason}")
-            if decision.delay_seconds:
-                run.pending_relaunch_at = now + decision.delay_seconds
-            else:
-                run.launch()
+            elif rc is not None:
+                decision = policy.count_and_decide(
+                    run, run.exit_evidence(), self.present(key), rc
+                )
+                if decision.delay_seconds is None:
+                    self.halt(run, decision.reason)
+                    continue
+                logging.warning(f"{self.name}[{key}]: {decision.reason}")
+                if decision.delay_seconds:
+                    run.pending_relaunch_at = now + decision.delay_seconds
+                else:
+                    run.launch()
 
     def tick(self) -> None:
         """Run one pass and save last, so a host failure loses at most this tick."""

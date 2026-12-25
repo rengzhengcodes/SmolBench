@@ -97,24 +97,13 @@ def format_fleet_table(rows: Sequence[dict]) -> str:
         "region",
     )
     # ``fleet_rows`` guarantees every required key.
-    formatted_rows = [
-        {c: f"{row['age_hours']:.1f}h" if c == "age" else str(row[c]) for c in columns}
-        for row in rows
+    table = [[c.upper() for c in columns]]
+    table += [
+        [f"{r['age_hours']:.1f}h" if c == "age" else str(r[c]) for c in columns]
+        for r in rows
     ]
-
-    widths = {
-        c: max([len(c), *(len(row[c]) for row in formatted_rows)]) for c in columns
-    }
-    return (
-        "\n".join(
-            [
-                "  ".join(c.upper().ljust(widths[c]) for c in columns),
-                "  ".join("-" * widths[c] for c in columns),
-                *(
-                    "  ".join(formatted[c].ljust(widths[c]) for c in columns)
-                    for formatted in formatted_rows
-                ),
-            ]
-        )
-        + "\n"
+    widths = [max(map(len, cells)) for cells in zip(*table)]
+    table.insert(1, ["-" * width for width in widths])
+    return "".join(
+        "  ".join(c.ljust(w) for c, w in zip(r, widths)) + "\n" for r in table
     )

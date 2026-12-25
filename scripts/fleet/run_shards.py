@@ -143,9 +143,7 @@ def refuse_fleet_prefix_tag(plan: ShardPlan, allow: bool) -> None:
     Raises:
         SystemExit: Unsafe derived tag without ``allow``.
     """
-    if allow:
-        return
-    if f"{plan.tag}-".startswith(FLEET.tag_prefix):
+    if not allow and f"{plan.tag}-".startswith(FLEET.tag_prefix):
         raise SystemExit(
             f"error: tag {plan.tag!r}: shard tags become "
             f"'{plan.tag}-<model>-s<i>of<n>', which starts with the fleet's "

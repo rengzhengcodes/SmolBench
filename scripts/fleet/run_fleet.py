@@ -22,8 +22,8 @@ from typing import Any, Literal, Optional, Sequence
 
 from pydantic import Field
 
-# Never call logging.basicConfig here: lane_env must configure it before importing
-# the driver, whose first handler wins. Importing lifecycle here would freeze its
+# Never call logging.basicConfig here: the driver, which lane_env imports, calls
+# it, and the first handler wins. Importing lifecycle here would freeze its
 # ``EC2_*`` constants before lane_env has loaded the dotenv file.
 import lane_env
 from study_paths import LOG_DIR
@@ -128,9 +128,6 @@ def check_cot(keys: Sequence[str]) -> dict[str, Optional[str]]:
     return verdicts
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
 class FleetPlan(RunModel):
     """The keys of a fleet launch."""
 
@@ -142,19 +139,16 @@ class FleetPlan(RunModel):
     log_dir: Optional[str] = None
 
 
-_DRY_RUN_NOTICE = (
-    "NOTE: WIRING preview only -- preflight and the image-digest check run on "
-    "the live path.\n"
-)
-
-
 def _print_dry_run_plan(lanes: dict[str, lane_env.Lane]) -> None:
     """Print each lane's induction command and following shutdown command.
 
     Skips live checks so dry runs make no network calls.
     """
     print(f"run_fleet DRY RUN -- {len(lanes)} lane(s) selected\n")
-    print(_DRY_RUN_NOTICE)
+    print(
+        "NOTE: WIRING preview only -- preflight and the image-digest check run "
+        "on the live path.\n"
+    )
     for key, lane in lanes.items():
         job = lane_env.lane_job(lane)
         print(f"=== {key} (tier {job.tier}, budget {job.budget_hours}h) ===")

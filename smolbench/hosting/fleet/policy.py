@@ -10,18 +10,16 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 # Excludes routine provisioning logs so crashes do not receive reclaim retries.
-RECLAIM_PATTERNS: tuple[re.Pattern, ...] = tuple(
-    re.compile(p, re.IGNORECASE)
-    for p in (
-        r"InsufficientInstanceCapacity",
-        r"spot quota exhausted",
-        r"MaxSpotInstanceCountExceeded",
-        r"SpotMaxPriceTooLow",
-        r"spot capacity",
-        r"capacity-not-available",
-        r"spot interruption",
-        r"endpoint unreachable",
-    )
+RECLAIM_RE = re.compile(
+    r"InsufficientInstanceCapacity"
+    r"|spot quota exhausted"
+    r"|MaxSpotInstanceCountExceeded"
+    r"|SpotMaxPriceTooLow"
+    r"|spot capacity"
+    r"|capacity-not-available"
+    r"|spot interruption"
+    r"|endpoint unreachable",
+    re.IGNORECASE,
 )
 
 
@@ -38,11 +36,9 @@ def classify_exit(log_tail: str, instance_present: bool) -> str:
     Returns:
         "reclaim" or "crash".
     """
-    if not instance_present:
-        return "reclaim"
-    if any(pattern.search(log_tail) for pattern in RECLAIM_PATTERNS):
-        return "reclaim"
-    return "crash"
+    if instance_present and not RECLAIM_RE.search(log_tail):
+        return "crash"
+    return "reclaim"
 
 
 MAX_CRASH_RELAUNCHES = 2
@@ -52,20 +48,14 @@ MAX_RECLAIM_RELAUNCHES = 12
 RECLAIM_BACKOFF_BASE_SECONDS = 60
 RECLAIM_BACKOFF_CAP_SECONDS = 1800
 
-#: Verdict -> (counter attribute, cap, cap name, verb in the halt reason).
+#: Verdict -> (counter attribute, cap MAX_<COUNTER>, first delay in seconds).
 _RULES = {
     "reclaim": (
         "reclaim_relaunches",
         MAX_RECLAIM_RELAUNCHES,
-        "MAX_RECLAIM_RELAUNCHES",
-        "reclaimed",
+        RECLAIM_BACKOFF_BASE_SECONDS,
     ),
-    "crash": (
-        "crash_relaunches",
-        MAX_CRASH_RELAUNCHES,
-        "MAX_CRASH_RELAUNCHES",
-        "crashed",
-    ),
+    "crash": ("crash_relaunches", MAX_CRASH_RELAUNCHES, 0),
 }
 
 
@@ -100,20 +90,19 @@ def count_and_decide(
         Relaunch or halt decision.
     """
     verdict = classify_exit(log_tail, instance_present)
-    counter, cap, cap_name, verb = _RULES[verdict]
+    counter, cap, first_delay = _RULES[verdict]
     attempt = getattr(counters, counter) + 1
     setattr(counters, counter, attempt)
     if attempt > cap:
         return Decision(
-            None, f"{verb} {attempt} time(s) (last rc={rc}); exceeded {cap_name}={cap}"
+            None,
+            f"{verdict}ed {attempt} time(s) (last rc={rc}); "
+            f"exceeded MAX_{counter.upper()}={cap}",
         )
     delay, wait = 0.0, ""
-    if verdict == "reclaim":
+    if first_delay:
         delay = float(
-            min(
-                RECLAIM_BACKOFF_CAP_SECONDS,
-                RECLAIM_BACKOFF_BASE_SECONDS * 2 ** (attempt - 1),
-            )
+            min(RECLAIM_BACKOFF_CAP_SECONDS, first_delay * 2 ** (attempt - 1))
         )
         wait = f" in {delay:.0f}s"
     return Decision(
