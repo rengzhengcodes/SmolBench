@@ -69,13 +69,19 @@ def copy_one(client: Any, bucket: str, src_key: str, dest_key: str, size: int) -
 
     Raises:
         RuntimeError: If the copied size differs from ``size``.
+        ClientError, BotoCoreError: If the look at the destination fails for
+            another reason than its absence.
     """
     try:
         head = client.head_object(Bucket=bucket, Key=dest_key)
         if head["ContentLength"] == size:
             return "skipped"
-    except Exception:  # noqa: BLE001 -- an absent destination is the normal case
-        pass
+    except objects.aws_errors() as err:
+        # A HEAD answer has no body, so an absent object is a bare status code.
+        # A transport or credential error has no response at all.
+        code = getattr(err, "response", {}).get("Error", {}).get("Code")
+        if code != "404":
+            raise
     client.copy_object(
         Bucket=bucket,
         Key=dest_key,
@@ -140,20 +146,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if done % 5000 == 0:
                 logging.info(f"  {done}/{len(rows)} ... ({dict(counts)})")
 
-    # Tracks keys actually written, not `PROVENANCE_DOCS` itself, so a doc
-    # missing from disk is visible in MANIFEST.json instead of claimed present.
     provenance_keys: List[str] = []
     for doc in PROVENANCE_DOCS:
         path = REPO_ROOT / doc
-        if path.exists():
-            dest_key = f"{run.dest}/provenance/{path.name}"
-            client.put_object(
-                Bucket=bucket,
-                Key=dest_key,
-                Body=path.read_bytes(),
-            )
-            counts["provenance"] += 1
-            provenance_keys.append(dest_key)
+        dest_key = f"{run.dest}/provenance/{path.name}"
+        client.put_object(
+            Bucket=bucket,
+            Key=dest_key,
+            Body=path.read_bytes(),
+        )
+        counts["provenance"] += 1
+        provenance_keys.append(dest_key)
 
     manifest = {
         "snapshot_prefix": run.dest,

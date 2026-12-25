@@ -126,12 +126,19 @@ def test_s3_log_is_append_only_and_earliest_wins(fake_s3: FakeAws) -> None:
     store.dump_marks(RIGHT, noise, TS1)
     assert store.exists(noise)
     assert not store.exists(dataclasses.replace(ADDR, info="int"))  # "--" stops a prefix-of-info match
-    # A model-less address is read-only.
+    # A model-less address is for local storage only.
     logged = len(fake_s3.objects)
     with pytest.raises(ValueError):
         store.dump_marks(RIGHT, dataclasses.replace(ADDR, model=None), TS1)
     assert len(fake_s3.objects) == logged, "a refused write must leave no object behind"
-    assert not store.exists(dataclasses.replace(ADDR, model=None))
+    with pytest.raises(ValueError, match="S3ResultsStore.exists: .*model=None"):
+        store.exists(dataclasses.replace(ADDR, model=None))
+
+
+def test_a_seed_listing_without_a_model_is_refused(fake_s3: FakeAws) -> None:
+    with pytest.raises(ValueError, match="list_seeds: no model given for decode/intens"):
+        S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2").list_seeds(None, "decode", "intens")
+    assert fake_s3.calls == []
 
 
 def test_resolve_store(monkeypatch: pytest.MonkeyPatch, fake_repo: Path, tmp_path: Path) -> None:
@@ -228,6 +235,13 @@ def test_sync_down_translates_and_guards(
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3")
     with pytest.raises(RuntimeError, match=URI):  # names the URI it needs
         sync_down(results, TAGS)
+
+
+def test_a_sync_run_without_tags_is_refused(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("runs: {one: {results_dir: notebooks/periodic/results}}")
+    with pytest.raises(SystemExit, match="runs.one.tags: Field required"):
+        sync_results.main([str(config), "one"])
 
 
 def test_the_committed_sync_run_names_real_models_and_the_study_folder() -> None:

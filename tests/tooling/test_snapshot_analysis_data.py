@@ -4,7 +4,7 @@ import pytest
 
 from scripts.results import snapshot_analysis_data as snap
 from tests._paths import NOTEBOOKS
-from tests.fakes import FakeAws
+from tests.fakes import FakeAws, client_error, raiser
 
 
 @pytest.fixture
@@ -39,10 +39,22 @@ def test_manifest_and_provenance(monkeypatch, argv):
     assert fake.puts == ["analysis/t/provenance/README.md", "analysis/t/MANIFEST.json"]
     assert fake.objects["analysis/t/provenance/README.md"] == (NOTEBOOKS / "README.md").read_bytes()
     assert fake.objects["analysis/t/induction/glm-4.7/seed=0/intens--x.yaml"] == b"x" * 10
-    # a rerun copies nothing; a document missing on disk is not claimed as uploaded
+    # a rerun copies nothing; a missing document ends the run before the manifest
+    assert run_snapshot(monkeypatch, argv, fake)[1] == expected | {"copied": 0, "skipped_already_present": 1}
     monkeypatch.setattr(snap, "PROVENANCE_DOCS", ("notebooks/no-such-file.md",))
-    assert run_snapshot(monkeypatch, argv, fake)[1] == expected | {
-        "copied": 0, "skipped_already_present": 1, "provenance_docs": 0, "provenance_keys": []}
+    puts = list(fake.puts)
+    with pytest.raises(FileNotFoundError, match="no-such-file.md"):
+        snap.main(argv)
+    assert fake.puts == puts
+
+
+def test_a_failed_look_at_the_destination_is_not_read_as_absent(monkeypatch):
+    fake = FakeAws({"induction/m/a.yaml": b"x"})
+    denied = client_error("403", "HeadObject", 403)
+    monkeypatch.setattr(fake, "head_object", raiser(denied))
+    with pytest.raises(type(denied), match="403"):
+        snap.copy_one(fake, "b", "induction/m/a.yaml", "t/a.yaml", 1)
+    assert not fake.sent("copy_object")
 
 
 def test_the_bucket_follows_smolbench_results_s3(monkeypatch, argv):

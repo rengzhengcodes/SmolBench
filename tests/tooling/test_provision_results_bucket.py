@@ -50,12 +50,13 @@ def test_main_sends_exactly_these_calls(argv, bucket, policy, fake_aws):
 
 
 def test_ensure_bucket_tolerates_only_an_existing_bucket(fake_aws):
-    for code in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
+    fake_aws.replies["create_bucket"] = client_error("BucketAlreadyOwnedByYou", "CreateBucket")
+    s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
+    # BucketAlreadyExists: another account owns the name.
+    for code in ("BucketAlreadyExists", "InvalidBucketName"):
         fake_aws.replies["create_bucket"] = client_error(code, "CreateBucket")
-        s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
-    fake_aws.replies["create_bucket"] = client_error("InvalidBucketName", "CreateBucket")
-    with pytest.raises(ClientError):
-        s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
+        with pytest.raises(ClientError, match=code):
+            s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
 
 
 def test_main_provisions_the_bucket_smolbench_results_s3_names(fake_aws, monkeypatch):

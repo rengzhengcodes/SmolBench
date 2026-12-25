@@ -151,7 +151,7 @@ class ResultsStore(abc.ABC):
         marker-blind resume check.
 
         Args:
-            model: S3 key dimension; ``None`` yields ``[]``. Ignored locally.
+            model: S3 key dimension, which S3 requires. Ignored locally.
             tag: Local key dimension; ignored by S3.
             info: Condition information dimension.
 
@@ -273,7 +273,7 @@ def earliest_local_runs(model_dir: Path) -> dict[tuple[int, str], Path]:
 class S3ResultsStore(ResultsStore):
     """Store immutable replicate runs in an S3 log.
 
-    A write at an address without a model raises ``ValueError``.
+    A write, ``exists`` or ``list_seeds`` without a model raises ``ValueError``.
     """
 
     #: S3 bucket name.
@@ -295,7 +295,12 @@ class S3ResultsStore(ResultsStore):
 
     def exists(self, addr: ReplicateAddress) -> bool:
         """Return whether a run or marker is listed; a denied call raises."""
-        return addr.model is not None and any(self._cell(addr))
+        if addr.model is None:
+            raise ValueError(
+                f"S3ResultsStore.exists: {addr!r} has no model, and the S3 "
+                "log is keyed by model."
+            )
+        return any(self._cell(addr))
 
     def dump_marks(
         self, marks: Marks, addr: ReplicateAddress, run_ts: datetime
@@ -364,9 +369,12 @@ class S3ResultsStore(ResultsStore):
         return len(retiring)
 
     def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
-        """List S3 seeds whose runs survive; ``None`` model yields ``[]``."""
+        """List S3 seeds whose runs survive."""
         if model is None:
-            return []
+            raise ValueError(
+                f"S3ResultsStore.list_seeds: no model given for {tag}/{info}, "
+                "and the S3 log is keyed by model."
+            )
         return sorted(
             seed
             for (seed, entry_info), cell in self._log.scan(model).items()

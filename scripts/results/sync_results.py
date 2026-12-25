@@ -20,7 +20,7 @@ class SyncRun(RunModel):
     #: Results directory in this repository, for example ``notebooks/induction/results``.
     results_dir: str
     #: Tag of each model to sync (an experiment's ``archetype_tags``).
-    tags: dict[str, str] = {}
+    tags: dict[str, str]
     #: Namespace prefix of the result directory names, for example ``one_hop_``.
     prefix: str = ""
 

@@ -308,10 +308,14 @@ def policy_document(
 
 
 def ensure_bucket(client: Any, bucket: str, region: str) -> None:
-    """Create ``bucket`` in ``region``, ignoring already-provisioned errors.
+    """Create ``bucket`` in ``region`` unless this account already owns it.
 
     Supplies ``LocationConstraint`` because ``create_bucket`` otherwise targets
     ``us-east-1``.
+
+    Raises:
+        ClientError: The bucket cannot be created, also when another account
+            owns the name (``BucketAlreadyExists``).
     """
     from botocore.exceptions import ClientError
 
@@ -321,7 +325,7 @@ def ensure_bucket(client: Any, bucket: str, region: str) -> None:
             CreateBucketConfiguration={"LocationConstraint": region},
         )
     except ClientError as err:
-        if error_code(err) not in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
+        if error_code(err) != "BucketAlreadyOwnedByYou":
             raise
 
 
@@ -435,7 +439,8 @@ def provision_bucket(
     iam = fresh_client("iam")
 
     # (progress label, AWS operation for denial output, call on the previous step's result).
-    # The two ``ensure_*`` calls tolerate "already exists"; the rest are idempotent as they are.
+    # The two ``ensure_*`` calls accept what the account already has; the rest
+    # are idempotent as they are.
     steps = (
         (
             "ensure bucket",
