@@ -49,18 +49,14 @@ def tally(rows: list[dict]) -> tuple[int, int, int, int]:
 
 def load_levels(dirs: list[Path]) -> dict[str, dict[int, tuple[int, int, int]]]:
     """Load model -> m -> (passed, scored, length), summing across directories."""
-    out: dict[str, dict[int, tuple[int, int, int]]] = collections.defaultdict(dict)
-    for d in dirs:
-        for f in sorted(d.glob("*_m*.jsonl")):
-            mt = _NAME.match(f.name)
-            if not mt:
-                continue
-            ok, n, length, _ = tally(read_rows(f))
-            if not n:
-                continue
-            m = int(mt.group("m"))
-            prev = out[mt.group("model")].get(m, (0, 0, 0))
-            out[mt.group("model")][m] = (prev[0] + ok, prev[1] + n, prev[2] + length)
+    out = collections.defaultdict(dict)
+    for path in (f for d in dirs for f in sorted(d.glob("*_m*.jsonl"))):
+        if mt := _NAME.match(path.name):
+            *counts, _ = tally(read_rows(path))
+            if counts[1]:
+                m = int(mt["m"])
+                prev = out[mt["model"]].get(m, (0, 0, 0))
+                out[mt["model"]][m] = tuple(map(sum, zip(prev, counts)))
     return out
 
 

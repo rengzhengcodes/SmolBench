@@ -188,14 +188,14 @@ class SkipSet:
         self.min_interval_s = min_interval_s
         self._stamps: dict[Path, float] = {}
         self._keys: set[tuple] = set()
-        self._checked = 0.0
+        self._checked = float("-inf")
         self._lock = threading.Lock()
-        self.refresh(force=True)
+        self.refresh()
 
-    def refresh(self, force: bool = False) -> None:
+    def refresh(self) -> None:
         now = time.monotonic()
         with self._lock:
-            if not force and now - self._checked < self.min_interval_s:
+            if now - self._checked < self.min_interval_s:
                 return
             self._checked = now
             changed = False
@@ -440,24 +440,21 @@ def run_sweep(  # pylint: disable=too-many-locals
         dry_run: List cells and send nothing.
 
     Returns:
-        1 when another sweep holds the rows file or any cell is missing or failed,
-        else 0.
+        1 when another sweep holds the rows file or any cell failed, else 0.
     """
     out = Path(a.out)
-    fh = None
-    if not dry_run:
-        fh = lock_rows(out)
-        if fh is None:
-            logging.error("%s is locked by another sweep; refusing to run twice", out)
-            return 1
+    fh = None if dry_run else lock_rows(out)
+    if fh is None and not dry_run:
+        logging.error("%s is locked by another sweep; refusing to run twice", out)
+        return 1
     all_cells = cells_in(Path(a.rung_dir), a.arms, a.seeds, a.replicates)
     done = done_keys(out)
     todo = [c for c in all_cells if (st.model,) + c.key not in done]
     if a.order == "reverse":
         todo.reverse()
-    skip = SkipSet(a.skip_from) if a.skip_from else None
-    if skip is not None:
-        todo = [c for c in todo if (st.model,) + c.key not in skip]
+    skip = SkipSet(a.skip_from or [])
+    todo = [c for c in todo if (st.model,) + c.key not in skip]
+    if a.skip_from:
         logging.info("%s: %d cells found in skip_from files at start", st.model, len(skip))
     n_done_before = len(all_cells) - len(todo)
     logging.info(
@@ -477,30 +474,23 @@ def run_sweep(  # pylint: disable=too-many-locals
     client = make_client()
 
     def _run(cell: Cell) -> dict | None:
-        if skip is not None and (st.model,) + cell.key in skip:
+        if (st.model,) + cell.key in skip:
             return None
         return run_one(client, cell, st)
 
     rows: list[dict] = []
-    skipped = 0
     assert fh is not None
     with fh, ThreadPoolExecutor(a.concurrency) as pool:
-        futs = {pool.submit(_run, c): c for c in todo}
-        for fut in as_completed(futs):
-            c = futs[fut]
+        for fut in as_completed([pool.submit(_run, c) for c in todo]):
             row = fut.result()
             if row is None:
-                skipped += 1
                 continue
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             fh.flush()
             rows.append(row)
             logging.info(
                 "%s %s s%d r%d %s (%s, %s out tok, %ss)",
-                c.rung,
-                c.arm,
-                c.seed,
-                c.rep,
+                *row_key(row)[1:],  # rung, arm, seed, rep
                 row["verdict"],
                 row.get("finish_reason"),
                 row.get("completion_tokens", "-"),
@@ -509,14 +499,15 @@ def run_sweep(  # pylint: disable=too-many-locals
     if rows:
         print(summarize(rows))
     failed = sum(r["verdict"] == "exception" for r in rows)
-    missing = len(todo) - len(rows) - skipped
+    # Each cell of todo gave a row or was skipped (an error in a worker has raised).
+    skipped = len(todo) - len(rows)
     if skipped:
         print(f"skipped {skipped} cells found in skip_from files while running")
     print(
         f"cells {len(all_cells)}: done before {n_done_before}, scored now {len(rows) - failed}, "
-        f"failed {failed}, missing {missing}"
+        f"failed {failed}, missing 0"
     )
-    return 1 if failed or missing else 0
+    return 1 if failed else 0
 
 
 def run(a: EndpointRun, dry_run: bool = False) -> int:

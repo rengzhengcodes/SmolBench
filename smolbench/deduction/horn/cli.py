@@ -20,6 +20,7 @@ import json
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from statistics import fmean
 from typing import Annotated, Literal, Union
 
 from pydantic import Field
@@ -30,9 +31,6 @@ from .checker import certify, designed_proof, verify
 from .render import ARMS, Rendered, Tokenizer, check_arm, render
 from .theory import Theory, generate
 
-DEFAULT_ALT_PER_LEMMA = 5
-DEFAULT_HEIGHT = 2
-
 
 class RenderRun(RunModel):
     """Render the arms of a rung."""
@@ -42,9 +40,9 @@ class RenderRun(RunModel):
     #: Chain length.
     m: int = 12
     #: Derivation tree depth (>= 2).
-    height: int = DEFAULT_HEIGHT
+    height: int = 2
     #: Open alternatives per chain lemma.
-    alt_per_lemma: int = DEFAULT_ALT_PER_LEMMA
+    alt_per_lemma: int = 5
     arms: list[Literal[ARMS]] = Field(list(ARMS), min_length=1)
     out: str
 
@@ -74,10 +72,15 @@ def build_theory(seed: int, m: int, height: int = 2, alt_per_lemma: int = 5) -> 
     return th
 
 
-def write_seed(out: Path, theory: Theory, arms: list[str], tok: Tokenizer) -> list[dict]:
+def write_seed(
+    out: Path, theory: Theory, arms: list[str], tok: Tokenizer
+) -> list[Rendered]:
     """Render and certify arms of theory under out/s<seed>.
 
     Writes theory.json and <arm>/{prompt.md,system.md,meta.json} for each arm.
+
+    Returns:
+        The rendered arms, in the order of arms.
 
     Raises:
         RuntimeError: If an existing theory.json differs or certification fails.
@@ -92,7 +95,7 @@ def write_seed(out: Path, theory: Theory, arms: list[str], tok: Tokenizer) -> li
             "arms already rendered there. Use a new out directory."
         )
     tj.write_text(text, encoding="utf-8")
-    rows = []
+    rendered = []
     for arm in arms:
         r = render(theory, check_arm(arm), tok)
         cert = certify(theory, r)
@@ -111,39 +114,26 @@ def write_seed(out: Path, theory: Theory, arms: list[str], tok: Tokenizer) -> li
         (ad / "meta.json").write_text(
             json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8"
         )
-        rows.append(
-            {
-                "seed": theory.seed,
-                "arm": arm,
-                "tokens": r.n_tokens,
-                "rules": r.n_rules,
-                "filler": r.filler_tokens,
-                "min_steps": cert.min_steps,
-                "lines": r.prompt.count("\n"),
-            }
-        )
-    return rows
+        rendered.append(r)
+    return rendered
 
 
 def cmd_render(a: RenderRun) -> int:
     """Render every seed and arm and print a per-arm summary."""
     tok = Tokenizer()
-    rows: list[dict] = []
+    by_arm: dict[str, list[tuple[int, ...]]] = {}
     for seed in a.seeds:
         th = build_theory(seed, a.m, a.height, a.alt_per_lemma)
-        rows += write_seed(Path(a.out), th, a.arms, tok)
-    by_arm: dict[str, list[dict]] = {}
-    for r in rows:
-        by_arm.setdefault(r["arm"], []).append(r)
-    print(
-        f"{'arm':8s} {'n':>4s} {'rules':>6s} {'tokens':>8s} {'filler':>7s} {'steps':>6s} {'lines':>6s}"
-    )
-    for arm, rs in by_arm.items():
-        n = len(rs)
+        for r in write_seed(Path(a.out), th, a.arms, tok):
+            by_arm.setdefault(r.arm, []).append(
+                (r.n_rules, r.n_tokens, r.filler_tokens, r.prompt.count("\n"))
+            )
+    print("arm         n  rules   tokens  filler  steps  lines")
+    for arm, rows in by_arm.items():
+        rules, tokens, filler, lines = zip(*rows)
         print(
-            f"{arm:8s} {n:4d} {sum(r['rules'] for r in rs)/n:6.1f} "
-            f"{sum(r['tokens'] for r in rs)/n:8.0f} {sum(r['filler'] for r in rs)/n:7.0f} "
-            f"{sum(r['min_steps'] for r in rs)/n:6.1f} {max(r['lines'] for r in rs):6d}"
+            f"{arm:8s} {len(rows):4d} {fmean(rules):6.1f} {fmean(tokens):8.0f} "
+            f"{fmean(filler):7.0f} {a.m:6.1f} {max(lines):6d}"
         )
     return 0
 

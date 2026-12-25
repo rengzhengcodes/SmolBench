@@ -14,7 +14,6 @@ then fail and the ``default`` rows pass.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sys
 import threading
@@ -39,15 +38,13 @@ class Oracle(BaseHTTPRequestHandler):
     """HTTP handler that answers each chat completion with the prompt's designed proof."""
 
     proofs: dict[str, list[str]] = {}
-    style = "clean"
+    sep = "\n"
 
     def do_POST(self):  # noqa: N802  # pylint: disable=invalid-name
         """Handle one non-streaming chat completion request."""
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        prompt = body["messages"][-1]["content"]
-        steps = self.proofs[hashlib.sha256(prompt.encode()).hexdigest()]
-        sep = f"\n{ECHO}\n" if self.style == "interleaved" else "\n"
-        content = "Proof:\n" + sep.join(steps) + "\n"
+        steps = self.proofs[body["messages"][-1]["content"]]
+        content = "Proof:\n" + self.sep.join(steps) + "\n"
         data = json.dumps(
             {
                 "model": body["model"],
@@ -66,12 +63,12 @@ class Oracle(BaseHTTPRequestHandler):
 
 
 def load_proofs(rung: Path) -> dict[str, list[str]]:
-    """Return sha256(prompt) -> designed proof steps for every rendered arm."""
+    """Return prompt -> designed proof steps for every rendered arm."""
     out = {}
     for meta in rung.glob("s*/*/meta.json"):
         prompt = (meta.parent / "prompt.md").read_text(encoding="utf-8")
         steps = json.loads(meta.read_text(encoding="utf-8"))["designed_proof"]
-        out[hashlib.sha256(prompt.encode()).hexdigest()] = steps
+        out[prompt] = steps
     return out
 
 
@@ -95,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     rung = folder / f"m{a.m}"
     render_rung(rung, a.m, a.seeds)
     Oracle.proofs = load_proofs(rung)
-    Oracle.style = a.style
+    Oracle.sep = f"\n{ECHO}\n" if a.style == "interleaved" else "\n"
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Oracle)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     endpoint = f"http://127.0.0.1:{srv.server_address[1]}/v1"
