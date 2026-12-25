@@ -97,7 +97,7 @@ _DEGENERATE_WORD_RATIO = 0.05
 _MAX_ANSWER_DIGITS = 40
 
 _TOF_TOKEN = re.compile(r"\b(true|false)\b", re.IGNORECASE)
-_INT = re.compile(r"-?\d+")
+_INT = re.compile(r"(-?\d+)")
 _ANSWER_LEAD = re.compile(r"answer\s*[:\-=]*\s*\**\s*", re.IGNORECASE)
 
 
@@ -142,8 +142,6 @@ def is_degenerate(text: str) -> bool:
     or ``MULTIPLE_VALUES``.
     """
     stripped = text.strip()
-    if not stripped:
-        return False
     # A long response collapsed from the start necessarily has a collapsed tail.
     if (
         len(stripped) >= _DEGENERATE_MIN_LEN
@@ -193,7 +191,7 @@ def _eval_arithmetic(text: str) -> Optional[int]:
         Integer value, or None for a malformed expression, division by zero, or a
         non-integral result (``2520/2 = 1260.0`` counts as integral).
     """
-    if not _ARITHMETIC_ONLY.fullmatch(text) or not any(c.isdigit() for c in text):
+    if not _ARITHMETIC_ONLY.fullmatch(text) or not any(map(str.isdigit, text)):
         return None
     try:
         tree = ast.parse(text.strip(), mode="eval")
@@ -214,9 +212,7 @@ def _eval_arithmetic(text: str) -> Optional[int]:
         value = evaluate(tree.body)
     except (ValueError, ZeroDivisionError, OverflowError, TypeError):
         return None
-    if isinstance(value, float) and not value.is_integer():
-        return None
-    return int(value)
+    return int(value) if value.is_integer() else None
 
 
 def _safe_int(digits: str) -> Optional[int]:
@@ -301,13 +297,11 @@ def parse_numeric(text: str) -> ParseResult:
 
     # A bare integer wearing markup or punctuation, e.g. "**42**" or '"42".'
     # Only the number is present, so only the "no punctuation" clause broke.
-    if re.fullmatch(r"[\s*_`\"'.]*-?\d+[\s*_`\"'.]*", stripped):
-        return ParseResult(_safe_int(_INT.search(stripped).group()), MARKUP)
-
-    # A bare integer in answer markup, e.g. "\boxed{280}".
-    boxed = _TERMINAL_INT.fullmatch(stripped)
-    if boxed:
-        return ParseResult(_safe_int(boxed.group(1)), MARKUP)
+    # Then the same in answer markup, e.g. "\boxed{280}".
+    wrapped = re.fullmatch(r"[\s*_`\"'.]*(-?\d+)[\s*_`\"'.]*", stripped)
+    wrapped = wrapped or _TERMINAL_INT.fullmatch(stripped)
+    if wrapped:
+        return ParseResult(_safe_int(wrapped.group(1)), MARKUP)
 
     # A calculation rather than its result, e.g. "2520/2". Before any
     # integer-picking rule, each of which would score an operand instead.
@@ -325,14 +319,10 @@ def parse_numeric(text: str) -> ParseResult:
     # Several integers: a concluding "Answer: N" or a terminal integer is the
     # result, the earlier ones are working. FIRST would score the working.
     terminal = _TERMINAL_ANSWER_INT.search(stripped[-_TAIL_WINDOW:])
-    if terminal:
-        return ParseResult(_safe_int(terminal.group(1)), MULTIPLE_VALUES)
-    lead = _ANSWER_LEAD.split(stripped, maxsplit=1)
-    if len(lead) > 1:
-        after = _INT.findall(lead[1])
-        if after:
-            return ParseResult(_safe_int(after[0]), MULTIPLE_VALUES)
-    return ParseResult(_safe_int(ints[-1]), MULTIPLE_VALUES)
+    lead = _ANSWER_LEAD.search(stripped)
+    stated = terminal or (lead and _INT.search(stripped, lead.end()))
+    digits = stated.group(1) if stated else ints[-1]
+    return ParseResult(_safe_int(digits), MULTIPLE_VALUES)
 
 
 def parse_for(question: QnA, text: str) -> ParseResult:

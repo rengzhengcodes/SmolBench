@@ -5,6 +5,7 @@ Generators use a fresh seeded RNG; prompt and RNG bytes are golden-pinned.
 control arms that callers merge in explicitly.
 """
 
+import functools
 import itertools
 import random
 import string
@@ -153,12 +154,12 @@ class PeriodicConfig:
                 labels == self.n,
                 f"When labels is int it must equal n ({self.n}), got {labels}.",
             )
-            # Multi-character even at small n, where the information-theoretic minimum allows one letter.
-            labels = random_labels(
-                labels, self.seed, charset=_LABEL_CHARSET, min_length=2
-            )
+            # Multi-character even at small n, where the information-theoretic
+            # minimum allows one letter.
+            labels = random_labels(labels, self.seed, _LABEL_CHARSET, min_length=2)
         labels = tuple(labels)
-        periods = tuple(map(int, self._periods()))
+        raw = self.periods
+        periods = range(1, self.n + 1) if raw is None else tuple(map(int, raw))
         # Duplicate labels would create contradictory ground truths.
         for name, values in (("Periods", periods), ("Labels", labels)):
             check(
@@ -205,13 +206,10 @@ class PeriodicConfig:
         if self.periods is not None:
             object.__setattr__(self, "periods", periods)
 
-    def _periods(self) -> Iterable[int]:
-        """Return the harmonic periods this config asks for: 1 to ``n`` by default."""
-        return range(1, self.n + 1) if self.periods is None else self.periods
-
     def generate_sequence(self) -> tuple[PeriodToLabel, PosToCompound]:
         """Generate the period-to-label and position-to-compound mappings."""
-        period_to_label = dict(zip(sorted(self._periods()), self.labels))
+        periods = range(1, self.n + 1) if self.periods is None else self.periods
+        period_to_label = dict(zip(sorted(periods), self.labels))
         pos_to_compound = {
             pos: self.sep.join(x for k, x in period_to_label.items() if pos % k == 0)
             for pos in range(1, lcm(*period_to_label) + 1)
@@ -310,10 +308,6 @@ def related_rule_lines(period_to_label: PeriodToLabel, seed: int) -> Iterator[st
         >>> lines = related_rule_lines({1: "ab", 2: "cd"}, seed=0)
         >>> first = next(lines)
         >>> first.startswith("Every ") and first.endswith(".\\n")
-        True
-        >>> list(itertools.islice(related_rule_lines({1: "ab"}, 0), 3)) == list(
-        ...     itertools.islice(related_rule_lines({1: "ab"}, 0), 3)
-        ... )
         True
     """
     real = tuple(period_to_label.values())
@@ -519,15 +513,13 @@ def _render_with_filler(
         ValueError: If the context alone exceeds ``target``, if the token count is not monotone in
             the line count, or if no prompt of N, N-1, N-2 or N-3 lines can be padded to ``target``.
     """
-    counts: dict[int, int] = {}
 
     def text(n: int) -> str:
         return base_context + "".join(state.lines[:n])
 
+    @functools.cache
     def f(n: int) -> int:
-        if n not in counts:
-            counts[n] = tokenizer.count(render(text(n)))
-        return counts[n]
+        return tokenizer.count(render(text(n)))
 
     if f(0) > target:
         raise ValueError(
@@ -676,8 +668,6 @@ def tof_membership_query_gen(
                 pools[pos % period == 0].append({"pos": str(pos), "label": label})
 
     n = min(*map(len, pools.values()), MAX_QUERIES_PER_POLARITY)
-    if n == 0:
-        return
 
     # True block then False block, unshuffled: each query is a separate prompt, so order leaks nothing.
     for answer, pool in pools.items():
