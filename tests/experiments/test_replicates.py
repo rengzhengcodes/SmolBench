@@ -16,19 +16,6 @@ def harness(tmp_path):
     return ReplicateHarness(results_dir=tmp_path, seeds=(1, 2), **stub_study())
 
 
-@pytest.fixture
-def evaluated(monkeypatch):
-    """Every faked ``evaluate`` call as ``(seed, quiz size, kwargs that are set)``."""
-    calls = []
-
-    def evaluate(quiz, model, seed, **kwargs):
-        calls.append((seed, len(quiz), {k: v for k, v in kwargs.items() if v is not None}))
-        return graded_marks(quiz, model)
-
-    monkeypatch.setattr(provider, "evaluate", evaluate)
-    return calls
-
-
 def test_a_run_pools_the_arms_and_stores_each_one(harness, evaluated, tmp_path, monkeypatch):
     """The factory gets the model (the noise arm is token-matched) and each arm its own marks."""
     args = {"max_completion_tokens": 64}
@@ -93,8 +80,7 @@ def test_summarize_counts_only_owned_seeds(harness, capsys):
     assert "decode/extens: 1/1 replicates -- correct=1 incorrect=0 invalid=0 acc=1.000" in out
 
 
-def test_forcing_a_seed_supersedes_its_stored_run_first(harness, tmp_path, monkeypatch):
-    monkeypatch.setattr(provider, "evaluate", lambda quiz, model, seed, **kw: graded_marks(quiz, model))
+def test_forcing_a_seed_supersedes_its_stored_run_first(harness, evaluated, tmp_path, monkeypatch):
     harness.run_replicates("stub-model")
     intens = tmp_path / "decode_intens"
     original = (intens / "rep_1.yaml").read_bytes()

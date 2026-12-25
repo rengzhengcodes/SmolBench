@@ -437,6 +437,13 @@ def store_capture(s3: FakeAws, job: attention.Job, cap: dict | None = None, *, r
             capture_meta(cap, blob, rank, 2, job_id=job.job_id, mode=job.mode, version=version) | meta).encode()
 
 
+def store_edited(s3: FakeAws, job: attention.Job, cap: dict | None = None, *, edited: Sequence[int] = (0, 1),
+                 version: int | None = None, **edits: Any) -> None:
+    """Store a job after ``edit_npz(**edits)`` on the ``edited`` ranks."""
+    store_capture(s3, job, cap, version=version,
+                  corrupt=lambda rank, blob: edit_npz(blob, **edits) if rank in edited else blob)
+
+
 def set_meta(s3: FakeAws, job: attention.Job, rank: int, /, **changes: Any) -> None:
     """Change fields of one stored meta."""
     key = attention.rank_keys(job.key, rank)[1]

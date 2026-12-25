@@ -11,8 +11,8 @@ import pytest
 from smolbench.experiments import attention_analysis
 from tests.fakes import (
     DS_SPECIALS, DSV31, PAD, CaptureBox, CharTokenizer, FakeAws, attention_replay, audit, build_jobs, capture_job,
-    capture_npz, chat_template, edit_npz, load_stored, read_mirrored, replay, store_capture, stubs, synthetic_capture,
-    write_run)
+    capture_npz, chat_template, load_stored, read_mirrored, replay, store_capture, store_edited, stubs,
+    synthetic_capture, write_run)
 
 ar = attention_replay()
 BY_CLASS = "sum_prompt_entropy_by_class"
@@ -33,8 +33,7 @@ def test_the_audit_passes_both_summary_versions_each_under_its_own_rules(version
         reason = audit(s3, [job], layers=4, mode="summary", capture_version=required)["q0"]
         assert (reason is None) is passes and (passes or "capture_version" in reason), reason
     # A split that breaks the identity fails version 4; a version-3 meta skips every version-4 rule.
-    store_capture(s3, job, cap, version=version,
-                  corrupt=lambda _r, blob: edit_npz(blob, **{BY_CLASS: np.ones((4, 2, 3))}))
+    store_edited(s3, job, cap, version=version, **{BY_CLASS: np.ones((4, 2, 3))})
     assert (audit(s3, [job], layers=4)["q0"] is None) is (version == 3)
 
 
@@ -43,7 +42,7 @@ def test_the_identity_tolerance_admits_float32_order_and_tf32_rounding() -> None
     cap, s3 = _cap(61), FakeAws()
     job = capture_job(cap)
     for factor, passes in ((1 + 4.9e-4, True), (1 + 2e-3, False)):
-        store_capture(s3, job, cap, corrupt=lambda _r, blob: edit_npz(blob, **{BY_CLASS: lambda a: a * factor}))
+        store_edited(s3, job, cap, **{BY_CLASS: lambda a: a * factor})
         assert (audit(s3, [job], layers=4)["q0"] is None) is passes, factor
 
 
@@ -71,8 +70,7 @@ def test_the_audit_refuses_a_version_4_capture_that_breaks_a_rule(name) -> None:
     field, edit, word = _V4_CORRUPTIONS[name]
     cap, s3 = _cap(60, boost=1.0), FakeAws()
     job = capture_job(cap)
-    store_capture(s3, job, cap,
-                  corrupt=lambda rank, blob: edit_npz(blob, **{field: edit}) if rank == 0 else blob)
+    store_edited(s3, job, cap, edited=[0], **{field: edit})
     reason = audit(s3, [job], layers=4)["q0"]
     assert reason is not None and reason.startswith("rank 0: ") and word in reason, reason
 

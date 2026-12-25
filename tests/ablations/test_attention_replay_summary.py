@@ -10,7 +10,7 @@ import pytest
 from smolbench.experiments import attention
 from tests.fakes import (
     GEMMA, CaptureBox, FakeAws, attention_replay, audit, audit_existing, build_jobs, capture_job, edit_npz,
-    read_mirrored, replay, set_meta, store_capture, stubs, synthetic_capture, write_run)
+    read_mirrored, replay, set_meta, store_capture, store_edited, stubs, synthetic_capture, write_run)
 
 ar = attention_replay()
 RESPONSE = 11  # response rows of a default synthetic capture
@@ -32,7 +32,7 @@ def _reason(s3, job, layers=4):
 
 
 def _corrupt_rank0(s3, job, cap, **changes):
-    store_capture(s3, job, cap, corrupt=lambda rank, blob: edit_npz(blob, **changes) if rank == 0 else blob)
+    store_edited(s3, job, cap, edited=[0], **changes)
 
 
 @pytest.mark.parametrize("array, change, word", [

@@ -5,10 +5,8 @@ import pytest
 
 from scripts.results import audit_run_completeness as audit
 from smolbench.io.results_store import default_results_uri
-from tests._paths import SCRIPTS, load_by_path
+from tests._paths import REPO_ROOT as REPO, load_by_path
 from tests.fakes import raiser
-
-REPO = SCRIPTS.parent
 
 
 def _store(default=range(30), short=None) -> SimpleNamespace:
@@ -29,8 +27,7 @@ def _main(store, monkeypatch: pytest.MonkeyPatch) -> int:
 
 
 def test_the_drivers_grid_is_audited(monkeypatch: pytest.MonkeyPatch) -> None:
-    driver = load_by_path(REPO / "notebooks" / "induction" / "run_study.py",
-                          "induction_run_study", snapshot_env=True)
+    driver = load_by_path("notebooks/induction/run_study.py", "induction_run_study", snapshot_env=True)
     assert (len(driver.MODELS), len(driver.INFO_TYPES)) == (21, 4)
     assert (driver.BASE_SEED, driver.N_REPLICATES) == (0, 30)
     store = _store()

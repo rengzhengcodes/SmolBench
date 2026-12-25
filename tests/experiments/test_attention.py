@@ -11,7 +11,8 @@ import pytest
 from smolbench.experiments import attention
 from smolbench.hosting import payloads
 from smolbench.io import objects
-from tests.fakes import CaptureBox, FakeAws, edit_npz, npz_bytes, raiser, set_fake_key, set_meta, store_capture
+from tests.fakes import (
+    CaptureBox, FakeAws, edit_npz, npz_bytes, raiser, set_fake_key, set_meta, store_capture, store_edited)
 
 
 def job(job_id: str, n_prompt: int, n_completion: int, mode: str = "mass") -> attention.Job:
@@ -268,7 +269,7 @@ def test_verify_capture_uploads_needs_every_rank_and_the_right_row_count() -> No
     assert check() == (["q0", "q1"], [])
     del s3.objects["p/run/q1.r1.npz"]  # rank 0 alone is perfect
     assert check() == (["q0"], ["q1"])
-    store_capture(s3, jobs[0], corrupt=lambda _rank, blob: edit_npz(blob, mass=lambda a: a[:, :-1]))
+    store_edited(s3, jobs[0], mass=lambda a: a[:, :-1])
     assert check() == ([], ["q0", "q1"])
 
 
@@ -302,7 +303,7 @@ def test_verify_capture_uploads_checks_the_summary_arrays_and_never_crosses_mode
                  {attention.SUMMARY_BY_CLASS_ARRAY: _one_more_head},
                  {"rows_answer": np.asarray(4, np.int64)}))):
         for edit in edits:
-            store_capture(s3, j, version=version, corrupt=lambda _rank, blob: edit_npz(blob, **edit))
+            store_edited(s3, j, version=version, **edit)
             assert not verify(s3, j), edit
     store_capture(s3, j, version=3)
     assert verify(s3, j)

@@ -37,8 +37,9 @@ def _main(cli, tmp_path, *switches, **keys) -> int:
 
 
 def _wrap(monkeypatch, cli, name, **fakes) -> dict:
-    """Run ``cli.ar.<name>`` against the fakes; return what the driver passed to it."""
+    """Run ``cli.ar.<name>`` on stubs() and fakes; return what it was passed."""
     seen, real = {}, getattr(ar, name)
+    fakes = dict(**stubs(), **fakes)  # a name given twice is a TypeError
 
     @functools.wraps(real)
     def call(*args, **kw):
@@ -47,6 +48,13 @@ def _wrap(monkeypatch, cli, name, **fakes) -> dict:
 
     monkeypatch.setattr(cli.ar, name, call)
     return seen
+
+
+def _boxed(monkeypatch, cli, **box_kw) -> tuple[FakeAws, CaptureBox, dict]:
+    """Run ``replay_model`` on a new box; return (S3, box, what was passed)."""
+    s3 = FakeAws()
+    box = CaptureBox(s3, **box_kw)
+    return s3, box, _wrap(monkeypatch, cli, "replay_model", ec2=box, s3_client_factory=lambda: s3, poll_s=0)
 
 
 def _record(monkeypatch, cli, name, report=None) -> dict:
@@ -170,7 +178,7 @@ def test_the_entropy_plot_reads_the_captures_only_when_asked(monkeypatch) -> Non
 
 def test_without_approved_the_plan_is_printed_and_nothing_is_built(cli, tmp_path, monkeypatch, capsys) -> None:
     root = _root(tmp_path)
-    seen = _wrap(monkeypatch, cli, "plan_replay", **stubs())
+    seen = _wrap(monkeypatch, cli, "plan_replay")
     for target in ("replay_model", "_default_s3_factory"):
         monkeypatch.setattr(ar, target, raiser(RAN))
     monkeypatch.setattr("boto3.session.Session", raiser(RAN))
@@ -229,9 +237,7 @@ def test_an_approved_run_passes_every_key_and_names_its_report(cli, tmp_path, mo
 
 def test_an_approved_run_prints_and_saves_its_counts_and_maps_failures_to_exit_codes(
         cli, tmp_path, monkeypatch, capsys) -> None:
-    s3 = FakeAws()
-    box = CaptureBox(s3)
-    _wrap(monkeypatch, cli, "replay_model", ec2=box, s3_client_factory=lambda: s3, poll_s=0, **stubs())
+    s3, box, _ = _boxed(monkeypatch, cli)
     root = _root(tmp_path)
 
     def main(folder):
@@ -260,9 +266,7 @@ def test_an_approved_run_prints_and_saves_its_counts_and_maps_failures_to_exit_c
 
 
 def test_a_shutdown_failure_exits_4_after_writing_the_report(cli, tmp_path, monkeypatch, capsys) -> None:
-    s3 = FakeAws()
-    box = CaptureBox(s3, shutdown_script=[RuntimeError("TerminateInstances denied")])
-    _wrap(monkeypatch, cli, "replay_model", ec2=box, s3_client_factory=lambda: s3, poll_s=0, **stubs())
+    s3, box, _ = _boxed(monkeypatch, cli, shutdown_script=[RuntimeError("TerminateInstances denied")])
     code = _main(cli, tmp_path, "--approved", results_root=_root(tmp_path))
     captured = capsys.readouterr()
     assert code == 4 and "TerminateInstances denied" in captured.err
@@ -278,9 +282,7 @@ def test_a_shutdown_failure_exits_4_after_writing_the_report(cli, tmp_path, monk
 
 
 def test_an_unverified_serve_is_refused_unless_the_key_is_given(cli, tmp_path, monkeypatch, capsys) -> None:
-    s3 = FakeAws()
-    box = CaptureBox(s3)
-    seen = _wrap(monkeypatch, cli, "replay_model", ec2=box, s3_client_factory=lambda: s3, poll_s=0, **stubs())
+    _, box, seen = _boxed(monkeypatch, cli)
     keys = {"model": DSV31, "results_root": _root(tmp_path, DSV31)}
     assert _main(cli, tmp_path, "--approved", **keys) == 1
     assert "ServeUnverified" in capsys.readouterr().err
@@ -302,7 +304,7 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
         audit_cli, tmp_path, monkeypatch, capsys, switches) -> None:
     root, s3 = _root(tmp_path), FakeAws()
     s3_uri = audit_cli.default_locations(False)[1]
-    seen = _wrap(monkeypatch, audit_cli, "audit_existing", s3_client_factory=lambda: s3, **stubs())
+    seen = _wrap(monkeypatch, audit_cli, "audit_existing", s3_client_factory=lambda: s3)
     keys = AUDIT | {"results_root": root}
     empty = _main(audit_cli, tmp_path, *switches, **keys, report_dir=tmp_path / "empty")
     assert empty == 0, "nothing captured is no failure"
@@ -351,7 +353,7 @@ def test_audit_only_passes_its_options_through_for_both_studies(audit_cli, tmp_p
 
 
 def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(cli, tmp_path, monkeypatch, capsys):
-    seen = _wrap(monkeypatch, cli, "plan_replay", **stubs())
+    seen = _wrap(monkeypatch, cli, "plan_replay")
     monkeypatch.setattr(cli.ar, "replay_model", raiser(RAN))
     keys = _horn(tmp_path, torn="{")
     other = tmp_path / "elsewhere.jsonl"

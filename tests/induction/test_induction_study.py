@@ -6,7 +6,7 @@ import string
 from types import ModuleType
 
 import pytest
-from conftest import CountingTokenizer, StubTokenizer, import_run_study
+from conftest import StubTokenizer, import_run_study
 
 from smolbench.common import study_config
 from smolbench.serving.provider import get_model_context_length
@@ -55,7 +55,7 @@ def test_the_standalone_tag_comes_from_the_config(monkeypatch: pytest.MonkeyPatc
 def test_completion_budget_reserves_the_template_and_reuses_generations_counts(
     run_study: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    tokenizer, seeds = CountingTokenizer(), range(0, 30)
+    tokenizer, seeds = StubTokenizer(), range(0, 30)
     monkeypatch.setattr(run_study, "for_model", lambda model: tokenizer)
     quizzes = [run_study.make_quizzes(seed, MODEL) for seed in run_study.probe_seeds(seeds)]
     assert {arm: len(quiz) for arm, quiz in quizzes[0].items()} == dict.fromkeys(run_study.INFO_TYPES, 9)

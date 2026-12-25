@@ -15,7 +15,7 @@ import pytest
 
 from smolbench.serving.tokenization import Tokenizer
 from tests._paths import load_by_path
-from tests.fakes import FakeAws, attention_replay, raiser
+from tests.fakes import FakeAws, attention_replay, graded_marks, raiser
 
 
 def import_run_study(
@@ -157,9 +157,11 @@ class StubTokenizer(Tokenizer):
 
     name = "stub"
     word_chars = 4  # characters per word token
+    calls = 0  # how often this instance was asked to count
 
     def count(self, text: str) -> int:
-        """Return the stub token count."""
+        """Return the stub token count and add one to ``calls``."""
+        self.calls += 1
         words, runs = re.findall(r"\S+", text), re.findall(r"\s+", text)
         tokens = sum(math.ceil(len(word) / self.word_chars) for word in words)
         return tokens + sum(map(self.space_cost, runs))
@@ -169,17 +171,6 @@ class StubTokenizer(Tokenizer):
         if len(set(run)) == 1 and len(run) > 8:
             return 1  # BPE-style run merge
         return math.ceil(len(run) / 2)
-
-
-class CountingTokenizer(StubTokenizer):
-    """The stub, recording how often it is asked."""
-
-    calls = 0
-
-    def count(self, text: str) -> int:
-        """Return the stub token count and add one to ``calls``."""
-        self.calls += 1
-        return super().count(text)
 
 
 class TruncatingTokenizer(StubTokenizer):
@@ -257,6 +248,21 @@ def fake_s3(monkeypatch: pytest.MonkeyPatch) -> FakeAws:
     client = FakeAws(append_only=True)
     monkeypatch.setattr(s3, "fresh_client", client.fresh)
     return client
+
+
+@pytest.fixture
+def evaluated(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, dict]]:
+    """Every faked ``evaluate`` call as ``(seed, quiz size, set kwargs)``."""
+    from smolbench.serving import provider
+
+    calls = []
+
+    def evaluate(quiz, model, seed, **kwargs):
+        calls.append((seed, len(quiz), {k: v for k, v in kwargs.items() if v is not None}))
+        return graded_marks(quiz, model)
+
+    monkeypatch.setattr(provider, "evaluate", evaluate)
+    return calls
 
 
 @pytest.fixture(scope="module")

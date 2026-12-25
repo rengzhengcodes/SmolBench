@@ -288,6 +288,16 @@ class Box:
         self.job_mtime_ns += 1_000_000
         os.utime(path, ns=(self.job_mtime_ns, self.job_mtime_ns))
 
+    def arm_reduced(self, job_id, mode, classes, positions=None, **fields):
+        """Arm a mass or summary job over well-formed ``classes``.
+
+        The prompt is the tokens of the classes below 3, and the gate is at the
+        last token unless ``positions`` says otherwise.
+        """
+        t = len(classes)
+        self.arm(job_id, t, [t - 1] if positions is None else positions, mode=mode,
+                 query_start=sum(c < 3 for c in classes), classes=classes, **fields)
+
     def done(self, job_id, rank=0):
         return json.loads((self.root / "done" / f"{job_id}.r{rank}.json").read_text())
 
@@ -423,7 +433,7 @@ def test_a_malformed_class_vector_never_arms_the_job(box, capsys) -> None:
         _run_forward([layer], 10)
         assert reason in capsys.readouterr().out  # this very job was read, and refused
     assert not box.uploads and not (box.root / "done").exists()
-    box.arm("c4", 10, [9], seq=5, mode="summary", query_start=5, classes=[0] * 5 + [3, 3, 4, 4, 4])
+    box.arm_reduced("c4", "summary", [0] * 5 + [3, 3, 4, 4, 4], seq=5)
     _run_forward([layer], 10)
     box.ok("c4")
 
@@ -472,21 +482,19 @@ def _scenario(box, monkeypatch, kind, chunk_rows=5):
 
 def _eager_row_stats(ref, query_start, classes):
     """Eager float64 ``pe [P, H]`` (NaN without prompt mass), its split ``[P, H, 3]``, entropy, mass."""
-    t = len(classes)
-    rows, sink = ref(list(range(query_start, t)))
+    rows, sink = ref(list(range(query_start, len(classes))))
     rows = rows.double()
     cls = torch.tensor(classes)
     prompt = rows[..., :query_start]
     total = prompt.sum(-1, keepdim=True)
-    renorm = torch.where(total > 0, prompt / torch.where(total > 0, total, torch.ones_like(total)),
-                         torch.zeros_like(prompt))
-    terms = -torch.where(renorm > 0, renorm * torch.log(renorm), torch.zeros_like(renorm))
+    # entr(x) is -x ln x, and 0 at 0.
+    terms = torch.special.entr(prompt / torch.where(total > 0, total, 1.0))
     pe_c = torch.stack([terms[..., cls[:query_start] == c].sum(-1) for c in range(3)], dim=-1)
-    pe = torch.where(total[..., 0] > 0, terms.sum(-1), torch.full_like(total[..., 0], float("nan")))
+    pe = torch.where(total[..., 0] > 0, terms.sum(-1), float("nan"))
     full = rows if sink is None else torch.cat([rows, sink.double()[..., None]], dim=-1)
-    ent = -torch.where(full > 0, full * torch.log(full), torch.zeros_like(full)).sum(-1)
-    onehot = torch.zeros(t, 4, dtype=torch.float64)
-    onehot[torch.arange(t), cls.clamp(max=3)] = 1.0  # class 4 counts as 3
+    ent = torch.special.entr(full).sum(-1)
+    # Class 4 counts as 3.
+    onehot = torch.nn.functional.one_hot(cls.clamp(max=3), 4).double()
     return pe, pe_c, ent, torch.einsum("phn,nc->phc", rows, onehot)
 
 
@@ -494,7 +502,7 @@ def _eager_row_stats(ref, query_start, classes):
 def test_mass_mode_reduces_every_response_row_like_the_eager_reference(box, monkeypatch, kind, chunk_rows):
     """Per-class mass, entropy, sink and prompt entropy; 8 and 4 divide the 16 and 12 rows exactly."""
     layers, t, qs, classes, positions, run = _scenario(box, monkeypatch, kind, chunk_rows)
-    box.arm("m1", t, positions, mode="mass", query_start=qs, classes=classes)
+    box.arm_reduced("m1", "mass", classes, positions)
     refs = run()
 
     box.ok("m1")
@@ -540,7 +548,7 @@ def test_prompt_entropy_is_nan_once_the_window_has_slid_past_the_prompt(box) -> 
     """Window w admits keys j >= p - (w - 1): row i = p - query_start sees a prompt key iff i < w - 1."""
     w = 9
     layers = [_attn(0, d=16, window=w), _attn(1, d=16)]
-    box.arm("pe2", T, [T - 1], mode="mass", query_start=QS, classes=[0] * QS + [3] * (T - QS))
+    box.arm_reduced("pe2", "mass", [0] * QS + [3] * (T - QS))
     _run_forward(layers, T, 16, seed=7)
     npz = box.npz("pe2")
     windowed, glob = (npz["prompt_entropy"][i].astype(np.float32) for i in (0, 1))  # [P, H]
@@ -556,7 +564,7 @@ def test_prompt_entropy_is_nan_once_the_window_has_slid_past_the_prompt(box) -> 
 def test_without_a_prompt_prompt_entropy_is_nan_in_mass_and_zero_in_summary(box) -> None:
     layer = _attn(0)
     for seq, mode in enumerate(("mass", "summary"), 1):
-        box.arm(mode, 12, [11], seq=seq, mode=mode, query_start=0, classes=[3] * 12)
+        box.arm_reduced(mode, mode, [3] * 12, seq=seq)
         _run_forward([layer], 12, seed=2)
     pe = box.npz("mass")["prompt_entropy"]
     assert pe.shape == (1, 12, 4) and np.isnan(pe).all()
@@ -589,9 +597,9 @@ def _assert_summary_matches_mass(mass, summary, classes, query_start):
 
 @pytest.mark.parametrize("kind", ["mha", "mla"])
 def test_summary_mode_equals_the_float64_sums_of_the_mass_mode_rows(box, monkeypatch, kind) -> None:
-    _layers, t, qs, classes, positions, run = _scenario(box, monkeypatch, kind)
+    _layers, _t, qs, classes, positions, run = _scenario(box, monkeypatch, kind)
     for seq, mode in enumerate(("mass", "summary"), 1):
-        box.arm(mode, t, positions, seq=seq, mode=mode, query_start=qs, classes=classes)
+        box.arm_reduced(mode, mode, classes, positions, seq=seq)
         run()
         box.ok(mode)
     summary = box.npz("summary")
@@ -606,7 +614,7 @@ def test_summary_mode_equals_the_float64_sums_of_the_mass_mode_rows(box, monkeyp
 
 def test_summary_npz_holds_sums_not_rows_and_the_meta_names_the_mode(box) -> None:
     t, qs, classes = 20, 12, [0] * 12 + [3] * 8
-    box.arm("s", t, [t - 1], mode="summary", query_start=qs, classes=classes)
+    box.arm_reduced("s", "summary", classes)
     _run_forward([_attn(0, 4, 2), _attn(1, 4, 2, window=5)], t, seed=1)
     assert box.ok("s")["gate_max_rel"] < 3e-2
     npz, meta = box.npz("s"), box.meta("s")
@@ -637,7 +645,7 @@ def test_summary_npz_holds_sums_not_rows_and_the_meta_names_the_mode(box) -> Non
 def _assert_by_class_matches_eager(npz, li, ref, query_start, classes, atol=None):
     pe, pe_c, ent, mass = _eager_row_stats(ref, query_start, classes)
     defined = ~torch.isnan(pe)
-    want = torch.where(defined[..., None], pe_c, torch.zeros_like(pe_c)).sum(0).numpy()
+    want = torch.where(defined[..., None], pe_c, 0.0).sum(0).numpy()
     got = npz["sum_prompt_entropy_by_class"][li]
     n = defined.sum(0).numpy()
     np.testing.assert_array_equal(npz["n_prompt_entropy"][li], n)
@@ -665,7 +673,7 @@ def test_summary_class_split_equals_a_direct_eager_computation(box, monkeypatch,
         run = functools.partial(_run_mla_forward, layers, t, seed=8)
     heads = layers[0].num_heads
     monkeypatch.setattr(box.plugin, "MASS_CHUNK_ELEMENTS", heads * t * chunk_rows)
-    box.arm("bc", t, [t - 1], mode="summary", query_start=query_start, classes=classes)
+    box.arm_reduced("bc", "summary", classes)
     refs = run()
     box.ok("bc")
     npz = box.npz("bc")
@@ -682,7 +690,7 @@ def test_summary_class_split_equals_a_direct_eager_computation(box, monkeypatch,
 def test_summary_class_split_of_a_job_with_no_class_1_token_has_a_zero_class_1_column(box) -> None:
     t, qs = 24, 14
     classes = [0] * 12 + [2] * 2 + [3] * 10
-    box.arm("n1", t, [t - 1], mode="summary", query_start=qs, classes=classes)
+    box.arm_reduced("n1", "summary", classes)
     refs = _run_forward([_attn(0, 4, 2), _attn(1, 4, 2, window=4)], t, seed=4)
     npz = box.npz("n1")
     assert (npz["sum_prompt_entropy_by_class"][..., 1] == 0.0).all()
@@ -701,7 +709,7 @@ def test_class_4_labels_leave_every_existing_array_identical(box, monkeypatch) -
     jobs = [("m3", "mass", plain), ("m4", "mass", labelled),
             ("s3", "summary", plain), ("s4", "summary", labelled)]
     for seq, (job_id, mode, classes) in enumerate(jobs, 1):
-        box.arm(job_id, t, [t - 1], seq=seq, mode=mode, query_start=qs, classes=classes)
+        box.arm_reduced(job_id, mode, classes, seq=seq)
         _run_forward(layers, t, seed=12)
         box.ok(job_id)
     for a, b, version in (("m3", "m4", 2), ("s3", "s4", 4)):
@@ -724,7 +732,7 @@ def test_answer_sums_equal_the_all_rows_computation_restricted_to_class_4_rows(b
     monkeypatch.setattr(box.plugin, "MASS_CHUNK_ELEMENTS", 4 * 36 * 5)  # the answer straddles chunks
     layers = [_attn(0, 4, 2), _attn(1, sinks=torch.linspace(-1.5, 3.0, 4)), _attn(2, 4, 2, window=12)]
     classes = [0] * 9 + [1] * 7 + [2] * 2 + [3] * (t - qs - n_answer) + [4] * n_answer
-    box.arm("ans", t, [t - 1, 25], mode="summary", query_start=qs, classes=classes)
+    box.arm_reduced("ans", "summary", classes, [t - 1, 25])
     refs = _run_forward(layers, t, seed=21)
     box.ok("ans")
     npz = box.npz("ans")
@@ -798,8 +806,7 @@ def test_mla_two_rank_split_concatenates_to_the_full_model(monkeypatch, tmp_path
     gen = torch.Generator().manual_seed(21)
     weight = (torch.randn(4 * (4 + 3), 5, generator=gen) * 5 ** -0.5).to(torch.bfloat16)
     q, kv_c, k_pe = _bf16(gen, t, 4, 6), _bf16(gen, t, 5), _bf16(gen, t, 1, 2)
-    full = types.SimpleNamespace(num_heads=4, qk_nope_head_dim=4, v_head_dim=3, scale=0.37,
-                                 kv_b_proj=_KVBProj(weight))
+    full = _mla(0, heads=4, weight=weight)
     ref, _ = _mla_reference_rows(full, q, kv_c, k_pe, positions)  # [P, 4, T]
 
     per_rank = []
@@ -820,17 +827,16 @@ def test_summary_class_split_of_two_ranks_concatenates_to_the_full_model(monkeyp
     gen = torch.Generator().manual_seed(31)
     q, k, v = (_bf16(gen, t, 4 * d) for _ in range(3))
     classes = [0] * 6 + [1] * 7 + [2] * 2 + [3] * 11
+    ref = functools.partial(_reference_rows, _attn(0, d=d), q, k)
     per_rank = []
     for rank, box in _rank_boxes(monkeypatch, tmp_path):
         layer = _attn(0, 2, 2, d)
-        box.arm("tp2s", t, [t - 1], tp=2, mode="summary", query_start=qs, classes=classes)
+        box.arm_reduced("tp2s", "summary", classes, tp=2)
         cols = slice(rank * 2 * d, (rank + 1) * 2 * d)
         layer.forward(q[:, cols].contiguous(), k[:, cols].contiguous(), v[:, cols].contiguous())
         box.ok("tp2s", rank)
         per_rank.append(box.npz("tp2s", rank)["sum_prompt_entropy_by_class"][0])
-    impl = types.SimpleNamespace(scale=d ** -0.5, logits_soft_cap=0.0, sinks=None)
-    full = types.SimpleNamespace(num_heads=4, num_kv_heads=4, head_size=d, sliding_window=None, impl=impl)
-    _, pe_c, _, _ = _eager_row_stats(functools.partial(_reference_rows, full, q, k), qs, classes)
+    _, pe_c, _, _ = _eager_row_stats(ref, qs, classes)
     np.testing.assert_allclose(np.concatenate(per_rank, axis=0), pe_c.sum(0).numpy(), rtol=1e-4, atol=1e-4)
 
 

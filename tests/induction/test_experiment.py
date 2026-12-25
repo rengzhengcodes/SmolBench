@@ -14,7 +14,7 @@ from smolbench.io.results_store import LocalResultsStore
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import CONDITIONS
 from smolbench.serving import provider
-from tests.fakes import graded_marks, make_quizzes, stub_study
+from tests.fakes import make_quizzes, stub_study
 
 NO_KWARGS = {"extra_args": None, "max_parallel": None, "request_timeout": None}
 SOME_KWARGS = {"extra_args": {"max_completion_tokens": 64}, "max_parallel": 8}
@@ -65,12 +65,11 @@ def test_importing_experiment_does_not_import_the_lifecycle_or_boto3():
     assert subprocess.run([sys.executable, "-c", code], cwd=repo_root(), check=False).returncode == 0
 
 
-def test_replicates_are_built_per_seed_and_stored_per_arm(monkeypatch, exp, tmp_path):
+def test_replicates_are_built_per_seed_and_stored_per_arm(exp, evaluated, tmp_path):
     calls = []
     exp = dataclasses.replace(exp, make_quizzes=lambda seed, model: calls.append((seed, model))
                               or make_quizzes(seed, model))
     exp.harness.__dict__["store"] = LocalResultsStore(tmp_path)  # a frozen dataclass's cached property
-    monkeypatch.setattr(provider, "evaluate", lambda quiz, model, seed, **kwargs: graded_marks(quiz, model))
     exp.harness.run_replicates("stub-model")
     assert calls == [(seed, "stub-model") for seed in (0, 1, 2)]
     stored = {str(p.relative_to(tmp_path)): [m.query for m in read_marks(p).marks] for p in tmp_path.rglob("*.yaml")}

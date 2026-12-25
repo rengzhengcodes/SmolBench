@@ -24,7 +24,8 @@ from smolbench.io.result_files import marks_from_yaml
 from tests.fakes import (
     CONFIG, DS_SPECIALS, DSV31, GEMMA, NEMO, PAD, S3_PREFIX, S3_URI, STAMP_A, STAMP_B, CaptureBox,
     CharTokenizer, FakeAws, attention_replay, audit, audit_existing, build_jobs, cached_checkpoint, chat_template,
-    client_error, edit_npz, job_capture, raiser, replay, set_meta, store_capture, stubs, write_results, write_run)
+    client_error, edit_npz, job_capture, raiser, replay, set_meta, store_capture, store_edited, stubs,
+    write_results, write_run)
 
 ar = attention_replay()
 _MIRROR_CONFIG = {"num_hidden_layers": 3, "num_attention_heads": 4}
@@ -652,11 +653,6 @@ def test_a_job_over_the_capture_context_is_recorded_as_excluded_and_never_sent(t
     assert sorted(statuses) == ["excluded_over_context", "verified"]
 
 
-def _corrupt(s3: FakeAws, job: attention.Job, cap: dict | None = None, **edits) -> None:
-    """Store ``job`` again with the arrays of both ranks edited."""
-    store_capture(s3, job, cap, corrupt=lambda _rank, blob: edit_npz(blob, **edits))
-
-
 def _with_cell(cell: tuple[int, int, int], value: float):
     """An edit of one ``[layer, row, head]`` cell."""
     def edit(a):
@@ -693,7 +689,7 @@ def test_arrays_all_checks_every_job_and_rejects_identical_rank_mass(tmp_path) -
     def read_npz() -> set[str]:
         return {c["Key"] for c in s3.sent("get_object") if c["Key"].endswith(".npz")}
 
-    _corrupt(s3, victim, entropy=_with_cell((0, -1, 0), 40.0))
+    store_edited(s3, victim, entropy=_with_cell((0, -1, 0), 40.0))
     assert audit(s3, jobs, arrays="sample")[victim.job_id] is None  # the sample never looked at its arrays
     assert attention.rank_keys(victim.key, 0)[0] not in read_npz()
     s3.calls.clear()
@@ -706,7 +702,7 @@ def test_arrays_all_checks_every_job_and_rejects_identical_rank_mass(tmp_path) -
     result = audit(s3, jobs)
     assert result[victim.job_id] and "rank 1 duplicates rank 0" in result[victim.job_id], result
     assert result[jobs[0].job_id] is None and result[jobs[2].job_id] is None
-    _corrupt(s3, victim, classes=lambda a: a[::-1])
+    store_edited(s3, victim, classes=lambda a: a[::-1])
     assert "classes differ" in audit(s3, jobs)[victim.job_id]
 
 
@@ -717,15 +713,15 @@ def test_the_audit_rejects_prompt_entropy_that_is_nan_or_out_of_range(tmp_path) 
     assert np.isnan(cap["prompt_entropy"][0, 1:]).all() and not np.isnan(cap["prompt_entropy"][0, 0]).any()
     store_capture(s3, job, cap)
     assert audit(s3, [job])[job.job_id] is None
-    _corrupt(s3, job, cap, prompt_entropy=_with_cell((0, 0, 0), np.nan))
+    store_edited(s3, job, cap, prompt_entropy=_with_cell((0, 0, 0), np.nan))
     reason = audit(s3, [job])[job.job_id]
     assert reason and "prompt_entropy" in reason and "row 0" in reason, reason
     for value, word in ((math.log(int(job.query_start)) + 0.2, "above"), (-0.05, "below"), (np.inf, "inf")):
-        _corrupt(s3, job, prompt_entropy=_with_cell((1, 0, 1), value))
+        store_edited(s3, job, prompt_entropy=_with_cell((1, 0, 1), value))
         reason = audit(s3, [job])[job.job_id]
         assert reason and "prompt_entropy" in reason and word in reason.lower(), reason
     for array_edit, word in ((None, "no prompt_entropy"), (lambda a: a[:, :, :1], "shape")):
-        _corrupt(s3, job, cap, prompt_entropy=array_edit)
+        store_edited(s3, job, cap, prompt_entropy=array_edit)
         assert word in audit(s3, [job])[job.job_id]
     store_capture(s3, job, cap)
     set_meta(s3, job, 0, rows_shape=[2, 1, 2, 4])
@@ -753,7 +749,7 @@ def test_the_mass_audit_rejects_a_value_the_geometry_forbids(tmp_path, cap_kw, e
     cap = job_capture(job, **cap_kw)
     store_capture(s3, job, cap)
     assert audit(s3, [job]) == {job.job_id: None}
-    _corrupt(s3, job, cap, **edits)
+    store_edited(s3, job, cap, **edits)
     reason = audit(s3, [job])[job.job_id]
     assert reason and word in reason.lower() and ("mass" in word or "prompt_entropy" in reason), reason
 
@@ -768,10 +764,10 @@ def test_the_mass_audit_accepts_the_extremes_and_an_old_version(tmp_path) -> Non
         store_capture(s3, job, cap)
         assert audit(s3, [job]) == {job.job_id: None}
     # Row i attends query_start + i + 1 keys, so its entropy is at most the log of that.
-    _corrupt(s3, job, uniform, entropy=_with_cell((1, 0, 1), math.log(q + 2) + 0.2))
+    store_edited(s3, job, uniform, entropy=_with_cell((1, 0, 1), math.log(q + 2) + 0.2))
     assert "entropy" in audit(s3, [job])[job.job_id]
     # Version 1 has no prompt entropy: valid unless version 2 is required.
-    store_capture(s3, job, version=1, corrupt=lambda _r, blob: edit_npz(blob, prompt_entropy=None))
+    store_edited(s3, job, version=1, prompt_entropy=None)
     assert audit(s3, [job]) == {job.job_id: None}
     assert "capture_version" in audit(s3, [job], capture_version=2)[job.job_id]
 
@@ -783,7 +779,7 @@ def _mixed_store(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
     for job in jobs:
         store_capture(s3, job)
     set_meta(s3, jobs[1], 1, rank=0)
-    _corrupt(s3, jobs[5], mass=lambda a: a * 0 + [1.5, -0.5, 0, 0], sink=lambda a: a * 0)
+    store_edited(s3, jobs[5], mass=lambda a: a * 0 + [1.5, -0.5, 0, 0], sink=lambda a: a * 0)
     return s3, jobs
 
 
@@ -854,7 +850,7 @@ def test_the_audit_rejects_a_well_formed_but_wrong_prompt_entropy(tmp_path, name
         # Heads alternate between flat and peaked rows, so that they differ clearly.
         cap = job_capture(job, seed, layers=_SYNTH_LAYERS, boost=boost, scale=(0.3, 4.0))
         s3 = FakeAws()
-        _corrupt(s3, job, cap, prompt_entropy=lambda pe: edit(pe.astype(np.float64)).astype(np.float16))
+        store_edited(s3, job, cap, prompt_entropy=lambda pe: edit(pe.astype(np.float64)).astype(np.float16))
         reason = audit(s3, [job], layers=len(_SYNTH_LAYERS))[job.job_id]
         assert reason and "prompt_entropy" in reason and "(layer " in reason, (name, seed, reason)
         if name != "constant_everywhere":
@@ -1166,8 +1162,8 @@ def _mirror_and_read(s3: FakeAws, mirror: Path) -> dict:
 @pytest.mark.usefixtures("no_ec2")
 def test_audit_existing_audits_and_records_captures_that_were_never_audited(tmp_path, caplog) -> None:
     s3, jobs = _stored(tmp_path)
-    store_capture(s3, jobs[0], version=1,  # an old capture, audited as version 1
-                  corrupt=lambda _r, blob: edit_npz(blob, prompt_entropy=None))
+    # An old capture, audited as version 1.
+    store_edited(s3, jobs[0], version=1, prompt_entropy=None)
     set_meta(s3, jobs[1], 0, n_tokens=999)
     assert _mirror_and_read(s3, tmp_path / "before") == {}  # the state the function exists to repair
     with caplog.at_level(logging.WARNING):

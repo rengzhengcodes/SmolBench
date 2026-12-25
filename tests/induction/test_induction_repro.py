@@ -133,7 +133,7 @@ def test_only_the_public_bucket_is_read_without_credentials(monkeypatch):
 
 
 def test_results_script_checks_the_data_then_writes_the_tables(data, tmp_path, capsys):
-    mod = load_by_path(NOTEBOOKS / "induction" / "analysis" / "induction_results.py", "induction_results")
+    mod = load_by_path("notebooks/induction/analysis/induction_results.py", "induction_results")
     assert mod.spread_of(0.1, 30, "ci") == pytest.approx(2.045 * 0.1 / 30**0.5)
     assert mod.spread_of(0.1, 30, "2sd") == pytest.approx(0.2)
     assert mod.spread_of(0.1, 4, "ci") == pytest.approx(3.182 * 0.1 / 2)

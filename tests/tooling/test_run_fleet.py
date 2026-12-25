@@ -13,17 +13,15 @@ from typing import Any
 
 import pytest
 
-from smolbench.common import Mark, Marks
 from smolbench.hosting import instances
 from smolbench.hosting import lifecycle as ec2
 from smolbench.hosting.fleet import jobs, lanes as laneruns, policy, shards as shardruns, status, teardown
 from smolbench.hosting.fleet import supervisor as sup
 from smolbench.serving import vllm as specs
 from smolbench.storage import s3
-from smolbench.common.quiz import COMPLIANT
 from smolbench.common.study_config import load_study_config, roster_keys, tag_for
 from tests._paths import NOTEBOOKS, REPO_ROOT, SCRIPTS, load_by_path
-from tests.fakes import FakeAws, _argv
+from tests.fakes import FakeAws, _argv, compliant_marks
 
 fleet, shards = (
     load_by_path(SCRIPTS / "fleet" / f"{stem}.py", f"_scaling_{stem}", snapshot_env=True, on_path=True)
@@ -250,9 +248,7 @@ def test_the_reclaim_patterns_match_what_ec2_and_the_driver_log() -> None:
 def test_reasoning_fraction(
         contents: dict[str, list[tuple[str | None, str]]], expected: float | None) -> None:
     landed = {
-        info: Marks(model="gemma-4-e2b", marks=tuple(
-            Mark(query="q", answer=1, response=response, score=1, reasoning=trace, compliance=COMPLIANT)
-            for trace, response in pairs))
+        info: compliant_marks("gemma-4-e2b", (("q", 1, response, 1, trace) for trace, response in pairs))
         for info, pairs in contents.items()
     }
     store = SimpleNamespace(exists=lambda addr: addr.info in landed,
@@ -564,9 +560,9 @@ def test_a_store_outage_leaves_the_lane_unchecked_instead_of_halting_it(
 
 def test_a_lane_that_does_not_think_is_halted_and_stopped(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    mark = Mark(query="q", answer=1, response="1", score=1, reasoning=None, compliance=COMPLIANT)
     monkeypatch.setattr(fleet, "build_results_store", lambda: SimpleNamespace(
-        exists=lambda _addr: True, load_marks=lambda _addr: Marks(model="gemma-4-e2b", marks=(mark,))))
+        exists=lambda _addr: True,
+        load_marks=lambda _addr: compliant_marks("gemma-4-e2b", [("q", 1, "1", 1, None)])))
     lanes = _lane_fleet(tmp_path, "gemma-4-e2b")
     stopped = []
     run = lanes.runs["gemma-4-e2b"]

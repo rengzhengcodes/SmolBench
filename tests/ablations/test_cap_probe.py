@@ -69,7 +69,6 @@ def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(probe
     runtime = FakeAws(replies={"converse_stream": lambda **_kw: {"stream": events}})
     monkeypatch.setattr("boto3.client", lambda service, region_name, config: runtime.fresh(service, region_name))
     monkeypatch.setattr("dotenv.load_dotenv", lambda *_a: False)
-    monkeypatch.delitem(sys.modules, "smolbench_horn_bedrock_sweep", raising=False)
     assert probe.main(argv("converse", "us-east-2", arm="pad")) == 0
     assert runtime.sent("fresh_client") == [{"service": "bedrock-runtime", "region": "us-east-2"}]
     (call,) = runtime.sent("converse_stream")

@@ -15,6 +15,7 @@ from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import write_rows
 
 MODEL = "gemma-4-e2b"
+MAKE_FIGURES = "notebooks/deduction/analysis/make_figures.py"
 
 
 @pytest.fixture()
@@ -65,8 +66,7 @@ def test_make_figures_writes_both_scorings(data, tmp_path):
     pytest.importorskip("matplotlib")
     folder, rows = data
     out = tmp_path / "out"
-    script = REPO_ROOT / "notebooks" / "deduction" / "analysis" / "make_figures.py"
-    make_figures = load_by_path(script, "make_figures", on_path=True)
+    make_figures = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
     assert make_figures.main(_argv(tmp_path, data=str(folder), out=str(out))) == 0
     for mode in ("iclr", "default"):
         arms = json.loads((out / mode / "horn_summary.json").read_text())["models"][MODEL]["arms"]
@@ -89,8 +89,7 @@ def test_make_figures_without_a_low_density_arm(data, tmp_path):
     pytest.importorskip("matplotlib")
     folder, rows = data
     write_rows(folder / "horn" / "rows" / f"{MODEL}.jsonl", [r for r in rows if r["arm"] != "both"])
-    script = REPO_ROOT / "notebooks" / "deduction" / "analysis" / "make_figures.py"
-    make_figures = load_by_path(script, "make_figures", on_path=True)
+    make_figures = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
     out = tmp_path / "out"
     keys = {"data": str(folder), "out": str(out), "scoring": ["iclr"]}
     assert make_figures.main(_argv(tmp_path, **keys)) == 1, "the changed file fails the MANIFEST check"
@@ -100,7 +99,7 @@ def test_make_figures_without_a_low_density_arm(data, tmp_path):
 
 def test_the_figure_scripts_declare_their_runs():
     folder = REPO_ROOT / "notebooks" / "deduction" / "analysis"
-    mf = load_by_path(folder / "make_figures.py", "make_figures", on_path=True)
+    mf = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
     run = load_run(folder / "configs" / "iclr.yaml", "figures", mf.FiguresRun)
     assert run.scoring == ["iclr", "default"] and not run.skip_check
     assert mf.FiguresRun(data="d").out == mf.horn_results.OUT

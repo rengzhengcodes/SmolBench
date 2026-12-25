@@ -5,7 +5,7 @@ import math
 import re
 
 import pytest
-from conftest import CountingTokenizer, StubTokenizer
+from conftest import StubTokenizer
 from tests.induction._periodic import NUMERIC_PROMPTER, POSITIVE_ARMS
 
 from smolbench.induction import periodic
@@ -113,7 +113,7 @@ def test_a_rendered_prompt_continues_with_longer_labels():
 
 def test_the_filler_search_starts_from_the_previous_querys_line_count():
     """Each call tokenizes a whole prompt, so the calls for one replicate of nine questions are pinned."""
-    tok = CountingTokenizer()
+    tok = StubTokenizer()
     render(PeriodicConfig(n=9, labels=9, seed=0), tok)
     assert tok.calls == 99
 
