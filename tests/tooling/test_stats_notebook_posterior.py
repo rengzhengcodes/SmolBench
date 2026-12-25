@@ -2,21 +2,51 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
+import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
+from tests._paths import NOTEBOOKS, REPO_ROOT
 from tests.analysis._trees import build_tree, power_analysis, study_design
-from tests.tooling._notebook_cells import cell_source, load_notebook, run_cell
 
 import posterior_power as stats  # isort: skip  # _trees puts the analysis folder on sys.path
 
+STATS_NB = NOTEBOOKS / "statistical_analyses.ipynb"
 N_HARM = study_design.N_HARMONICS
 N_TESTS = len(stats.build_posterior_contrasts(study_design.MODELS, study_design.INFOS))
 ALPHA_POSTERIOR = study_design.ALPHA / N_TESTS
+
+
+def load_notebook() -> dict:
+    """Parse ``statistical_analyses.ipynb``."""
+    return json.loads(STATS_NB.read_text())
+
+
+def cell_source(nb: dict, needle: str) -> str:
+    """Return the unique cell containing `needle`; indexes can silently drift."""
+    sources = ["".join(cell["source"]) for cell in nb["cells"]]
+    hits = [source for source in sources if needle in source]
+    assert len(hits) == 1, f"expected exactly one cell containing {needle!r}, got {len(hits)}"
+    return hits[0]
+
+
+def run_cell(source: str, namespace: dict, cwd: Path = REPO_ROOT) -> str:
+    """Execute one cell from `cwd` in `namespace`; return what it printed."""
+    # dont_inherit: this file's __future__ import must not reach the cell.
+    code = compile(source, str(STATS_NB), "exec", dont_inherit=True)
+    sink = io.StringIO()
+    with patch.object(sys, "path", list(sys.path)):
+        with contextlib.chdir(cwd), contextlib.redirect_stdout(sink):
+            exec(code, namespace)  # pylint: disable=exec-used
+    return sink.getvalue()
 
 
 @pytest.fixture(scope="module")
