@@ -111,10 +111,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         agg["objects"] += 1
         agg["bytes"] += size
 
-    total_objects = len(rows)
     total_bytes = sum(size for _key, size in rows)
     logging.info(
-        f"{total_objects} object(s), {total_bytes/1e9:.2f} GB across "
+        f"{len(rows)} object(s), {total_bytes/1e9:.2f} GB across "
         f"{len(per_model)} model(s), 1 leg -> s3://{bucket}/{run.dest}/"
     )
     for name, agg in sorted(per_model.items()):
@@ -130,18 +129,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # Two S3 round trips per copy (copy, then verify) is pure network wait, so
     # threads are the right tool.
     counts = collections.Counter()
-    done = 0
 
     def _one(item: Tuple[str, int]) -> str:
         key, size = item
         return copy_one(client, bucket, key, f"{run.dest}/{key}", size)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=run.workers) as pool:
-        for result in pool.map(_one, rows):
+        for done, result in enumerate(pool.map(_one, rows), 1):
             counts[result] += 1
-            done += 1
             if done % 5000 == 0:
-                logging.info(f"  {done}/{total_objects} ... ({dict(counts)})")
+                logging.info(f"  {done}/{len(rows)} ... ({dict(counts)})")
 
     # Tracks keys actually written, not `PROVENANCE_DOCS` itself, so a doc
     # missing from disk is visible in MANIFEST.json instead of claimed present.
@@ -161,7 +158,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     manifest = {
         "snapshot_prefix": run.dest,
         "source_bucket": bucket,
-        "total_objects": total_objects,
+        "total_objects": len(rows),
         "total_bytes": total_bytes,
         "copied": counts["copied"],
         "skipped_already_present": counts["skipped"],

@@ -22,9 +22,6 @@ from smolbench.common.study_config import load_study_config
 from smolbench.io.result_files import marks_from_yaml, marks_to_yaml, read_marks, write_marks
 from smolbench.storage.results import Cell, Cells, S3RunLog, file_run, parse_seed_dir, survivors
 
-# Keep local retirement names consistent with the deduction layout.
-LOCAL_SUPERSEDED_INFIX = ".SUPERSEDED-"
-
 
 def resolve_results_location() -> tuple[str, str]:
     """Resolve the S3 ``(bucket, base_prefix)`` for tools that address the bucket directly.
@@ -62,9 +59,8 @@ def results_region() -> Optional[str]:
 def default_results_uri() -> str:
     """Return the committed project's canonical results URI."""
     results = load_study_config().results
-    if not results.base_prefix:
-        return f"s3://{results.bucket}"
-    return f"s3://{results.bucket}/{results.base_prefix}"
+    uri = f"s3://{results.bucket}"
+    return f"{uri}/{results.base_prefix}" if results.base_prefix else uri
 
 
 def utcnow() -> datetime:
@@ -92,12 +88,10 @@ def experiment_name(results_dir: Path, prefix: str = "") -> str:
         results_dir: Results directory under ``repo_root()``.
         prefix: Optional prefix folded into the experiment segment (trailing ``"_"`` stripped).
     """
-    rel = results_dir.resolve().relative_to(repo_root())
-    parts = rel.parts
+    parts = results_dir.resolve().relative_to(repo_root()).parts
     if len(parts) == 3 and parts[0] == "notebooks" and parts[2] == "results":
-        base = parts[1]
-    else:
-        base = "" if rel == Path(".") else rel.as_posix()
+        parts = parts[1:2]
+    base = "/".join(parts)
     if not prefix:
         return base
     sub = prefix[:-1] if prefix.endswith("_") else prefix
@@ -157,8 +151,8 @@ class ResultsStore(abc.ABC):
         marker-blind resume check.
 
         Args:
-            model: S3 key dimension; ``None`` yields ``[]``.
-            tag: Local key dimension.
+            model: S3 key dimension; ``None`` yields ``[]``. Ignored locally.
+            tag: Local key dimension; ignored by S3.
             info: Condition information dimension.
 
         Returns:
@@ -192,16 +186,10 @@ class LocalResultsStore(ResultsStore):
     #: Namespace prefix for directory names.
     prefix: str = ""
 
-    def _dirname(self, tag: str, info: str) -> str:
-        return f"{self.prefix}{tag}_{info}"
-
     def path(self, addr: ReplicateAddress) -> Path:
-        """Return the replicate file path for ``addr``.
-
-        Returns:
-            ``{root}/{prefix}{tag}_{info}/rep_{seed}.yaml``.
-        """
-        return self.root / self._dirname(addr.tag, addr.info) / f"rep_{addr.seed}.yaml"
+        """Return the replicate file path for ``addr``."""
+        lane = self.root / f"{self.prefix}{addr.tag}_{addr.info}"
+        return lane / f"rep_{addr.seed}.yaml"
 
     def exists(self, addr: ReplicateAddress) -> bool:
         """Return whether the local result file exists."""
@@ -220,19 +208,12 @@ class LocalResultsStore(ResultsStore):
         return read_marks(self.path(addr))
 
     def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
-        """List sorted seeds from local ``rep_*.yaml`` files.
-
-        Malformed and superseded filenames fail integer parsing and are skipped.
-
-        Args:
-            model: Ignored by the local store.
-        """
-        dirpath = self.root / self._dirname(tag, info)
+        """List local seeds, skipping malformed and superseded file names."""
+        lane = self.path(ReplicateAddress(tag, info, seed=0)).parent
         seeds: set[int] = set()
-        for path in dirpath.glob("rep_*.yaml"):
-            seed_str = path.stem[len("rep_") :]
+        for path in lane.glob("rep_*.yaml"):
             try:
-                seeds.add(int(seed_str))
+                seeds.add(int(path.stem[len("rep_") :]))
             except ValueError:
                 continue
         return sorted(seeds)
@@ -242,19 +223,13 @@ class LocalResultsStore(ResultsStore):
 
         Same-microsecond supersedes share a destination, preserving the one-file-per-address
         layout; the bytes survive on disk, so an operator can restore them by renaming back.
-
-        Args:
-            reason: Logged only, at INFO level.
-
-        Returns:
-            Number of retired local runs: zero or one.
         """
         path = self.path(addr)
         if not path.exists():
             return 0
-        retired = path.with_name(
-            f"{path.stem}{LOCAL_SUPERSEDED_INFIX}{format_run_ts(utcnow())}.yaml"
-        )
+        stamp = format_run_ts(utcnow())
+        # Lean deduction runs were retired under a SUPERSEDED-<stamp> name too.
+        retired = path.with_name(f"{path.stem}.SUPERSEDED-{stamp}.yaml")
         os.replace(path, retired)
         logging.info(f"LocalResultsStore.supersede_all: {path} -> {retired} ({reason})")
         return 1
@@ -298,7 +273,7 @@ def earliest_local_runs(model_dir: Path) -> dict[tuple[int, str], Path]:
 class S3ResultsStore(ResultsStore):
     """Store immutable replicate runs in an S3 log.
 
-    Supersession uses sibling markers; presence checks remain marker-blind to avoid re-billing.
+    A write at an address without a model raises ``ValueError``.
     """
 
     #: S3 bucket name.
@@ -323,32 +298,22 @@ class S3ResultsStore(ResultsStore):
         return self._log.client()
 
     def exists(self, addr: ReplicateAddress) -> bool:
-        """Return whether an S3 run or marker exists; ``None`` model returns ``False``.
-
-        Listing avoids treating credential failures as absence.
-        """
+        """Return whether a run or marker is listed; a denied call raises."""
         return addr.model is not None and any(self._cell(addr))
 
     def dump_marks(
         self, marks: Marks, addr: ReplicateAddress, run_ts: datetime
     ) -> None:
-        """Write marks under a timestamped S3 key.
-
-        Raises:
-            ValueError: When ``addr.model`` is ``None``, because immutable logs cannot correct a
-                bad key.
-        """
+        """Write marks under a timestamped S3 key."""
         if addr.model is None:
-            # model=None is the READ-only tag-lookup shape; the append-only
-            # log cannot correct a bad key.
             raise ValueError(
                 f"S3ResultsStore.dump_marks: refusing to write {addr!r} -- "
                 "model=None is a READ-only address shape (see "
                 "ReplicateAddress.model) and the S3 log is keyed by model."
             )
-        self._log.write_run(
-            addr.model, addr.seed, addr.info, format_run_ts(run_ts), marks_to_yaml(marks)
-        )
+        stamp = format_run_ts(run_ts)
+        text = marks_to_yaml(marks)
+        self._log.write_run(addr.model, addr.seed, addr.info, stamp, text)
 
     def _cell(self, addr: ReplicateAddress) -> Cell:
         """Return `addr`'s runs and markers."""
@@ -359,13 +324,8 @@ class S3ResultsStore(ResultsStore):
         return survivors(self._cell(addr))
 
     def load_marks(self, addr: ReplicateAddress) -> Marks:
-        """Load the earliest surviving S3 run.
-
-        Raises:
-            FileNotFoundError: When no surviving run exists; notes if markers retired prior runs.
-        """
-        log = self._log
-        prefix = log.info_prefix(addr.model, addr.seed, addr.info)
+        """Load the earliest surviving S3 run."""
+        prefix = self._log.info_prefix(addr.model, addr.seed, addr.info)
         runs, markers = self._cell(addr)
         stamps = survivors((runs, markers))
         if not stamps:
@@ -377,7 +337,7 @@ class S3ResultsStore(ResultsStore):
                 )
             raise FileNotFoundError(f"no logged run under s3://{self.bucket}/{prefix}")
         earliest_key, _etag = runs[stamps[0]]
-        return marks_from_yaml(log.read(earliest_key).decode())
+        return marks_from_yaml(self._log.read(earliest_key).decode())
 
     def supersede(self, addr: ReplicateAddress, run_ts: str, reason: str) -> str:
         """Write a sibling marker to retire one immutable S3 run.
@@ -390,9 +350,6 @@ class S3ResultsStore(ResultsStore):
 
         Returns:
             Key of the written supersession marker.
-
-        Raises:
-            ValueError: When ``addr.model`` is ``None``.
         """
         if addr.model is None:
             raise ValueError(
@@ -404,32 +361,14 @@ class S3ResultsStore(ResultsStore):
         return self._log.write_marker(addr.model, addr.seed, addr.info, run_ts, body)
 
     def supersede_all(self, addr: ReplicateAddress, reason: str) -> int:
-        """Retire every surviving S3 run; repeated calls return zero.
-
-        Args:
-            reason: Operator-facing retirement reason.
-
-        Returns:
-            Number of retired logged runs.
-        """
+        """Retire every surviving S3 run; repeated calls return zero."""
         retiring = self.list_runs(addr)
         for run_ts in retiring:
             self.supersede(addr, run_ts, reason)
         return len(retiring)
 
     def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
-        """List S3 seeds whose runs survive; ``None`` model yields ``[]``.
-
-        Superseded-only seeds are omitted because every reader of this listing loads the seed
-        next, and ``load_marks`` has nothing to serve there. Resume checks stay marker-blind
-        through ``exists``.
-
-        Args:
-            tag: Unused on this backend.
-
-        Returns:
-            Sorted seed values with surviving logged entries for ``info``.
-        """
+        """List S3 seeds whose runs survive; ``None`` model yields ``[]``."""
         if model is None:
             return []
         return sorted(
@@ -482,25 +421,6 @@ def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
     )
 
 
-def _resolve_download_path(local: LocalResultsStore, addr: ReplicateAddress, key: str) -> Path:
-    """Return the resolved path of ``addr``, an untrusted S3-derived address, in ``local``.
-
-    Args:
-        local: Destination store; its ``root`` is already resolved.
-        key: S3 key being downloaded, named in errors.
-
-    Raises:
-        ValueError: When the destination equals or lies outside ``local.root``.
-    """
-    candidate = local.path(addr).resolve()
-    if candidate == local.root or not candidate.is_relative_to(local.root):
-        raise ValueError(
-            f"sync_down: refusing S3 key {key!r}: resolves to {candidate}, "
-            f"outside results_dir {local.root}"
-        )
-    return candidate
-
-
 def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> int:
     """Copy earliest surviving S3 runs into the local analysis layout.
 
@@ -519,6 +439,7 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
     Raises:
         RuntimeError: When ``SMOLBENCH_RESULTS_S3`` is unset/empty or ``results_dir`` resolves to
             a local store.
+        ValueError: When a run's destination is not inside ``results_dir``.
     """
     store = resolve_store(results_dir, prefix)
     if not isinstance(store, S3ResultsStore):
@@ -546,8 +467,13 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
                 continue  # A stray marker retires nothing, so the local file stays.
             stamps = survivors((runs, markers))
             key, etag = runs[stamps[0] if stamps else min(runs)]
-            # Validate before filesystem changes.
-            local_path = _resolve_download_path(local, ReplicateAddress(tag, info, seed), key)
+            local_path = local.path(ReplicateAddress(tag, info, seed)).resolve()
+            # S3 keys are untrusted: validate before filesystem changes.
+            if local.root not in local_path.parents:
+                raise ValueError(
+                    f"sync_down: refusing S3 key {key!r}: resolves to "
+                    f"{local_path}, outside results_dir {local.root}"
+                )
             if not stamps:
                 # Remove the local copy of a run the log no longer serves.
                 local_path.unlink(missing_ok=True)

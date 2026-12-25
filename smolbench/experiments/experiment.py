@@ -283,7 +283,6 @@ def validate_experiment_tag(tag: str, lane: Optional[str]) -> None:
     base = tag
     if lane and tag.endswith(lane):
         base = tag[: -len(lane)]
-
     if not tag.strip() or not base.strip():
         raise ValueError(
             f"EC2_EXPERIMENT_TAG={tag!r} is empty; ec2's tag-based recovery "
@@ -297,11 +296,7 @@ def validate_experiment_tag(tag: str, lane: Optional[str]) -> None:
         )
 
     fleet_prefix = study_config.load_study_config().fleet.tag_prefix
-    # Remove exactly one trailing dash.
-    fleet_prefix_bare = (
-        fleet_prefix[:-1] if fleet_prefix.endswith("-") else fleet_prefix
-    )
-    if base in (fleet_prefix, fleet_prefix_bare):
+    if base in (fleet_prefix, fleet_prefix.removesuffix("-")):
         raise ValueError(
             f"EC2_EXPERIMENT_TAG={tag!r} is the bare fleet prefix "
             f"{fleet_prefix!r}, which names every lane; fleet teardown "

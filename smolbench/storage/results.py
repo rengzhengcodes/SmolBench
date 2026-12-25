@@ -6,38 +6,9 @@ caller's business.
 """
 
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Optional
+from typing import Any, Optional
 
 from smolbench.storage import s3
-
-# Retire immutable S3 runs with sibling markers.
-S3_SUPERSEDED_SUFFIX = ".superseded"
-
-
-class RunName(NamedTuple):
-    """A result file name ``<arm>--<stamp>``, split."""
-
-    arm: str
-    stamp: str
-    #: The name is the run's ``.superseded`` marker, not the run.
-    superseded: bool
-
-
-def parse_run_name(filename: str) -> Optional[RunName]:
-    """Split a result file name, the one rule every reader of the log layout shares.
-
-    The last ``"--"`` ends the arm, because an arm may hold one and a stamp never does.
-
-    Returns:
-        ``None`` unless the name is ``<arm>--<stamp>`` plus ``.yaml`` or ``.superseded``, with
-        both parts non-empty.
-    """
-    superseded = filename.endswith(S3_SUPERSEDED_SUFFIX)
-    suffix = S3_SUPERSEDED_SUFFIX if superseded else ".yaml"
-    if not filename.endswith(suffix):
-        return None
-    arm, _, stamp = filename.removesuffix(suffix).rpartition("--")
-    return RunName(arm, stamp, superseded) if arm and stamp else None
 
 
 def parse_seed_dir(name: str) -> Optional[int]:
@@ -56,15 +27,21 @@ Cells = dict[tuple[int, str], Cell]
 
 
 def file_run(cells: Cells, seed: int, filename: str, run: Any) -> None:
-    """Add one file of a seed folder to `cells`; a name that is no run or marker is ignored."""
-    name = parse_run_name(filename)
-    if name is None:
+    """Add one file of a seed folder to `cells`, by the one shared naming rule.
+
+    A run is ``<arm>--<stamp>.yaml`` and its marker ``<arm>--<stamp>.superseded``, both parts
+    non-empty; any other name is ignored. The last ``"--"`` ends the arm, because an arm may
+    hold one and a stamp never does.
+    """
+    stem, _, kind = filename.rpartition(".")
+    arm, _, stamp = stem.rpartition("--")
+    if not (arm and stamp and kind in ("yaml", "superseded")):
         return
-    runs, markers = cells.setdefault((seed, name.arm), ({}, set()))
-    if name.superseded:
-        markers.add(name.stamp)
+    runs, markers = cells.setdefault((seed, arm), ({}, set()))
+    if kind == "superseded":
+        markers.add(stamp)
     else:
-        runs.setdefault(name.stamp, run)
+        runs.setdefault(stamp, run)
 
 
 def survivors(cell: Cell) -> list[str]:
@@ -119,7 +96,7 @@ class S3RunLog:
 
         Selection happens after the traversal, so every marker shares the runs' snapshot. S3
         listings are untrusted: keys other than ``seed=<int>/`` plus a name that
-        ``parse_run_name`` accepts are skipped.
+        ``file_run`` accepts are skipped.
 
         Returns:
             ``{(seed, info): (runs, marker_stamps)}``; a stray marker gives empty ``runs``.
@@ -158,6 +135,4 @@ class S3RunLog:
 
     def write_marker(self, model: str, seed: int, info: str, stamp: str, text: str) -> str:
         """Log the sibling marker that retires run ``stamp`` and return its key."""
-        return self._write(
-            f"{self.info_prefix(model, seed, info)}{stamp}{S3_SUPERSEDED_SUFFIX}", text
-        )
+        return self._write(f"{self.info_prefix(model, seed, info)}{stamp}.superseded", text)
