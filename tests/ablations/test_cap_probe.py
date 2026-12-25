@@ -77,3 +77,18 @@ def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(probe
     (line,) = _lines(tmp_path / "cap_probe" / f"converse--us-east-2--{DSV31.key}--pad--cap9000.jsonl")
     assert json.loads(line)["completion_tokens"] == 100
     assert "completion_tokens=100 over_card_cap(8192)=False" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
+def test_the_converse_probe_reads_a_reply_with_a_unicode_line_separator(probe, argv, tmp_path, monkeypatch, capsys, sep):
+    events = [{"contentBlockDelta": {"delta": {"text": f"no{sep}proof"}}}, {"messageStop": {"stopReason": "end_turn"}},
+              {"metadata": {"usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}}]
+    runtime = FakeAws(replies={"converse_stream": lambda **_kw: {"stream": events}})
+    monkeypatch.setattr("boto3.client", lambda service, region_name, config: runtime.fresh(service, region_name))
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *_a: False)
+    for _ in range(2):  # the second run finds the cell done
+        assert probe.main(argv("converse", "us-east-2", arm="pad")) == 0
+        assert "completion_tokens=100 over_card_cap(8192)=False" in capsys.readouterr().out
+    assert len(runtime.sent("converse_stream")) == 1
+    out = tmp_path / "cap_probe" / f"converse--us-east-2--{DSV31.key}--pad--cap9000.jsonl"
+    assert sep in out.read_text(encoding="utf-8"), "the sweep writes the reply as it came"

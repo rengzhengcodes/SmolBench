@@ -42,7 +42,7 @@ import requests
 
 from smolbench.deduction.horn import sweep
 from smolbench.deduction.horn.render import ALL_ARMS
-from smolbench.deduction.horn.stats import model_key, parse_rows, row_key
+from smolbench.deduction.horn.stats import model_key, parse_rows, row_key, row_lines
 from smolbench.common import Marks
 from smolbench.common.paths import parse_s3_uri
 from smolbench.io import objects
@@ -945,21 +945,11 @@ def horn_rows_path(key: str, results_dir: Path = RESULTS_DIR, label: Optional[st
     return results_dir / "horn" / f"{key}--{label}.jsonl"
 
 
-def _row_lines(text: str) -> list[str]:
-    """Non-blank lines of a rows file, split on ``\\n`` only.
-
-    ``str.splitlines`` would also split on U+2028 and U+0085, which ``json.dumps``
-    (``ensure_ascii=False``) leaves unescaped inside a row's text.
-    """
-    return [line for line in text.split("\n") if line.strip()]
-
-
 def _dump_row(row: dict) -> str:
     """Serialize one row as a JSON line that ``str.splitlines`` readers cannot split.
 
     ``json.dumps`` (``ensure_ascii=False``) leaves U+0085, U+2028 and U+2029 raw inside
-    strings. ``sweep.done_keys`` and ``stats.load_rows`` split on them, so a row holding
-    one would never count as done and would be billed again on every run.
+    strings, where such a reader would cut the row in two.
     """
     line = json.dumps(row, ensure_ascii=False)
     for ch in ("\x85", "\u2028", "\u2029"):
@@ -985,7 +975,7 @@ def _open_horn_prefix(s3_uri: str, key: str) -> tuple[Any, str, str]:
 def _remote_horn_lines(client: Any, bucket: str, prefix: str) -> Iterator[str]:
     """Yield every row line under ``prefix``, in part-key and line order."""
     for part in _horn_parts(client, bucket, prefix):
-        yield from _row_lines(client.get_object(Bucket=bucket, Key=part)["Body"].read().decode("utf-8"))
+        yield from row_lines(client.get_object(Bucket=bucket, Key=part)["Body"].read().decode("utf-8"))
 
 
 def _local_text(out: Path) -> str:
@@ -1015,7 +1005,7 @@ def pull_horn_rows(key: str, s3_uri: str, results_dir: Path = RESULTS_DIR, *, ou
     remote = _remote_horn_lines(*_open_horn_prefix(s3_uri, key))
     out = out or horn_rows_path(key, results_dir)
     text = _local_text(out)
-    have = set(_row_lines(text))
+    have = set(row_lines(text))
     new = [line for line in dict.fromkeys(remote) if line not in have]
     if new:
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -1048,7 +1038,7 @@ def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
     # dict.fromkeys: each missing line once, in file order.
     text = out.read_bytes().decode("utf-8")
     whole = text if text.endswith("\n") else text[: text.rfind("\n") + 1]
-    new = [line for line in dict.fromkeys(_row_lines(whole)) if line not in remote]
+    new = [line for line in dict.fromkeys(row_lines(whole)) if line not in remote]
     if not new:
         return None
     when = utcnow()
@@ -1437,7 +1427,7 @@ def horn_breakdown(paths: Sequence[Path]) -> dict[tuple[str, str], dict]:
     """
     out: dict[tuple[str, str], dict] = collections.defaultdict(collections.Counter)
     for path in paths:
-        for r in parse_rows(_row_lines(Path(path).read_text(encoding="utf-8"))):
+        for r in parse_rows(row_lines(Path(path).read_text(encoding="utf-8"))):
             c = out[(model_key(r), r["arm"])]
             c["rows"] += 1
             c[f"verdict:{r['verdict']}"] += 1

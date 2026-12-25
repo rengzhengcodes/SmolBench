@@ -103,6 +103,19 @@ def test_load_rows_dedupes_cells_and_keeps_rungs_apart(tmp_path):
     assert dropped == {"exception": 1, "unparsable": 1, "duplicate": 1}
 
 
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
+def test_a_row_with_a_unicode_line_separator_counts(tmp_path, sep):
+    row = _row(1, 0, "lem", "success") | {"scoring": "default", "content": f"one{sep}two"}
+    path = tmp_path / "a.jsonl"
+    whole = json.dumps(row, ensure_ascii=False) + "\n"
+    assert sep in whole
+    path.write_text(whole, encoding="utf-8")
+    assert load_rows([path]) == ({("glm-4.7", "m2"): {"lem": {1: [True]}}}, {})
+    assert "== glm-4.7 m2: 1 cells, 1 seeds, scoring default" in repro.report([path])
+    path.write_text(whole + "{torn", encoding="utf-8")
+    assert load_rows([path]) == ({("glm-4.7", "m2"): {"lem": {1: [True]}}}, {"unparsable": 1})
+
+
 def test_load_rows_cells_refuse_a_name_without_rows(tmp_path):
     cells, _ = load_rows([write_rows(tmp_path / "a.jsonl", [_row(1, 0, "lem", "success")])])
     for wrong, look_up in [("glm-4,7", lambda: cells[("glm-4,7", "m2")]),

@@ -35,8 +35,11 @@ _NAME = re.compile(r"^(?P<model>.+)_m(?P<m>\d+)\.jsonl$")
 
 
 def read_rows(path: Path) -> list[dict]:
-    """Return every parsed row from a non-empty line in a JSONL file."""
-    return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    """Return every parsed row from a non-empty line in a JSONL file.
+
+    Splits on ``\\n`` only: a row's text may hold U+0085, U+2028 or U+2029.
+    """
+    return [json.loads(l) for l in path.read_text(encoding="utf-8").split("\n") if l.strip()]
 
 
 def tally(rows: list[dict]) -> tuple[int, int, int, int]:

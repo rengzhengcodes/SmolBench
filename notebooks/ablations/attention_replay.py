@@ -1462,7 +1462,7 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     """Read a deduction rows file and select one generation row per cell.
 
     Single reader for building, planning, replaying, and auditing. Reads the file once as bytes
-    and splits on ``\\n`` only (like ``bt._row_lines``; ``str.splitlines`` also splits on
+    and splits on ``\\n`` only (like ``stats.row_lines``; ``str.splitlines`` also splits on
     U+2028). Blank lines are skipped, and line indices remain physical 0-based positions.
     A malformed unterminated last line becomes a plan error with its 1-based
     line number, reported as torn when it does not parse. A missing or

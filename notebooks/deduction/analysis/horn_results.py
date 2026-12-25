@@ -135,7 +135,10 @@ def load_data(data: Path, scoring: str) -> tuple[dict[str, ModelRows], list[str]
         levels: set[int] = set()
         n_missing = 0
         by_arm: dict[str, dict[tuple[int, int], dict]] = {a: {} for a in ARMS}
-        for line in path.read_text(encoding="utf-8").splitlines():
+        text = path.read_text(encoding="utf-8")
+        # Not ``splitlines``: a row's text may hold U+0085, U+2028 or U+2029.
+        # Not ``stats.row_lines``: a blank line in a released file is an error.
+        for line in text.removesuffix("\n").split("\n") if text else ():
             r = json.loads(line)
             if scoring == "default":
                 r = {**r, **r["scoring_default"]}

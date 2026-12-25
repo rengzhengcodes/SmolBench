@@ -53,7 +53,7 @@ from smolbench.deduction.horn.extract import (
     verdict_fields,
 )
 from smolbench.deduction.horn.render import ARMS, Rendered, load_arm
-from smolbench.deduction.horn.stats import KEY_FIELDS, parse_rows, row_key
+from smolbench.deduction.horn.stats import KEY_FIELDS, parse_rows, row_key, row_lines
 from smolbench.deduction.horn.theory import Theory
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from smolbench.serving.client import ChatClient, ChatResult
@@ -166,7 +166,7 @@ def done_keys(out: Path) -> set[tuple]:
     keys: set[tuple] = set()
     if not out.exists():
         return keys
-    for row in parse_rows(out.read_text(encoding="utf-8").splitlines()):
+    for row in parse_rows(row_lines(out.read_text(encoding="utf-8"))):
         if row.get("verdict") != "exception" and row.keys() >= set(KEY_FIELDS):
             keys.add(row_key(row))
     return keys

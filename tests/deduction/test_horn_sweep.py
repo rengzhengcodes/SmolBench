@@ -285,6 +285,31 @@ def test_calibrate_does_not_judge_older_rows_when_the_sweep_lacks_a_file(tmp_pat
     assert not (tmp_path / "K_calibration.json").exists()
 
 
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
+def test_a_row_with_a_unicode_line_separator_is_done(sweep, tmp_path, sep):
+    """A row cut in two would never count, and every rerun would pay for it."""
+    out, cell = tmp_path / "rows.jsonl", ("mm", "m20", "lem", 100, 0)
+    row = json.dumps(horn_row(100, "lem", model="mm", reasoning=f"one{sep}two"), ensure_ascii=False)
+    assert sep in row
+    for torn in ("", '{"model": "mm", "ru'):
+        out.write_text(f"{row}\n{torn}", encoding="utf-8")
+        assert sweep.done_keys(out) == {cell}
+        assert cell in sweep.SkipSet([str(out)])
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
+def test_the_calibration_pick_reads_a_row_with_a_unicode_line_separator(tmp_path, sep):
+    read_rows, path = _load("calibration_pick").read_rows, tmp_path / "K_m12.jsonl"
+    row = horn_row(100, "lem", content=f"one{sep}two")
+    text = json.dumps(row, ensure_ascii=False) + "\n"
+    assert sep in text
+    path.write_text(text + "\n", encoding="utf-8")
+    assert read_rows(path) == [row]
+    path.write_text(text + "{torn", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        read_rows(path)
+
+
 def test_calibrate_next_level_walk():
     next_level = _load("calibrate_m").next_level
     ladder = [3, 6, 12, 24, 48]

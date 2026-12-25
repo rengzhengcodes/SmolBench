@@ -40,6 +40,15 @@ def row_key(row: dict) -> tuple:
     return tuple(row.get(f) for f in KEY_FIELDS)
 
 
+def row_lines(text: str) -> list[str]:
+    """Return the non-blank lines of a rows file's text, split on ``\\n`` only.
+
+    ``str.splitlines`` would also split on U+0085, U+2028 and U+2029, which
+    ``json.dumps`` (``ensure_ascii=False``) leaves unescaped inside a string.
+    """
+    return [line for line in text.split("\n") if line.strip()]
+
+
 def parse_rows(
     lines: Iterable[str], dropped: collections.Counter | None = None
 ) -> Iterator[dict]:
@@ -66,7 +75,7 @@ def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
     dropped: collections.Counter = collections.Counter()
     cells: Cells = {}
     for path in paths:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        lines = row_lines(Path(path).read_text(encoding="utf-8"))
         for r in parse_rows(lines, dropped):
             if r.get("verdict") == "exception":
                 dropped["exception"] += 1

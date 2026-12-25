@@ -390,7 +390,7 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(m
 
 
 def test_horn_cells_send_the_iclr_sampling_and_their_rows_load_and_resume(mantle, tmp_path):
-    # U+2028, U+2029 and U+0085 end a line for ``str.splitlines``, which the row readers use.
+    # U+2028, U+2029 and U+0085 end a line for ``str.splitlines``; the row readers split on ``\n`` only.
     reasoning = "a ∧ b → c\u2028two\u2029three\x85done"
     rung, out = _proof_response(mantle, tmp_path, reasoning=reasoning), tmp_path / "rows.jsonl"
     rows = _horn_run(rung, out)

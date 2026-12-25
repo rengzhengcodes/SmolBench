@@ -30,6 +30,7 @@ import bedrock_trio as bt
 from smolbench.io.results_store import format_run_ts, utcnow
 from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv
 from smolbench.deduction.horn import bedrock_sweep, repro
+from smolbench.deduction.horn.stats import row_lines
 
 PROBE_DIR = bt.RESULTS_DIR / "cap_probe"
 # Rungs of the probe are kept apart from the rungs of the study runs.
@@ -85,7 +86,7 @@ def run_probe(a: ProbeRun) -> list[dict]:
             rung_dir=str(rung), arms=[a.arm], seeds=a.seeds, replicates=1, max_tokens=a.max_tokens,
             context_length=bt.HORN_CONTEXT_LENGTH, extra_fields=REASONING, out=str(out),
         ))  # fmt: skip
-    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = [json.loads(line) for line in row_lines(out.read_text(encoding="utf-8"))]
     if a.push and rows:
         key = bt.push_file(out, bt.RESULTS_S3, f"probes/cap-probe--{label}--{format_run_ts(utcnow())}.jsonl")
         print(f"pushed {key}")

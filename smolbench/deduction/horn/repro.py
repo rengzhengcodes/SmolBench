@@ -31,7 +31,16 @@ from smolbench.experiments.run_config import RunModel, Seeds, parse_seeds, run_f
 
 from .cli import build_theory, write_seed
 from .render import ARMS, Tokenizer
-from .stats import DELTAS, arm_order, contrast, format_p, load_rows, parse_rows, pass_rate
+from .stats import (
+    DELTAS,
+    arm_order,
+    contrast,
+    format_p,
+    load_rows,
+    parse_rows,
+    pass_rate,
+    row_lines,
+)
 
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
 #: Files of one theory that the digest covers, relative to ``<rung>/s<seed>/``.
@@ -213,7 +222,7 @@ def _scorings(paths: list[Path]) -> list[str]:
     """Return scoring modes found in `paths` (rows without the field default to `iclr`)."""
     found: set[str] = set()
     for path in paths:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        lines = row_lines(Path(path).read_text(encoding="utf-8"))
         found.update(r.get("scoring") or "iclr" for r in parse_rows(lines))
     return sorted(found) or ["iclr"]
 

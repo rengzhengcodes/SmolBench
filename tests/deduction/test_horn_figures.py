@@ -110,6 +110,22 @@ def test_make_figures_refuses_a_rung_without_a_chain_length(data, tmp_path):
         make_figures.main(_argv(tmp_path, **keys))
 
 
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
+def test_load_data_reads_a_row_with_a_unicode_line_separator(data, sep):
+    folder, rows = data
+    path = folder / "horn" / "rows" / f"{MODEL}.jsonl"
+    make_figures = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
+    want = make_figures.horn_results.load_data(folder, "iclr")
+    marked = [{**r, "content": f"one{sep}two"} for r in rows]
+    text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in marked)
+    path.write_text(text, encoding="utf-8")
+    assert make_figures.horn_results.load_data(folder, "iclr") == want
+    for damage in ("\n", "{torn"):  # a damaged file is still refused
+        path.write_text(text + damage, encoding="utf-8")
+        with pytest.raises(json.JSONDecodeError):
+            make_figures.horn_results.load_data(folder, "iclr")
+
+
 def test_make_figures_refuses_an_arm_with_one_seed(data, tmp_path):
     folder, rows = data
     path = folder / "horn" / "rows" / f"{MODEL}.jsonl"
