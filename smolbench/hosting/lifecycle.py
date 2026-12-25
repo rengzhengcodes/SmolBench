@@ -503,23 +503,11 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
 
 
 # ---------------------------------------------------------------------------
-# On-instance payloads (control agent, idle watchdog, cloud-init bootstrap)
-# ---------------------------------------------------------------------------
-# The payload programs and cloud-init templates are byte-exact assets in
-# smolbench/hosting/payloads/; that package renders them (render_user_data),
-# gzip-packs them (pack_user_data) for RunInstances' UserData kwarg, and
-# documents their contract.
-
-
-# ---------------------------------------------------------------------------
 # EC2 spot provisioning / lifecycle (lazy boto3; opt-in)
 # ---------------------------------------------------------------------------
 # These functions import boto3/botocore internally (every EC2 client comes from
-# _aws.ec2_client), so the inference path stays boto3-free.
-# Each client is a FRESH boto3 Session per operation: boto3.client()'s default
-# session caches credentials, so a refreshed ~/.aws/credentials (~12h IdP
-# sessions) keeps raising RequestExpired until kernel restart. Rationale in
-# _s3.fresh_client's docstring.
+# _aws.ec2_client), so the inference path stays boto3-free. Each client is a
+# FRESH session, because IdP sessions last only ~12h: see _s3.fresh_client.
 
 # ClientError codes that mean "this pool cannot fill the request right now"
 # -- worth trying the next subnet or region -- as opposed to quota or genuine
@@ -1055,14 +1043,8 @@ def _run_instances_kwargs(
 ) -> Dict[str, Any]:
     """Build the ``run_instances`` kwargs for one launch attempt.
 
-    Pure and side-effect-free (no AWS calls). Describes a one-time Spot
-    instance with ``InstanceInitiatedShutdownBehavior=terminate``
-    (``_try_launch`` retries without it when an API path rejects the
-    combination), a single ENI with a public IP in the experiment's security
-    group, and a gp3 root volume tuned from ``EC2_ROOT_VOLUME_*``. Per-attempt
-    values are parameters; experiment-wide ones (root-volume throughput/IOPS,
-    the experiment tag, the optional SSH key pair, and ``EC2_MARKET``) come
-    from module-level settings.
+    Pure and side-effect-free (no AWS calls). The market, the root volume's
+    throughput and IOPS, the tag and the SSH key come from ``EC2_*`` settings.
 
     Args:
         subnet_id: Pins the AZ for this attempt.
@@ -1150,14 +1132,10 @@ def _launch_fresh(
 ) -> Dict[str, Any]:
     """Launch a new instance into a capacity block or by hunting Spot capacity.
 
-    Runs only when ``_adopt_existing`` finds nothing to reuse. Generates fresh
-    per-experiment secrets (control token, vLLM API key), optionally provisions
-    the S3 model-cache bucket and instance profile, renders the cloud-init
-    user-data once, then hunts capacity type-major: every region (and every
-    default-VPC subnet/AZ within it) for the first instance type before falling
-    back to the next. Per-region resources (AMI, security group, subnets) are
-    resolved once and cached. Every argument arrives already defaulted from the
-    matching ``EC2_*`` constant.
+    The hunt is type-major: every region (and every default-VPC subnet/AZ within
+    it) for the first instance type before falling back to the next. The caller
+    of ``provision_spot_instance`` may give ``instance_types``; the other launch
+    settings passed in are the ``EC2_*`` constants it reads.
 
     Args:
         instance_types: Instance types to try in priority order.
@@ -1176,9 +1154,7 @@ def _launch_fresh(
     control_token = secrets.token_urlsafe(32)
     vllm_api_key = secrets.token_urlsafe(32)
     hf_token = os.getenv("HF_TOKEN", "")
-    # Baked into user-data, so it CANNOT be injected after provisioning. All
-    # default EC2_DEPLOY_SPECS repos are ungated, so empty is fine; a
-    # set-but-INVALID token breaks even ungated downloads.
+    # Not checked here: a set-but-INVALID token breaks even ungated downloads.
     if not hf_token:
         logging.warning(
             "HF_TOKEN is not set. The default deploy specs are all ungated, so "
@@ -1189,15 +1165,12 @@ def _launch_fresh(
     iam_profile: Optional[str] = None
     if EC2_S3_MODEL_CACHE:
         bucket = _s3.ensure_cache_bucket(EC2_S3_MODEL_CACHE, EC2_S3_CACHE_REGION)
-        # IAM is eventually consistent: 12 s is empirically enough for a
-        # just-created role or profile to become usable by RunInstances.
+        # Empirically, RunInstances sees a new role or profile after 12 s.
         iam_profile = _aws.ensure_instance_profile(EC2_INSTANCE_ROLE_NAME, bucket, 12)
         logging.info(
             f"provision_spot_instance: S3 model cache at {EC2_S3_MODEL_CACHE} "
             f"(instance profile {iam_profile})"
         )
-    # Gzip-compressed: the raw render exceeds EC2's 16 KB user-data cap
-    # (see _run_instances_kwargs' user_data entry for the encoding contract).
     user_data = pack_user_data(
         render_user_data(
             control_token=control_token,
@@ -1212,9 +1185,7 @@ def _launch_fresh(
         )
     )
 
-    from botocore.exceptions import (
-        ClientError,  # lazy: keep the inference path boto3-free
-    )
+    from botocore.exceptions import ClientError
 
     request = functools.partial(
         _run_instances_kwargs,
@@ -1555,10 +1526,21 @@ class CaptureSettings:
         """Turn a generation ``/serve`` payload into a capture one, in place.
 
         The study's own args stay identical to the generation serve, so the two
-        differ only by the batched-token ceiling, the GPU share, ``env`` and ``files``.
-        ``_spec`` already refuses the flags checked here, but a spec added to
-        ``EC2_DEPLOY_SPECS`` as a plain dict, or changed after import, never went
-        through it, and a wrong flag corrupts the capture without an error.
+        differ only by the batched-token ceiling, the GPU share, ``env`` (the
+        plugin's variables and vLLM's step bound) and ``files`` (the plugin
+        package). ``_spec`` already refuses the flags checked here, but a spec
+        added to ``EC2_DEPLOY_SPECS`` as a plain dict, or changed after import,
+        never went through it, and a wrong flag corrupts the capture without an
+        error.
+
+        ``--enforce-eager`` (every study spec has it through
+        ``DETERMINISM_ARGS``) is needed because the plugin wraps
+        ``Attention.forward`` with tensor math and file IO, which cannot live
+        inside vLLM's fullgraph compile. ``--max-num-batched-tokens`` (the
+        context length when added here) must cover the full context because one
+        un-chunked prefill is what puts a whole sequence's queries and keys into
+        a single ``Attention.forward``; chunked prefill would split them and no
+        complete softmax row would exist.
 
         Args:
             context_overridden: Whether the payload's ``max_model_len`` replaces
@@ -1654,10 +1636,7 @@ class CaptureSettings:
             # capture names its own checkpoint instead of relying on the
             # reader to trust the S3 key it was filed under.
             "SMOLBENCH_ATTN_MODEL": model,
-            # Design: one long prefill (a ~87K-token cell takes about 300 s
-            # inside a single forward) outlasts vLLM's default step bound with
-            # tensor parallelism, and vLLM then kills the engine. Always set,
-            # so no capture serve runs on the default.
+            # Always set, so no capture serve runs on vLLM's own default.
             "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": str(
                 self.execute_model_timeout_s or DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S
             ),
@@ -1673,7 +1652,8 @@ class CaptureSettings:
             env["SMOLBENCH_ATTN_FILL"] = "1"
         dist_info = "attn_plugin/smolbench_attn-0.1.dist-info"
         files = {
-            # Read HERE, at serve time, not at import.
+            # Read before /serve is posted, so that the box never runs vLLM with
+            # VLLM_PLUGINS set and no plugin to load.
             "attn_plugin/smolbench_attn/__init__.py": attention_capture_plugin_py(),
             # The hand-written dist-info IS the discovery mechanism:
             # importlib.metadata finds distributions by scanning sys.path, so
@@ -1704,9 +1684,12 @@ def serve_model(
 ) -> Iterator[str]:
     """Point the provisioned instance's vLLM at ``model`` for a ``with`` body.
 
-    Swaps the serving container (removing the previous model's), waits until
-    the OpenAI endpoint is healthy on ``model``, then yields it. Exit tears
-    nothing down (see the module docstring).
+    Swaps the serving container (removing the previous model's) unless ``force``
+    is false and it already serves ``model`` with this exact payload on record,
+    context and capture included: the generation and the capture serve of one
+    checkpoint replace each other. Waits until the OpenAI endpoint is healthy on
+    ``model``, then yields it. Exit tears nothing down (see the module
+    docstring).
 
     Args:
         spec: The model's ``EC2_DEPLOY_SPECS`` entry; None raises ``KeyError``.
@@ -1715,27 +1698,11 @@ def serve_model(
         list_models: Returns the model names the endpoint serves.
         capture: None serves for generation. A mapping of ``CaptureSettings``
             fields, ``{}`` for their defaults, serves the same checkpoint for
-            attention capture: the spec's own args plus ``--enforce-eager`` and
-            ``--max-num-batched-tokens <max_model_len>`` (each only when absent;
-            every spec already carries the first through ``DETERMINISM_ARGS``),
-            the capture plugin's environment, and the plugin package in the
-            payload's ``files``. Eager mode is needed because the plugin wraps
-            ``Attention.forward`` with tensor math and file IO, which cannot
-            live inside vLLM's fullgraph compile. The batched-token ceiling must
-            cover the full context because one un-chunked prefill is what puts
-            a whole sequence's queries and keys into a single
-            ``Attention.forward``; chunked prefill would split them and no
-            complete softmax row would exist. The payload differs from the
-            generation one, so the already-serving fast path (which compares
-            the whole payload) swaps the container in both directions between
-            the two serves of one checkpoint.
+            attention capture; ``CaptureSettings.apply`` says what that changes.
         max_model_len: Context length for this serve only, replacing the spec's
             (the ``EC2_DEPLOY_SPECS`` entry is not modified). None changes
             nothing. Must be an ``int`` (not ``bool``) with
-            ``0 < max_model_len <= spec max_model_len``. In a capture serve
-            the appended ``--max-num-batched-tokens`` equals it. The
-            already-serving fast path compares the whole payload, so a
-            different context swaps the container.
+            ``0 < max_model_len <= spec max_model_len``.
         force: Whether to replace a healthy serving process for ``model``.
 
     Yields:
@@ -1743,15 +1710,12 @@ def serve_model(
 
     Raises:
         KeyError: ``model`` has no ``EC2_DEPLOY_SPECS`` entry.
-        FileNotFoundError: The plugin asset of a capture serve is missing.
-            Raised while the payload is built, before ``/serve`` is posted, so
-            the box is never left running vLLM with ``VLLM_PLUGINS`` set and no
-            plugin to load.
-        ValueError: ``max_model_len`` is not an int in
-            ``(0, spec max_model_len]``, or a capture setting has an invalid
-            type or value; raised before any state or agent access. Or the
-            spec's args do not fit a capture (see ``CaptureSettings.apply``);
+        FileNotFoundError: The plugin asset of a capture serve is missing;
             raised before ``/serve`` is posted.
+        ValueError: ``max_model_len`` or a capture setting is invalid; raised
+            before any state or agent access. Or the spec's args do not fit a
+            capture (see ``CaptureSettings.apply``); raised before ``/serve``
+            is posted.
         TypeError: ``capture`` is not a mapping of ``CaptureSettings`` fields.
         RuntimeError: The instance became healthy serving something else.
     """
@@ -1929,8 +1893,9 @@ def attn_full_status(state: Dict[str, Any]) -> Dict[str, Any]:
     """Return the agent's complete ``/status`` reply, not only its ``attn`` block.
 
     After a capture batch the caller reads ``healthy`` and ``container`` to
-    confirm that the engine died, and saves ``log_tail`` as the evidence.
-    Raises as ``_agent`` does.
+    confirm that the engine died, and saves ``log_tail`` as the evidence, with
+    ``serve_log_tail`` (the launcher's output) when that is not empty; ``attn``
+    is the block that ``attn_status`` returns. Raises as ``_agent`` does.
     """
     return _agent(state, "GET", "/status", timeout=60, connect_retries=4)
 
