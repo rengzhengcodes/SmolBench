@@ -8,6 +8,7 @@ captures, stored runs, Horn cells and the stubbed calls of ``notebooks/ablations
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -17,7 +18,7 @@ import os
 import re
 import signal
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -29,8 +30,8 @@ from botocore.exceptions import ClientError
 from smolbench.common import Mark, Marks, Numeric
 from smolbench.experiments import attention, attention_analysis
 from smolbench.common.quiz import COMPLIANT
-from smolbench.io.result_files import marks_to_yaml
-from tests._paths import REPO_ROOT, load_by_path
+from smolbench.io.result_files import marks_to_yaml, yaml_dumps
+from tests._paths import load_by_path
 
 GEMMA, NEMO, DSV31 = "gemma-4-31b", "nemotron-3-super-120b-a12b", "deepseek-v3.1"
 
@@ -41,6 +42,13 @@ def raiser(exc: BaseException) -> Callable[..., Any]:
         raise exc
 
     return fail
+
+
+def _argv(folder: Path, **keys: Any) -> list[str]:
+    """Write ``keys`` as the one run of a run file; return its command line."""
+    config = folder / "config.yaml"
+    config.write_text(yaml_dumps({"runs": {"one": keys}}))
+    return [str(config), "one"]
 
 
 # ------------------------------------------------------------------ AWS
@@ -68,6 +76,21 @@ def _check_s3_arguments(operation: str, kwargs: dict) -> None:
     missing, unknown = {n for n in required if not kwargs.get(n) and n != "Body"}, set(kwargs) - required - optional
     if missing or unknown or ("Body" in required and not isinstance(kwargs.get("Body"), bytes)):
         raise TypeError(f"{operation}: missing {sorted(missing)}, unknown {sorted(unknown)}, got {sorted(kwargs)}")
+
+
+def set_fake_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set a key that lets boto3 build a client without a lookup.
+
+    The key reaches nothing.
+    """
+    for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
+        monkeypatch.setenv(name, "/dev/null")
+    # Botocore would refuse the fake key once an inherited expiry has passed.
+    monkeypatch.delenv("AWS_CREDENTIAL_EXPIRATION", raising=False)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x" * 40)
 
 
 class FakeAws:
@@ -202,11 +225,21 @@ def make_quizzes(seed: int, model: str) -> dict[str, tuple[Numeric, ...]]:
             "extens": (Numeric(prompt=f"e1/{seed}/{model}", answer=3),)}
 
 
+def compliant_marks(model: str, rows: Iterable[tuple]) -> Marks:
+    """Compliant marks of (query, answer, response, score[, reasoning]) rows."""
+    return Marks(model, tuple(Mark(*row[:4], COMPLIANT, *row[4:]) for row in rows))
+
+
+def stub_study() -> dict[str, Any]:
+    """The arguments, fresh each call, of a study over ``make_quizzes``."""
+    return {"archetype_tags": {"stub-model": "decode"}, "make_quizzes": make_quizzes,
+            "info_types": ("intens", "extens")}
+
+
 def graded_marks(quiz: Sequence[Numeric], model: str, *, right: bool = True) -> Marks:
     """The marks of a model that answers every question of ``quiz`` correctly, or with "0"."""
-    return Marks(model=model, marks=tuple(
-        Mark(query=q.prompt, answer=q.answer, response=str(q.answer) if right else "0", score=int(right),
-             compliance=COMPLIANT) for q in quiz))
+    rows = ((q.prompt, q.answer, str(q.answer) if right else "0", int(right)) for q in quiz)
+    return compliant_marks(model, rows)
 
 
 # ------------------------------------------------------------------ synthetic captures
@@ -410,13 +443,14 @@ def set_meta(s3: FakeAws, job: attention.Job, rank: int, /, **changes: Any) -> N
     s3.objects[key] = json.dumps(json.loads(s3.objects[key]) | changes).encode()
 
 
-def load_stored(s3: FakeAws, tp: int = 2, *, load: Callable[..., dict] = attention_analysis.load_capture) -> dict:
+def load_stored(s3: FakeAws, tp: int = 2) -> dict:
     """Read the stored capture ``p/q0`` through the reader."""
-    return load(SimpleNamespace(bucket="b", _client=lambda: s3), "p/", "q0", tp)
+    return attention_analysis.load_capture(SimpleNamespace(bucket="b", _client=lambda: s3), "p/", "q0", tp)
 
 
 # ------------------------------------------------------------------ the capture instance
 
+@dataclasses.dataclass(eq=False, repr=False)
 class CaptureBox:
     """Fake EC2 provider: records the lifecycle calls; ``/attn`` uploads as the plugin does.
 
@@ -437,17 +471,23 @@ class CaptureBox:
     what each shutdown raises (None = nothing).
     """
 
-    def __init__(self, s3: FakeAws, tp: int = 2, *, lost: dict[str, Sequence[int]] | None = None,
-                 gate_failures: Sequence[str] = (), bad_shape: Sequence[str] = (),
-                 agent_errors: dict[str, str] | None = None, full_status: Any = None,
-                 meta_version: int | None = None, gate_max_rel: float = 0.001, fill: bool = False,
-                 provision_exc: BaseException | None = None, attn_exc: BaseException | None = None,
-                 shutdown_script: Sequence[BaseException | None] = ()) -> None:
-        self.s3, self.tp, self.meta_version, self.gate_max_rel = s3, tp, meta_version, gate_max_rel
-        self.lost, self.gate_failures, self.bad_shape = lost or {}, gate_failures, bad_shape
-        self.agent_errors, self.full_status = agent_errors or {}, full_status
-        self.provision_exc, self.attn_exc = provision_exc, attn_exc
-        self.shutdown_script, self.fill = list(shutdown_script), fill
+    s3: FakeAws
+    tp: int = 2
+    _: dataclasses.KW_ONLY
+    lost: dict[str, Sequence[int]] = dataclasses.field(default_factory=dict)
+    gate_failures: Sequence[str] = ()
+    bad_shape: Sequence[str] = ()
+    agent_errors: dict[str, str] = dataclasses.field(default_factory=dict)
+    full_status: Any = None
+    meta_version: int | None = None
+    gate_max_rel: float = 0.001
+    fill: bool = False
+    provision_exc: BaseException | None = None
+    attn_exc: BaseException | None = None
+    shutdown_script: Sequence[BaseException | None] = ()
+
+    def __post_init__(self) -> None:
+        self.shutdown_script = list(self.shutdown_script)
         self.calls: list[str] = []
         self.batches: list[dict] = []
         self.provisions: list[tuple[str, str]] = []
@@ -618,7 +658,7 @@ PAD = " \t" * 40  # an 80-character whitespace run, like the noise arm's pad
 @functools.cache
 def attention_replay() -> ModuleType:
     """The replay driver, loaded once: every test file and helper shares this copy."""
-    module = load_by_path(REPO_ROOT / "notebooks" / "ablations" / "attention_replay.py", "attention_replay_under_test")
+    module = load_by_path("notebooks/ablations/attention_replay.py", "attention_replay_under_test")
     assert module.bt is sys.modules["bedrock_trio"], "the driver must share a loaded bedrock_trio"
     return module
 
@@ -694,9 +734,8 @@ def write_run(root: Path, arm: str, marks: Sequence[Any], *, model: str = GEMMA,
     rows = [(m, reasoning, "1") if isinstance(m, str) else m for m in marks]
     path = root / "induction" / model / f"seed={seed}" / f"{arm}--{stamp}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(marks_to_yaml(Marks(model=model, marks=tuple(
-        Mark(query=q, answer=1, response=a, score=1, compliance=COMPLIANT, reasoning=r)
-        for q, r, a in rows))))
+    graded = compliant_marks(model, ((q, 1, a, 1, r) for q, r, a in rows))
+    path.write_text(marks_to_yaml(graded))
     return path
 
 

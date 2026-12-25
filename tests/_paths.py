@@ -22,7 +22,7 @@ NOTEBOOKS = REPO_ROOT / "notebooks"
 
 
 def load_by_path(
-    path: Path, name: str, *, snapshot_env: bool = False, on_path: bool = False
+    path: Path | str, name: str, *, snapshot_env: bool = False, on_path: bool = False
 ) -> ModuleType:
     """Load `path` as module `name` and register it during execution.
 
@@ -31,24 +31,18 @@ def load_by_path(
     restores ``os.environ`` afterwards for scripts that call ``load_dotenv`` or
     set ``EC2_*`` defaults at module scope.
 
-    Parameters
-    ----------
-    path : Path
-        Python source file to execute.
-    name : str
-        Temporary module name.
-    snapshot_env : bool, optional
-        Restore ``os.environ`` after the module executes.
+    Args:
+        path: Python source file to execute; a relative path starts at the
+            repository root.
+        name: Temporary module name.
+        snapshot_env: Restore ``os.environ`` after the module executes.
+        on_path: Put the file's folder on ``sys.path`` first, for a script that
+            imports its siblings by bare name.
 
-    on_path : bool, optional
-        Put the file's folder on ``sys.path`` first, for a script that imports its
-        siblings by bare name.
-
-    Returns
-    -------
-    ModuleType
-        Executed module.
+    Returns:
+        The executed module.
     """
+    path = REPO_ROOT / path
     if on_path and str(path.parent) not in sys.path:
         sys.path.insert(0, str(path.parent))
     saved = dict(os.environ) if snapshot_env else None

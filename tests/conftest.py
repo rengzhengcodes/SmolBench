@@ -1,6 +1,5 @@
 """Shared offline OpenAI-stub, tokenizer, and optional S3 fixtures."""
 
-import importlib.util
 import json
 import math
 import os
@@ -10,11 +9,12 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import ModuleType
 from typing import Any, Iterator
+from unittest.mock import patch
 
 import pytest
 
 from smolbench.serving.tokenization import Tokenizer
-from tests._paths import NOTEBOOKS
+from tests._paths import load_by_path
 from tests.fakes import FakeAws, attention_replay, raiser
 
 
@@ -23,40 +23,22 @@ def import_run_study(
 ) -> tuple[ModuleType | None, BaseException | None, dict[str, str]]:
     """Import the induction driver under an isolated environment.
 
-    Parameters
-    ----------
-    name : str
-        Temporary module name used for the isolated import.
-    env : dict[str, str] or None, optional
-        Environment overrides applied while importing the module.
+    Args:
+        name: Temporary module name used for the isolated import.
+        env: Environment overrides applied while importing the module.
 
-    Returns
-    -------
-    tuple[ModuleType or None, BaseException or None, dict[str, str]]
-        Imported module, captured exception, and resulting environment.
+    Returns:
+        The imported module, the captured exception and the resulting
+        environment. The module or the exception is None.
     """
-    saved = dict(os.environ)
-    module: ModuleType | None = None
-    exc: BaseException | None = None
-    try:
-        os.environ.update(env or {})
-        spec = importlib.util.spec_from_file_location(
-            name, NOTEBOOKS / "induction" / "run_study.py"
-        )
-        if spec is None or spec.loader is None:
-            raise ImportError("could not create run_study module spec")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
+    module, exc = None, None
+    with patch.dict(os.environ, env or {}):
         try:
-            spec.loader.exec_module(module)
+            module = load_by_path("notebooks/induction/run_study.py", name)
         except BaseException as err:
-            module, exc = None, err
-        env_after = dict(os.environ)
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
+            exc = err
         sys.modules.pop(name, None)
-    return module, exc, env_after
+        return module, exc, dict(os.environ)
 
 
 class _StubHandler(BaseHTTPRequestHandler):
@@ -83,21 +65,10 @@ class _StubHandler(BaseHTTPRequestHandler):
             # Raw UTF-8, as real servers send it; the header above names no charset.
             self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode())
 
-        for key in ("reasoning_content", "reasoning"):
+        model = obj.get("model", "stub-model")
+        for key in ("reasoning_content", "reasoning", "content"):
             for ch in message.get(key) or "":
-                frame(
-                    {
-                        "model": obj.get("model", "stub-model"),
-                        "choices": [{"delta": {key: ch}}],
-                    }
-                )
-        for ch in message.get("content") or "":
-            frame(
-                {
-                    "model": obj.get("model", "stub-model"),
-                    "choices": [{"delta": {"content": ch}}],
-                }
-            )
+                frame({"model": model, "choices": [{"delta": {key: ch}}]})
         finish = (obj.get("choices") or [{}])[0].get("finish_reason", "stop")
         frame({"choices": [{"delta": {}, "finish_reason": finish}]})
         if obj.get("usage") is not None:
@@ -177,29 +148,41 @@ def chat_completion(
 
 # Deterministic tokenizer stubs.
 
-_CHUNK_RE = re.compile(r"\s+|\S+")
-
 
 class StubTokenizer(Tokenizer):
-    """Tokenizer whose whitespace runs merge for padding tests."""
+    """Tokenizer whose whitespace runs merge for padding tests.
+
+    A variant with other token costs overrides ``word_chars`` or ``space_cost``.
+    """
 
     name = "stub"
+    word_chars = 4  # characters per word token
 
     def count(self, text: str) -> int:
         """Return the stub token count."""
-        total = 0
-        for chunk in _CHUNK_RE.findall(text):
-            if chunk.isspace():
-                if len(set(chunk)) == 1 and len(chunk) > 8:
-                    total += 1  # BPE-style run merge
-                else:
-                    total += math.ceil(len(chunk) / 2)
-            else:
-                total += math.ceil(len(chunk) / 4)
-        return total
+        words, runs = re.findall(r"\S+", text), re.findall(r"\s+", text)
+        tokens = sum(math.ceil(len(word) / self.word_chars) for word in words)
+        return tokens + sum(map(self.space_cost, runs))
+
+    def space_cost(self, run: str) -> int:
+        """Return the token count of one whitespace run."""
+        if len(set(run)) == 1 and len(run) > 8:
+            return 1  # BPE-style run merge
+        return math.ceil(len(run) / 2)
 
 
-class TruncatingTokenizer(Tokenizer):
+class CountingTokenizer(StubTokenizer):
+    """The stub, recording how often it is asked."""
+
+    calls = 0
+
+    def count(self, text: str) -> int:
+        """Return the stub token count and add one to ``calls``."""
+        self.calls += 1
+        return super().count(text)
+
+
+class TruncatingTokenizer(StubTokenizer):
     """Tokenizer with a hard cap for saturation tests."""
 
     name = "truncating-512"
@@ -207,24 +190,20 @@ class TruncatingTokenizer(Tokenizer):
     def __init__(self, cap: int = 512):
         """Initialize the capped tokenizer."""
         self.cap = cap
-        self._inner = StubTokenizer()
 
     def count(self, text: str) -> int:
         """Return the capped token count."""
-        return min(self._inner.count(text), self.cap)
+        return min(super().count(text), self.cap)
 
 
-class MergeEverythingTokenizer(Tokenizer):
+class MergeEverythingTokenizer(StubTokenizer):
     """Tokenizer with fully merged whitespace for rejection tests."""
 
     name = "merge-everything"
 
-    def count(self, text: str) -> int:
-        """Return the stub token count."""
-        return sum(
-            1 if chunk.isspace() else math.ceil(len(chunk) / 4)
-            for chunk in _CHUNK_RE.findall(text)
-        )
+    def space_cost(self, run: str) -> int:
+        """Return one token for a run of any length."""
+        return 1
 
 
 @pytest.fixture(autouse=True)

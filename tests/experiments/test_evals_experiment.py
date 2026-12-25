@@ -7,10 +7,9 @@ import pytest
 
 from smolbench.experiments.experiment import Experiment, validate_experiment_tag
 from smolbench.common.paths import repo_root
-from tests.fakes import make_quizzes
+from tests.fakes import make_quizzes, stub_study
 
-build = functools.partial(Experiment, notebook_dir="somewhere", archetype_tags={"stub-model": "decode"},
-                          make_quizzes=make_quizzes, info_types=("intens", "extens"))
+build = functools.partial(Experiment, notebook_dir="somewhere", **stub_study())
 
 
 @pytest.mark.parametrize("tag, lane", [  # a bare fleet prefix could terminate every lane

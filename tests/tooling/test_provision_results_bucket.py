@@ -9,17 +9,16 @@ from botocore.exceptions import ClientError
 from scripts.results import provision_results_bucket as p
 from smolbench.storage import s3
 from tests._paths import SCRIPTS
-from tests.fakes import FakeAws, client_error
+from tests.fakes import client_error
 
 
 @pytest.fixture
-def fake_aws(monkeypatch):
+def fake_aws(fake_s3, monkeypatch):
     """One client for every service; it records all calls, so absence assertions can fail."""
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3", raising=False)
-    client = FakeAws(replies={"create_policy": {"Policy": {"Arn": "arn:new-policy"}}},
-                     default=lambda _op, **_kw: {})
-    monkeypatch.setattr(s3, "fresh_client", client.fresh)
-    return client
+    fake_s3.replies["create_policy"] = {"Policy": {"Arn": "arn:new-policy"}}
+    fake_s3.default = lambda _op, **_kw: {}
+    return fake_s3
 
 
 RESULTS_BUCKET, REBUTTALS_BUCKET = "smolbench-results-414266451290", "smolbench-rebuttals-414266451290"

@@ -6,18 +6,13 @@ from botocore.exceptions import EndpointConnectionError
 
 from smolbench.io import objects
 from smolbench.storage import s3
-from tests.fakes import FakeAws, client_error, raiser
+from tests.fakes import FakeAws, client_error, raiser, set_fake_key
 
 
 @pytest.fixture
 def fake_key(monkeypatch):
     """Credentials that let boto3 build a client without a lookup; they reach nothing."""
-    for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-    for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
-        monkeypatch.setenv(name, "/dev/null")
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x" * 40)
+    set_fake_key(monkeypatch)
 
 
 @pytest.mark.parametrize("anonymous,signature", [(True, UNSIGNED), (False, "s3v4")])

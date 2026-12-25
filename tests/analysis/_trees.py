@@ -10,10 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
-from smolbench.common import Mark, Marks
-from smolbench.common.quiz import COMPLIANT
 from smolbench.io.result_files import write_marks
 from tests._paths import NOTEBOOKS
+from tests.fakes import compliant_marks
 
 sys.path.insert(0, str(NOTEBOOKS / "induction" / "analysis"))
 
@@ -46,9 +45,6 @@ def build_tree(root: Path, depth: int, rate: float = 0.90, invalid: float = 0.0)
             rng = np.random.default_rng(int.from_bytes(digest, "big"))
             right = rng.random(N_HARMONICS) < (0.10 if info == "zero" else rate)
             null = rng.random(N_HARMONICS) < invalid
-            marks = tuple(
-                Mark(query=f"q{i}", answer=i, response=str(i), score=None if null[i] else int(right[i]),
-                     compliance=COMPLIANT)
-                for i in range(N_HARMONICS)
-            )
-            write_marks(Marks(model="stub-model", marks=marks), cell_dir / f"rep_{seed}.yaml")
+            rows = ((f"q{i}", i, str(i), None if null[i] else int(right[i])) for i in range(N_HARMONICS))
+            marks = compliant_marks("stub-model", rows)
+            write_marks(marks, cell_dir / f"rep_{seed}.yaml")

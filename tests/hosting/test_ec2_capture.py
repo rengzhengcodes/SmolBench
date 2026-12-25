@@ -140,29 +140,60 @@ def test_a_capture_only_setting_is_refused_on_a_generation_serve(calls, name, va
     assert len(_served(calls)) == 1
 
 
-#: Changes a hand-written spec can carry past ``_spec``: (args removed, args added, serve kwargs, error).
+_KV_SHARING = "--kv-sharing-fast-prefill cannot be combined"
+_CACHING = "requires --no-enable-prefix-caching"
+_OVERRIDE = "131072 differs from the overridden max_model_len 49152"
+
+
+def _unfit(error, *added, removed=(), **serve_kwargs):
+    """The row (args removed, args added, serve kwargs, error) of one case."""
+    return removed, added, serve_kwargs, error
+
+
+#: Changes a hand-written spec can carry past ``_spec``.
 _UNFIT_SPECS = {
-    "kv-sharing": ((), ("--kv-sharing-fast-prefill",), {}, "--kv-sharing-fast-prefill cannot be combined"),
-    "prefix-caching": (("--no-enable-prefix-caching",), (), {}, "requires --no-enable-prefix-caching"),
-    "chunked": ((), ("--max-num-batched-tokens", "8192"), {},
-                "8192 is below max_model_len 131072; attention capture needs one un-chunked prefill"),
-    "override": ((), ("--max-num-batched-tokens", "131072"), {"max_model_len": 49152},
-                 "131072 differs from the overridden max_model_len 49152"),
-    "kv-sharing=": ((), ("--kv-sharing-fast-prefill=true",), {}, "--kv-sharing-fast-prefill cannot be combined"),
-    "kv_sharing": ((), ("--kv_sharing_fast_prefill",), {}, "--kv-sharing-fast-prefill cannot be combined"),
-    "chunked=": ((), ("--max-num-batched-tokens=8192",), {}, "8192 is below max_model_len 131072"),
-    "chunked-last-wins": ((), ("--max-num-batched-tokens", "131072", "--max-num-batched-tokens=8192"), {},
-                          "8192 is below max_model_len 131072"),
-    "override=": ((), ("--max-num-batched-tokens=131072",), {"max_model_len": 49152},
-                  "131072 differs from the overridden max_model_len 49152"),
-    "ceiling-without-value": ((), ("--max-num-batched-tokens",), {}, "must be a plain integer, got None"),
-    "ceiling-suffix": ((), ("--max-num-batched-tokens=128k",), {}, "must be a plain integer, got '128k'"),
-    "re-enabled": ((), ("--enable-prefix-caching",), {}, "requires --no-enable-prefix-caching"),
-    "re-enabled=": ((), ("--enable-prefix-caching=true",), {}, "requires --no-enable-prefix-caching"),
-    "re_enabled": ((), ("--enable_prefix_caching",), {}, "requires --no-enable-prefix-caching"),
-    "not-disabled": (("--no-enable-prefix-caching",), ("--no-enable-prefix-caching=false",), {},
-                     "requires --no-enable-prefix-caching"),
-    "graph-mode": ((), ("--no-enforce-eager",), {}, "--no-enforce-eager cannot be combined"),
+    "kv-sharing": _unfit(_KV_SHARING, "--kv-sharing-fast-prefill"),
+    "prefix-caching": _unfit(_CACHING, removed=("--no-enable-prefix-caching",)),
+    "chunked": _unfit(
+        "8192 is below max_model_len 131072; "
+        "attention capture needs one un-chunked prefill",
+        "--max-num-batched-tokens",
+        "8192",
+    ),
+    "override": _unfit(
+        _OVERRIDE, "--max-num-batched-tokens", "131072", max_model_len=49152
+    ),
+    "kv-sharing=": _unfit(_KV_SHARING, "--kv-sharing-fast-prefill=true"),
+    "kv_sharing": _unfit(_KV_SHARING, "--kv_sharing_fast_prefill"),
+    "chunked=": _unfit(
+        "8192 is below max_model_len 131072", "--max-num-batched-tokens=8192"
+    ),
+    "chunked-last-wins": _unfit(
+        "8192 is below max_model_len 131072",
+        "--max-num-batched-tokens",
+        "131072",
+        "--max-num-batched-tokens=8192",
+    ),
+    "override=": _unfit(
+        _OVERRIDE, "--max-num-batched-tokens=131072", max_model_len=49152
+    ),
+    "ceiling-without-value": _unfit(
+        "must be a plain integer, got None", "--max-num-batched-tokens"
+    ),
+    "ceiling-suffix": _unfit(
+        "must be a plain integer, got '128k'", "--max-num-batched-tokens=128k"
+    ),
+    "re-enabled": _unfit(_CACHING, "--enable-prefix-caching"),
+    "re-enabled=": _unfit(_CACHING, "--enable-prefix-caching=true"),
+    "re_enabled": _unfit(_CACHING, "--enable_prefix_caching"),
+    "not-disabled": _unfit(
+        _CACHING,
+        "--no-enable-prefix-caching=false",
+        removed=("--no-enable-prefix-caching",),
+    ),
+    "graph-mode": _unfit(
+        "--no-enforce-eager cannot be combined", "--no-enforce-eager"
+    ),
 }
 
 

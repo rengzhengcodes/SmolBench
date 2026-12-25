@@ -8,7 +8,7 @@ import sys
 import pytest
 # pylint: disable-next=unused-import
 from test_bedrock_trio import DSV31, HIGH, _lines, _proof_response, bt, mantle  # noqa: F401
-from tests._paths import REPO_ROOT, load_by_path
+from tests._paths import load_by_path
 from tests.fakes import FakeAws
 
 
@@ -20,7 +20,7 @@ def probe(mantle, tmp_path, monkeypatch):
     monkeypatch.setattr(bt, "mint_token", lambda region: monkeypatch.setenv(
         "AWS_BEARER_TOKEN_BEDROCK", os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or f"for {region}"))
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stale")
-    module = load_by_path(REPO_ROOT / "notebooks" / "ablations" / "cap_probe.py", "cap_probe_under_test")
+    module = load_by_path("notebooks/ablations/cap_probe.py", "cap_probe_under_test")
     monkeypatch.setattr(module, "PROBE_DIR", tmp_path / "cap_probe")
     monkeypatch.setattr(module, "PROBE_RUNGS", tmp_path / "rungs")
     return module

@@ -9,26 +9,19 @@ import pytest
 from conftest import StubTokenizer
 # pylint: disable-next=unused-import
 from test_bedrock_trio import HIGH, NEMO, _final, _lines, _proof_response, bt, mantle  # noqa: F401
-from smolbench.io.result_files import yaml_dumps, yaml_loads
+from smolbench.io.result_files import yaml_loads
 from smolbench.experiments.run_config import load_run, parse_seeds
 from tests._paths import REPO_ROOT, load_by_path
-from tests.fakes import raiser
+from tests.fakes import _argv, raiser
 
 SMOKE_HORN = {"study": "horn", "smoke": True, "s3": False, "model": NEMO.key}
-
-
-def _argv(tmp_path, **keys):
-    """The command line of a run file whose one entry holds ``keys``."""
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml_dumps({"runs": {"one": keys}}))
-    return [str(config), "one"]
 
 
 @pytest.fixture
 def rp(monkeypatch):
     """``run_protocol`` sharing this suite's ``bedrock_trio``, so monkeypatches of ``bt`` apply."""
     monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
-    return load_by_path(REPO_ROOT / "notebooks" / "ablations" / "run_protocol.py", "run_protocol_under_test")
+    return load_by_path("notebooks/ablations/run_protocol.py", "run_protocol_under_test")
 
 
 @pytest.fixture

@@ -15,12 +15,12 @@ from smolbench.experiments.run_config import load_run
 from smolbench.deduction.horn.cli import RenderRun, cmd_render
 from smolbench.deduction.horn.render import load_arm
 from smolbench.serving.bedrock import BedrockClient
-from tests._paths import REPO_ROOT, SCRIPTS, load_by_path
+from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import FakeAws, horn_row, write_rows, write_rung
 
 
 def _load(name: str):
-    return load_by_path(SCRIPTS / "deduction" / "horn" / f"{name}.py", f"horn_{name}")
+    return load_by_path(f"scripts/deduction/horn/{name}.py", f"horn_{name}")
 
 
 def _render(out, **keys):

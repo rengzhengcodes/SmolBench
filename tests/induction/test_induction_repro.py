@@ -12,7 +12,7 @@ from smolbench.induction import repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
 from smolbench.io.tables import fmt_delta
 from tests._paths import NOTEBOOKS, REPO_ROOT, load_by_path
-from tests.fakes import FakeAws
+from tests.fakes import FakeAws, _argv
 
 ARMS = ("intens", "noise_intens", "extens")
 CORRECT = dict(zip(ARMS, (9, 6, 3)))  # right answers of 9 at seed 0; one fewer per later seed
@@ -35,13 +35,6 @@ def _write(data, model, seed, arm, correct, stamp=STAMP, null=0):
     scores = [1] * correct + [None] * null + [0] * (9 - correct - null)
     path.write_text(yaml_dumps({"marks": [{"score": score} for score in scores]}))
     return path
-
-
-def _argv(tmp_path, **keys):
-    """The command line of a run file whose one entry holds ``keys``."""
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml_dumps({"runs": {"one": keys}}))
-    return [str(config), "one"]
 
 
 @pytest.fixture()

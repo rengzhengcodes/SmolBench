@@ -7,25 +7,15 @@ upstream when the encoding changes, never patch it to match the template.
 
 from __future__ import annotations
 
-import importlib.util
-
 import jinja2
 import pytest
 
 from smolbench.serving.vllm import DSV4_CHAT_TEMPLATE
-from tests._paths import FIXTURES
+from tests._paths import load_by_path
 
-_VENDORED = FIXTURES / "dsv4" / "encoding_dsv4_vendored.py"
-
-
-def _load_vendored():
-    spec = importlib.util.spec_from_file_location("encoding_dsv4_vendored", _VENDORED)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-ENC = _load_vendored()
+ENC = load_by_path(
+    "tests/fixtures/dsv4/encoding_dsv4_vendored.py", "encoding_dsv4_vendored"
+)
 
 SYSTEM = (
     "You are a careful logician.\n"

@@ -28,7 +28,7 @@ from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import FakeAws, attention_replay, client_error, raiser
 from conftest import StubTokenizer, chat_completion
 
-bt = load_by_path(REPO_ROOT / "notebooks" / "ablations" / "bedrock_trio.py", "bedrock_trio_under_test")
+bt = load_by_path("notebooks/ablations/bedrock_trio.py", "bedrock_trio_under_test")
 GEMMA, NEMO = bt.TRIO["gemma-4-31b"], bt.TRIO["nemotron-3-super-120b-a12b"]
 DSV31 = replace(bt.TRIO["deepseek-v3.1"], bedrock_id="deepseek.v3-v1:0")
 HIGH = {"reasoning_effort": "high"}
@@ -286,8 +286,12 @@ def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(tmp
         list(objects.list_objects(s3, "b", "p/"))
 
 
+def _run_in(region, rung, out, *, reps=1, **kw):
+    return bt.run_horn(NEMO, region, HIGH, rung, [100], reps, out=out, **kw)
+
+
 def _horn_run(rung, out, **kw):
-    return bt.run_horn(NEMO, "us-east-1", HIGH, rung, [100], out=out, **{"reps": 1, **kw})
+    return _run_in("us-east-1", rung, out, **kw)
 
 
 def _parts(fake_s3):
@@ -662,8 +666,7 @@ def test_horn_rep_indices_run_only_those_replicates_and_a_later_call_sends_the_r
 def _from_region(rung, tmp_path, label, region, rep_indices, **kw):
     """One process's run: its own region, replicates and rows file."""
     out = bt.horn_rows_path(NEMO.key, tmp_path, label)
-    return out, bt.run_horn(NEMO, region, HIGH, rung, [100], reps=3, out=out, s3_uri=URI,
-                            rep_indices=rep_indices, **kw)
+    return out, _run_in(region, rung, out, reps=3, s3_uri=URI, rep_indices=rep_indices, **kw)
 
 
 def _times_stored(fake_s3):

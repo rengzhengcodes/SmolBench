@@ -6,7 +6,7 @@ import string
 from types import ModuleType
 
 import pytest
-from conftest import StubTokenizer, import_run_study
+from conftest import CountingTokenizer, StubTokenizer, import_run_study
 
 from smolbench.common import study_config
 from smolbench.serving.provider import get_model_context_length
@@ -18,16 +18,6 @@ from tests._paths import NOTEBOOKS
 
 MODEL = "gemma-4-e2b"
 THINKING, ENABLE_THINKING = ({"chat_template_kwargs": {name: True}} for name in ("thinking", "enable_thinking"))
-
-
-class CountingTokenizer(StubTokenizer):
-    """The stub, recording how often it is asked."""
-
-    calls = 0
-
-    def count(self, text: str) -> int:
-        self.calls += 1
-        return super().count(text)
 
 
 def test_the_roster_and_cot_toggles_cover_the_study_config(run_study: ModuleType) -> None:

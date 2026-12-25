@@ -11,7 +11,7 @@ import pytest
 from smolbench.experiments import attention
 from smolbench.hosting import payloads
 from smolbench.io import objects
-from tests.fakes import CaptureBox, FakeAws, edit_npz, npz_bytes, raiser, set_meta, store_capture
+from tests.fakes import CaptureBox, FakeAws, edit_npz, npz_bytes, raiser, set_fake_key, set_meta, store_capture
 
 
 def job(job_id: str, n_prompt: int, n_completion: int, mode: str = "mass") -> attention.Job:
@@ -143,11 +143,8 @@ def offline_boto3_s3(monkeypatch, **kw: Any) -> Any:
     """A real boto3 S3 client with fake static credentials and no user config: it can only sign."""
     import boto3
 
-    monkeypatch.delenv("AWS_PROFILE", raising=False)
-    monkeypatch.setenv("AWS_CONFIG_FILE", "/dev/null")
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
-    return boto3.session.Session().client("s3", region_name="us-west-2", aws_access_key_id="AKIDEXAMPLE",
-                                          aws_secret_access_key="x" * 40, **kw)
+    set_fake_key(monkeypatch)
+    return boto3.session.Session().client("s3", region_name="us-west-2", **kw)
 
 
 def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it(monkeypatch) -> None:

@@ -13,7 +13,7 @@ from tests.fakes import write_rows
 
 
 def _load(name):
-    return load_by_path(REPO_ROOT / "scripts" / "deduction" / "horn" / f"{name}.py", name, on_path=True)
+    return load_by_path(f"scripts/deduction/horn/{name}.py", name, on_path=True)
 
 
 def _row(seed, rep, arm, verdict, rung="m2"):

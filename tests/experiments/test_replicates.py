@@ -8,13 +8,12 @@ from smolbench.serving import provider
 from smolbench.experiments.replicates import ReplicateHarness
 from smolbench.io.result_files import read_marks
 from smolbench.io.results_store import LocalResultsStore, ReplicateAddress
-from tests.fakes import graded_marks, make_quizzes, raiser
+from tests.fakes import graded_marks, make_quizzes, raiser, stub_study
 
 
 @pytest.fixture
 def harness(tmp_path):
-    return ReplicateHarness(results_dir=tmp_path, archetype_tags={"stub-model": "decode"},
-                            make_quizzes=make_quizzes, seeds=(1, 2), info_types=("intens", "extens"))
+    return ReplicateHarness(results_dir=tmp_path, seeds=(1, 2), **stub_study())
 
 
 @pytest.fixture

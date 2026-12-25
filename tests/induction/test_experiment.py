@@ -14,7 +14,7 @@ from smolbench.io.results_store import LocalResultsStore
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import CONDITIONS
 from smolbench.serving import provider
-from tests.fakes import graded_marks, make_quizzes
+from tests.fakes import graded_marks, make_quizzes, stub_study
 
 NO_KWARGS = {"extra_args": None, "max_parallel": None, "request_timeout": None}
 SOME_KWARGS = {"extra_args": {"max_completion_tokens": 64}, "max_parallel": 8}
@@ -27,8 +27,7 @@ RECEIPT = "instance i-0123456789abcdef0 (p5.48xlarge) in us-east-1a at 203.0.113
 def exp(monkeypatch) -> InductionExperiment:
     """A small periodic experiment, starting with no provider in the environment."""
     monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
-    return InductionExperiment(notebook_dir="periodic", archetype_tags={"stub-model": "decode"},
-                               make_quizzes=make_quizzes, n_replicates=3, info_types=("intens", "extens"))
+    return InductionExperiment(notebook_dir="periodic", n_replicates=3, **stub_study())
 
 
 def test_configuration_reaches_the_harness(exp):

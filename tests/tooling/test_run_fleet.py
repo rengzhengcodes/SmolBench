@@ -21,10 +21,9 @@ from smolbench.hosting.fleet import supervisor as sup
 from smolbench.serving import vllm as specs
 from smolbench.storage import s3
 from smolbench.common.quiz import COMPLIANT
-from smolbench.io.result_files import yaml_dumps
 from smolbench.common.study_config import load_study_config, roster_keys, tag_for
 from tests._paths import NOTEBOOKS, REPO_ROOT, SCRIPTS, load_by_path
-from tests.fakes import FakeAws
+from tests.fakes import FakeAws, _argv
 
 fleet, shards = (
     load_by_path(SCRIPTS / "fleet" / f"{stem}.py", f"_scaling_{stem}", snapshot_env=True, on_path=True)
@@ -47,12 +46,6 @@ _TIERS = {  # tier -> instance types, GPU pin, budget hours, then that tier's la
          " glm-4.5-air k-exaone-236b-a23b",
     "D": "p6-b200.48xlarge B200:8 14 glm-4.7 deepseek-v3.1 deepseek-v4-pro deepseek-v4-flash",
 }
-
-
-def _argv(tmp_path: Path, **keys: Any) -> list[str]:
-    """The command line of a run file whose one run holds `keys`."""
-    (tmp_path / "c.yaml").write_text(yaml_dumps({"runs": {"one": keys}}))
-    return [str(tmp_path / "c.yaml"), "one"]
 
 
 def _proc(rc: int | None) -> SimpleNamespace:

@@ -5,7 +5,7 @@ import math
 import re
 
 import pytest
-from conftest import StubTokenizer
+from conftest import CountingTokenizer, StubTokenizer
 from tests.induction._periodic import NUMERIC_PROMPTER, POSITIVE_ARMS
 
 from smolbench.induction import periodic
@@ -16,21 +16,10 @@ RULE = r"Every (\d+) positions write ([a-z]+)\.\n"
 ALL_ARMS = {**POSITIVE_ARMS, **ABLATION_CONDITIONS}
 
 
-class CountingTokenizer(StubTokenizer):
-    """The stub, recording how often it is asked."""
-
-    calls = 0
-
-    def count(self, text: str) -> int:
-        self.calls += 1
-        return super().count(text)
-
-
 class WordyTokenizer(StubTokenizer):
     """The stub with three characters per word token instead of four, so other line counts fit."""
 
-    def count(self, text: str) -> int:
-        return super().count(re.sub(r"\S+", lambda word: "x" * 4 * math.ceil(len(word[0]) / 3), text))
+    word_chars = 3
 
 
 class NewlineMergeTokenizer(StubTokenizer):
@@ -38,14 +27,8 @@ class NewlineMergeTokenizer(StubTokenizer):
 
     name = "newline-merge"
 
-    def count(self, text: str) -> int:
-        total = 0
-        for chunk in re.findall(r"\s+|\S+", text):
-            if chunk.isspace():
-                total += math.ceil(len(chunk) / 2) + ("\n" in chunk and set(chunk) != {"\n"})
-            else:
-                total += math.ceil(len(chunk) / 4)
-        return total
+    def space_cost(self, run: str) -> int:
+        return math.ceil(len(run) / 2) + ("\n" in run and set(run) != {"\n"})
 
 
 def render(cfg, tokenizer, conditions=ALL_ARMS):
@@ -209,24 +192,29 @@ def test_drop_back_reaches_the_exact_count_when_a_one_token_remainder_is_unreach
     assert unreachable, "the case must exercise an unreachable remainder"
 
 
-#: Per arm, sha256 over (prompt, NUL, repr(answer), NUL) at HEAD c2ce6a6c, before the ablation arm existed.
+#: Rows of seed, arm and sha256 over (prompt, NUL, repr(answer), NUL) at HEAD
+#: c2ce6a6c, before the ablation arm existed.
+_HEAD_ROWS = """\
+0 intens cd2e591868fd53b3007d38b18d602d154df854f267e484f66e1d354322b8146a
+0 extens 022295b01cfad23488c4f5994f43e0f47045a182286c7a14c8984e73b69f6421
+0 noise_intens 293a5b55f037d20abcc5804f1e853c8a9ff926e9a00ae9172b4946a4f7a2dbf5
+0 zero cfce4214e9e2c06a158d955955e0a8f76a20e44ec0f08f0e040edc4b8088f38b
+1 intens 01560a61d6e4664c0ac015860130851e994fbe107ed6a9a06d4d03c3e3f33a53
+1 extens 7f39a2e12fce5a889c64c0c4aaf0e2edea1ce23541aa0ae3683ff0ec03f50941
+1 noise_intens 391085cdbdd7cc0161243ba0a0e6086566bd3e896a433076f27340d80fae6c18
+1 zero b83ef5415ce792f95b84d4f66b52c2ae7de7abfbd9e144589f3282ec5e1fe1de
+2 intens 4f25c78963a04b62f5aa14c11c07d1a16538bb738a72471bc708572c41387417
+2 extens 398ddcc5e9eef495c8314a6b9bb8cb581176819822f50ff9c601f4f05b26712d
+2 noise_intens 5d79b44b8bbc8beef2610db02d52626574d291cb45116b77fc0f1bac8e8b5be9
+2 zero 91803a1fc505d28abe24f888157b07c1366b5d91417c0a289f6df0c9dd58a14d
+29 intens 57cfc336762461b85adca0b07b3d5c15e20dbec5397242253a56664e9157238f
+29 extens 4fd438c33dc1b23ebee40f4ba7e8f1def5071fc53f1760b0a8622b508721c064
+29 noise_intens a370f726fe69e6245b10eea4778e3170548b071455d937b67aa80cb02a12ebfe
+29 zero 7fd3e14b21a40af1f63530927250083c1c38b79f3300a4f6e81ba167fe6ee4cf
+"""
 HEAD_PINS = {
-    (0, "intens"): "cd2e591868fd53b3007d38b18d602d154df854f267e484f66e1d354322b8146a",
-    (0, "extens"): "022295b01cfad23488c4f5994f43e0f47045a182286c7a14c8984e73b69f6421",
-    (0, "noise_intens"): "293a5b55f037d20abcc5804f1e853c8a9ff926e9a00ae9172b4946a4f7a2dbf5",
-    (0, "zero"): "cfce4214e9e2c06a158d955955e0a8f76a20e44ec0f08f0e040edc4b8088f38b",
-    (1, "intens"): "01560a61d6e4664c0ac015860130851e994fbe107ed6a9a06d4d03c3e3f33a53",
-    (1, "extens"): "7f39a2e12fce5a889c64c0c4aaf0e2edea1ce23541aa0ae3683ff0ec03f50941",
-    (1, "noise_intens"): "391085cdbdd7cc0161243ba0a0e6086566bd3e896a433076f27340d80fae6c18",
-    (1, "zero"): "b83ef5415ce792f95b84d4f66b52c2ae7de7abfbd9e144589f3282ec5e1fe1de",
-    (2, "intens"): "4f25c78963a04b62f5aa14c11c07d1a16538bb738a72471bc708572c41387417",
-    (2, "extens"): "398ddcc5e9eef495c8314a6b9bb8cb581176819822f50ff9c601f4f05b26712d",
-    (2, "noise_intens"): "5d79b44b8bbc8beef2610db02d52626574d291cb45116b77fc0f1bac8e8b5be9",
-    (2, "zero"): "91803a1fc505d28abe24f888157b07c1366b5d91417c0a289f6df0c9dd58a14d",
-    (29, "intens"): "57cfc336762461b85adca0b07b3d5c15e20dbec5397242253a56664e9157238f",
-    (29, "extens"): "4fd438c33dc1b23ebee40f4ba7e8f1def5071fc53f1760b0a8622b508721c064",
-    (29, "noise_intens"): "a370f726fe69e6245b10eea4778e3170548b071455d937b67aa80cb02a12ebfe",
-    (29, "zero"): "7fd3e14b21a40af1f63530927250083c1c38b79f3300a4f6e81ba167fe6ee4cf",
+    (int(seed), arm): digest
+    for seed, arm, digest in map(str.split, _HEAD_ROWS.splitlines())
 }
 HEAD_ARMS = ("intens", "extens", "noise_intens", "zero")
 
