@@ -68,7 +68,8 @@ def build_theory(seed: int, m: int, height: int = 2, alt_per_lemma: int = 5) -> 
     if m < 1 or alt_per_lemma < 0:
         raise ValueError("need m >= 1 and alt_per_lemma >= 0")
     th = generate(seed, m=m, height=height, n_extra=alt_per_lemma * m)
-    assert th.n_extra == alt_per_lemma * m
+    if th.n_extra != alt_per_lemma * m:
+        raise ValueError(f"{alt_per_lemma} * {m} is not a whole number")
     return th
 
 

@@ -177,12 +177,11 @@ def generate(  # pylint: disable=too-many-locals
         m: Chain length (steps in the shortest proof).
         height: Derivation-tree depth of every lemma, at least 2 (at 1 the root
             axiom equals the lemma).
-        n_extra: Target number of open alternatives to add (a detour counts as
-            two). Bounded by a retry guard, so the returned ``Theory.n_extra``
-            may be smaller.
+        n_extra: Number of open alternatives to add (a detour counts as two).
 
     Raises:
-        ValueError: If ``m < 1``, ``height < 2``, or ``n_extra < 0``.
+        ValueError: If ``m < 1``, ``height < 2``, or ``n_extra < 0``, or if the
+            draws run out before ``n_extra`` alternatives are found.
     """
     if m < 1 or height < 2 or n_extra < 0:
         raise ValueError("need m >= 1, height >= 2, n_extra >= 0")
@@ -248,6 +247,12 @@ def generate(  # pylint: disable=too-many-locals
             add(head, (mid,), "open")
         elif (head, frozenset(body)) not in used_sigs:
             add(head, body, "open")
+    if len(library) - m < n_extra:
+        raise ValueError(
+            f"seed {seed}: only {len(library) - m} of {n_extra} open "
+            f"alternatives found in {guard} draws; use another seed or a "
+            "smaller n_extra"
+        )
 
     rng.shuffle(facts)
     order = list(rules)

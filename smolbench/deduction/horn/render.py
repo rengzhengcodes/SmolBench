@@ -66,20 +66,16 @@ SYSTEM = (
 
 
 class Tokenizer:
-    """Token counter using ``tiktoken`` cl100k_base, falling back to ``len // 4``."""
+    """Token counter using ``tiktoken`` cl100k_base, which must load."""
 
     def __init__(self) -> None:
-        try:
-            import tiktoken  # pylint: disable=import-outside-toplevel
+        # Imported late: only rendering counts tokens, scoring does without it.
+        import tiktoken  # pylint: disable=import-outside-toplevel
 
-            self._enc = tiktoken.get_encoding("cl100k_base")
-        except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-            self._enc = None
+        self._enc = tiktoken.get_encoding("cl100k_base")
 
     def count(self, s: str) -> int:
         """Return the token count of ``s``."""
-        if self._enc is None:
-            return len(s) // 4
         return len(self._enc.encode(s))
 
 

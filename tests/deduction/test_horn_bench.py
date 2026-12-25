@@ -72,6 +72,17 @@ def test_the_alternative_count_is_exact_and_a_rung_follows_from_m(tok):
     assert th.n_extra == 0 and certify(th, render(th, "both", tok)).ok
 
 
+def test_a_theory_short_of_alternatives_is_refused():
+    message = "seed 56: only 2 of 3 open alternatives found in 200 draws"
+    with pytest.raises(ValueError, match=message):
+        generate(56, m=1, n_extra=3)
+
+
+def test_a_rung_with_a_fractional_alternative_count_is_refused():
+    with pytest.raises(ValueError, match="0.5 [*] 3 is not a whole number"):
+        build_theory(1, m=3, alt_per_lemma=0.5)
+
+
 @pytest.mark.parametrize("seed,height,n_extra", [(0, 2, 8), (1, 2, 8), (2, 3, 6), (11, 2, 40)])
 def test_every_arm_certifies_and_matches_both(seed, height, n_extra, tok):
     """Every arm keeps the lemma route, ``both``'s lines and (``rep`` aside) its tokens and lemma positions."""
@@ -131,6 +142,18 @@ def test_rep_and_marked_lemma_text(tok):
     assert marked.ids == both.ids and MARKED_NOTE in marked.prompt
     assert sum(line.startswith(LEMMA_TAG) for line in marked.prompt.splitlines()) == len(th.library)
     assert marked.prompt.replace(MARKED_NOTE + "\n", "").replace(LEMMA_TAG, "") == both.prompt
+
+
+def test_rendering_without_the_encoding_is_refused(monkeypatch):
+    def unreachable(name):
+        raise OSError(f"no {name}")
+
+    monkeypatch.setattr("tiktoken.get_encoding", unreachable)
+    with pytest.raises(OSError, match="cl100k_base"):
+        render(generate(1), "lem")
+    monkeypatch.setitem(sys.modules, "tiktoken", None)
+    with pytest.raises(ImportError, match="tiktoken"):
+        render(generate(1), "lem")
 
 
 def test_unknown_arms_are_refused():

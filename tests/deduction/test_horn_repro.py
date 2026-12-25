@@ -103,6 +103,21 @@ def test_load_rows_dedupes_cells_and_keeps_rungs_apart(tmp_path):
     assert dropped == {"exception": 1, "unparsable": 1, "duplicate": 1}
 
 
+def test_load_rows_cells_refuse_a_name_without_rows(tmp_path):
+    cells, _ = load_rows([write_rows(tmp_path / "a.jsonl", [_row(1, 0, "lem", "success")])])
+    for wrong, look_up in [("glm-4,7", lambda: cells[("glm-4,7", "m2")]),
+                           ("lemma", lambda: cells[("glm-4.7", "m2")]["lemma"]),
+                           ("2", lambda: cells[("glm-4.7", "m2")]["lem"][2])]:
+        with pytest.raises(KeyError, match=wrong):
+            look_up()
+    assert cells == {("glm-4.7", "m2"): {"lem": {1: [True]}}}
+
+
+def test_pass_rate_refuses_an_arm_without_rows():
+    with pytest.raises(ValueError, match="the arm has no rows"):
+        pass_rate({})
+
+
 def test_pass_rate_and_contrast_are_seed_paired():
     lem = {1: [True, True], 2: [True, False]}
     both = {1: [False, False], 2: [True, False], 3: [True, True]}

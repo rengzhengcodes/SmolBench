@@ -412,7 +412,10 @@ uv sync --extra dev
 python -m pytest tests/
 ```
 
-The tests run offline. They use stub model servers and need no credentials.
+The tests use stub model servers and need no credentials. They need tiktoken's
+`cl100k_base` encoding: tiktoken downloads it at first use and reads its cached
+copy afterwards (`TIKTOKEN_CACHE_DIR` names the cache folder), so the tests run
+offline once the encoding is cached.
 
 ## Repository layout
 

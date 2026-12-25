@@ -64,9 +64,7 @@ def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
     """
     seen: set[tuple] = set()
     dropped: collections.Counter = collections.Counter()
-    cells: Cells = collections.defaultdict(
-        lambda: collections.defaultdict(lambda: collections.defaultdict(list))
-    )
+    cells: Cells = {}
     for path in paths:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
         for r in parse_rows(lines, dropped):
@@ -79,14 +77,15 @@ def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
                 dropped["duplicate"] += 1
                 continue
             seen.add(key)
-            cells[(key[0], key[1])][key[2]][key[3]].append(r["verdict"] == "success")
+            seeds = cells.setdefault(key[:2], {}).setdefault(key[2], {})
+            seeds.setdefault(key[3], []).append(r["verdict"] == "success")
     return cells, dict(dropped)
 
 
 def pass_rate(arm: dict[int, list[bool]]) -> float:
     """Return the mean over seeds of the per-seed pass rate, in percent."""
     if not arm:
-        return float("nan")
+        raise ValueError("pass_rate: the arm has no rows")
     return 100 * sum(sum(v) / len(v) for v in arm.values()) / len(arm)
 
 
