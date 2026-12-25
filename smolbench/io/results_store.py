@@ -28,8 +28,8 @@ def resolve_results_location() -> tuple[str, str]:
 
     Reads and strips ``SMOLBENCH_RESULTS_S3`` at call time (not import time, since notebooks run
     ``load_dotenv`` after importing smolbench). Tools without a ``results_dir`` (provisioners,
-    auditors, snapshot exporters) use this instead of ``resolve_store``, which also handles
-    local-store and offline-test hermeticity fallbacks.
+    auditors, snapshot exporters) use this instead of ``resolve_store``, which
+    takes the local store when the variable is unset.
 
     Returns:
         ``(bucket, base_prefix)`` with ``base_prefix`` empty for a bucket-only URI and without
@@ -87,6 +87,9 @@ def experiment_name(results_dir: Path, prefix: str = "") -> str:
     Args:
         results_dir: Results directory under ``repo_root()``.
         prefix: Optional prefix folded into the experiment segment (trailing ``"_"`` stripped).
+
+    Raises:
+        ValueError: If ``results_dir`` resolves outside ``repo_root()``.
     """
     parts = results_dir.resolve().relative_to(repo_root()).parts
     if len(parts) == 3 and parts[0] == "notebooks" and parts[2] == "results":
@@ -389,31 +392,24 @@ class S3ResultsStore(ResultsStore):
 def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
     """Resolve the local or S3 store for ``results_dir``.
 
-    Validates ``SMOLBENCH_RESULTS_S3`` before the hermetic local fallback so typos do not
-    silently lose results. Configured regions apply only to the project's bucket. Environment
+    The store is local only when ``SMOLBENCH_RESULTS_S3`` is unset or blank.
+    Configured regions apply only to the project's bucket. Environment
     variables (``SMOLBENCH_RESULTS_S3``, ``SMOLBENCH_RESULTS_S3_REGION``, ``AWS_REGION``) are
     read at call time, not import: notebooks run ``load_dotenv`` after importing smolbench.
 
     Args:
         results_dir: Need not exist; resolved non-strictly.
         prefix: Becomes ``LocalResultsStore.prefix``, or folds into ``S3ResultsStore.experiment``.
+
+    Raises:
+        ValueError: If ``SMOLBENCH_RESULTS_S3`` is malformed, or is set while
+            ``results_dir`` resolves outside ``repo_root()``.
     """
     uri = os.environ.get("SMOLBENCH_RESULTS_S3", "").strip()
     if not uri:
         return LocalResultsStore(results_dir, prefix)
 
     bucket, base_prefix = parse_s3_uri(uri)
-
-    try:
-        results_dir.resolve().relative_to(repo_root())
-    except ValueError:
-        logging.info(
-            f"resolve_store: SMOLBENCH_RESULTS_S3 is set, but {results_dir} is "
-            f"not under repo_root() ({repo_root()}); using the local store "
-            "(this is the offline-test-suite hermeticity fallback)."
-        )
-        return LocalResultsStore(results_dir, prefix)
-
     experiment = experiment_name(results_dir, prefix)
 
     # Use configured region only for the configured bucket.
@@ -441,9 +437,9 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
         Count of objects actually downloaded, excluding those skipped as identical.
 
     Raises:
-        RuntimeError: When ``SMOLBENCH_RESULTS_S3`` is unset/empty or ``results_dir`` resolves to
-            a local store.
-        ValueError: When a run's destination is not inside ``results_dir``.
+        RuntimeError: When ``SMOLBENCH_RESULTS_S3`` is unset/empty.
+        ValueError: When ``resolve_store`` refuses ``results_dir``, or a run's
+            destination is not inside it.
     """
     store = resolve_store(results_dir, prefix)
     if not isinstance(store, S3ResultsStore):

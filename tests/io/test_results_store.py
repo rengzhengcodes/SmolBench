@@ -142,7 +142,7 @@ def test_a_seed_listing_without_a_model_is_refused(fake_s3: FakeAws) -> None:
 
 
 def test_resolve_store(monkeypatch: pytest.MonkeyPatch, fake_repo: Path, tmp_path: Path) -> None:
-    """Unset env is local; a non-repo dir stays local even with the S3 env set."""
+    """Unset env is local; a non-repo dir is refused with the S3 env set."""
     assert (format_run_ts(TS1), format_run_ts(TS2)) == (STAMP1, STAMP2)
     now = rs.utcnow()
     assert now.tzinfo is not None and now.utcoffset().total_seconds() == 0
@@ -151,7 +151,8 @@ def test_resolve_store(monkeypatch: pytest.MonkeyPatch, fake_repo: Path, tmp_pat
     assert isinstance(local, LocalResultsStore) and local.root == tmp_path
     assert resolve_store(tmp_path, "one_hop_").prefix == "one_hop_"
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", URI)
-    assert isinstance(resolve_store(tmp_path / "results"), LocalResultsStore)
+    with pytest.raises(ValueError, match=f"{tmp_path}/results.*{fake_repo}"):
+        resolve_store(tmp_path / "results")
     for uri, rel, prefix, base, experiment in [
         (URI, "notebooks/periodic_moe/results", "", "", "periodic_moe"),
         (URI, "notebooks/divisor/results", "one_hop_", "", "divisor/one_hop"),
@@ -182,6 +183,11 @@ def test_resolve_store(monkeypatch: pytest.MonkeyPatch, fake_repo: Path, tmp_pat
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://")
     with pytest.raises(ValueError):
         resolve_store(tmp_path / "somewhere-else")
+
+
+def test_a_uri_with_two_trailing_slashes_is_malformed() -> None:
+    with pytest.raises(ValueError, match="empty prefix segment"):
+        parse_s3_uri(f"s3://{BUCKET}/team//")
 
 
 def test_sync_down_translates_and_guards(
@@ -221,12 +227,13 @@ def test_sync_down_translates_and_guards(
         assert sync_down(results, TAGS) == downloads, seed
         assert rep.read_bytes() == body
     fake_s3.objects.clear()
-    # Path traversal, local-store resolutions and empty log prefixes are refused.
+    # Path traversal, folders outside the repository and empty log prefixes are
+    # refused.
     fake_s3.objects[log_key("evil-model", 1776, "intens")] = b"pwned"
     with pytest.raises(ValueError):
         sync_down(results, {"evil-model": "../../ESCAPED"})
     assert not (fake_repo / "ESCAPED_intens").exists()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError, match="elsewhere"):
         sync_down(tmp_path / "elsewhere", TAGS)
     with pytest.raises(ValueError):
         sync_down(fake_repo, TAGS)

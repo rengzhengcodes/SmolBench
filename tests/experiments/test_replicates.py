@@ -65,6 +65,7 @@ def test_the_store_is_cached_and_prefixed(harness, monkeypatch, tmp_path):
     assert isinstance(store, LocalResultsStore) and store.root == tmp_path
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://smolbench-results-414266451290")
     assert harness.store is store
+    monkeypatch.delenv("SMOLBENCH_RESULTS_S3")
     assert dataclasses.replace(harness, prefix="one_hop_").store.prefix == "one_hop_"
 
 

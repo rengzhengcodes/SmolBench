@@ -115,6 +115,14 @@ def test_summarize_delegates_to_the_harness(monkeypatch, exp):
     assert summarized == ["stub-model"]
 
 
+def test_provision_asks_for_no_machine_without_a_results_store(monkeypatch, exp, tmp_path):
+    monkeypatch.setattr(provider, "provision_spot_instance", lambda: pytest.fail("must not launch"))
+    monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://some-bucket")
+    monkeypatch.setattr(InductionExperiment, "results_dir", tmp_path)
+    with pytest.raises(ValueError, match=str(tmp_path)):
+        dataclasses.replace(exp, force_seeds=frozenset({0})).provision()
+
+
 @pytest.mark.parametrize("method, ec2_fn, returns", [
     ("provision", "provision_spot_instance", STATE),
     ("agent_status", "agent_status", {"healthy": True}),

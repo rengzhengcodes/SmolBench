@@ -33,7 +33,7 @@ Call these functions on `smolbench.serving.provider`.
 
 ## Results store
 
-`io/results_store.py` writes replicate YAMLs locally by default or to S3 when `SMOLBENCH_RESULTS_S3` is set. It reads this setting at call time because notebooks load environment files after imports. S3 falls back to local outside `repo_root()` to keep `tmp_path` tests hermetic.
+`io/results_store.py` writes replicate YAMLs locally by default or to S3 when `SMOLBENCH_RESULTS_S3` is set. It reads this setting at call time because notebooks load environment files after imports. With the setting, a results directory outside `repo_root()` is refused.
 
 Create your own bucket, by hand or with `scripts/results/provision_results_bucket.py`; see the root [README's AWS setup](../README.md#set-up-aws).
 

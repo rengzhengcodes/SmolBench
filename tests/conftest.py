@@ -198,6 +198,16 @@ class MergeEverythingTokenizer(StubTokenizer):
 
 
 @pytest.fixture(autouse=True)
+def no_results_bucket_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test on the local store unless it names a bucket itself.
+
+    The operator's shell or a ``keys.env`` can name the append-only results
+    bucket.
+    """
+    monkeypatch.delenv("SMOLBENCH_RESULTS_S3", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def no_real_aws_in_ablation_tests(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail a test under ``tests/ablations`` that would build a real AWS client.
 

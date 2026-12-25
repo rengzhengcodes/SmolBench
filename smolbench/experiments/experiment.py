@@ -164,8 +164,15 @@ class Experiment:
             ``instance_id``, ``region``, ``availability_zone``,
             ``instance_type``, ``public_ip``, ``security_group_id``, and the
             secrets ``control_token`` and ``vllm_api_key``. Do not log the dict.
+
+        Raises:
+            ValueError: If the results store cannot be resolved; nothing is
+                launched.
         """
         self._apply_env()
+        # Resolved (and cached) before the launch: a refusal after it would
+        # leave a billed box idle.
+        _ = self.harness.store
         state = provider.provision_spot_instance()
         print(
             f"instance {state['instance_id']} ({state['instance_type']}) "
@@ -238,6 +245,7 @@ class Experiment:
 
         Raises:
             RuntimeError: If the store is not S3-backed.
+            ValueError: If the results folder lies outside the checkout.
         """
         return self.harness.sync_down()
 
