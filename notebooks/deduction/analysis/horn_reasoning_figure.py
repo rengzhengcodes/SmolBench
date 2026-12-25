@@ -11,13 +11,12 @@ of tokens). Deduction ratios come from the released Horn rows through
 rows is left out.
 No interval is drawn: the induction side has none.
 
-usage: ``horn_reasoning_figure.py <config.yaml> <run-name>``; ``horn_results.HornRun`` lists the keys.
+``make_figures.py`` calls ``run`` once per scoring mode.
 """
 
 from __future__ import annotations
 
 import collections
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -25,8 +24,7 @@ import numpy as np
 import horn_results as hr
 
 from smolbench.io import tables
-from smolbench.io.figures import ratio_figure, use_agg
-from smolbench.experiments.run_config import run_from_argv
+from smolbench.io.figures import ratio_figure
 
 #: Induction reasoning-length table: model -> (high density, high density + whitespace,
 #: low density) mean output tokens in thousands.
@@ -98,12 +96,10 @@ def figure(detail: dict[str, dict[str, tuple[float, float, float]]], out: Path) 
                  "reasoning_length_increase")
 
 
-def run(a: hr.HornRun) -> int:
-    """Save the figure of one run and print its ratios."""
-    out = a.out / a.scoring
+def run(data: Path, scoring: str, out: Path) -> None:
+    """Save the figure into ``out`` and print its ratios."""
     out.mkdir(parents=True, exist_ok=True)
-    use_agg()
-    detail = combined_ratios(hr.run_pipeline(a.data, a.scoring).models)
+    detail = combined_ratios(hr.run_pipeline(data, scoring)[0])
     figure(detail, out)
     heads = ["Model", "+ irrelevant: induction", "deduction", "average",
              "low density: induction", "deduction", "average"]
@@ -113,13 +109,3 @@ def run(a: hr.HornRun) -> int:
     ]
     print(tables.md_table(heads, rows), end="")
     print(f"\nWrote {out / 'reasoning_length_increase.png'} and .pdf")
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Run the entry of a run file that ``argv`` names (``<config.yaml> <run-name>``)."""
-    return run(run_from_argv(hr.HornRun, argv))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

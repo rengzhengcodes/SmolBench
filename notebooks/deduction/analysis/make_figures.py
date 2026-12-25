@@ -19,6 +19,7 @@ import horn_reasoning_figure
 import horn_results
 import horn_routes
 
+from smolbench.io.figures import use_agg
 from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv
 from smolbench.deduction.horn.extract import SCORING_MODES
 from smolbench.deduction.horn.repro import check_data
@@ -50,15 +51,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"data: {a.data} matches its MANIFEST")
     for mode in a.scoring:
-        for script, model in (
-            (horn_results, horn_results.ResultsRun),
-            (horn_routes, horn_routes.RoutesRun),
-            (horn_reasoning_figure, horn_results.HornRun),
-        ):
+        for script in (horn_results, horn_routes, horn_reasoning_figure):
             print(f"== {script.__name__} ({mode})", flush=True)
-            rc = script.run(model(data=a.data, scoring=mode, out=a.out))
-            if rc:
-                return rc
+            use_agg()
+            script.run(a.data, mode, a.out / mode)
     return 0
 
 

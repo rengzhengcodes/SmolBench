@@ -4,8 +4,7 @@ Reads the deduped released rows through ``horn_results.run_pipeline`` and
 writes ``horn_routes.md``, ``horn_routes.tex``, ``horn_routes.json``,
 ``horn_routes.{png,pdf}``, ``horn_route_outcomes.{png,pdf}``,
 ``horn_route_outcomes5.{png,pdf}``, and ``horn_route_outcomes5_models.{png,pdf}``
-into ``<out>/<scoring>/`` (defaulting to ``horn_results.OUT`` /
-``horn_results.DEFAULT_SCORING``).
+into ``<out>/<scoring>/``. ``make_figures.py`` calls ``run`` once per scoring mode.
 
 Route (``smolbench.deduction.horn.checker.route_of``) is ``short`` (only chain
 lemmas applied), ``long`` (only derivation-tree rules), or ``mixed`` (both).
@@ -22,14 +21,11 @@ Proof length is ``steps`` (valid derive lines) on successes divided by the
 theory's chain length ``m``. 1.0 is the designed lemma route; the full tree
 route at depth 2 is about 3. A lemma-only proof above 1.0 applied redundant
 alternative lemmas.
-
-Usage: ``horn_routes.py <config.yaml> <run-name>``; ``RoutesRun`` lists the keys.
 """
 
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -37,8 +33,7 @@ import numpy as np
 import horn_results as hr
 
 from smolbench.io import tables
-from smolbench.io.figures import grouped_outcome_figure, outcome_figure, routes_figure, use_agg
-from smolbench.experiments.run_config import run_from_argv
+from smolbench.io.figures import grouped_outcome_figure, outcome_figure, routes_figure
 
 ARMS = hr.ARMS
 NON_LEMMA = {"long", "mixed"}
@@ -427,18 +422,9 @@ def decomposition_markdown(stats: dict[str, dict]) -> str:
 # --------------------------------------------------------------------------- driver
 
 
-class RoutesRun(hr.HornRun):
-    """The keys of this script."""
-
-    no_figures: bool = False
-
-
-def run(a: RoutesRun) -> int:
-    """Write the route tables and figures of one run and print the markdown ones."""
-    if not a.no_figures:
-        use_agg()
-    stats = route_stats(hr.run_pipeline(a.data, a.scoring).models)
-    out = a.out / a.scoring
+def run(data: Path, scoring: str, out: Path) -> None:
+    """Write route tables and figures to ``out`` and print the markdown ones."""
+    stats = route_stats(hr.run_pipeline(data, scoring)[0])
     out.mkdir(parents=True, exist_ok=True)
     slim = {
         m: {"m": s["m"], "arms": {arm: {k: v for k, v in d.items() if k != "steps_m"} for arm, d in s["arms"].items()}}
@@ -449,20 +435,8 @@ def run(a: RoutesRun) -> int:
         "horn_routes.tex": latex(stats),
         "horn_routes.json": json.dumps(slim, indent=1),
     }
-    written = tables.write_texts(out, texts)
-    if not a.no_figures:
-        written += figure(stats, out)
-        written += figure_outcomes(stats, out, split=False) + figure_outcomes(stats, out, split=True)
-        written += figure_outcomes_models(stats, out)
+    written = tables.write_texts(out, texts) + figure(stats, out)
+    written += figure_outcomes(stats, out, split=False) + figure_outcomes(stats, out, split=True)
+    written += figure_outcomes_models(stats, out)
     print(texts["horn_routes.md"])
     print("Wrote " + ", ".join(str(p) for p in written))
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Run the entry of a run file that ``argv`` names (``<config.yaml> <run-name>``)."""
-    return run(run_from_argv(RoutesRun, argv))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

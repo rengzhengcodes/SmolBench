@@ -124,9 +124,9 @@ takes the final block of step lines. There are two scoring modes:
   still ends the block, so a draft above it is not scored.
 
 The drivers take the key `scoring` (default `default`) and store it in each row.
-`notebooks/deduction/analysis/horn_results.py`, with a run such as
-`{data: <data-dir>, scoring: iclr}`, reports either mode from the same rows: `iclr` keeps the stored verdicts, and `default`
-uses each row's saved `scoring_default` verdict. On the 16-model roster, `default`
+`notebooks/deduction/analysis/make_figures.py` (section 9) reports both modes from the
+same rows: `iclr` keeps the stored verdicts, and `default` uses each row's saved
+`scoring_default` verdict. On the 16-model roster, `default`
 changes gemma-4-e2b (both 45.7 to 62.3, disc 60.7 to 80.0) and Ministral-3B
 (lem 33.3 to 29.7), and every other model by 1.3 points or less.
 
@@ -283,7 +283,7 @@ GPU types and tensor-parallel layouts.
 | `repro.py`, `iclr.json` | the ICLR protocol record; `models`, `render`, `verify`, `command`, `report` |
 | `examples/` | one small theory rendered in every arm, with its designed proofs |
 | `../../../scripts/deduction/horn/` | the commands: `sweep.py` and `bedrock_sweep.py` (each starts the module of its name above), calibration, `demo.py` |
-| `../../../notebooks/deduction/analysis/` | `make_figures.py` and the table, route and reasoning-length scripts |
+| `../../../notebooks/deduction/analysis/` | `make_figures.py` and the table, route and reasoning-length modules it runs |
 | `../../../tests/deduction/test_horn_*.py` | generator, checker, certificate, drivers, scoring modes, reproduction |
 
 `Theory.from_json` ignores legacy `facts_by_const`, accepts retired setup fields only at

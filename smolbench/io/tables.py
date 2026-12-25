@@ -76,7 +76,6 @@ def pass_rate_table(
     spread: str,
     *,
     flags: Mapping[str, str] | None = None,
-    with_n: bool = True,
     plain: bool = False,
 ) -> str:
     """Format pass rates per arm and paired deltas, one row per model.
@@ -92,15 +91,15 @@ def pass_rate_table(
         deltas: ``(a, b)`` -> heading of the column "a minus b", in column order.
         spread: ``"sd"`` for standard deviation or ``"ci"`` for 95% CI half-width.
         flags: Model -> letters set as a superscript on its name.
-        with_n: Print the ``n`` column (never in a plain table).
         plain: One flat column of models with no family rows, no ``m`` or ``n``, and
             deltas as point values with no bold, italic, stars, daggers, or CIs.
     """
-    with_n = with_n and not plain
-    ncol = 1 + (0 if plain else 1) + (1 if with_n else 0) + len(arms) + len(deltas)
+    with_n = not plain
+    ncol = 1 + (0 if plain else 1) + with_n + len(arms) + len(deltas)
     heads = ["Model"] + ([] if plain else ["$m$"]) + (["$n$"] if with_n else [])
     heads += [*arms.values(), *deltas.values()]
-    align = "l" + ("" if plain else "r") + ("r" if with_n else "") + "c" * len(arms) + "r" * len(deltas)
+    align = "l" + ("" if plain else "r") + ("r" if with_n else "")
+    align += "c" * len(arms) + "r" * len(deltas)
     groups: list[list[list[str]]] = []
     for family, models in families:
         rows = [] if plain else [[f"\\multicolumn{{{ncol}}}{{l}}{{\\emph{{{family}}}}}"]]
@@ -112,7 +111,9 @@ def pass_rate_table(
                 continue
             if flags and flags.get(model):
                 name += f"$^{{{flags[model]}}}$"
-            row = [name] + ([] if plain else [str(s["m"])]) + ([str(s["n"])] if with_n else [])
+            row = [name] + ([] if plain else [str(s["m"])])
+            if with_n:
+                row.append(str(s["n"]))
             best, worst = (None, None) if plain else best_worst({a: s["arms"][a] for a in arms})
             for arm in arms:
                 st = s["arms"][arm]

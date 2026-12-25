@@ -103,9 +103,7 @@ def test_the_figure_scripts_declare_their_runs():
     mf = load_by_path(folder / "make_figures.py", "make_figures", on_path=True)
     run = load_run(folder / "configs" / "iclr.yaml", "figures", mf.FiguresRun)
     assert run.scoring == ["iclr", "default"] and not run.skip_check
-    for schema in (mf.horn_results.ResultsRun, mf.horn_routes.RoutesRun, mf.horn_results.HornRun):
-        assert (schema(data="d").scoring, schema(data="d").out) == ("default", mf.horn_results.OUT)
-    for schema, bad in ((mf.FiguresRun, {"scoring": []}), (mf.FiguresRun, {"scoring": ["x"]}),
-                        (mf.horn_results.ResultsRun, {"spread": "x"}), (mf.horn_results.HornRun, {"no_figures": True})):
+    assert mf.FiguresRun(data="d").out == mf.horn_results.OUT
+    for bad in ({"scoring": []}, {"scoring": ["x"]}, {"spread": "x"}, {"no_figures": True}):
         with pytest.raises(ValueError, match=next(iter(bad))):
-            schema(data="d", **bad)
+            mf.FiguresRun(data="d", **bad)

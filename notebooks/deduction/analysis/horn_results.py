@@ -16,17 +16,15 @@ behind the paper table) and writes under ``<out>/<scoring>/``:
 
 Statistics: The unit is the cell mean over replicates (pass@1), paired by theory seed.
 A pass rate is the mean over seeds of per-seed pass@1; its ``±`` is the half-width of a
-95% percentile bootstrap CI over seeds (``spread: sd`` prints the sd over seeds
-instead; ``horn_table.tex`` always prints sd). A delta is the mean seed-paired
-difference in points with a 95% bootstrap CI and a sign-flip permutation p-value
-(``smolbench.deduction.horn.stats.contrast``).
+95% percentile bootstrap CI over seeds (in ``horn_table.tex``, the sd over seeds).
+A delta is the mean seed-paired difference in points with a 95% bootstrap CI and a
+sign-flip permutation p-value (``smolbench.deduction.horn.stats.contrast``).
 
 Scoring: Each row holds its verdict under both scoring modes
 (``smolbench.deduction.horn.extract``): ``scoring: iclr`` uses the verdicts from the
 ICLR 2027 submission, and ``scoring: default`` uses the default extractor.
 
-Usage: ``horn_results.py <config.yaml> <run-name>``; ``ResultsRun`` lists the keys, for example
-``runs: {iclr: {data: <results folder>, scoring: iclr}}``.
+``make_figures.py`` calls ``run`` once per scoring mode.
 """
 
 from __future__ import annotations
@@ -35,17 +33,13 @@ import collections
 import json
 import random
 import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 import numpy as np
 
 from smolbench.io import tables
-from smolbench.io.figures import LadderPanel, Series, ladder_figure, use_agg
-from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv
-from smolbench.deduction.horn.extract import DEFAULT_SCORING, SCORING_MODES
+from smolbench.io.figures import LadderPanel, Series, ladder_figure
 from smolbench.deduction.horn.render import ARMS
 from smolbench.deduction.horn.stats import DELTAS, contrast
 from smolbench.induction.repro import FAMILIES, load_protocol
@@ -324,16 +318,15 @@ def paper_table(summary: dict[str, dict]) -> str:
     return tables.pass_rate_table(summary, FAMILIES, PAPER_NAME, arms, deltas, "sd", plain=True)
 
 
-def full_table(summary: dict[str, dict], spread: str, with_n: bool) -> str:
+def full_table(summary: dict[str, dict]) -> str:
     """Return ``horn_table_full.tex``: family groups, every arm and delta, significance marks and CIs."""
     return tables.pass_rate_table(
-        summary, FAMILIES, DISPLAY, {a: a for a in ARMS}, {(a, b): f"{a}$-${b}" for a, b in DELTAS}, spread,
-        flags={model: flags(s) for model, s in summary.items()}, with_n=with_n,
+        summary, FAMILIES, DISPLAY, {a: a for a in ARMS}, {(a, b): f"{a}$-${b}" for a, b in DELTAS}, "ci",
+        flags={model: flags(s) for model, s in summary.items()},
     )
 
 
-def markdown_table(summary: dict[str, dict], spread: str) -> str:
-    pm_name = "sd" if spread == "sd" else "95% CI half-width"
+def markdown_table(summary: dict[str, dict]) -> str:
     heads = ["Family", "Model", "m", "n"] + [f"{a} (n)" for a in ARMS] + [f"{a} − {b}" for a, b in DELTAS]
     rows = []
     for family, models in FAMILIES:
@@ -350,7 +343,7 @@ def markdown_table(summary: dict[str, dict], spread: str) -> str:
                 if st["mean"] is None:
                     row.append("—")
                     continue
-                cell = f"{st['mean']:.3f} ± {tables.half_width(st, spread):.3f} ({st['n']})"
+                cell = f"{st['mean']:.3f} ± {tables.half_width(st, 'ci'):.3f} ({st['n']})"
                 if arm == best:
                     cell = f"**{cell}**"
                 elif arm == worst:
@@ -365,7 +358,7 @@ def markdown_table(summary: dict[str, dict], spread: str) -> str:
                 row.append(f"{d['mean']:+.1f}{mark} [{d['lo']:+.1f}, {d['hi']:+.1f}]")
             rows.append(row)
     note = (
-        f"\nPass rate = mean over theory seeds of per-seed pass@1 (3 replicates); ± = {pm_name} "
+        "\nPass rate = mean over theory seeds of per-seed pass@1 (3 replicates); ± = 95% CI half-width "
         "over seeds. Bold = best arm, italic = worst arm in the row. Deltas in points, "
         "seed-paired, with 95% bootstrap CI; * p<0.05, ** p<0.01, *** p<0.001 (sign-flip), "
         "† survives Holm across models in that column. Flags: a = incomplete "
@@ -443,78 +436,34 @@ def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
             anomalies.append(f"{model}: lem = {a['lem']['mean']:.3f} at m={s['m']}, outside the 50-95% band")
 
 
-@dataclass
-class Results:
-    """Pipeline outputs collected before any file is written."""
-
-    models: dict[str, ModelRows]
-    summary: dict[str, dict]
-    diag: dict[str, dict[str, dict]]
-    anomalies: list[str]
-
-
-def run_pipeline(data: Path, scoring: str) -> Results:
-    """Load, summarise, check, and diagnose without writing any files."""
+def run_pipeline(
+    data: Path, scoring: str
+) -> tuple[dict[str, ModelRows], dict[str, dict], dict[str, dict[str, dict]], list[str]]:
+    """Return rows, summary, diagnostics and notes without writing any files."""
     models, anomalies = load_data(data, scoring)
     summary = summarise(models)
     data_checks(summary, anomalies)
-    return Results(models, summary, diagnostics(models), anomalies)
+    return models, summary, diagnostics(models), anomalies
 
 
-class HornRun(RunModel):
-    """The keys shared by the Horn scripts."""
-
-    #: The released results folder.
-    data: FilePath
-    scoring: Literal[SCORING_MODES] = DEFAULT_SCORING
-    #: Outputs go to ``<out>/<scoring>/``.
-    out: FilePath = OUT
-
-
-class ResultsRun(HornRun):
-    """The keys of this script."""
-
-    #: What ± means in the arm columns.
-    spread: Literal["ci", "sd"] = "ci"
-    #: Drop the n column from the LaTeX table.
-    no_n: bool = False
-    no_figures: bool = False
-
-
-def run(a: ResultsRun) -> int:
-    """Write the tables and figures of one run and print the markdown ones."""
-    if not a.no_figures:
-        use_agg()
-    res = run_pipeline(a.data, a.scoring)
-    summary = res.summary
-    out = a.out / a.scoring
+def run(data: Path, scoring: str, out: Path) -> None:
+    """Write the tables and figures to ``out`` and print the markdown tables."""
+    _, summary, diag, anomalies = run_pipeline(data, scoring)
     out.mkdir(parents=True, exist_ok=True)
-    diag_md = diagnostics_markdown(res.diag)
+    diag_md = diagnostics_markdown(diag)
     texts = {
-        "horn_table.md": markdown_table(summary, a.spread) + "\n## Diagnostics per arm\n\n" + diag_md,
+        "horn_table.md": markdown_table(summary) + "\n## Diagnostics per arm\n\n" + diag_md,
         "horn_diagnostics.md": diag_md,
         "horn_table.tex": paper_table(summary),
-        "horn_table_full.tex": full_table(summary, a.spread, not a.no_n),
+        "horn_table_full.tex": full_table(summary),
         "horn_summary.json": json.dumps(
-            {"models": summary, "diagnostics": res.diag, "anomalies": res.anomalies}, indent=1
+            {"models": summary, "diagnostics": diag, "anomalies": anomalies}, indent=1
         ),
     }
-    written = tables.write_texts(out, texts)
-    if not a.no_figures:
-        written += figure_arms(summary, out) + figure_deltas(summary, out)
+    written = tables.write_texts(out, texts) + figure_arms(summary, out) + figure_deltas(summary, out)
 
     print(texts["horn_table.md"])
     print("Notes:")
-    for line in res.anomalies:
+    for line in anomalies:
         print(f"- {line}")
     print("\nWrote " + ", ".join(str(p) for p in written))
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Run the entry of a run file that ``argv`` names (``<config.yaml> <run-name>``)."""
-    return run(run_from_argv(ResultsRun, argv))
-
-
-if __name__ == "__main__":
-    sys.exit(main())
