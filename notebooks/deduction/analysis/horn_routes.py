@@ -148,37 +148,43 @@ COLUMNS = (
 )
 
 
-def markdown_table(stats: dict[str, dict]) -> str:
-    rows = []
-    for model, s in stats.items():
-        for arm in ARMS:
-            d = s["arms"][arm]
-            if d["n"]:
-                rows.append([f"{hr.PAPER_NAME[model]} (m={s['m']})", arm, *(cell(d) for _, _, cell in COLUMNS)])
-    return tables.md_table(["Model", "arm", *(head for head, _, _ in COLUMNS)], rows)
-
-
-def length_table(stats: dict[str, dict]) -> str:
-    """Format proof length on successes (lem vs both), one row per model."""
-    heads = ["Model", "m", "lem n succ", "lem mean [95% CI]", "lem median", "both n succ", "both mean [95% CI]", "both median", "both − lem (mean)"]
-    rows = []
-    for model, s in stats.items():
-        l, b = s["arms"]["lem"], s["arms"]["both"]
-        if not l["n"] and not b["n"]:
-            continue
-        diff = (b["steps_m_mean"] - l["steps_m_mean"]) if b["steps_m_mean"] is not None and l["steps_m_mean"] is not None else None
-        rows.append([
-            hr.PAPER_NAME[model], str(s["m"]), str(l["n_success"]), _ci(l), _f(l["steps_m_median"], "{:.2f}"),
-            str(b["n_success"]), _ci(b), _f(b["steps_m_median"], "{:.2f}"), _f(diff, "{:+.2f}"),
-        ])
-    return tables.md_table(heads, rows)
-
-
 def _ci(d: dict) -> str:
     if d["steps_m_mean"] is None:
         return "—"
     lo, hi = d["steps_m_ci"]
     return f"{d['steps_m_mean']:.2f} [{lo:.2f}, {hi:.2f}]"
+
+
+#: (head after the arm name, cell) of the proof-length table, for lem and both.
+LENGTH_COLUMNS = (
+    ("n succ", lambda d: str(d["n_success"])),
+    ("mean [95% CI]", _ci),
+    ("median", lambda d: _f(d["steps_m_median"], "{:.2f}")),
+)
+
+
+def markdown_table(stats: dict[str, dict]) -> str:
+    rows = [
+        [f"{hr.PAPER_NAME[model]} (m={s['m']})", arm, *(cell(s["arms"][arm]) for _, _, cell in COLUMNS)]
+        for model, s in stats.items()
+        for arm in ARMS
+        if s["arms"][arm]["n"]
+    ]
+    return tables.md_table(["Model", "arm", *(head for head, _, _ in COLUMNS)], rows)
+
+
+def length_table(stats: dict[str, dict]) -> str:
+    """Format proof length on successes (lem vs both), one row per model."""
+    heads = [f"{arm} {head}" for arm in ("lem", "both") for head, _ in LENGTH_COLUMNS]
+    rows = []
+    for model, s in stats.items():
+        lem, both = s["arms"]["lem"], s["arms"]["both"]
+        if lem["n"] or both["n"]:
+            lem_m, both_m = lem["steps_m_mean"], both["steps_m_mean"]
+            diff = None if lem_m is None or both_m is None else both_m - lem_m
+            cells = (cell(d) for d in (lem, both) for _, cell in LENGTH_COLUMNS)
+            rows.append([hr.PAPER_NAME[model], str(s["m"]), *cells, _f(diff, "{:+.2f}")])
+    return tables.md_table(["Model", "m", *heads, "both − lem (mean)"], rows)
 
 
 def _span(xs: list[float], fmt: str = "{:.0f}") -> str:
@@ -188,22 +194,22 @@ def _span(xs: list[float], fmt: str = "{:.0f}") -> str:
 
 def reading(stats: dict[str, dict]) -> str:
     """Return a short plain-English summary computed from the current numbers."""
-    both = [(m, s["arms"]["both"]) for m, s in stats.items() if s["arms"]["both"]["n_success"]]
+    arms = [s["arms"] for s in stats.values()]
+    both = [a["both"] for a in arms if a["both"]["n_success"]]
     if not both:
         return "No both-arm successes yet.\n"
-    succ_share = [d["non_lemma_success"] for _, d in both]
-    fail_share = [d["non_lemma_fail"] for _, d in both if d["n_fail"]]
-    disc_fail = [s["arms"]["disc"]["non_lemma_fail"] for s in stats.values() if s["arms"]["disc"]["n_fail"]]
-    lost = [
-        (m, s["arms"]["pad"]["pass_rate"], s["arms"]["both"]["success_routes_pct_attempts"]["short"])
-        for m, s in stats.items()
-        if s["arms"]["pad"]["n"] and s["arms"]["both"]["n"]
+    succ_share = [d["non_lemma_success"] for d in both]
+    fail_share = [d["non_lemma_fail"] for d in both if d["n_fail"]]
+    disc_fail = [a["disc"]["non_lemma_fail"] for a in arms if a["disc"]["n_fail"]]
+    below_pad = [
+        a["pad"]["pass_rate"] > a["both"]["success_routes_pct_attempts"]["short"]
+        for a in arms
+        if a["pad"]["n"] and a["both"]["n"]
     ]
-    n_lost = sum(pad > short for _, pad, short in lost)
     lens = [
-        (s["arms"]["lem"]["steps_m_mean"], s["arms"]["both"]["steps_m_mean"])
-        for s in stats.values()
-        if s["arms"]["lem"]["steps_m_mean"] is not None and s["arms"]["both"]["steps_m_mean"] is not None and s["m"] > 1
+        (a["lem"]["steps_m_mean"], a["both"]["steps_m_mean"])
+        for s, a in zip(stats.values(), arms)
+        if a["lem"]["steps_m_mean"] is not None and a["both"]["steps_m_mean"] is not None and s["m"] > 1
     ]
     n_longer = sum(b > l for l, b in lens)
     return (
@@ -211,7 +217,8 @@ def reading(stats: dict[str, dict]) -> str:
         f"least one derivation-tree rule (median over models {np.median(succ_share):.0f}%), and "
         f"{_span(fail_share)}% of its failures had entered a tree before the failing step, "
         f"against {_span(disc_fail)}% of failures touching a dead rule in disc. "
-        f"The lemma-only success rate in both is below pad's success rate for {n_lost} of {len(lost)} models: "
+        f"The lemma-only success rate in both is below pad's success rate for "
+        f"{sum(below_pad)} of {len(below_pad)} models: "
         f"usable trees pull attempts off the short route, and the tree-route successes do not make up the loss. "
         f"Successful both-arm proofs are longer than lem proofs for {n_longer} of {len(lens)} models with m > 1, "
         f"with means of {_span([b for _, b in lens], '{:.2f}')} m against "
@@ -285,14 +292,14 @@ def figure(stats: dict[str, dict], out: Path) -> list[Path]:
     both as boxplots (median, quartiles, 1.5 IQR whiskers, no outliers) clipped
     at ``Y_CLIP``.
     """
-    both = {m: s["arms"]["both"] for m, s in stats.items() if s["arms"]["both"]["n"] and s["arms"]["lem"]["n"]}
-    pads = [stats[m]["arms"]["pad"] for m in both]
-    shares = {key: [d["success_routes_pct_attempts"][key] or 0.0 for d in both.values()] for key, _ in ROUTES}
+    models = [m for m, s in stats.items() if s["arms"]["both"]["n"] and s["arms"]["lem"]["n"]]
+    arms = [stats[m]["arms"] for m in models]
+    routes = [a["both"]["success_routes_pct_attempts"] for a in arms]
     return routes_figure(
-        [hr.PAPER_NAME[m] for m in both],
-        {f"both: {label}": shares[key] for key, label in ROUTES},
-        ("pad: pass rate (all lemma only)", [d["pass_rate"] if d["n"] else np.nan for d in pads]),
-        {label: [stats[m]["arms"][arm]["steps_m"] for m in both] for arm, label in LENGTH_ARMS},
+        [hr.PAPER_NAME[m] for m in models],
+        {f"both: {label}": [r[key] or 0.0 for r in routes] for key, label in ROUTES},
+        ("pad: pass rate (all lemma only)", [a["pad"]["pass_rate"] if a["pad"]["n"] else np.nan for a in arms]),
+        {label: [a[arm]["steps_m"] for a in arms] for arm, label in LENGTH_ARMS},
         Y_CLIP, out, "horn_routes",
     )
 

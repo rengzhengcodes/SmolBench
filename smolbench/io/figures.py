@@ -8,7 +8,7 @@ matplotlib is imported inside each function, so importing this module does not n
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from operator import sub
 from pathlib import Path
 
 import numpy as np
@@ -55,25 +55,8 @@ def save_fig(fig, out: Path, stem: str, dpi: int | None = None, **options) -> li
 
 # --------------------------------------------------------------------- family ladders
 
-
-@dataclass(frozen=True)
-class Series:
-    """One line of a ladder panel: a value and its interval ends at some of the x positions."""
-
-    label: str
-    x: list[int]
-    y: list[float]
-    lo: list[float]
-    hi: list[float]
-
-
-@dataclass(frozen=True)
-class LadderPanel:
-    """One family: its title, the tick label of each model, and its series in colour order."""
-
-    title: str
-    ticks: list[str]
-    series: list[Series]
+#: One model on a ladder line: x position, value, and both interval ends.
+Point = tuple[int, float, float, float]
 
 
 def _style(ax) -> None:
@@ -85,38 +68,51 @@ def _style(ax) -> None:
     ax.set_axisbelow(True)
 
 
-def _draw_rates(ax, series: Sequence[Series]) -> None:
-    """Draw pass rates with error bars, the series side by side at each model."""
-    for k, s in enumerate(series):
-        off = (k - (len(series) - 1) / 2) * 0.08
-        if s.x:
-            yerr = [[y - lo for y, lo in zip(s.y, s.lo)], [hi - y for y, hi in zip(s.y, s.hi)]]
-            ax.errorbar([i + off for i in s.x], s.y, yerr=yerr, color=SERIES_COLOR[k], marker=SERIES_MARKER[k],
-                        markersize=5, linewidth=1.5, capsize=2, elinewidth=1, label=s.label)
-    ax.set_ylim(0, 1.02)
+def _draw_ladder(ax, lines: Mapping[str, Sequence[Point]], bands: bool) -> None:
+    """Draw one panel: pass rates, or with ``bands`` differences around zero.
 
-
-def _draw_bands(ax, series: Sequence[Series]) -> None:
-    """Draw differences around zero with interval bands, or an error bar for a single model."""
-    ax.axhline(0, color=AXIS, linewidth=1)
-    for k, s in enumerate(series):
-        if not s.x:
+    Rates get error bars, side by side at each model. Differences get interval
+    bands, or an error bar for a single model.
+    """
+    if bands:
+        ax.axhline(0, color=AXIS, linewidth=1)
+    else:
+        ax.set_ylim(0, 1.02)
+    for k, (label, points) in enumerate(lines.items()):
+        if not points:
             continue
+        x, y, lo, hi = map(list, zip(*points))
         color = SERIES_COLOR[k]
-        if len(s.x) == 1:
-            ax.errorbar(s.x, s.y, yerr=[[s.y[0] - s.lo[0]], [s.hi[0] - s.y[0]]], color=color, capsize=2, elinewidth=1,
-                        linewidth=0)
+        line = {"color": color, "marker": SERIES_MARKER[k], "markersize": 5, "linewidth": 1.5, "label": label}
+        caps = {"capsize": 2, "elinewidth": 1}
+        if bands and len(points) > 1:
+            ax.fill_between(x, lo, hi, color=color, alpha=0.15, linewidth=0)
         else:
-            ax.fill_between(s.x, s.lo, s.hi, color=color, alpha=0.15, linewidth=0)
-        ax.plot(s.x, s.y, color=color, marker=SERIES_MARKER[k], markersize=5, linewidth=1.5, label=s.label)
+            yerr = [[*map(sub, y, lo)], [*map(sub, hi, y)]]
+            if bands:
+                ax.errorbar(x, y, yerr, color=color, linewidth=0, **caps)
+            else:
+                off = (k - (len(lines) - 1) / 2) * 0.08
+                ax.errorbar([i + off for i in x], y, yerr, **line, **caps)
+        if bands:
+            ax.plot(x, y, **line)
 
 
 def ladder_figure(
-    panels: Sequence[LadderPanel], out: Path, stem: str, *, bands: bool, legend_title: str, ylabel: str, title: str
+    panels: Mapping[str, tuple[Sequence[str], Mapping[str, Sequence[Point]]]],
+    out: Path,
+    stem: str,
+    *,
+    bands: bool,
+    legend_title: str,
+    ylabel: str,
+    title: str,
 ) -> list[Path]:
     """Draw one panel per family ladder, up to seven, with the legend in the last panel.
 
     Args:
+        panels: Family -> the tick label of each model, and legend label ->
+            points, in colour order.
         bands: Draw differences around zero with interval bands, with the legend of the
             first panel that holds every series (none if no panel does). Otherwise draw
             pass rates from 0 to 1 with error bars and the first panel's legend.
@@ -127,20 +123,21 @@ def ladder_figure(
     axes = axes.ravel()
     for ax in axes[len(panels):]:
         ax.axis("off")
-    for ax, panel in zip(axes, panels):
+    for ax, (family, (ticks, lines)) in zip(axes, panels.items()):
         _style(ax)
-        (_draw_bands if bands else _draw_rates)(ax, panel.series)
-        ax.set_xticks(np.arange(len(panel.ticks)), panel.ticks)
-        ax.set_xlim(-0.5, len(panel.ticks) - 0.5)
-        ax.set_title(panel.title, fontsize=10, color=INK, loc="left")
+        _draw_ladder(ax, lines, bool(bands))
+        ax.set_xticks(np.arange(len(ticks)), ticks)
+        ax.set_xlim(-0.5, len(ticks) - 0.5)
+        ax.set_title(family, fontsize=10, color=INK, loc="left")
     for ax in axes[::4]:
         ax.set_ylabel(ylabel, color=INK, fontsize=9)
     source = axes[0]
     if bands:
-        source = next((ax for ax, p in zip(axes, panels) if all(s.x for s in p.series)), None)
+        filled = (all(lines.values()) for _, lines in panels.values())
+        source = next((ax for ax, full in zip(axes, filled) if full), None)
     if source is not None:
-        handles, labels = source.get_legend_handles_labels()
-        axes[-1].legend(handles, labels, loc="center", frameon=False, fontsize=9, title=legend_title, title_fontsize=9)
+        axes[-1].legend(*source.get_legend_handles_labels(), loc="center", frameon=False, fontsize=9,
+                        title=legend_title, title_fontsize=9)
     fig.suptitle(title, fontsize=11, color=INK, x=0.01, ha="left")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     return save_fig(fig, out, stem, dpi=200)
@@ -274,13 +271,12 @@ def grouped_outcome_figure(
     xs = np.arange(len(names))
     width = 0.27
     fig, ax = plt.subplots(figsize=(12, 4))
-    for k, arm in enumerate(arms):
-        _stack(ax, xs + (k - 1) * width, [groups[n].get(arm, {}) for n in names], segments, labelled=k == 0,
-               width=width, linewidth=0.5)
+    for k, (arm, short) in enumerate(arms.items()):
+        at = xs + (k - 1) * width
+        _stack(ax, at, [groups[n].get(arm, {}) for n in names], segments, labelled=k == 0, width=width, linewidth=0.5)
+        for x in at:
+            ax.text(x, -1.5, short, ha="center", va="top", fontsize=6)
     ax.axvline(len(names) - 1.5, color="black", linewidth=0.8, linestyle=":")
-    for k, short in enumerate(arms.values()):
-        for x in xs:
-            ax.text(x + (k - 1) * width, -1.5, short, ha="center", va="top", fontsize=6)
     ax.set_xticks(xs, names, rotation=45, ha="right")
     ax.tick_params(axis="x", length=0, pad=10)
     ax.set_ylabel("% of attempts")

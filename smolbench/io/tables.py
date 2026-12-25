@@ -100,6 +100,7 @@ def pass_rate_table(
     heads += [*arms.values(), *deltas.values()]
     align = "l" + ("" if plain else "r") + ("r" if with_n else "")
     align += "c" * len(arms) + "r" * len(deltas)
+    not_run = f"\\multicolumn{{{ncol - 1}}}{{l}}{{\\textit{{not run}}}}"
     groups: list[list[list[str]]] = []
     for family, models in families:
         rows = [] if plain else [[f"\\multicolumn{{{ncol}}}{{l}}{{\\emph{{{family}}}}}"]]
@@ -107,14 +108,16 @@ def pass_rate_table(
             s = summary.get(model)
             name = names[model]
             if s is None:
-                rows.append([name, f"\\multicolumn{{{ncol - 1}}}{{l}}{{\\textit{{not run}}}}"])
+                rows.append([name, not_run])
                 continue
             if flags and flags.get(model):
                 name += f"$^{{{flags[model]}}}$"
             row = [name] + ([] if plain else [str(s["m"])])
             if with_n:
                 row.append(str(s["n"]))
-            best, worst = (None, None) if plain else best_worst({a: s["arms"][a] for a in arms})
+            best = worst = None
+            if not plain:
+                best, worst = best_worst({a: s["arms"][a] for a in arms})
             for arm in arms:
                 st = s["arms"][arm]
                 if st["mean"] is None:
@@ -179,7 +182,7 @@ def accuracy_table(
         spread: Key of the ``±`` to print.
     """
     rows = []
-    previous = None
+    families = [None]  # no gap before the first row
     for s in models:
         best = max(a["mean"] for a in s["arms"].values())
         cells = [s["name"]]
@@ -187,19 +190,14 @@ def accuracy_table(
             a = s["arms"][arm]
             body = f"{a['mean']:.3f} \\pm {a[spread]:.3f}"
             cells.append(f"$\\mathbf{{{body}}}$" if a["mean"] == best else f"${body}$")
-        cells += [fmt_delta(s["deltas"][key]) for key in deltas]
-        rows.append(
-            (r"\addlinespace" if previous not in (None, s["family"]) else None, cells)
-        )
-        previous = s["family"]
-    widths = [max(len(cells[i]) for _, cells in rows) for i in range(6)]
+        rows.append(cells + [fmt_delta(s["deltas"][key]) for key in deltas])
+        families.append(s["family"])
+    first, *widths = [max(len(cells[i]) for cells in rows) for i in range(6)]
     lines = [_ACCURACY_HEADER]
-    for rule, cells in rows:
-        if rule:
-            lines.append(f"        {rule}")
-        padded = [cells[0].ljust(widths[0])] + [
-            c.rjust(w) for c, w in zip(cells[1:], widths[1:])
-        ]
+    for previous, family, (name, *cells) in zip(families, families[1:], rows):
+        if previous not in (None, family):
+            lines.append(r"        \addlinespace")
+        padded = [name.ljust(first), *map(str.rjust, cells, widths)]
         lines.append("        " + " & ".join(padded) + r" \\")
     lines += [
         r"        \bottomrule",

@@ -39,7 +39,7 @@ from pathlib import Path
 import numpy as np
 
 from smolbench.io import tables
-from smolbench.io.figures import LadderPanel, Series, ladder_figure
+from smolbench.io.figures import Point, ladder_figure
 from smolbench.deduction.horn.render import ARMS
 from smolbench.deduction.horn.stats import DELTAS, contrast
 from smolbench.induction.repro import FAMILIES, load_protocol
@@ -57,23 +57,11 @@ DELTA_NAME = {("lem", "both"): "$\\Delta$ (high $-$ low)", ("pad", "both"): "$\\
 FAIL = {"length", "invalid_step", "incomplete", "given_up", "no_answer", "missing"}
 
 MODELS = tuple(m for _, ms in FAMILIES for m in ms)
+#: The key without its family, in title case: ``gemma-4-e2b`` -> ``E2B``.
 DISPLAY = {
-    "gemma-4-e2b": "E2B",
-    "gemma-4-12b": "12B",
-    "gemma-4-31b": "31B",
-    "nemotron-3-nano-4b": "Nano-4B",
-    "nemotron-3-nano-30b-a3b": "Nano-30B-A3B",
-    "nemotron-3-super-120b-a12b": "Super-120B-A12B",
-    "qwen3.5-27b": "27B",
-    "qwen3.5-122b-a10b": "122B-A10B",
-    "qwen3.5-397b-a17b": "397B-A17B",
-    "deepseek-v4-flash": "V4-Flash",
-    "deepseek-v3.1": "V3.1",
-    "glm-4.7-flash": "4.7-Flash",
-    "glm-4.7": "4.7",
-    "ministral-3-3b": "3B",
-    "ministral-3-8b": "8B",
-    "ministral-3-14b": "14B",
+    m: m.split(family.lower().replace(" ", "-") + "-", 1)[1].title()
+    for family, models in FAMILIES
+    for m in models
 }
 #: Model column of the paper table: the names the induction table used.
 PAPER_NAME = {m: load_protocol()["models"][m]["name"] for m in MODELS}
@@ -84,8 +72,8 @@ FORCED = {"qwen3.5-397b-a17b"}
 BELOW_FLOOR = {"ministral-3-3b", "ministral-3-8b"}
 
 N_FULL = 1200
-N_SEEDS = 100
-N_REPS = 3
+#: Cells of a complete arm: 100 seeds of 3 replicates.
+CELLS_PER_ARM = 300
 N_BOOT = 5000
 ALPHA = 0.05
 #: Data checks that compare arms or judge the calibration wait for this many cells per model:
@@ -210,30 +198,25 @@ def arm_stats(per_seed: dict[int, list[bool]], rng: np.random.Generator) -> dict
     }
 
 
-def holm(pvals: dict[str, float], alpha: float = ALPHA) -> set[str]:
-    """Return keys whose p-value survives Holm step-down at ``alpha``."""
+def holm(pvals: dict[str, float]) -> set[str]:
+    """Return keys that survive Holm step-down at ``ALPHA``; NaN is no test."""
     items = sorted((p, k) for k, p in pvals.items() if p == p)
-    survivors: set[str] = set()
-    n = len(items)
-    for i, (p, k) in enumerate(items):
-        if p > alpha / (n - i):
-            break
-        survivors.add(k)
-    return survivors
+    for i, (p, _) in enumerate(items):
+        if p > ALPHA / (len(items) - i):
+            return {k for _, k in items[:i]}
+    return {k for _, k in items}
 
 
 def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
     """Return per-model chain length, arm statistics, paired deltas, and flags."""
     rng_np = np.random.default_rng(0)
     rng_py = random.Random(0)
+    fields = ("mean", "lo", "hi", "p", "n_seeds")
     out: dict[str, dict] = {}
     for model, mr in models.items():
         c = cells(model, mr.arms)
         arms = {a: arm_stats(c[a], rng_np) for a in ARMS}
-        deltas = {}
-        for a, b in DELTAS:
-            mean, lo, hi, p, n = contrast(c[a], c[b], rng_py)
-            deltas[f"{a}-{b}"] = {"mean": mean, "lo": lo, "hi": hi, "p": p, "n_seeds": n}
+        deltas = {f"{a}-{b}": dict(zip(fields, contrast(c[a], c[b], rng_py), strict=True)) for a, b in DELTAS}
         n_total = sum(s["n"] for s in arms.values())
         out[model] = {
             "m": mr.m,
@@ -246,8 +229,7 @@ def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
             "imputed": mr.imputed,
         }
     for name in (f"{a}-{b}" for a, b in DELTAS):
-        pv = {mo: s["deltas"][name]["p"] for mo, s in out.items() if s["deltas"][name]["n_seeds"] > 0}
-        for mo in holm(pv):
+        for mo in holm({mo: s["deltas"][name]["p"] for mo, s in out.items()}):
             out[mo]["deltas"][name]["holm"] = True
     return out
 
@@ -259,36 +241,34 @@ VERDICTS = ("success", "length", "invalid_step", "incomplete", "given_up", "no_a
 
 def diagnostics(models: dict[str, ModelRows]) -> dict[str, dict[str, dict]]:
     """Return per-model and per-arm verdict counts, cap hits, and mean token counts."""
-    out: dict[str, dict[str, dict]] = {}
-    for model, mr in models.items():
-        per_arm: dict[str, dict] = {}
-        for arm in ARMS:
-            sel = mr.arms[arm]
-            counts = collections.Counter(r.get("verdict") for r in sel)
-            toks = [r["completion_tokens"] for r in sel if isinstance(r.get("completion_tokens"), (int, float))]
-            per_arm[arm] = {
-                "n": len(sel),
-                **{v: counts.get(v, 0) for v in VERDICTS},
-                "finish_length": sum(r.get("finish_reason") == "length" for r in sel),
-                "mean_completion_tokens": float(np.mean(toks)) if toks else None,
-                "mean_prompt_tokens": float(np.mean([r["prompt_tokens"] for r in sel if r.get("prompt_tokens") is not None])) if sel else None,
-            }
-        out[model] = per_arm
-    return out
+
+    def stats(rows: list[dict]) -> dict:
+        counts = collections.Counter(r.get("verdict") for r in rows)
+        out_toks = [r["completion_tokens"] for r in rows if isinstance(r.get("completion_tokens"), (int, float))]
+        in_toks = [r["prompt_tokens"] for r in rows if r.get("prompt_tokens") is not None]
+        return {
+            "n": len(rows),
+            **{v: counts[v] for v in VERDICTS},
+            "finish_length": sum(r.get("finish_reason") == "length" for r in rows),
+            "mean_completion_tokens": float(np.mean(out_toks)) if out_toks else None,
+            "mean_prompt_tokens": float(np.mean(in_toks)) if rows else None,
+        }
+
+    return {model: {arm: stats(mr.arms[arm]) for arm in ARMS} for model, mr in models.items()}
 
 
 def diagnostics_markdown(diag: dict[str, dict[str, dict]]) -> str:
-    heads = ["Model", "arm", "n", "success", "length", "invalid_step", "incomplete", "no_answer", "missing", "mean out tok", "mean in tok"]
+    counts = ["n", *(v for v in VERDICTS if v != "given_up")]
+    means = {"mean_completion_tokens": "mean out tok", "mean_prompt_tokens": "mean in tok"}
+    heads = ["Model", "arm", *counts, *means.values()]
     rows = []
     for model, per_arm in diag.items():
         for arm in ARMS:
             d = per_arm[arm]
             if d["n"] == 0:
                 continue
-            tok = f"{d['mean_completion_tokens']:,.0f}" if d["mean_completion_tokens"] is not None else "—"
-            ptok = f"{d['mean_prompt_tokens']:,.0f}" if d["mean_prompt_tokens"] is not None else "—"
-            counts = ("n", "success", "length", "invalid_step", "incomplete", "no_answer", "missing")
-            rows.append([model, arm, *(str(d[k]) for k in counts), tok, ptok])
+            toks = ["—" if d[k] is None else f"{d[k]:,.0f}" for k in means]
+            rows.append([model, arm, *(str(d[k]) for k in counts), *toks])
     note = ("\n`length` = verdict length (output cap hit before an answer). Cells whose finish_reason is "
             "length but that still parsed an answer keep their checker verdict. `missing` = cell never written by a run "
             "that stopped just short of 1200, counted as a failure. Token means are over the arm's cells.\n")
@@ -371,43 +351,39 @@ def markdown_table(summary: dict[str, dict]) -> str:
 # ----------------------------------------------------------------------------- figures
 
 
-def _series(summary: dict[str, dict], models: tuple[str, ...], kind: str, key: str, label: str) -> Series:
-    """Collect ``summary[model][kind][key]`` (``kind`` is ``arms`` or ``deltas``) along one family.
+def _panels(
+    summary: dict[str, dict], kind: str, labels: dict[str, str]
+) -> dict[str, tuple[list[str], dict[str, list[Point]]]]:
+    """Return one ``ladder_figure`` panel per family, with a line per label.
 
+    ``kind`` is ``arms`` or ``deltas``; ``labels`` maps its keys to the legend.
     Models without at least ``MIN_PLOT_SEEDS`` seeds are left out.
     """
-    points = [(i, summary.get(model, {}).get(kind, {}).get(key)) for i, model in enumerate(models)]
-    points = [(i, d) for i, d in points if d and d["n_seeds"] >= MIN_PLOT_SEEDS]
-    return Series(label, [i for i, _ in points], *([d[k] for _, d in points] for k in ("mean", "lo", "hi")))
+    panels = {}
+    for family, models in FAMILIES:
+        ticks = [
+            re.sub(r"-A\d+B$", "", DISPLAY[mo]) + (f"\nm={summary[mo]['m']}" if mo in summary else "\n(not run)")
+            for mo in models
+        ]
+        stats = [summary.get(mo, {}).get(kind, {}) for mo in models]
+        panels[family] = ticks, {
+            label: [
+                (i, d["mean"], d["lo"], d["hi"])
+                for i, s in enumerate(stats)
+                if (d := s.get(key)) and d["n_seeds"] >= MIN_PLOT_SEEDS
+            ]
+            for key, label in labels.items()
+        }
+    return panels
 
 
-def _panels(summary: dict[str, dict], kind: str, labels: dict[str, str]) -> list[LadderPanel]:
-    """Return one panel per family ladder with a series per entry of ``labels`` (key -> legend label)."""
-    return [
-        LadderPanel(
-            title=family,
-            ticks=[
-                re.sub(r"-A\d+B$", "", DISPLAY[mo]) + (f"\nm={summary[mo]['m']}" if mo in summary else "\n(not run)")
-                for mo in models
-            ],
-            series=[_series(summary, models, kind, key, label) for key, label in labels.items()],
-        )
-        for family, models in FAMILIES
-    ]
-
-
-def figure_arms(summary: dict[str, dict], out: Path) -> list[Path]:
-    """Save arm pass rates along each family ladder as PDF and PNG under ``out``."""
+def ladder_figures(summary: dict[str, dict], out: Path) -> list[Path]:
+    """Save the arm pass rates and the deltas per family ladder in ``out``."""
     return ladder_figure(
         _panels(summary, "arms", {arm: arm for arm in ARMS}), out, "horn_ladder_arms", bands=False,
         legend_title="arm", ylabel="pass@1",
         title="Horn bench: pass rate per arm along each family ladder (95% CI over seeds)",
-    )
-
-
-def figure_deltas(summary: dict[str, dict], out: Path) -> list[Path]:
-    """Save the three deltas along each family ladder with CI bands under ``out``."""
-    return ladder_figure(
+    ) + ladder_figure(
         _panels(summary, "deltas", {f"{a}-{b}": f"{a} − {b}" for a, b in DELTAS}), out, "horn_ladder_deltas",
         bands=True, legend_title="contrast", ylabel="Δ pass@1 (points) vs both",
         title="Horn bench: arm minus both along each family ladder (band = seed-paired 95% CI)",
@@ -420,20 +396,23 @@ def figure_deltas(summary: dict[str, dict], out: Path) -> list[Path]:
 def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
     """Append notes to ``anomalies`` for readings that need a second look."""
     for model, s in summary.items():
-        a = s["arms"]
-        ns = {arm: a[arm]["n"] for arm in ARMS}
-        for arm in ARMS:
-            if 0 < a[arm]["n"] and a[arm]["n"] > N_SEEDS * N_REPS:
-                anomalies.append(f"{model}/{arm}: {a[arm]['n']} cells, more than {N_SEEDS * N_REPS}")
+        ns = {arm: s["arms"][arm]["n"] for arm in ARMS}
+        for arm, n in ns.items():
+            if 0 < n and n > CELLS_PER_ARM:
+                anomalies.append(f"{model}/{arm}: {n} cells, more than {CELLS_PER_ARM}")
         if s["n"] < MIN_CHECK_CELLS:
             anomalies.append(f"{model}: n={s['n']} < {MIN_CHECK_CELLS}, early rows only; arm checks skipped")
             continue
         if max(ns.values()) - min(ns.values()) > 30:
             anomalies.append(f"{model}: unbalanced arms {ns}")
-        if a["pad"]["mean"] is not None and a["lem"]["mean"] is not None and a["pad"]["mean"] > a["lem"]["mean"] + 0.02:
-            anomalies.append(f"{model}: pad ({a['pad']['mean']:.3f}) above lem ({a['lem']['mean']:.3f})")
-        if a["lem"]["mean"] is not None and not (0.5 <= a["lem"]["mean"] <= 0.95):
-            anomalies.append(f"{model}: lem = {a['lem']['mean']:.3f} at m={s['m']}, outside the 50-95% band")
+        lem, pad = s["arms"]["lem"]["mean"], s["arms"]["pad"]["mean"]
+        if lem is not None and pad is not None and pad > lem + 0.02:
+            anomalies.append(f"{model}: pad ({pad:.3f}) above lem ({lem:.3f})")
+        if lem is not None and not 0.5 <= lem <= 0.95:
+            anomalies.append(
+                f"{model}: lem = {lem:.3f} at m={s['m']}, "
+                "outside the 50-95% band"
+            )
 
 
 def run_pipeline(
@@ -460,7 +439,7 @@ def run(data: Path, scoring: str, out: Path) -> None:
             {"models": summary, "diagnostics": diag, "anomalies": anomalies}, indent=1
         ),
     }
-    written = tables.write_texts(out, texts) + figure_arms(summary, out) + figure_deltas(summary, out)
+    written = tables.write_texts(out, texts) + ladder_figures(summary, out)
 
     print(texts["horn_table.md"])
     print("Notes:")

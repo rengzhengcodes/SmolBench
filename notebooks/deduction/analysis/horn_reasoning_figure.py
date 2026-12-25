@@ -48,41 +48,37 @@ INDUCTION = {
     "ministral-3-14b": (6.41, 8.00, 22.00),
 }
 
-def deduction_ratios(models: dict[str, hr.ModelRows]) -> dict[str, dict[str, float]]:
-    """Return model -> arm -> ratio of mean output tokens to lem over shared seeds."""
-    out: dict[str, dict[str, float]] = {}
-    for model, mr in models.items():
-        per_seed: dict[str, dict[int, list[float]]] = {a: collections.defaultdict(list) for a in ("lem", "pad", "both")}
-        for arm, by_seed in per_seed.items():
-            for r in mr.arms[arm]:
-                if isinstance(r.get("completion_tokens"), (int, float)):
-                    by_seed[int(r["seed"])].append(float(r["completion_tokens"]))
-        out[model] = {}
-        for arm in ("pad", "both"):
-            seeds = sorted(set(per_seed["lem"]) & set(per_seed[arm]))
-            if not seeds:
-                continue
-            base = np.array([np.mean(per_seed["lem"][s]) for s in seeds])
-            other = np.array([np.mean(per_seed[arm][s]) for s in seeds])
-            out[model][arm] = float(other.mean() / base.mean())
-    return out
+
+def seed_tokens(rows: list[dict]) -> dict[int, list[float]]:
+    """Return seed -> output tokens of each replicate that has a number."""
+    by_seed: dict[int, list[float]] = collections.defaultdict(list)
+    for r in rows:
+        if isinstance(r.get("completion_tokens"), (int, float)):
+            by_seed[int(r["seed"])].append(float(r["completion_tokens"]))
+    return by_seed
 
 
 def combined_ratios(models: dict[str, hr.ModelRows]) -> dict[str, dict[str, tuple[float, float, float]]]:
     """Return paper name -> arm -> (induction ratio, deduction ratio, geometric mean).
 
-    Entries follow ladder order.
+    A ratio is mean output tokens over those of lem; in deduction, over the
+    seeds both arms have. Entries follow ladder order.
     """
-    ded = deduction_ratios(models)
+    tokens = {model: [seed_tokens(mr.arms[arm]) for arm in ("lem", "pad", "both")] for model, mr in models.items()}
     out = {}
     for model in hr.MODELS:
-        if model not in ded:
+        if model not in tokens:
             continue
-        h, w, l = INDUCTION[model]
-        ind = {"pad": w / h, "both": l / h}
-        out[hr.PAPER_NAME[model]] = {
-            arm: (ind[arm], d, float(np.sqrt(ind[arm] * d))) for arm, d in ded[model].items()
-        }
+        out[hr.PAPER_NAME[model]] = ratios = {}
+        high, *others = INDUCTION[model]
+        lem, *arms = tokens[model]
+        for arm, thousands, by_seed in zip(("pad", "both"), others, arms):
+            # Sorted, because the order of the float sums sets their last bits.
+            if seeds := sorted(lem.keys() & by_seed.keys()):
+                base = np.mean([np.mean(lem[s]) for s in seeds])
+                mean = np.mean([np.mean(by_seed[s]) for s in seeds])
+                ind, ded = thousands / high, float(mean / base)
+                ratios[arm] = (ind, ded, float(np.sqrt(ind * ded)))
     return out
 
 

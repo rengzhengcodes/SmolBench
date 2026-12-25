@@ -204,16 +204,17 @@ def published_mismatches(summary: dict[str, dict]) -> tuple[int, list[str]]:
         if model not in summary:
             continue
         got, ref = summary[model], e["results"]
-        for arm in ARMS:
-            for field in ("mean", "sd"):
-                compared += 1
-                want, have = f"{ref[arm][field]:.3f}", f"{got['arms'][arm][field]:.3f}"
-                if want != have:
-                    diffs.append(f"{model} {arm} {field}: {have}, published {want}")
-        for name, have in got["deltas"].items():
-            compared += 1
-            if f"{have:.1f}" != f"{ref[name]:.1f}":
-                diffs.append(f"{model} {name}: {have:.1f}, published {ref[name]:.1f}")
+        pairs = [
+            (f"{arm} {field}", 3, got["arms"][arm][field], ref[arm][field])
+            for arm in ARMS
+            for field in ("mean", "sd")
+        ]
+        pairs += [(name, 1, points, ref[name]) for name, points in got["deltas"].items()]
+        compared += len(pairs)
+        for name, digits, have, want in pairs:
+            have, want = f"{have:.{digits}f}", f"{want:.{digits}f}"
+            if have != want:
+                diffs.append(f"{model} {name}: {have}, published {want}")
     return compared, diffs
 
 
