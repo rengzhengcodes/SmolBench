@@ -597,11 +597,21 @@ def _hub_json(repo: str, filename: str, revision: Optional[str], local_files_onl
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def _token_text(value: Any) -> str:
-    """Return a tokenizer-config special token as text (str, ``{"content": ...}``, or absent)."""
+def _token_text(model: str, config: Mapping[str, Any], name: str) -> str:
+    """Return the special token `name` of a tokenizer config as text.
+
+    Raises:
+        TemplateUnavailable: When the entry is neither a string nor a
+            ``{"content": <string>}`` mapping.
+    """
+    value = config.get(name)
     if isinstance(value, Mapping):
         value = value.get("content")
-    return value if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        raise TemplateUnavailable(
+            f"{model}: tokenizer_config.json has no text for {name}: {value!r}"
+        )
+    return value
 
 
 def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTemplate:
@@ -622,7 +632,8 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
 
     Raises:
         KeyError: When `model` has no deploy spec.
-        TemplateUnavailable: When no template can be read, or when fetching
+        TemplateUnavailable: When no template can be read, when the config has
+            no text for ``bos_token`` or ``eos_token``, or when fetching
             ``chat_template.jinja`` fails without a confirmed "not in the repository" answer
             (including, with `local_files_only`, a file that is simply not cached rather than
             marked ``_CACHED_NO_EXIST``).
@@ -680,8 +691,8 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
         )
     return ChatTemplate(
         source,
-        bos_token=_token_text(config.get("bos_token")),
-        eos_token=_token_text(config.get("eos_token")),
+        bos_token=_token_text(model, config, "bos_token"),
+        eos_token=_token_text(model, config, "eos_token"),
     )
 
 
@@ -696,16 +707,13 @@ def load_model_config(model: str) -> Tuple[Dict[str, Any], str]:
 
     Raises:
         KeyError: When `model` has no deploy spec.
+        OSError: When the vendored file cannot be read.
+        ValueError: When the vendored file is not valid JSON.
         TemplateUnavailable: When the vendored copy does not apply and the download fails.
     """
     _spec, repo, revision = _spec_repo_revision(model)
     if revision is not None:
-        try:
-            vendored = json.loads(_ARCH_CONFIGS_PATH.read_text(encoding="utf-8"))
-            entry = vendored.get(model)
-        except (OSError, ValueError) as exc:
-            logging.info(f"attention_replay: vendored configs unreadable ({exc!r}); downloading")
-            entry = None
+        entry = json.loads(_ARCH_CONFIGS_PATH.read_text(encoding="utf-8")).get(model)
         if isinstance(entry, Mapping) and entry.get("revision") == revision and isinstance(
             entry.get("config"), dict
         ):
@@ -781,6 +789,25 @@ class Rebuilt:
     notes: Tuple[str, ...]
 
 
+def _range_in_prompt(
+    span: Tuple[int, int], query: str, located: str, q_start: int
+) -> Tuple[int, int]:
+    """Shift a pad range of `query` to prompt coordinates.
+
+    Raises:
+        ValueError: When the range reaches into whitespace that the template
+            stripped from the query.
+    """
+    lead = len(query) - len(query.lstrip()) if located != query else 0
+    low, high = span[0] - lead, span[1] - lead
+    if low < 0 or high > len(located):
+        raise ValueError(
+            f"pad range {tuple(span)} reaches into whitespace that the chat "
+            "template stripped from the query; the pad cannot be labelled"
+        )
+    return q_start + low, q_start + high
+
+
 def _pad_span_in_pieces(
     offsets: Sequence[Tuple[int, int]],
     pieces: Sequence[str],
@@ -809,13 +836,11 @@ def _pad_span_in_pieces(
         a non-empty piece containing a span edge strictly inside them.
 
     Raises:
-        ValueError: When the non-empty pieces are not adjacent in the prompt text (so no single
+        ValueError: When the range reaches into stripped whitespace, or when the
+            non-empty pieces are not adjacent in the prompt text (so no single
             shift maps between coordinate systems).
     """
-    lead = len(query) - len(query.lstrip()) if located != query else 0
-    # Prompt coordinates, clipped to the located text (the template may have stripped the query).
-    low = q_start + min(max(pad_query_span[0] - lead, 0), len(located))
-    high = q_start + min(max(pad_query_span[1] - lead, 0), len(located))
+    low, high = _range_in_prompt(pad_query_span, query, located, q_start)
 
     # The pieces concatenate to the prompt text from the first overlapping token on
     # only while those tokens tile it without gaps or overlaps.
@@ -857,13 +882,14 @@ def _pad_spans_in_pieces(
         ``(piece_spans, member_indices, straddling_count)``: one span per run of consecutive
         member tokens in piece-concatenation coordinates, the member token indices, and the count
         of non-empty-piece tokens that overlap the union without lying inside it.
+
+    Raises:
+        ValueError: When a range reaches into stripped whitespace.
     """
-    lead = len(query) - len(query.lstrip()) if located != query else 0
-    # Prompt coordinates, clipped to the located text, then joined where they touch, so a
-    # token crossing the shared edge of two adjacent ranges lies inside the union.
+    # Prompt coordinates, joined where they touch, so a token crossing the
+    # shared edge of two adjacent ranges lies inside the union.
     union = attention.union_of_spans(
-        [(q_start + min(max(lo - lead, 0), len(located)), q_start + min(max(hi - lead, 0), len(located)))
-         for lo, hi in pad_query_spans],
+        [_range_in_prompt(span, query, located, q_start) for span in pad_query_spans],
         q_start + len(located),
     )
 
@@ -919,14 +945,15 @@ def rebuild_sequence(
     text as their piece; other prompt tokens get an empty piece (class 2). Completion tokens are
     class 3 unless `label_answer` marks the answer as class 4.
 
-    With `pad_query_span`, the query must occur once in the rendered prompt; the span is mapped
+    The query must occur once in the rendered prompt. `pad_query_span` is mapped
     to piece coordinates and passed as ``pad_span``. An empty span (``start == end``) marks no
     class-1 token, skips piece-coordinate mapping (avoiding tiling failures on overlapping
     byte-split offsets), and records ``"no pad class (deduction)"``.
 
-    With `pad_query_spans`, the query must occur once; a prompt token is class 1 when its piece
-    is non-empty and its range lies inside the union of the ranges (``_pad_spans_in_pieces``).
-    The classes returned by ``token_classes`` are verified against that member set.
+    With `pad_query_spans`, a prompt token is class 1 when its piece is
+    non-empty and its range lies inside the union of the ranges
+    (``_pad_spans_in_pieces``). The classes returned by ``token_classes`` are
+    verified against that member set.
 
     With `label_answer`, completion tokens starting at or after `response` (including
     `fmt.end_of_turn`) are class 4 (``attention.ANSWER_CLASS``); tokens straddling the boundary
@@ -943,7 +970,8 @@ def rebuild_sequence(
         template: ``ChatTemplate``-like object with ``render``.
         fmt: Model thinking delimiters and template kwargs.
         pad_query_span: Half-open ``[start, end)`` pad range inside `query`. ``None`` selects the
-            longest whitespace run by rule. Shifted and clipped if the template stripped `query`.
+            longest whitespace run by rule. Shifted if the template stripped
+            `query`.
         system: Optional system message rendered before the user turn.
         pad_query_spans: Half-open pad ranges inside `query`; may touch. Mutually exclusive with
             `pad_query_span`.
@@ -953,11 +981,13 @@ def rebuild_sequence(
         The rebuilt sequence, with ``len(classes) == len(prompt_ids) + len(completion_ids)``.
 
     Raises:
-        TemplateMismatch: When `query` is empty/whitespace-only or absent from the rendered prompt,
-            when a pad span/spans are given and `query` does not occur exactly once, or when
-            `system` (and its stripped form) is absent from the rendered prompt.
-        ValueError: When `pad_query_span` and `pad_query_spans` are both given, any range is out
-            of bounds, non-empty pieces fail tiling for `pad_query_span`, or returned class-1
+        TemplateMismatch: When `query` is empty/whitespace-only or does not
+            occur exactly once in the rendered prompt, or when `system` (and
+            its stripped form) is absent from it.
+        ValueError: When `pad_query_span` and `pad_query_spans` are both given,
+            any range is out of bounds or reaches into whitespace that the
+            template stripped, non-empty pieces fail tiling for
+            `pad_query_span`, or returned class-1
             tokens differ from the union members for `pad_query_spans`.
         AssertionError: When the tokenizer returns a different number of offsets than ids.
     """
@@ -976,7 +1006,6 @@ def rebuild_sequence(
                     f"pad_query_spans element {tuple(item)} must satisfy 0 <= start <= end <= "
                     f"{len(query)} (the length of the query)"
                 )
-    by_construction = pad_query_span is not None or pad_query_spans is not None
 
     # Phase 1: render the prompt and locate the query in it.
     messages: List[Dict[str, str]] = [{"role": "user", "content": query}]
@@ -1001,11 +1030,10 @@ def rebuild_sequence(
             raise TemplateMismatch("the rendered prompt does not contain the stored query")
         notes.append("template stripped the query")
     q_end = q_start + len(located)
-    if by_construction and prompt_text.count(located) != 1:
-        # A second copy (say, in a system turn) would make the span's position ambiguous.
+    if prompt_text.count(located) != 1:
         raise TemplateMismatch(
             f"the stored query occurs {prompt_text.count(located)} times in the rendered prompt; "
-            "the pad span needs exactly one"
+            "its position is ambiguous"
         )
 
     # Phase 2: completion text. No whitespace is inserted around the delimiters:
@@ -1428,8 +1456,9 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     Single reader for building, planning, replaying, and auditing. Reads the file once as bytes
     and splits on ``\\n`` only (like ``bt._row_lines``; ``str.splitlines`` also splits on
     U+2028). Blank lines are skipped, and line indices remain physical 0-based positions.
-    Malformed lines become plan errors with 1-based line numbers; an unterminated, unparseable
-    last line is reported as torn. A missing or unreadable file yields one plan error.
+    A malformed unterminated last line becomes a plan error with its 1-based
+    line number, reported as torn when it does not parse. A missing or
+    unreadable file yields one plan error.
 
     Filters in `sel` apply before grouping. Rows with ``verdict == "exception"`` are counted
     per arm and never selected. Among remaining rows in a cell, keeps the earliest by
@@ -1439,6 +1468,11 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     Returns:
         Selected cells in plan order, their folders, file/line errors, exception counts per
         arm, and arm order; nothing is rebuilt yet.
+
+    Raises:
+        ValueError: When any other line is malformed (the message names the file
+            and the line).
+        KeyError: When a selected row has no ``reasoning``.
     """
     rows_path = sel.rows_file(model)
     built = _Built(arm_order=_horn_arm_order((), sel.arms))
@@ -1459,11 +1493,15 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
             row = json.loads(chunk.decode("utf-8"))
             key = rung, arm, seed, rep = _horn_cell_key(row)
         except ValueError as exc:  # UnicodeDecodeError and JSONDecodeError are ValueErrors too
+            # Skipping a damaged row could make a later row of its cell the
+            # earliest one.
+            if index < len(chunks) - 1:
+                raise ValueError(f"{rows_path}: line {index + 1}: {exc}") from exc
             # Torn: the last line, cut off before its newline (after a newline the last piece is
-            # empty), so it does not parse. A last line that parses but has a bad shape is an
-            # ordinary bad line.
+            # empty), so it does not parse. A last line that parses but has a
+            # bad shape is reported with that reason.
             what = str(exc)
-            if index == len(chunks) - 1 and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+            if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
                 what = (
                     f"torn last line (no trailing newline and it does not parse: {exc}); a "
                     "writer was cut off or is still writing"
@@ -1492,7 +1530,7 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         stem = f"s{seed}.rep{rep}"  # ``_horn_stem`` takes it back out of the job id
         items.append(_Item(
             f"{rows_path} line {index + 1} ({rung}/{arm} seed {seed} rep {rep})", run, index,
-            _UNSAFE_ID_CHAR.sub("-", f"horn.{rung}.{arm}.{stem}"), stem, row.get("reasoning"),
+            _UNSAFE_ID_CHAR.sub("-", f"horn.{rung}.{arm}.{stem}"), stem, row["reasoning"],
             functools.partial(_horn_cell_inputs, model, row, sel, theories),
         ))
     built.items = items
@@ -1755,6 +1793,7 @@ def _horn_cell_inputs(
     Raises:
         ValueError: With the failure reason when any check above fails (``_HornRowError`` for
             row/cell checks, ``ValueError`` for mis-decoded text).
+        KeyError: When the row has no ``content`` or ``reasoning``.
     """
     rung, arm, seed, rep = _horn_cell_key(row)
     if row.get("spec_key") != model:
@@ -1776,7 +1815,7 @@ def _horn_cell_inputs(
             f"prompt_sha256 {row.get('prompt_sha256')!r} of the row is not the digest {digest} of "
             f"{paths['prompt.md']}; the rung was rendered again since the collection"
         )
-    text = {name: row.get(name) for name in ("content", "reasoning")}
+    text = {name: row[name] for name in ("content", "reasoning")}
     for name, value in text.items():
         if value is not None and not isinstance(value, str):
             raise _HornRowError(f"{name} is {type(value).__name__}, not text")
@@ -1832,8 +1871,9 @@ def _horn_added_line_spans(
     a line is added when its key is not a lemma key (a derivation-tree slot; the docstring of the
     ``horn.render`` module says what each arm puts there). The prompt text verifies the mapping:
     (1) the library heading occurs once, followed by ``len(shown)`` lines, a blank line, and a
-    ``## `` heading; (2) the arm's lemma lines (stripping ``horn_render.LEMMA_TAG`` for
-    ``marked-lemma``) match the ``lem`` arm's lines position by position; (3) the added-line
+    ``## `` heading; (2) the arm's lemma lines match the ``lem`` arm's
+    lines (each after ``horn_render.LEMMA_TAG`` for ``marked-lemma``)
+    position by position; (3) the added-line
     count equals ``len(theory.tree_keys())`` for every arm except ``lem``.
 
     Each range is ``[line start, line end + 1)``, including the trailing newline, so consecutive
@@ -1894,13 +1934,13 @@ def _horn_added_line_spans(
         )
     tag = horn_render.LEMMA_TAG if arm == "marked-lemma" else ""
     kept = [line for (_o, line), k in zip(lines[first:after], shown) if k in lemma_keys]
-    stripped = [line.removeprefix(tag) for line in kept]
-    if stripped != lem_lines:
+    wanted = [tag + line for line in lem_lines]
+    if kept != wanted:
         mismatch = next(
-            (i for i, (a, b) in enumerate(zip(stripped, lem_lines)) if a != b), min(len(stripped), len(lem_lines))
+            (i for i, (a, b) in enumerate(zip(kept, wanted)) if a != b), min(len(kept), len(wanted))
         )
         raise _HornRowError(
-            f"{where}: {len(stripped)} lemma lines, the lem arm has {len(lem_lines)}; first "
+            f"{where}: {len(kept)} lemma lines, the lem arm has {len(lem_lines)}; first "
             f"difference at lemma line {mismatch + 1}; the lemma lines are not where the theory "
             "puts them"
         )
@@ -1990,8 +2030,8 @@ class ReplayPlan:
     jobs: int
     #: Marks or cells with no stored reasoning.
     unreasoned_marks: int
-    #: Per-mark, per-cell and per-model rebuild failures; for deduction also the torn,
-    #: unparseable and missing rows-file errors.
+    #: Per-mark, per-cell and per-model rebuild failures; for deduction also a
+    #: malformed unterminated last line and a missing or unreadable rows file.
     errors: List[str]
     #: Per arm: ``marks`` (rebuilt), ``total_tokens``, ``max_tokens`` and
     #: ``over_context`` (jobs above the capture context, so excluded from the capture).
@@ -2282,8 +2322,11 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
 
     Raises:
         ValueError: When ``capture_max_model_len`` is invalid for the model's
-            spec, ``horn_rows`` names a folder, or ``job_ids`` names ids not
+            spec, ``horn_rows`` names a folder, a line of the rows file is
+            malformed (see ``_horn_select``), or ``job_ids`` names ids not
             among the built jobs (the message lists every missing id, sorted).
+        KeyError: When a selected deduction row has no ``content`` or
+            ``reasoning``.
     """
     horn = sel.study == "horn"
     spec = specs.EC2_DEPLOY_SPECS[model]
@@ -2294,9 +2337,11 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
     except (TemplateUnavailable, ReasoningFormatError) as exc:
         # One model's missing template must not stop the other models' plans. The marks are
         # not counted, but the runs (induction) or folders and exception rows (deduction) are.
+        # The errors found before are kept, after this one: callers quote the
+        # first.
         built = _Built(
-            built.runs, built.arm_order, errors=[f"{model}: {exc} (marks not counted)"],
-            exception_rows=built.exception_rows,
+            built.runs, built.arm_order, errors=[f"{model}: {exc} (marks not counted)", *built.errors],
+            errors_by_arm=built.errors_by_arm, exception_rows=built.exception_rows,
         )
 
     # The allow-list applies AFTER the build, to the jobs that exist: an id that was excluded by
@@ -2410,11 +2455,13 @@ def plan_replay(
     Raises:
         ValueError: When `s3_uri` is malformed, a selection field is invalid,
             ``capture_max_model_len`` is invalid for a model's spec,
-            ``horn_rows`` names a folder, ``job_ids`` or ``horn_rows`` is used
-            with multiple models, or ``job_ids`` names unbuilt jobs.
+            ``horn_rows`` names a folder, a line of a rows file other than an
+            unterminated last one is malformed, ``job_ids`` or ``horn_rows`` is
+            used with multiple models, or ``job_ids`` names unbuilt jobs.
         TypeError: When a keyword is not a ``ReplaySelection`` field, or
             ``horn_rows`` is not a path.
-        KeyError: When a model has no deploy spec.
+        KeyError: When a model has no deploy spec, or a selected deduction row
+            has no ``content`` or ``reasoning``.
     """
     _bucket, prefix = parse_s3_uri(s3_uri)
     sel = ReplaySelection(results_root=results_root, **select)
@@ -3234,11 +3281,12 @@ def write_manifest(client: Any, bucket: str, run_prefix: str, payload: Mapping[s
         The key written.
 
     Raises:
+        TypeError: When `payload` holds a value that JSON cannot encode.
         FileExistsError: When the key already exists (two writers within one microsecond),
             whether seen by the listing or rejected by S3 with HTTP 412.
     """
     key = f"{run_prefix}manifest--{format_run_ts(datetime.now(timezone.utc))}.json"
-    body = json.dumps(payload, indent=2, sort_keys=True, default=str).encode("utf-8")
+    body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
     objects.put_new(client, bucket, key, body, ContentType="application/json")
     return key
 
@@ -3464,10 +3512,13 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         ServeUnverified: When the model is in ``SERVE_UNVERIFIED`` and `allow_unverified_serve`
             is not ``True`` (before any AWS call).
         ValueError: Before planning: `fill` without `job_ids`, invalid `job_ids`, non-bool
-            `fill`, or invalid serve settings. At planning: unknown `job_ids`. Right after
-            approval: deduction mass mode without ``allow_horn_mass=True`` (names the byte/GB
-            estimate). Before provisioning: no instance types, invalid batch args,
+            `fill`, or invalid serve settings. At planning: unknown `job_ids`
+            or a malformed line in the rows file. Right after approval:
+            deduction mass mode without ``allow_horn_mass=True`` (names the
+            byte/GB estimate). Before provisioning: no instance types, invalid batch args,
             `audit_workers` < 1, unknown ``tp_estimate`` in fill mode, or fill refusals.
+        KeyError: When the model has no deploy spec, or a selected deduction
+            row has no ``content`` or ``reasoning`` (both before the gate).
         RuntimeError: When planning fails, ``config.json`` lacks an attention shape, or
             ``EC2_S3_MODEL_CACHE`` is unset (all before any AWS call).
     """
@@ -3990,9 +4041,11 @@ def audit_existing(
 
     Raises:
         ValueError: When `arrays`, `workers`, `s3_uri`, selection fields,
-            `capture_max_model_len`, or `job_ids` are invalid, or an existing manifest is
-            unreadable (before any audit starts).
-        KeyError: When the model has no deploy spec.
+            `capture_max_model_len`, or `job_ids` are invalid, a line of the
+            rows file is malformed, or an existing manifest is unreadable
+            (before any audit starts).
+        KeyError: When the model has no deploy spec, or a selected deduction
+            row has no ``content`` or ``reasoning``.
         RuntimeError: When planning fails or ``config.json`` lacks an attention shape.
     """
     if arrays not in ("sample", "all"):
@@ -4133,11 +4186,17 @@ class _StudyFiles:
 def _horn_stem(entry: Mapping[str, Any], run_dir: Path) -> str:
     """Return the capture stem a deduction manifest entry names in `run_dir`.
 
-    An id without the folder's ``horn.<rung>.<arm>.`` prefix gives ``""``, which names no
-    capture, so a malformed or misplaced entry never verifies one.
+    Raises:
+        ValueError: When the id lacks the folder's ``horn.<rung>.<arm>.``
+            prefix.
     """
     job_id, prefix = str(entry["job_id"]), f"horn.{run_dir.parent.name}.{run_dir.name}."
-    return job_id.removeprefix(prefix) if job_id.startswith(prefix) else ""
+    if not job_id.startswith(prefix):
+        raise ValueError(
+            f"job id {job_id!r} does not start with {prefix!r}, the prefix of "
+            "its folder"
+        )
+    return job_id.removeprefix(prefix)
 
 
 _STUDY_FILES: Dict[str, _StudyFiles] = {
@@ -4532,8 +4591,9 @@ def _read_folder(
         Number of skipped jobs.
 
     Raises:
-        ValueError: If a manifest is invalid JSON or lacks expected entries, a job's rank files
-            are not exactly ``0..tp-1``, its head count is not `expected_heads` (a rank is
+        ValueError: If a manifest is invalid JSON, lacks expected entries or
+            verifies a job of another folder, a job's rank files are not exactly
+            ``0..tp-1``, its head count is not `expected_heads` (a rank is
             missing), or its ``(layers, heads)`` shape differs from the arm's earlier jobs.
     """
     files = _STUDY_FILES[study]

@@ -317,6 +317,15 @@ def test_cells_whose_added_lines_cannot_be_located_are_refused(tmp_path: Path) -
         locate(query)
 
 
+def test_a_marked_lemma_prompt_with_an_untagged_lemma_line_is_refused(tmp_path: Path) -> None:
+    rungs = _rendered(tmp_path)
+    query = (rungs / "m20" / "s0100" / "marked-lemma" / "prompt.md").read_text(encoding="utf-8")
+    assert ar._horn_added_line_spans(rungs, "m20", 100, "marked-lemma", query, {})
+    head, _tag, rest = query.partition("\n" + horn_render.LEMMA_TAG)
+    with pytest.raises(ar._HornRowError, match="first difference at lemma line 1;"):
+        ar._horn_added_line_spans(rungs, "m20", 100, "marked-lemma", head + "\n" + rest, {})
+
+
 def test_the_labels_are_accepted_for_the_induction_study_and_must_be_bools(tmp_path: Path) -> None:
     plan = ar.plan_replay(tmp_path, [GEMMA], s3_uri=S3_URI, label_added_lines=True)[GEMMA]
     assert plan.label_added_lines is True and plan.jobs == 0 and plan.errors == []

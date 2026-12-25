@@ -60,6 +60,15 @@ def test_rebuild_opens_the_thinking_block_and_shifts_the_pad_when_the_template_s
     assert _prompt_pad(tok, r) == "XYZ" and r.classes.index(3) == len(r.prompt_ids)
 
 
+@pytest.mark.parametrize("pad, bad", [
+    ({"pad_query_span": (0, 9)}, "(0, 9)"), ({"pad_query_span": (6, 15)}, "(6, 15)"),
+    ({"pad_query_spans": [(6, 9), (13, 15)]}, "(13, 15)")])
+def test_a_pad_range_in_whitespace_the_template_stripped_is_refused(pad, bad) -> None:
+    with pytest.raises(ValueError, match=re.escape(f"pad range {bad} reaches into whitespace")):
+        ar.rebuild_sequence("  headXYZtail  ", "plan", "7", tokenizer=CharTokenizer(), template=chat_template(),
+                            fmt=ar.REASONING_FORMATS[GEMMA], **pad)
+
+
 def test_rebuild_sequence_rejects_a_wrong_format_guess_bad_pad_span_and_repeated_query() -> None:
     with pytest.raises(ar.ReasoningFormatError):  # no <|channel> / <channel|> / <turn|> specials
         ar.check_reasoning_format(GEMMA, CharTokenizer(("<|turn>",)), "<|turn>model\n")
@@ -70,7 +79,8 @@ def test_rebuild_sequence_rejects_a_wrong_format_guess_bad_pad_span_and_repeated
     twice = ar.ChatTemplate("{{ messages[0]['content'] }}|{{ messages[0]['content'] }}")
     with pytest.raises(ValueError, match="2 times"):
         ar.rebuild_sequence("abcdef", "r", "1", template=twice, pad_query_span=(1, 3), **kw)
-    ar.rebuild_sequence("abcdef", "r", "1", template=twice, **kw)  # accepted without a span
+    with pytest.raises(ar.TemplateMismatch, match="2 times"):  # without a span too
+        ar.rebuild_sequence("abcdef", "r", "1", template=twice, **kw)
     with pytest.raises(ar.TemplateMismatch, match="stored query"):
         ar.rebuild_sequence("abcdef", "r", "1", template=ar.ChatTemplate("nothing"), **kw)
 
@@ -127,6 +137,23 @@ def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(t
     assert ar.load_chat_template("any").source.startswith("CONFIG")
 
 
+@pytest.mark.parametrize("name", ["bos_token", "eos_token"])
+@pytest.mark.parametrize("entry", [{}, {"content": None}])
+def test_a_tokenizer_config_without_a_special_token_is_refused(tmp_path, monkeypatch, name, entry) -> None:
+    import huggingface_hub
+
+    config = {"bos_token": "<s>", "eos_token": {"content": "</s>"}}
+    (tmp_path / "chat_template.jinja").write_text("{{ bos_token }}")
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda _repo, filename, **_kw: str(tmp_path / filename))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config))
+    template = ar.load_chat_template(GEMMA)
+    assert (template.bos_token, template.eos_token) == ("<s>", "</s>")
+    del config[name]
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config | ({name: entry} if entry else {})))
+    with pytest.raises(ar.TemplateUnavailable, match=f"{GEMMA}: tokenizer_config.json has no text for {name}"):
+        ar.load_chat_template(GEMMA)
+
+
 def test_plan_replay_records_a_missing_template_instead_of_raising(tmp_path: Path, monkeypatch) -> None:
     write_results(tmp_path)
     untemplated = raiser(ar.TemplateUnavailable("not cached"))
@@ -164,6 +191,19 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
     write_results(tmp_path)
     gemma = ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA]
     assert gemma.serve_verified and gemma.serve_unverified_reason is None and "UNVERIFIED" not in gemma.summary()
+
+
+def test_a_missing_or_damaged_vendored_config_file_is_not_replaced_by_a_download(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "arch_configs_raw.json"
+    monkeypatch.setattr(ar, "_ARCH_CONFIGS_PATH", path)
+    monkeypatch.setattr(ar, "_hub_json", lambda *_args: CONFIG)
+    with pytest.raises(FileNotFoundError, match=path.name):
+        ar.load_model_config(GEMMA)
+    path.write_text('{"gemma-4-31b": ')
+    with pytest.raises(json.JSONDecodeError):
+        ar.load_model_config(GEMMA)
+    path.write_text("{}")  # a file without the model's entry: its pinned config is downloaded
+    assert ar.load_model_config(GEMMA)[0] == CONFIG
 
 
 def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_and_never_sent(tmp_path) -> None:
@@ -944,6 +984,13 @@ def test_write_manifest_maps_s3_precondition_failed_to_file_exists(monkeypatch) 
     monkeypatch.setattr(denied, "put_object", raiser(client_error("AccessDenied", "PutObject")))
     with pytest.raises(ClientError):  # any other S3 error still surfaces unchanged
         ar.write_manifest(denied, "b", "p/run/", {"jobs": []})
+
+
+def test_write_manifest_refuses_a_value_json_cannot_encode() -> None:
+    s3 = FakeAws()
+    with pytest.raises(TypeError, match="float32 is not JSON serializable"):
+        ar.write_manifest(s3, "b", "p/run/", {"jobs": [{"gate_max_rel": np.float32(0.01)}]})
+    assert not s3.puts
 
 
 @pytest.mark.parametrize("box_kw, error, calls", [

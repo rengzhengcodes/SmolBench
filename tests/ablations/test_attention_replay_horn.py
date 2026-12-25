@@ -76,6 +76,15 @@ def test_the_plan_filters_overrides_the_context_and_reports_unreadable_rows(tmp_
     assert plan.jobs == 0 and plan.errors and "absent.jsonl" in plan.errors[0]
 
 
+@pytest.mark.parametrize("damage, why", [
+    ('{"spec_key": "gemma-4-31b", "ru', "Unterminated string"), ('{"rung": "m20"}', "the row has no 'arm'")])
+def test_a_damaged_line_before_the_last_stops_the_plan(horn, damage, why) -> None:
+    first, *rest = horn["horn_rows"].read_text().splitlines(keepends=True)
+    horn["horn_rows"].write_text(first + damage + "\n" + "".join(rest))
+    with pytest.raises(ValueError, match=f"{GEMMA}.jsonl: line 2: {why}"):
+        horn_plan(horn)
+
+
 def test_horn_rows_is_one_file_of_one_model(tmp_path: Path, horn) -> None:
     with pytest.raises(
         ValueError,
@@ -198,6 +207,18 @@ def test_a_cell_that_cannot_be_rebuilt_faithfully_is_a_plan_error(tmp_path, bad,
     assert plan.per_arm["lem"]["errors"] == 1 and plan.jobs == 1
 
 
+@pytest.mark.parametrize("name", ["content", "reasoning"])
+def test_a_row_without_its_text_field_stops_the_plan_and_a_stored_null_does_not(tmp_path, name) -> None:
+    row = horn_row(100, "lem", **{name: None})
+    horn = _basic(tmp_path, [row])
+    plan = horn_plan(horn)
+    assert plan.jobs == 1 and plan.errors == []
+    del row[name]
+    write_rows(horn["horn_rows"], [row])
+    with pytest.raises(KeyError, match=name):
+        horn_plan(horn)
+
+
 def test_the_replay_captures_summaries_under_the_deduction_layout_and_resumes(tmp_path, run) -> None:
     s3 = FakeAws()
     box = CaptureBox(s3)
@@ -284,10 +305,14 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(tmp_path, 
         per_job.append(sum(float(z["sum_prompt_entropy"].sum()) for z in sums)
                        / sum(int(z["n_prompt_entropy"].sum()) for z in sums))
     assert lem["prompt_entropy_mean"] == pytest.approx(np.mean(per_job), rel=1e-12)
-    # An entry verifies the cell of its own folder only: not one of another arm or without the prefix.
+    # An entry verifies the cell of its own folder only: one of another arm or without the prefix is an error.
     manifest = next((mirror / f"deduction/horn/{GEMMA}/m20/pad").glob("manifest--*.json"))
-    entries = [{"job_id": job_id, "status": "verified"} for job_id in ("s100.rep0", B, C.replace("s100", "s101"))]
-    manifest.write_text(json.dumps({"jobs": entries}))
+    entry = {"job_id": C.replace("s100", "s101"), "status": "verified"}
+    for foreign in ("s100.rep0", B):
+        manifest.write_text(json.dumps({"jobs": [entry, entry | {"job_id": foreign}]}))
+        with pytest.raises(ValueError, match=f"{manifest.name}: .*job id '{foreign}' does not start with 'horn.m20.pad.'"):
+            ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)
+    manifest.write_text(json.dumps({"jobs": [entry]}))
     pad = ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)["pad"]
     assert [label.rsplit("/", 1)[1] for label in pad["job_labels"]] == ["s101.rep0"]
     # The induction tree beside it: one mass capture of one arm.
