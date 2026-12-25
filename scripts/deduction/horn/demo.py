@@ -104,7 +104,8 @@ def main(argv: list[str] | None = None) -> int:
             rc = sweep.run(
                 sweep.EndpointRun(
                     endpoint=endpoint, model="oracle", thinking="off", rung_dir=str(rung),
-                    replicates=a.replicates, stream=False, scoring=mode, out=str(out),
+                    seeds=a.seeds, replicates=a.replicates, stream=False,
+                    scoring=mode, out=str(out),
                 )
             )  # fmt: skip
             if rc:

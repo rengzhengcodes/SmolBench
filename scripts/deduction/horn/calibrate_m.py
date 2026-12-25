@@ -51,6 +51,7 @@ from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E4
 SWEEP_KEYS = {
     "model", "spec_key", "seeds", "replicates", "max_tokens", "temperature", "context_length", "timeout",
     "max_retries", "concurrency", "order", "skip_from", "scoring", "region", "thinking", "stream",
+    "extra_fields", "endpoint",
 }  # fmt: skip
 
 
@@ -112,14 +113,14 @@ class CalibrationRun(RunModel):
 def sweep_run(a: CalibrationRun, m: int) -> tuple[str, sweep.SweepRun]:
     """Return the sweep script of `a.backend` and its run of the lem arm at level `m`."""
     if a.backend == "bedrock":
-        script, schema, own = "bedrock_sweep.py", bedrock_sweep.BedrockRun, "extra_fields"
+        script, schema = "bedrock_sweep.py", bedrock_sweep.BedrockRun
     else:
-        script, schema, own = "sweep.py", sweep.EndpointRun, "endpoint"
+        script, schema = "sweep.py", sweep.EndpointRun
     return script, schema(
         arms=["lem"],
         rung_dir=str(Path(a.calib_root) / f"calib_m{m}"),
         out=str(Path(a.out_dir) / f"{a.spec_key}_m{m}.jsonl"),
-        **a.model_dump(include=SWEEP_KEYS | {own}, exclude_none=True),
+        **a.model_dump(include=SWEEP_KEYS, exclude_none=True),
     )
 
 
@@ -127,6 +128,10 @@ def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
     """Run (or resume) the lem arm at level `m`, print, and return its `tally`.
 
     Writes the sweep's run file next to the rows and retries up to 3 times if exception rows remain.
+
+    Raises:
+        OSError: If a prompt or a skip file that the sweep needs is missing
+            or cannot be read.
     """
     script, run = sweep_run(a, m)
     out = Path(run.out)
@@ -136,6 +141,11 @@ def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
         YAML().dump({"runs": {f"m{m}": run.model_dump(exclude_unset=True)}}, fh)
     counts = (0, 0, 0, 0)
     for _ in range(3):  # rerun picks up exception rows
+        # The sweep refuses a missing prompt or skip file, but its exit status is not read:
+        # the level would be judged on the rows of an earlier run. So both are checked here.
+        sweep.cells_in(Path(run.rung_dir), run.arms, run.seeds, run.replicates)
+        for skip_file in run.skip_from:
+            Path(skip_file).stat()
         subprocess.run([sys.executable, str(HERE / script), str(config), f"m{m}"], check=False)
         if out.exists():
             counts = tally([r for r in read_rows(out) if r.get("model") == a.model])

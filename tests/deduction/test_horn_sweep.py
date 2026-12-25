@@ -16,7 +16,7 @@ from smolbench.deduction.horn.cli import RenderRun, cmd_render
 from smolbench.deduction.horn.render import load_arm
 from smolbench.serving.bedrock import BedrockClient
 from tests._paths import REPO_ROOT, load_by_path
-from tests.fakes import FakeAws, horn_row, write_rows, write_rung
+from tests.fakes import FakeAws, horn_row, raiser, write_rows, write_rung
 
 
 def _load(name: str):
@@ -120,10 +120,17 @@ def test_a_response_that_did_not_finish_is_an_exception_row(sweep, finish_reason
 
 @pytest.mark.parametrize("max_tokens,prompt_tokens,cap", [
     (131072, 0, 131072 - 1024), (131072, 1100, 131072 - 1650 - 1024), (131072, 4000, 131072 - 6000 - 1024),
-    (32768, 15000, 32768), (32768, 130000, 1024)])
+    (32768, 15000, 32768), (32768, 86016, 1024)])
 def test_output_cap_fits_the_context(sweep, max_tokens, prompt_tokens, cap):
     st = sweep.Settings("m", "k", {"max_tokens": max_tokens, "temperature": 0.7}, 131072, 1, 1, None)
     assert sweep.output_cap(st, prompt_tokens) == cap
+
+
+@pytest.mark.parametrize("prompt_tokens,room", [(86017, 1023), (130000, -64952)])
+def test_output_cap_refuses_a_prompt_that_leaves_no_room(sweep, prompt_tokens, room):
+    st = sweep.Settings("m", "k", {"max_tokens": 32768}, 131072, 1, 1, None)
+    with pytest.raises(ValueError, match=f"{prompt_tokens} tokens leaves {room} of context_length 131072"):
+        sweep.output_cap(st, prompt_tokens)
 
 
 def test_cells_are_replicate_major(sweep, tmp_path):
@@ -131,6 +138,15 @@ def test_cells_are_replicate_major(sweep, tmp_path):
     cells = sweep.cells_in(write_rung(tmp_path) / "m20", ["lem", "pad"], None, 3)
     assert [c.key for c in cells] == [
         ("m20", arm, seed, rep) for rep in range(3) for seed in (100, 101) for arm in ("lem", "pad")]
+
+
+def test_a_requested_arm_without_a_prompt_is_an_error(sweep, tmp_path):
+    rung = write_rung(tmp_path) / "m20"
+    (rung / "s0101" / "pad" / "prompt.md").unlink()
+    with pytest.raises(FileNotFoundError, match="m20/s0101/pad/prompt.md"):
+        sweep.cells_in(rung, ["lem", "pad"], None, 1)
+    # neither the arm nor the seed that is not asked for has to be there
+    assert len(sweep.cells_in(rung, ["lem"], None, 1)) == len(sweep.cells_in(rung, ["lem", "pad"], [100], 1)) == 2
 
 
 def test_thinking_args(sweep):
@@ -243,6 +259,32 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(tmp_path, mon
     assert len(commands) == 1
 
 
+@pytest.mark.parametrize("keys,key", [
+    ({"backend": "openai", "endpoint": "http://h/v1", "thinking": "off", "extra_fields": {"a": 1}}, "extra_fields"),
+    ({"endpoint": "http://h/v1"}, "endpoint")])
+def test_calibrate_refuses_a_key_of_the_other_backend(tmp_path, monkeypatch, keys, key):
+    calibrate = _load("calibrate_m")
+    monkeypatch.setattr(calibrate.subprocess, "run", raiser(AssertionError("a level ran")))
+    argv = _argv(tmp_path, calib_root="rungs", out_dir=tmp_path, model="M", spec_key="K", **keys)
+    with pytest.raises(SystemExit, match=f"rejected its keys: {key}: Extra inputs"):
+        calibrate.main(argv)
+
+
+@pytest.mark.parametrize("missing", ["calib_m12/s0101/lem/prompt.md", "other.jsonl"])
+def test_calibrate_does_not_judge_older_rows_when_the_sweep_lacks_a_file(tmp_path, monkeypatch, missing):
+    calibrate = _load("calibrate_m")
+    monkeypatch.setattr(calibrate.subprocess, "run", raiser(AssertionError("a level ran")))
+    write_rung(tmp_path).joinpath("m20").rename(tmp_path / "calib_m12")
+    write_rows(tmp_path / "other.jsonl", [])
+    write_rows(tmp_path / "K_m12.jsonl", [horn_row(100, "lem", model="M")])
+    (tmp_path / missing).unlink()
+    argv = _argv(tmp_path, calib_root=tmp_path, out_dir=tmp_path, model="M", spec_key="K", seeds="100-101",
+                 skip_from=[str(tmp_path / "other.jsonl")])
+    with pytest.raises(FileNotFoundError, match=missing):
+        calibrate.main(argv)
+    assert not (tmp_path / "K_calibration.json").exists()
+
+
 def test_calibrate_next_level_walk():
     next_level = _load("calibrate_m").next_level
     ladder = [3, 6, 12, 24, 48]
@@ -275,3 +317,13 @@ def test_reverse_order_and_skip_from(sweep, tmp_path):
     assert ("mm", "m20", "lem", 100, 0) in skip
     assert ("mm", "calib_m20", "lem", 100, 0) in skip  # the skip key ignores the rung name
     assert len(skip) == 2
+
+
+def test_a_skip_file_must_exist_at_the_start_only(sweep, tmp_path):
+    other = write_rows(tmp_path / "other.jsonl", [horn_row(101, "pad", model="mm")])
+    skip = sweep.SkipSet([str(other)], min_interval_s=0)
+    other.unlink()
+    # an error here would end a sweep that holds paid replies
+    assert ("mm", "m20", "pad", 101, 0) in skip
+    with pytest.raises(FileNotFoundError, match="other.jsonl"):
+        sweep.SkipSet([str(other)])

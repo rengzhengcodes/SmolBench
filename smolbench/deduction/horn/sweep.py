@@ -113,11 +113,14 @@ class Cell:
 def cells_in(
     rung_dir: Path, arms: list[str], seeds: list[int] | None, reps: int
 ) -> list[Cell]:
-    """Return every ``(arm, seed, replicate)`` in ``rung_dir`` with a rendered prompt.
+    """Return every ``(arm, seed, replicate)`` of the seeds in ``rung_dir``.
 
     Ordered replicate-major: every seed's requested arms at replicate 0, then
     replicate 1, and so on. A run cut short therefore leaves one paired observation per
     seed rather than multiple replicates of a few seeds.
+
+    Raises:
+        FileNotFoundError: If a seed folder lacks the prompt of a requested arm.
     """
     rung = rung_dir.resolve().name
     out: list[Cell] = []
@@ -128,8 +131,9 @@ def cells_in(
                 continue
             for arm in arms:
                 p = sd / arm / "prompt.md"
-                if p.exists():
-                    out.append(Cell(rung, arm, seed, r, p))
+                if not p.exists():
+                    raise FileNotFoundError(p)
+                out.append(Cell(rung, arm, seed, r, p))
     return out
 
 
@@ -180,7 +184,8 @@ class SkipSet:
     """Cells found in other row files for the same rung, compared without the rung name.
 
     Files are re-read when their modification time changes, at most once per
-    ``min_interval_s`` seconds (default 60).
+    ``min_interval_s`` seconds (default 60). Every file must exist at the start;
+    one that vanishes later is passed over, as an error would end the running sweep.
     """
 
     def __init__(self, paths: list[str], min_interval_s: float = 60.0):
@@ -190,6 +195,8 @@ class SkipSet:
         self._keys: set[tuple] = set()
         self._checked = float("-inf")
         self._lock = threading.Lock()
+        for pth in self.paths:
+            pth.stat()  # raises for a missing file, which refresh() passes over
         self.refresh()
 
     def refresh(self) -> None:
@@ -262,11 +269,20 @@ def output_cap(st: Settings, prompt_tokens: int) -> int:
     """Return ``max_tokens`` clamped to fit the served context.
 
     Uses a 50% tokenizer margin on ``prompt_tokens`` (cl100k count) plus a 1024-token
-    reserve, with a floor of 1024. vLLM rejects a request whose prompt plus
-    ``max_tokens`` exceeds the context length.
+    reserve. vLLM rejects a request whose prompt plus ``max_tokens`` exceeds the
+    context length.
+
+    Raises:
+        ValueError: If the prompt leaves fewer than 1024 tokens for the answer.
     """
     room = st.context_length - int(1.5 * prompt_tokens) - 1024
-    return max(1024, min(int(st.extra_args.get("max_tokens", room)), room))
+    if room < 1024:
+        raise ValueError(
+            f"a prompt of {prompt_tokens} tokens leaves {room} of "
+            f"context_length {st.context_length} for the answer; "
+            "at least 1024 are needed"
+        )
+    return min(int(st.extra_args.get("max_tokens", room)), room)
 
 
 def score(theory: Theory, rendered: Rendered, result: ChatResult, scoring: str) -> dict:
@@ -392,7 +408,8 @@ class SweepRun(RunModel):
     #: toward a forward-running box on the same rung.
     order: Literal["forward", "reverse"] = "forward"
     #: Other rows files (e.g. pulled from a box running the same rung): cells already in them
-    #: are skipped, and the files are re-read every minute.
+    #: are skipped, and the files are re-read every minute. Each must exist
+    #: at the start.
     skip_from: list[str] = []
     #: Proof extraction rule (``smolbench/deduction/horn/extract.py``); ``iclr`` reproduces
     #: the ICLR 2027 submission.
