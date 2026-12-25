@@ -184,8 +184,7 @@ def designed_proof(theory: Theory, route: str = "short") -> list[str]:
     out: list[str] = []
     for i in range(1, theory.m + 1):
         rules = [theory.rules[Theory.lemma_key(i)]] if route == "short" else theory.tree(i)
-        rules.sort(key=lambda r: (-r.depth, r.key))
-        for r in rules:
+        for r in sorted(rules, key=lambda r: (-r.depth, r.key)):
             body = ", ".join(f"{b}({c})" for b in r.body)
             out.append(f"derive {r.head}({c}) from {body}")
     return out

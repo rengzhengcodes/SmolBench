@@ -32,6 +32,7 @@ from __future__ import annotations
 import itertools
 import json
 import random
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 
 _CONSONANTS = "bdfgklmnprstvz"
@@ -103,10 +104,6 @@ class Theory:
         """The ``m`` chain lemmas, in chain order."""
         return self.library[: self.m]
 
-    def fact_atoms(self) -> list[str]:
-        """Every fact as ``pred(c)``."""
-        return [f"{f}({self.constant})" for f in self.facts]
-
     # -- keys -------------------------------------------------------------
     @staticmethod
     def lemma_key(i: int) -> str:
@@ -174,25 +171,17 @@ class Theory:
         return cls(**d)
 
 
-class _Names:
-    """Unique pseudo-words from one RNG."""
-
-    def __init__(self, rng: random.Random) -> None:
-        self.rng = rng
-        self.used: set[str] = set()
-
-    def word(self, syllables: int = 2) -> str:
-        """Return a fresh CVCV(C) word."""
-        while True:
-            w = "".join(
-                self.rng.choice(_CONSONANTS) + self.rng.choice(_VOWELS)
-                for _ in range(syllables)
-            )
-            if self.rng.random() < 0.5:
-                w += self.rng.choice(_CONSONANTS)
-            if w not in self.used:
-                self.used.add(w)
-                return w
+def fresh_words(rng: random.Random, used: set[str], syllables: int = 2) -> Iterator[str]:
+    """Yield CVCV(C) pseudo-words that are not in ``used``, adding each to it."""
+    while True:
+        w = "".join(
+            rng.choice(_CONSONANTS) + rng.choice(_VOWELS) for _ in range(syllables)
+        )
+        if rng.random() < 0.5:
+            w += rng.choice(_CONSONANTS)
+        if w not in used:
+            used.add(w)
+            yield w
 
 
 def _paths(depth: int) -> list[str]:
@@ -219,19 +208,17 @@ def generate(  # pylint: disable=too-many-locals
     if m < 1 or height < 2 or n_extra < 0:
         raise ValueError("need m >= 1, height >= 2, n_extra >= 0")
     rng = random.Random(seed)
-    names = _Names(rng)
-    constant = names.word(1)
-    fact_preds = [names.word() for _ in range(m + 1)]
-    heads = [names.word() for _ in range(m)]
+    constant = next(fresh_words(rng, set(), syllables=1))
+    names = fresh_words(rng, {constant})
+    facts = [next(names) for _ in range(m + 1)]
+    heads = [next(names) for _ in range(m)]
     rules: dict[str, Rule] = {}
     library: list[Lemma] = []
 
     # Levels keep the library acyclic: facts 0, chain head i at level i, a
     # detour's intermediate half a level below its head.
-    level: dict[str, float] = {f: 0.0 for f in fact_preds}
-    for i, h in enumerate(heads, 1):
-        level[h] = float(i)
-    derivable: set[str] = set(fact_preds)  # facts and the heads of lemmas added so far
+    level: dict[str, float] = dict.fromkeys(facts, 0.0)
+    level.update((h, float(i)) for i, h in enumerate(heads, 1))
     used_sigs: set[tuple[str, frozenset[str]]] = set()
 
     def add(head: str, body: tuple[str, ...], role: str) -> None:
@@ -240,55 +227,49 @@ def generate(  # pylint: disable=too-many-locals
         assert sig not in used_sigs
         used_sigs.add(sig)
         i = len(library) + 1
-        node_pred = {"": head}
-        for d in range(1, height):
-            node_pred.update((p, names.word()) for p in _paths(d))
+        # the nodes above the leaves, root ("") first
+        nodes = [p for d in range(height) for p in _paths(d)]
+        node_pred = {p: next(names) if p else head for p in nodes}
         leaves = [rng.choice(body) for _ in range(2**height)]
         for k, b in enumerate(body):  # every body atom appears at least once
             if b not in leaves:
                 leaves[k] = b
         node_pred.update(zip(_paths(height), leaves))
         library.append(Lemma(i, head, body, height, node_pred, role))
-        derivable.add(head)
         key = Theory.lemma_key(i)
         rules[key] = Rule(key, head, body, "lemma", i, 0)
-        for d in range(height):
-            for p in _paths(d):
-                key = Theory.axiom_key(i, p)
-                # two equal leaves: a one-premise axiom
-                kids = tuple(dict.fromkeys((node_pred[p + "0"], node_pred[p + "1"])))
-                rules[key] = Rule(key, node_pred[p], kids, "axiom", i, d)
+        for p in nodes:
+            key = Theory.axiom_key(i, p)
+            # two equal leaves: a one-premise axiom
+            kids = tuple(dict.fromkeys(node_pred[p + side] for side in "01"))
+            rules[key] = Rule(key, node_pred[p], kids, "axiom", i, len(p))
 
-    for i, head in enumerate(heads):
-        add(head, (heads[i - 1] if i else fact_preds[0], fact_preds[i + 1]), "chain")
+    for head, below, fact in zip(heads, [facts[0], *heads], facts[1:]):
+        add(head, (below, fact), "chain")
 
     # Open alternatives: a second route into a head already on the way to the
     # goal. One premise sits just below the head (no level is skipped); a
-    # second, if any, is any lower derivable predicate.
-    targets: list[str] = list(heads)
+    # second, if any, is any lower predicate. All of ``level`` is derivable here,
+    # and its insertion order decides the draws.
     guard = 0
     while len(library) < m + n_extra and guard < 50 * (n_extra + 1):
         guard += 1
-        head = rng.choice(targets)
-        lv = level[head]
-        near = [p for p in sorted(derivable) if lv - 1 <= level[p] < lv]
-        if not near:
-            continue
-        p1 = rng.choice(near)
-        others = [p for p in sorted(derivable) if level[p] < lv and p != p1]
-        body = (p1,) if not others or rng.random() < 0.3 else (p1, rng.choice(others))
         room = m + n_extra - len(library)
+        head, lv = rng.choice([(p, lv) for p, lv in level.items() if lv > 0])
+        p1 = rng.choice([p for p in sorted(level) if lv - 1 <= level[p] < lv])
+        others = [p for p in sorted(level) if level[p] < lv and p != p1]
+        body = (p1,)
+        if others and rng.random() >= 0.3:
+            body += (rng.choice(others),)
         if room >= 2 and rng.random() < 0.4 and lv - 0.5 > 0:
             # two-step detour through a fresh intermediate
-            mid = names.word()
+            mid = next(names)
             level[mid] = lv - 0.5
             add(mid, body, "open")
             add(head, (mid,), "open")
-            targets.append(mid)
         elif (head, frozenset(body)) not in used_sigs:
             add(head, body, "open")
 
-    facts = list(fact_preds)
     rng.shuffle(facts)
     order = list(rules)
     rng.shuffle(order)

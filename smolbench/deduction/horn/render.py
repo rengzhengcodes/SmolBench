@@ -31,16 +31,15 @@ of ``disc``, ``fwd``, and ``tjunk``, which are not theory rules.
 
 from __future__ import annotations
 
-import dataclasses
 import functools
 import json
 import random
 from bisect import bisect_left
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from .theory import Rule, Theory, _Names
+from .theory import Rule, Theory, fresh_words
 
 #: The arms, in ladder order.
 ARMS = ("lem", "pad", "disc", "both")
@@ -127,7 +126,7 @@ class Rendered:
     @classmethod
     def from_meta(cls, meta: dict, prompt: str = "", system: str = "") -> Rendered:
         """Rebuild from a ``meta.json`` dict, ignoring keys that are not fields."""
-        names = {f.name for f in dataclasses.fields(cls)} - {"prompt", "system"}
+        names = {f.name for f in fields(cls)} - {"prompt", "system"}
         kw = {k: v for k, v in meta.items() if k in names}
         kw["facts"] = tuple(kw["facts"])
         return cls(prompt=prompt, system=system, **kw)
@@ -184,10 +183,10 @@ def _tree_renamer(theory: Theory, arm: str, tok: Tokenizer) -> Callable[[Rule], 
     tree and token-matched; internal predicates are private to the tree and kept. Call
     the returned function in master order because names are drawn as needed.
     """
-    names = _Names(random.Random(theory.seed * 104729 + _RENAME_SALTS[arm]))
-    for r in theory.rules.values():
-        names.used.update((r.head, *r.body))
-    names.used.update(theory.facts, (theory.constant,))
+    rng = random.Random(theory.seed * 104729 + _RENAME_SALTS[arm])
+    used = {p for r in theory.rules.values() for p in (r.head, *r.body)}
+    used.update(theory.facts, (theory.constant,))
+    names = fresh_words(rng, used)
 
     @functools.cache
     def fresh(_link: int, pred: str) -> str:
@@ -195,7 +194,7 @@ def _tree_renamer(theory: Theory, arm: str, tok: Tokenizer) -> Callable[[Rule], 
         want = tok.count(f"{pred}(x)")
         draws: list[tuple[int, str]] = []
         while len(draws) < 40 and not (draws and draws[-1][0] == 0):
-            word = names.word()
+            word = next(names)
             draws.append((abs(tok.count(f"{word}(x)") - want), word))
         return min(draws, key=lambda d: d[0])[1]
 
@@ -209,13 +208,6 @@ def _tree_renamer(theory: Theory, arm: str, tok: Tokenizer) -> Callable[[Rule], 
     return rename
 
 
-def _fact_lines(theory: Theory) -> list[str]:
-    """Return fact atoms shuffled once per seed."""
-    atoms = theory.fact_atoms()
-    random.Random(theory.seed * 7919 + 1).shuffle(atoms)
-    return atoms
-
-
 def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
     """Render ``arm`` of ``theory``."""
     tok = tok or Tokenizer()
@@ -223,6 +215,8 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
     extra: list[Rule] = []
     rename = _tree_renamer(theory, arm, tok) if arm in _RENAME_SALTS else None
     c = theory.constant
+    facts = [f"{f}({c})" for f in theory.facts]
+    random.Random(theory.seed * 7919 + 1).shuffle(facts)  # one order per seed
     tag = LEMMA_TAG if arm == "marked-lemma" else ""
     head = [
         "Prove the goal from the facts using the library rules. The goal is always "
@@ -230,7 +224,7 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
         *([MARKED_NOTE] if arm == "marked-lemma" else []),
         "",
         "## Facts",
-        *_fact_lines(theory),
+        *facts,
         "",
         LIBRARY_HEADING,
     ]
@@ -239,7 +233,6 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
     offsets: dict[str, int] = {}
     filler = 0
     target = 0  # tokens the filled slots should have cost so far
-    prefix = "\n".join(head) + "\n"
     n = 0
     for key in shown:
         rule = theory.rules[key]
@@ -260,7 +253,7 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
         n += 1
         ids[f"R{n}"] = key
         if rule.kind == "lemma":
-            offsets[key] = tok.count(prefix + "\n".join(lines) + ("\n" if lines else ""))
+            offsets[key] = tok.count("\n".join([*head, *lines, ""]))
         lines.append(tag + rule.text() if rule.kind == "lemma" else rule.text())
     tail = [
         "",
@@ -276,7 +269,7 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
         "the same constant. Write every atom as predicate(constant). The last line "
         "derives the goal.",
     ]
-    prompt = prefix + "\n".join(lines) + "\n" + "\n".join(tail) + "\n"
+    prompt = "\n".join([*head, "\n".join(lines), *tail, ""])
     return Rendered(
         arm=arm,
         seed=theory.seed,

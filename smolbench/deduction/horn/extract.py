@@ -45,12 +45,6 @@ def strip_reasoning(text: str) -> str:
     return _THINK_BLOCK_RE.sub("", text)
 
 
-def step_text(line: str) -> str | None:
-    """Return the step in `line` with list markers, quotes, and backticks removed, or None."""
-    s = _LINE_DECOR_RE.sub("", line.strip())
-    return s if _STEP_RE.match(s) else None
-
-
 def final_proof_block(text: str, scoring: str = DEFAULT_SCORING) -> str:
     """Return the final block of proof-step lines in `text` under `scoring`.
 
@@ -61,28 +55,23 @@ def final_proof_block(text: str, scoring: str = DEFAULT_SCORING) -> str:
     """
     if scoring not in SCORING_MODES:
         raise ValueError(f"unknown scoring mode {scoring!r}; expected one of {SCORING_MODES}")
-    lines = text.rstrip().splitlines()
     block: list[str] = []
     fences = 0
-    for line in reversed(lines):
-        s = line.strip()
-        if not s:
-            continue
+    lines = (line.strip() for line in reversed(text.rstrip().splitlines()))
+    for s in filter(None, lines):
         if _FENCE_RE.match(s):
             fences += 1
-            if block and (fences >= 2 or scoring == "default"):
-                break
+            ends = fences >= 2 or scoring == "default"
+        # A step may carry list markers, quotes, or backticks.
+        elif _STEP_RE.match(step := _LINE_DECOR_RE.sub("", s)):
+            fences = 0
+            block.append(step)
             continue
-        step = step_text(s)
-        if step is None:
-            if block and (scoring == "iclr" or _SEPARATOR_RE.match(s)):
-                break
-            continue
-        fences = 0
-        block.append(step)
-    if not block:
-        return ""
-    return "\n".join(reversed(block)) + "\n"
+        else:
+            ends = scoring == "iclr" or _SEPARATOR_RE.match(s)
+        if block and ends:
+            break
+    return "".join(f"{step}\n" for step in reversed(block))
 
 
 def extract_answer(content: str, scoring: str = DEFAULT_SCORING) -> str:
