@@ -511,120 +511,73 @@ def rank_keys(key: str, rank: int) -> Tuple[str, str]:
     return f"{stem}.r{rank}.npz", f"{stem}.r{rank}.json"
 
 
-def _check_rows_arrays(arrays: Any, job: Job) -> None:
-    """Raise unless a sampled rows-mode `.npz` matches `job`.
+def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
+    """Raise unless a sampled `.npz` has the layout of `mode` and fits `job`.
 
-    The plugin stores `[L, P, H_local, T]` (not the HF replay path's `(L, H, P, T)`), with a
-    per-rank local head axis, so only rank count, sequence length, and `positions` are checked.
+    `arrays` is the loaded `NpzFile`. `L` and `H_local` are the file's own: no
+    model config is known here. With `T = n_tokens` and `P` response rows:
 
-    Args:
-        arrays: Loaded `NpzFile` mapping.
-        job: Job those arrays claim to answer.
+    * rows: `rows` is `[L, positions, H_local, T]` (not the HF replay path's
+      `(L, H, P, T)`) and `positions` are the job's. The other modes keep only
+      self-consistency gate probes there, so theirs are not checked.
+    * mass: `mass` is `[L, P, H_local, N_TOKEN_CLASSES]`, and `entropy` is the
+      same without the class axis.
+    * summary: `rows` is `P` and every `SUMMARY_V3_ARRAYS` entry is
+      `[L, H_local] + tail`. From `capture_version` 4 on (absent means 3) so is
+      every `SUMMARY_V4_ARRAYS` entry, with a 0-d `rows_answer` in `0..P`; an
+      older file is checked for those only if it holds them.
 
-    Raises:
-        ValueError: If `rows` is not 4-D, its last axis differs from `job.n_tokens`, or stored
-            `positions` differ from `job.positions`.
-        KeyError: If `rows` or `positions` is absent (e.g. a mass-mode upload checked as rows).
-    """
-    rows = arrays["rows"]
-    if rows.ndim != 4:
-        raise ValueError(f"rows.ndim {rows.ndim} != 4 (expected [L, P, H_local, T])")
-    if rows.shape[-1] != job.n_tokens:
-        raise ValueError(f"rows last axis {rows.shape[-1]} != n_tokens {job.n_tokens}")
-    if list(arrays["positions"]) != list(job.positions):
-        raise ValueError("stored positions differ from the job's")
-
-
-def _check_mass_arrays(arrays: Any, job: Job) -> None:
-    """Raise unless a sampled mass-mode `.npz` matches `job`.
-
-    Checks `mass` is `[L, P, H_local, N_TOKEN_CLASSES]` with `P = n_tokens - query_start`,
-    `entropy` matches `mass.shape[:3]`, and `classes` covers every token so the uniform
-    baseline `n_c(p) / (p + 1)` is computable offline. `positions` is not checked: in mass
-    mode those are only self-consistency gate probes, not the query index.
-
-    Args:
-        arrays: Loaded `NpzFile` mapping.
-        job: Job those arrays claim to answer; must carry `query_start`.
+    In mass and summary mode `classes` must cover every token, so that the
+    uniform baseline `n_c(p) / (p + 1)` is computable offline.
 
     Raises:
-        ValueError: If `job.query_start` is `None` or any shape check fails.
-        KeyError: If `mass`, `entropy`, or `classes` is absent (e.g. a rows-mode upload).
+        ValueError: If a shape or a value differs, or `job.query_start` is
+            `None` in mass or summary mode.
+        KeyError: If an array is absent (e.g. an upload of another mode).
     """
-    if job.query_start is None:
-        raise ValueError(f"job {job.job_id} has no query_start; it is not a mass job")
-    mass = arrays["mass"]
-    expected_p = job.n_tokens - int(job.query_start)
-    if mass.ndim != 4:
-        raise ValueError(f"mass.ndim {mass.ndim} != 4 (expected [L, P, H_local, C])")
-    if mass.shape[1] != expected_p:
-        raise ValueError(
-            f"mass query axis {mass.shape[1]} != n_tokens - query_start "
-            f"({job.n_tokens} - {job.query_start} = {expected_p})"
-        )
-    if mass.shape[-1] != N_TOKEN_CLASSES:
-        raise ValueError(f"mass class axis {mass.shape[-1]} != {N_TOKEN_CLASSES}")
-    entropy = arrays["entropy"]
-    if entropy.shape != mass.shape[:3]:
-        raise ValueError(f"entropy shape {entropy.shape} != mass[L, P, H] {mass.shape[:3]}")
-    classes = arrays["classes"]
-    if len(classes) != job.n_tokens:
-        raise ValueError(f"classes covers {len(classes)} of {job.n_tokens} tokens")
 
-
-def _check_summary_arrays(arrays: Any, job: Job) -> None:
-    """Raise unless a sampled summary-mode `.npz` matches `job`.
-
-    Checks `rows == n_tokens - query_start`, `sum_entropy` has shape `[L, H_local]`, every
-    `SUMMARY_V3_ARRAYS` entry has shape `[L, H_local] + tail`, and `classes` covers every
-    token. When 0-d `capture_version` is `>= 4` (absent defaults to `3`), every
-    `SUMMARY_V4_ARRAYS` entry must be present in that form, with a 0-d `rows_answer` in
-    `0..rows`; older files are checked for those keys only if present. `positions` is not checked.
-
-    Args:
-        arrays: Loaded `NpzFile` mapping.
-        job: Job those arrays claim to answer; must carry `query_start`.
-
-    Raises:
-        ValueError: If `job.query_start` is `None`, any `rows`, `rows_answer`, or shape check
-            fails, or a version-4+ npz lacks a `SUMMARY_V4_ARRAYS` entry or `rows_answer`.
-        KeyError: If any `SUMMARY_ARRAYS` entry or `classes` is absent (e.g. a mass-mode
-            upload).
-    """
-    if job.query_start is None:
-        raise ValueError(f"job {job.job_id} has no query_start; it is not a summary job")
-    expected_p = job.n_tokens - int(job.query_start)
-    rows = int(arrays["rows"])
-    if rows != expected_p:
-        raise ValueError(
-            f"rows {rows} != n_tokens - query_start "
-            f"({job.n_tokens} - {job.query_start} = {expected_p})"
-        )
-    shape = arrays["sum_entropy"].shape
-    if len(shape) != 2:
-        raise ValueError(f"sum_entropy.ndim {len(shape)} != 2 (expected [L, H_local])")
-    for name, tail in SUMMARY_V3_ARRAYS.items():
+    def shape(name: str, *want: Optional[int]) -> Tuple[int, ...]:
+        """Return the shape of `name`, which must be `want` (`None`: any)."""
         got = arrays[name].shape
-        if got != shape + tail:
-            raise ValueError(f"{name} shape {got} != {shape + tail}")
-    files = set(getattr(arrays, "files", None) or arrays)
-    version = int(arrays["capture_version"]) if "capture_version" in files else 3
-    for name, tail in SUMMARY_V4_ARRAYS.items():
-        if name in files:
-            got = arrays[name].shape
-            if got != shape + tail:
-                raise ValueError(f"{name} shape {got} != {shape + tail}")
-        elif version >= 4:
-            raise ValueError(f"capture_version {version} npz has no {name}")
-    if "rows_answer" in files:
-        rows_answer = arrays["rows_answer"]
-        if rows_answer.shape != () or not 0 <= int(rows_answer) <= rows:
-            raise ValueError(f"rows_answer {rows_answer.tolist()!r} is not a count in 0..rows={rows}")
-    elif version >= 4:
-        raise ValueError(f"capture_version {version} npz has no rows_answer")
-    classes = arrays["classes"]
-    if len(classes) != job.n_tokens:
-        raise ValueError(f"classes covers {len(classes)} of {job.n_tokens} tokens")
+        if len(got) != len(want) or any(
+            w not in (None, g) for g, w in zip(got, want)
+        ):
+            raise ValueError(f"{name} shape {got} is not {want}")
+        return got
+
+    if mode == "rows":
+        last_axis = shape("rows", None, None, None, None)[-1]
+        if last_axis != job.n_tokens:
+            raise ValueError(
+                f"rows last axis {last_axis} != n_tokens {job.n_tokens}"
+            )
+        if list(arrays["positions"]) != list(job.positions):
+            raise ValueError("stored positions differ from the job's")
+        return
+    if job.query_start is None:
+        raise ValueError(
+            f"job {job.job_id} has no query_start; it is not a {mode} job"
+        )
+    n_classes = len(arrays["classes"])
+    if n_classes != job.n_tokens:
+        raise ValueError(f"classes covers {n_classes} of {job.n_tokens} tokens")
+    n_rows = job.n_tokens - int(job.query_start)
+    if mode == "mass":
+        mass = shape("mass", None, n_rows, None, N_TOKEN_CLASSES)
+        shape("entropy", *mass[:3])
+        return
+    if int(arrays["rows"]) != n_rows:
+        raise ValueError(f"rows {arrays['rows']} != the job's {n_rows} rows")
+    heads = shape("sum_entropy", None, None)
+    v4 = "capture_version" in arrays and int(arrays["capture_version"]) >= 4
+    for name, tail in {**SUMMARY_V3_ARRAYS, **SUMMARY_V4_ARRAYS}.items():
+        if v4 or name in SUMMARY_V3_ARRAYS or name in arrays:
+            shape(name, *heads, *tail)
+    if v4 or "rows_answer" in arrays:
+        shape("rows_answer")
+        n_answer = int(arrays["rows_answer"])
+        if not 0 <= n_answer <= n_rows:
+            raise ValueError(f"rows_answer {n_answer} is not in 0..{n_rows}")
 
 
 def verify_capture_uploads(
@@ -669,7 +622,9 @@ def verify_capture_uploads(
     import numpy as np
 
     _check_mode(mode)
-    check = {"rows": _check_rows_arrays, "mass": _check_mass_arrays, "summary": _check_summary_arrays}[mode]
+    # A numpy array that holds a mode name passes `_check_mode`. The lookup
+    # refuses it before the first request.
+    mode = {name: name for name in CAPTURE_MODES}[mode]
     ok: List[str] = []
     bad: List[str] = []
     for n, job in enumerate(jobs):
@@ -698,7 +653,7 @@ def verify_capture_uploads(
             if n < sample:
                 npz_key, _ = rank_keys(job.key, 0)
                 body = client.get_object(Bucket=bucket, Key=npz_key)["Body"].read()
-                check(np.load(io.BytesIO(body)), job)
+                _check_arrays(np.load(io.BytesIO(body)), job, mode)
             ok.append(job.job_id)
         except Exception as exc:  # noqa: BLE001 -- every failure is reported, none hidden
             logging.warning(f"attention: {job.key} failed capture verification: {exc!r}")
