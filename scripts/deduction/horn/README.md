@@ -1,7 +1,7 @@
 # Horn bench scripts
 
-`smolbench/deduction/horn/README.md` specifies the experiment; its section 9 walks through
-reproducing the ICLR 2027 results.
+`smolbench/deduction/horn/README.md` specifies the experiment; the root `README.md` walks
+through reproducing the ICLR 2027 results.
 
 | script | what it does |
 |---|---|

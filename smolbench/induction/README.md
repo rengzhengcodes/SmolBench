@@ -45,20 +45,13 @@ use billed EC2 instances.
 
 ## Reproducing the ICLR 2027 results
 
-`iclr.json` records the protocol of the submission's runs: the public bucket, seeds,
-arms, each model's pinned checkpoint, a SHA-256 digest of each seed's published runs, and
-the published accuracies. `repro.py` reads it:
+The root README walks through both paths:
+[from the released results](../../README.md#rebuild-the-induction-table), and
+[from a new run](../../README.md#run-the-induction-study-on-a-model) of
+`notebooks/induction/run_study.py`. `configs/iclr.yaml` holds the `models`, `fetch`,
+`check-data` and `report` runs on the released results; `repro.py` documents them and the
+protocol record, `iclr.json`. For example:
 
 ```
-python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml models
-python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml fetch
-python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml check-data
 python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml report
 ```
-
-The [run file](../../README.md#run-files) names the results folder, `smolbench-induction-data`.
-
-`fetch` copies an `induction/` prefix (the public one, or your own run's bucket) into a
-local folder with the store's key layout. `notebooks/induction/analysis/induction_results.py`
-writes the paper table from that folder. The root `README.md` walks through both paths:
-from the released results, and from a new run of `notebooks/induction/run_study.py`.

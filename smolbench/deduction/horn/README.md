@@ -23,7 +23,7 @@ pseudo-word drawn from the seed, so nothing can be recalled from training.
 | constant | one object `c`. Every predicate is unary; every rule is over the variable `x`. |
 | facts | `m + 1` predicates `F0 .. Fm`, all true of `c`. Each is a premise of one chain lemma; no fact is idle. |
 | chain | `F0 ∧ F1 → C1`, `C1 ∧ F2 → C2`, ..., `C(m-1) ∧ Fm → Cm`. `Cm` is the goal. Its `m` steps are the shortest proof. |
-| open alternatives | `n_extra` more lemmas. Each has a head that is a chain head (or an intermediate that an earlier alternative introduced) and a body that is derivable for `c`. One premise sits at most one level below the head, so no route skips a chain level: every route to the goal has at least `m` steps. An alternative is one rule, or a two-step detour through a fresh intermediate. |
+| open alternatives | `n_extra` more lemmas. Each has a head that is a chain head (or an intermediate that an earlier alternative introduced) and a body that is derivable for `c`. One premise sits at most one level below the head, so no route skips a chain level: every route to the goal has at least `m` steps. An alternative is one rule, or a two-step detour through a fresh intermediate. The goal therefore has many valid routes. |
 | derivation trees | Every lemma `i` (chain or alternative) has a binary tree of depth `H_i >= 2`. The internal node `p` is the two-premise axiom `pred(p0) ∧ pred(p1) → pred(p)` over fresh intermediates; the `2^H_i` leaves are the lemma's body atoms, each used at least once. The axioms derive the lemma's head from its body in `2^H_i - 1` steps. The root axiom shares the lemma's head, so it is a second same-head candidate for that head. |
 | master order | one shuffle per seed of every rule. An arm shows a subset of it, so a lemma has the same position in every arm. |
 
@@ -124,7 +124,7 @@ takes the final block of step lines. There are two scoring modes:
   still ends the block, so a draft above it is not scored.
 
 The drivers take the key `scoring` (default `default`) and store it in each row.
-`notebooks/deduction/analysis/make_figures.py` (section 9) reports both modes from the
+`notebooks/deduction/analysis/make_figures.py` (root `README.md`) reports both modes from the
 same rows: `iclr` keeps the stored verdicts, and `default` uses each row's saved
 `scoring_default` verdict. On the 16-model roster, `default`
 changes gemma-4-e2b (both 45.7 to 62.3, disc 60.7 to 80.0) and Ministral-3B
@@ -190,84 +190,35 @@ two-sided sign-flip permutation p-value (exact up to 16 seeds, else 20,000 Monte
 draws). The reported contrasts are relative to `both` (low density): `lem − both`,
 `pad − both` and `disc − both`. A `report` run of
 `repro.py` prints them for the files listed under `rows`. The paper tables and figures come from
-`notebooks/deduction/analysis/make_figures.py` (section 9).
+`notebooks/deduction/analysis/make_figures.py` (root `README.md`).
 
 ## 9. Reproducing the ICLR 2027 results
 
-### From the released results (no model runs)
-
-The released results folder holds every prompt, model output and verdict behind the
-paper's Horn table, and the calibration runs (`README.md` in the folder describes the
-layout and fields). To regenerate the tables and figures:
-
-```
-python notebooks/deduction/analysis/make_figures.py notebooks/deduction/analysis/configs/iclr.yaml figures
-```
-
-The run file expects the folder at `smolbench-horn-data-v1` in the repository root; change
-`data` if it is elsewhere.
-
-This checks the folder against its `MANIFEST.json`, then writes the paper table
-(`horn_table.tex`), the full table, the summary, the ladder figures, the proof-route
-figures and the reasoning-length figure to `results/iclr/` (scored as submitted) and
-`results/default/` (the default extractor). It takes about four minutes. The outputs match
-the submitted ones byte for byte (PDFs up to their embedded creation date).
-
-### Running the experiments again
+The root README has the steps:
+[rebuild the tables and figures](../../../README.md#rebuild-the-horn-tables-and-figures)
+from the released results,
+[check the pipeline](../../../README.md#check-the-pipeline-without-a-model) offline, and
+[run a model](../../../README.md#run-the-horn-benchmark-on-a-model) again.
 
 `iclr.json` records the protocol of the submission's runs: seeds, replicates, sampling,
 scoring, each model's chain length and serving settings (the pinned checkpoint revision
-of every self-hosted model, the Bedrock model id and request fields otherwise), a SHA-256
-digest of every served theory, and the published pass rates under both scoring modes.
-`repro.py` reads it. The runs below are in `configs/repro.yaml`; edit them for another model.
+of every self-hosted model, the Bedrock model id and request fields otherwise), the vLLM
+image digest, a SHA-256 digest of every served theory, and the published pass rates under
+both scoring modes. `repro.py` reads it.
 
-1. Check the pipeline offline, with no model (about ten seconds):
+A prompt folder of the released results (`horn/prompts/m<m>/`) is a rung directory the
+sweep runs directly. The `render` run checks the files it writes against the recorded
+digests; `verify` checks a rung that is already rendered. Its run in `configs/repro.yaml` is set to
+`rungs/m48` and `m: 48`; edit both for another rung:
 
-   ```
-   python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml clean
-   python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml interleaved
-   ```
+```
+python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml verify
+```
 
-   The demo renders a small rung, serves the designed proofs from a local
-   OpenAI-compatible server, runs `sweep.py` under both scoring modes and prints the
-   report. With `style: interleaved` the answers carry a prose line between steps; they
-   fail under `iclr` scoring and pass under `default`.
+`OK` means the files are byte-identical to the prompts the model was served.
 
-2. List the models and their chain lengths:
-
-   ```
-   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml models
-   ```
-
-3. Get a model's rung (seeds 100-199 at its `m`). The released results folder holds the
-   served prompts (`horn/prompts/m<m>/`, a rung directory the sweep runs directly). To
-   regenerate them instead, render from the seeds; the command checks the files against
-   the recorded digests, and `OK` means they are byte-identical to the prompts the model
-   was served:
-
-   ```
-   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml render
-   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml verify
-   ```
-
-4. Print the sweep's run file and the commands that run the model with the protocol's
-   settings. For a self-hosted model, the first command serves the pinned checkpoint with
-   vLLM (the image digest is in `iclr.json`); for a Bedrock model, the sweep uses your AWS
-   credentials:
-
-   ```
-   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml command
-   ```
-
-5. Compare the rows with the published values:
-
-   ```
-   python -m smolbench.deduction.horn.repro smolbench/deduction/horn/configs/repro.yaml report
-   ```
-
-Sampling runs at temperature 0.7, so a rerun reproduces the numbers up to sampling noise
-(the published CIs give the scale), not row for row. Serving numerics also differ across
-GPU types and tensor-parallel layouts.
+The published CIs give the scale of the sampling noise in a rerun. Serving numerics also
+differ across GPU types and tensor-parallel layouts.
 
 ## 10. Files
 

@@ -1,30 +1,8 @@
 """Generate a random Horn-rule theory for the Horn bench.
 
-The setup is fixed (``smolbench/deduction/horn/README.md`` describes it in full):
-
-- one constant ``c``; predicates are unary; every rule is over the variable ``x``;
-- ``m + 1`` facts ``F0 .. Fm`` about ``c``; each is a premise of a chain lemma;
-- the chain ``F0 ∧ F1 → C1``, ``C1 ∧ F2 → C2``, ..., ``C(m-1) ∧ Fm → Cm``,
-  where ``Cm`` is the goal;
-- ``n_extra`` **open alternatives** (the rung fixes ``n_extra = 5 m``, five per
-  chain lemma): lemmas whose head is a chain head (or an
-  intermediate introduced by an earlier alternative), whose body is derivable
-  for ``c`` and has one premise at most one level below the head, so no route
-  skips a chain level. An alternative is either one rule or a two-step detour
-  through a fresh intermediate. The goal therefore has many valid routes, and
-  every route is at least ``m`` steps long;
-- a binary **derivation tree** of depth ``H_i`` (the rung fixes ``H_i = 2``) for
-  every lemma ``i``:
-  the internal node ``p`` is the two-premise axiom ``pred(p0) ∧ pred(p1) →
-  pred(p)`` over fresh intermediate predicates; the ``2^H_i`` leaves are the
-  lemma's body atoms (each appears at least once). The axioms derive the
-  lemma's head from its body in ``2^H_i - 1`` steps, and the root axiom shares
-  the lemma's head.
-
-Names are pseudo-words drawn per seed, so nothing can be recalled. Every rule
-is unique by content (head and body set). ``order`` is one shuffle of every
-rule per seed; an arm shows a subset of it, so a lemma has the same position
-in every arm.
+The setup is fixed; section 2 of ``smolbench/deduction/horn/README.md`` defines
+it. Names are drawn per seed. ``order`` is one shuffle of every rule per seed;
+an arm shows a subset of it, so a lemma has the same position in every arm.
 """
 
 from __future__ import annotations
