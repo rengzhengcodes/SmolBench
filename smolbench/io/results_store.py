@@ -293,10 +293,6 @@ class S3ResultsStore(ResultsStore):
     def _log(self) -> S3RunLog:
         return S3RunLog(self.bucket, self.base_prefix, self.experiment, self.region)
 
-    def _client(self) -> Any:
-        """Return an uncached S3 client so rotated credentials apply immediately."""
-        return self._log.client()
-
     def exists(self, addr: ReplicateAddress) -> bool:
         """Return whether a run or marker is listed; a denied call raises."""
         return addr.model is not None and any(self._cell(addr))

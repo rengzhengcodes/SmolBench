@@ -2,7 +2,7 @@
 
 Reads finished uploads from the results bucket, concatenates per-rank head slices in rank order,
 and computes per-layer entropy means and pad-mass ratios. Never drives a box and never writes.
-``boto3`` is not imported here; the caller's results store owns the client.
+``boto3`` is not imported here; the caller passes the read function.
 
 The capture plugin (``hosting/payloads/attention_capture_plugin.py.txt``, contract in
 ``hosting/payloads/ATTENTION_CAPTURE_CONTRACT.md``) avoids storing the ``T x T`` attention matrix (~1.8 GB
@@ -27,7 +27,7 @@ relabels heads.
 indicates pad avoidance, and ``> 1.0`` indicates over-attention to padding.
 
 Example:
-    job = load_capture(store, prefix, "q0", tp=8)
+    job = load_capture(read, prefix, "q0", tp=8)
     ratio = whitespace_ratio(
         job["mass"].astype(np.float32), job["classes"], job["query_start"]
     )  # [L, P, H]; nanmean over P is one number per layer-head
@@ -36,7 +36,7 @@ Example:
 from __future__ import annotations
 
 import io
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 import numpy as np
 
@@ -88,11 +88,13 @@ def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> Dict[str, Any]:
     return arrays
 
 
-def load_capture(store: Any, prefix: str, job_id: str, tp: int) -> Dict[str, Any]:
+def load_capture(
+    read: Callable[[str], bytes], prefix: str, job_id: str, tp: int
+) -> Dict[str, Any]:
     """Download one job's rank captures and join them head-wise in rank order.
 
-    Reads ``<prefix><job_id>.r<rank>.npz`` for ``rank = 0 .. tp - 1`` (exactly ``tp`` GETs,
-    nothing written) and concatenates per-rank head slices along the head axis. A rank is a
+    Reads ``<prefix><job_id>.r<rank>.npz`` once per ``rank = 0 .. tp - 1``
+    (nothing written) and concatenates per-rank head slices along the head axis. A rank is a
     summary rank iff its npz holds ``sum_entropy``; otherwise it is a mass rank. All ranks must
     agree on capture kind, array names, ``classes``, ``query_start``, ``layers``,
     ``sliding_window``, and (for summary) ``rows`` and ``rows_answer`` so separate sequences are
@@ -100,9 +102,7 @@ def load_capture(store: Any, prefix: str, job_id: str, tp: int) -> Dict[str, Any
     before summing or averaging.
 
     Args:
-        store: Object exposing ``bucket`` and ``_client()``, whose ``get_object(Bucket=, Key=)``
-            returns ``{"Body": <readable>}``. Typed loosely because the store owns the boto3
-            client.
+        read: Returns the bytes of the object at a key.
         prefix: Key prefix including its trailing ``"/"`` (e.g.
             ``"<exp>/<model>/seed=0/attn/<info>--<run_ts>/"``).
         job_id: Job identifier and key stem (e.g. ``"q0"``).
@@ -133,28 +133,23 @@ def load_capture(store: Any, prefix: str, job_id: str, tp: int) -> Dict[str, Any
         ValueError: When ``tp < 1``, ranks have different kinds, a summary rank holds only part
             of the version-4 arrays, or ranks disagree on array names or shared fields (the
             message names the field and rank).
-        Exception: Any store error for a missing or unreadable object is propagated unchanged so
+        Exception: Whatever `read` raises is propagated unchanged, so
             a missing rank cannot yield a short head axis silently.
 
     Examples:
-        >>> job = load_capture(store, "exp/m/seed=0/attn/i--ts/", "q0", 8)  # doctest: +SKIP
+        >>> job = load_capture(read, "exp/m/seed=0/attn/i--ts/", "q0", 8)  # doctest: +SKIP
         >>> job["mass"].shape  # 36 layers, 1200 queries, 8 x 8 heads  # doctest: +SKIP
         (36, 1200, 64, 4)
     """
     # Guard first: ``range(0)`` would read nothing and leave no rank 0.
     if tp < 1:
         raise ValueError(f"tp must be >= 1, got {tp}")
-    # One client for all ranks: the store's ``_client()`` is deliberately
-    # UNCACHED (it builds a fresh boto3 client so rotated credentials apply),
-    # and the ``tp`` reads here are one logical read of one job.
-    client = store._client()
     ranks: List[Dict[str, Any]] = []
     for rank in range(tp):
         key = rank_keys(f"{prefix}{job_id}.npz", rank)[0]
-        # No try/except: a missing rank propagates the store's own error.
-        body = client.get_object(Bucket=store.bucket, Key=key)["Body"].read()
+        # No try/except: a missing rank propagates the error of ``read``.
         # ``np.load`` is lazy, so _read_rank pulls every wanted array out of this one body.
-        npz = np.load(io.BytesIO(body))
+        npz = np.load(io.BytesIO(read(key)))
         # A rank is a summary rank iff it holds ``sum_entropy``; mass ranks never do.
         kind = "summary" if "sum_entropy" in npz else "mass"
         # Kind first: a mass rank beside a summary rank shares none of its arrays.
@@ -256,84 +251,88 @@ def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
         >>> out["entropy"].tolist(), out["prompt_entropy_count"].tolist()
         ([2.0, 2.0], [0, 0])
     """
-    if job.get("kind") == "summary":
-        return _summary_entropy_by_layer(job)
+    sums = (
+        _summary_entropy_sums(job) if job.get("kind") == "summary"
+        else _mass_entropy_sums(job)
+    )
+    out: Dict[str, np.ndarray] = {}
+    for name, (total, count) in sums.items():
+        if "_by_class" in name:
+            # [L, 3], one column per key class. The count is that of the statistic
+            # it splits, so the three class means add up to that statistic's mean.
+            out[name] = safe_divide(total, count[:, None])
+        else:
+            out[name], out[f"{name}_count"] = safe_divide(total, count), count
+    return out
+
+
+def _mass_entropy_sums(
+    job: Mapping[str, Any]
+) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """Return the per-layer (sum, count) of a mass job's entropies by name."""
     entropy = np.asarray(job["entropy"])
     if entropy.ndim != 3:
         raise ValueError(f"entropy must be 3-d [L, P, H], got ndim {entropy.ndim}")
-    prompt_entropy = job.get("prompt_entropy")
-    if prompt_entropy is not None:
-        prompt_entropy = np.asarray(prompt_entropy)
-        if prompt_entropy.shape != entropy.shape:
-            raise ValueError(
-                f"prompt_entropy shape {prompt_entropy.shape} differs from "
-                f"entropy shape {entropy.shape}"
-            )
-
-    def _mean_and_count(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Compute per-layer NaN-skipping mean and defined-value count of ``[L, P, H]``."""
-        total, count = nan_sums(values.astype(np.float64), (1, 2))
-        return safe_divide(total, count), count
-
-    n_layers = entropy.shape[0]
-    if prompt_entropy is None:
-        pe_mean = np.full(n_layers, np.nan, dtype=np.float64)
-        pe_count = np.zeros(n_layers, dtype=np.int64)
-    else:
-        pe_mean, pe_count = _mean_and_count(prompt_entropy)
-    e_mean, e_count = _mean_and_count(entropy)
-    out = {
-        "prompt_entropy": pe_mean,
-        "prompt_entropy_count": pe_count,
-        "entropy": e_mean,
-        "entropy_count": e_count,
+    n_layers, n_rows, _ = entropy.shape
+    sums = {
+        "prompt_entropy": (np.zeros(n_layers), np.zeros(n_layers, dtype=np.int64)),
+        "entropy": nan_sums(entropy.astype(np.float64), (1, 2)),
     }
+    if job.get("prompt_entropy") is None:
+        return sums
+    prompt_entropy = np.asarray(job["prompt_entropy"])
+    if prompt_entropy.shape != entropy.shape:
+        raise ValueError(
+            f"prompt_entropy shape {prompt_entropy.shape} differs from "
+            f"entropy shape {entropy.shape}"
+        )
+    sums["prompt_entropy"] = nan_sums(prompt_entropy.astype(np.float64), (1, 2))
     # Answer rows (class 4): only for a job that labels them, so other jobs keep their key set.
-    classes = job.get("classes")
-    query_start = job.get("query_start")
-    if prompt_entropy is not None and classes is not None and query_start is not None:
-        row_classes = np.asarray(classes)[int(query_start):int(query_start) + entropy.shape[1]]
+    classes, query_start = job.get("classes"), job.get("query_start")
+    if classes is not None and query_start is not None:
+        row_classes = np.asarray(classes)[int(query_start):int(query_start) + n_rows]
         answer_rows = row_classes == ANSWER_CLASS
         if answer_rows.any():
-            out["prompt_entropy_answer"], out["prompt_entropy_answer_count"] = _mean_and_count(
-                prompt_entropy[:, answer_rows, :]
-            )
-    return out
+            answers = prompt_entropy[:, answer_rows, :].astype(np.float64)
+            sums["prompt_entropy_answer"] = nan_sums(answers, (1, 2))
+    return sums
 
 
-def _summary_entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
-    """Compute entropy_by_layer for a summary job by dividing stored sums by stored counts."""
-    sum_entropy = np.asarray(job["sum_entropy"], dtype=np.float64)
-    if sum_entropy.ndim != 2:
-        raise ValueError(f"sum_entropy must be 2-d [L, H], got ndim {sum_entropy.ndim}")
-    n_layers, n_heads = sum_entropy.shape
-    # Whole-row entropy is defined for every (row, head), so its count is
-    # exactly rows * H per layer.
-    e_count = np.full(n_layers, int(job["rows"]) * n_heads, dtype=np.int64)
-    e_mean = safe_divide(sum_entropy.sum(axis=1), e_count)
-    pe_count = np.asarray(job["n_prompt_entropy"]).sum(axis=1).astype(np.int64)
-    pe_total = np.asarray(job["sum_prompt_entropy"], dtype=np.float64).sum(axis=1)
-    pe_mean = safe_divide(pe_total, pe_count)
-    out = {
-        "prompt_entropy": pe_mean,
-        "prompt_entropy_count": pe_count,
-        "entropy": e_mean,
-        "entropy_count": e_count,
+def _summary_entropy_sums(
+    job: Mapping[str, Any]
+) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """Return the per-layer (sum, count) of a summary job's entropies by name."""
+    shape = np.shape(job["sum_entropy"])
+    if len(shape) != 2:
+        raise ValueError(f"sum_entropy must be 2-d [L, H], got ndim {len(shape)}")
+
+    def over_heads(name: str) -> np.ndarray:
+        """Return the float64 sum of a stored array over its heads."""
+        return np.asarray(job[name], dtype=np.float64).sum(axis=1)
+
+    def count_of(name: str) -> np.ndarray:
+        """Return a stored count's sum over its heads, cast after the sum."""
+        return np.asarray(job[name]).sum(axis=1).astype(np.int64)
+
+    count = count_of("n_prompt_entropy")
+    sums = {
+        "prompt_entropy": (over_heads("sum_prompt_entropy"), count),
+        # Whole-row entropy is defined for every (row, head), so its count is
+        # exactly rows * H per layer.
+        "entropy": (
+            over_heads("sum_entropy"),
+            np.full(shape[0], int(job["rows"]) * shape[1], dtype=np.int64),
+        ),
     }
-    by_class = job.get(SUMMARY_BY_CLASS_ARRAY)
-    if by_class is not None:
-        # Same denominator as the prompt-entropy mean, so the three class means add up to it.
-        totals = np.asarray(by_class, dtype=np.float64).sum(axis=1)  # [L, 3]
-        out["prompt_entropy_by_class"] = safe_divide(totals, pe_count[:, None])
+    if job.get(SUMMARY_BY_CLASS_ARRAY) is not None:
+        sums["prompt_entropy_by_class"] = over_heads(SUMMARY_BY_CLASS_ARRAY), count
     if job.get("rows_answer"):
-        # Version 4 with at least one answer row: the same means over the answer rows only.
-        a_count = np.asarray(job["n_prompt_entropy_answer"]).sum(axis=1).astype(np.int64)
-        a_total = np.asarray(job["sum_prompt_entropy_answer"], dtype=np.float64).sum(axis=1)
-        out["prompt_entropy_answer"] = safe_divide(a_total, a_count)
-        out["prompt_entropy_answer_count"] = a_count
-        a_totals = np.asarray(job["sum_prompt_entropy_by_class_answer"], dtype=np.float64).sum(axis=1)
-        out["prompt_entropy_by_class_answer"] = safe_divide(a_totals, a_count[:, None])
-    return out
+        # Version 4 with an answer row: the same sums over the answer rows only.
+        count = count_of("n_prompt_entropy_answer")
+        sums["prompt_entropy_answer"] = over_heads("sum_prompt_entropy_answer"), count
+        by_class = over_heads("sum_prompt_entropy_by_class_answer")
+        sums["prompt_entropy_by_class_answer"] = by_class, count
+    return sums
 
 
 def pad_ratio_sums(job: Mapping[str, Any]) -> Tuple[np.ndarray, np.ndarray]:

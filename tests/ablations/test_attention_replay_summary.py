@@ -79,7 +79,8 @@ def test_the_summary_audit_rejects_identical_ranks() -> None:
 
 @pytest.mark.parametrize("seed, boost", [(11, 0.0), (12, 2.0), (13, -1.0)])
 def test_a_capture_is_certified_only_by_the_audit_of_its_own_mode_and_version(seed, boost) -> None:
-    assert (ar.CAPTURE_VERSION, ar.SUMMARY_CAPTURE_VERSION, ar.SUMMARY_CAPTURE_VERSIONS) == (2, 4, (3, 4))
+    assert (attention.CAPTURE_VERSIONS["mass"], attention.CAPTURE_VERSIONS["summary"],
+            ar.ACCEPTED_VERSIONS["summary"], ar.ACCEPTED_VERSIONS["mass"]) == (2, 4, (3, 4), (1, 2))
     for mode, other, version in (("summary", "mass", 4), ("mass", "summary", 2)):
         _cap, job, s3 = _stored(seed, mode, boost=boost)
         assert _reason(s3, job) is None

@@ -20,7 +20,7 @@ import signal
 import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -445,7 +445,8 @@ def set_meta(s3: FakeAws, job: attention.Job, rank: int, /, **changes: Any) -> N
 
 def load_stored(s3: FakeAws, tp: int = 2) -> dict:
     """Read the stored capture ``p/q0`` through the reader."""
-    return attention_analysis.load_capture(SimpleNamespace(bucket="b", _client=lambda: s3), "p/", "q0", tp)
+    return attention_analysis.load_capture(
+        lambda key: s3.get_object(Bucket="b", Key=key)["Body"].read(), "p/", "q0", tp)
 
 
 # ------------------------------------------------------------------ the capture instance

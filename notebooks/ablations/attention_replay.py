@@ -39,10 +39,11 @@ Capture modes and versions:
       storable.
 
     A rank's meta JSON ``capture_version`` distinguishes the formats: 1 is mass without
-    ``prompt_entropy`` (field omitted), 2 is mass with it (``CAPTURE_VERSION``, required for mass
+    ``prompt_entropy`` (field omitted), 2 is mass with it (required for mass
     runs), 3 is summary, and 4 is summary with ``sum_prompt_entropy_by_class``
-    (``SUMMARY_CAPTURE_VERSION``, required for summary runs; stored version-3 captures remain
-    valid). The audit refuses a meta whose mode and version disagree. The reader accepts both
+    (required for summary runs; stored version-3 captures remain valid): see
+    ``ACCEPTED_VERSIONS`` and ``attention.CAPTURE_VERSIONS``. The audit refuses
+    a meta whose mode and version disagree. The reader accepts both
     kinds, even mixed within one arm, and computes the same statistics from either.
 
 Approximations in the rebuilt sequence:
@@ -136,7 +137,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -314,18 +314,6 @@ _PE_CHAIN_ABS_TOL: float = 0.05
 #: Relative part of the slack: ``tol = _PE_CHAIN_ABS_TOL + _PE_CHAIN_REL_TOL * (1 + H)``,
 #: since the float16 spacing of ``H`` and ``Hp`` grows with their size.
 _PE_CHAIN_REL_TOL: float = 2e-3
-#: Mass capture format the shipped plugin writes; version 2 added ``prompt_entropy``. New
-#: mass captures come from the plugin in this repository, so the audit requires it.
-#: Version 1 (mass without ``prompt_entropy``, no field in the meta) is still readable.
-CAPTURE_VERSION: int = 2
-#: Capture format the shipped plugin writes in summary mode, so what a summary run requires.
-#: The versions tell the kinds of object apart: 1 and 2 are mass captures (see
-#: ``CAPTURE_VERSION``), 3 and 4 summary captures, so a version-2 audit can never certify a
-#: summary npz or the reverse. Version 4 adds ``sum_prompt_entropy_by_class``.
-SUMMARY_CAPTURE_VERSION: int = 4
-#: Every summary capture version the audit accepts: 3 (stored in the bucket, no class split)
-#: and 4. Version 4 is audited further (the class split; see ``_summary_checks``).
-SUMMARY_CAPTURE_VERSIONS: Tuple[int, ...] = (3, 4)
 #: The loosest self-consistency tolerance a capture may declare in its meta
 #: (``gate_tol``). The audit refuses a rank above it. A recapture of jobs that lost one rank
 #: at a gate figure of 0.031 to 0.040 (against the plugin default, ``PLUGIN_DEFAULT_GATE_TOL``)
@@ -341,6 +329,13 @@ PLUGIN_DEFAULT_GATE_TOL: float = 0.03
 #: Capture modes of the induction replay, ``mass`` first (the default). A subset of
 #: ``attention.CAPTURE_MODES``: ``rows`` has no key classes, so this replay never uses it.
 MODES: Tuple[str, ...] = ("mass", "summary")
+#: Capture versions the audit accepts for each mode; a run requires the one in
+#: ``attention.CAPTURE_VERSIONS``. No version is in both rows, so an audit of one
+#: kind can never certify the other. Mass: 1 has no ``prompt_entropy`` and no
+#: field in the meta; 2 added it and is what the shipped plugin writes. Summary:
+#: 3 is what is stored in the bucket, without the class split; 4 added
+#: ``sum_prompt_entropy_by_class`` and is audited further (``_summary_checks``).
+ACCEPTED_VERSIONS = {"mass": (1, 2), "summary": (3, 4)}
 #: Number of eight-byte values (float64 or int64) a version-4 summary npz, what the plugin
 #: writes, holds per (layer, head): 26, as the ``est_basis`` text of ``_estimate_bytes`` says.
 _SUMMARY_VALUES_PER_HEAD: int = sum(
@@ -560,12 +555,10 @@ class ChatTemplate:
     """
 
     def __init__(self, source: str, bos_token: str = "", eos_token: str = "") -> None:
-        import jinja2
-        import jinja2.exceptions
         import jinja2.sandbox
 
         def raise_exception(message: str) -> None:
-            raise jinja2.exceptions.TemplateError(message)
+            raise jinja2.TemplateError(message)
 
         def strftime_now(fmt: str) -> str:
             # The replay date, not the collection date.
@@ -736,7 +729,7 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
     )
 
 
-def load_model_config(model: str, *, local_files_only: bool = False) -> Tuple[Dict[str, Any], str]:
+def load_model_config(model: str) -> Tuple[Dict[str, Any], str]:
     """Return ``(config.json dict, source description)`` for `model`.
 
     Uses the vendored entry in ``scripts/arch/arch_configs_raw.json`` first when its ``revision``
@@ -744,7 +737,6 @@ def load_model_config(model: str, *, local_files_only: bool = False) -> Tuple[Di
 
     Args:
         model: Roster key with an ``EC2_DEPLOY_SPECS`` entry.
-        local_files_only: Read only the local Hugging Face cache when downloading.
 
     Raises:
         KeyError: When `model` has no deploy spec.
@@ -763,7 +755,7 @@ def load_model_config(model: str, *, local_files_only: bool = False) -> Tuple[Di
         ):
             return dict(entry["config"]), f"vendored scripts/arch/arch_configs_raw.json @{revision}"
     try:
-        config = _hub_json(repo, "config.json", revision, local_files_only)
+        config = _hub_json(repo, "config.json", revision, False)
     except Exception as exc:  # noqa: BLE001
         raise TemplateUnavailable(
             f"{model}: cannot load config.json of {repo}@{revision or 'HEAD'}: "
@@ -3113,13 +3105,9 @@ def _audit_job(
         # The mode and the version must agree whatever the caller asked for: the version is
         # what tells a summary npz from a mass npz, so a disagreement means the meta cannot
         # be trusted to say which arrays the npz holds.
-        if rank_mode == "summary":
-            version_fits = rank_version in SUMMARY_CAPTURE_VERSIONS
-            needs = " or ".join(str(v) for v in SUMMARY_CAPTURE_VERSIONS)
-        else:
-            version_fits = rank_version in (1, CAPTURE_VERSION)
-            needs = f"1 or {CAPTURE_VERSION}"
-        if not version_fits:
+        accepted = ACCEPTED_VERSIONS[rank_mode]
+        if rank_version not in accepted:
+            needs = " or ".join(map(str, accepted))
             return (
                 f"rank {rank}: meta capture_version {meta.get('capture_version')!r} does not "
                 f"fit mode {rank_mode!r} (needs {needs})"
@@ -3546,7 +3534,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             ``STATE_DIR``.
         **select: Additional ``ReplaySelection`` fields. `job_ids` is required when `fill` is
             ``True``; `mode` is also required of every rank's meta by the audit (with
-            ``CAPTURE_VERSION`` or ``SUMMARY_CAPTURE_VERSION``).
+            its version in ``attention.CAPTURE_VERSIONS``).
 
     Returns:
         Report with verified, failed, skipped, audit-failed, refilled, and unsent jobs,
@@ -3811,7 +3799,8 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         audit = audit_captures(
             make_s3, bucket, [j for j in remaining if j.job_id in verified_set], tp,
             model=model_key, config=config, arrays=audit_arrays, mode=sel.mode,
-            capture_version=SUMMARY_CAPTURE_VERSION if sel.mode == "summary" else CAPTURE_VERSION,
+            # Compared, not looked up: a 0-d array of a mode name has no hash.
+            capture_version=attention.CAPTURE_VERSIONS["summary" if sel.mode == "summary" else "mass"],
             workers=audit_workers,
         )
         report.record_audit(audit.items())
@@ -4659,19 +4648,15 @@ def _read_folder(
             f"records as verified: {', '.join(unverified)}"
         )
     rel = run_dir.relative_to(mirror_root).as_posix() + "/"
-    # The mirror as both the store and the client that ``load_capture`` reads.
-    store = SimpleNamespace(
-        bucket="local-mirror",
-        _client=lambda: store,
-        get_object=lambda Bucket, Key: {"Body": io.BytesIO((mirror_root / Key).read_bytes())},
-    )
     for stem, rank_set in units:
         if stem in unverified:
             continue
         tp = len(rank_set)
         if rank_set != set(range(tp)):
             raise ValueError(f"{run_dir}/{stem}: ranks {sorted(rank_set)} are not exactly 0..{tp - 1}")
-        job = attention_analysis.load_capture(store, rel, stem, tp)
+        job = attention_analysis.load_capture(
+            lambda key: (mirror_root / key).read_bytes(), rel, stem, tp
+        )
         heads_read = np.shape(job["sum_entropy"])[1] if job["kind"] == "summary" else job["mass"].shape[2]
         if heads_read != expected_heads:
             raise ValueError(
