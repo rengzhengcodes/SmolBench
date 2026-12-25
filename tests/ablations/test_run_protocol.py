@@ -79,8 +79,12 @@ def test_defaults_are_the_protocol_and_smoke_switches_them(rp, tmp_path):
     assert load("horn", seeds="100-102").seeds == load("horn", seeds=[100, 101, 102, 100]).seeds == [100, 101, 102]
     for given, indices in (([0, 2], [0, 2]), ([1], [1]), ([2, 0], [2, 0]), ([1, 1], [1])):
         assert load("horn", rep_indices=given).rep_indices == indices
-    nulls = dict.fromkeys(("seeds", "reps", "arms", "concurrency", "ramp_minutes", "deadline"))
-    assert load("horn", **nulls) == horn and load("horn", smoke=True, **nulls) == smoke, "null is left out"
+    nulls = dict.fromkeys(("rep_indices", "rows_label", "ramp_start", "deadline"))
+    assert load("horn", **nulls) == horn and load("horn", smoke=True, **nulls) == smoke, "null is their default"
+    for key in ("seeds", "reps", "arms", "concurrency", "ramp_minutes"):
+        for is_smoke in (False, True):
+            with pytest.raises(ValueError, match=rf"horn\.{key}: Input should be a valid"):
+                load("horn", smoke=is_smoke, **{key: None})
 
 
 def test_the_committed_file_is_the_protocol_for_every_model_and_a_smoke_run(rp):

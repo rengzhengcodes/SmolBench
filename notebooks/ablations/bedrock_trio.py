@@ -38,6 +38,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
+import requests
+
 from smolbench.deduction.horn import sweep
 from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.stats import model_key, parse_rows, row_key
@@ -278,8 +280,12 @@ def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> 
         seed: Decoding seed.
 
     Returns:
-        Dict with ``ok``, ``reasoned``, and either ``error`` or ``content``,
+        Dict with ``ok``, ``reasoned``, and either ``error`` (the endpoint
+        refused the request with HTTP 400 or 422) or ``content``,
         ``reasoning_chars``, ``finish_reason``, and ``completion_tokens``.
+
+    Raises:
+        requests.exceptions.RequestException: If the request failed otherwise.
     """
     from smolbench.serving import provider  # pylint: disable=import-outside-toplevel
 
@@ -293,7 +299,11 @@ def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> 
                 request_timeout=600,
                 max_retries=2,
             )
-        except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        except requests.exceptions.HTTPError as err:
+            # Only a refused request says something about the fields; an outage
+            # or a rejected token does not.
+            if err.response.status_code not in (400, 422):
+                raise
             return {"ok": False, "reasoned": False, "error": f"{type(err).__name__}: {err}"[:600]}
     return {
         "ok": True,
@@ -313,6 +323,7 @@ def pick_reasoning_args(model: BedrockModel, region: str) -> tuple[dict, list[di
 
     Raises:
         RuntimeError: If no candidate yields reasoning: the study must not run unreasoned.
+        requests.exceptions.RequestException: If a probe fails (see ``probe``).
     """
     tried = []
     for args in model.reasoning_candidates:
@@ -1028,11 +1039,14 @@ def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
 
     Returns:
         The key written, or ``None`` (with no upload) when no new whole lines exist.
+
+    Raises:
+        FileNotFoundError: If ``out`` does not exist.
     """
     client, bucket, prefix = _open_horn_prefix(s3_uri, key)
     remote = set(_remote_horn_lines(client, bucket, prefix))
     # dict.fromkeys: each missing line once, in file order.
-    text = _local_text(out)
+    text = out.read_bytes().decode("utf-8")
     whole = text if text.endswith("\n") else text[: text.rfind("\n") + 1]
     new = [line for line in dict.fromkeys(_row_lines(whole)) if line not in remote]
     if not new:
@@ -1202,7 +1216,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         reps: Replicates per ``(arm, seed)``.
         concurrency: Parallel requests.
         out: Local rows file; defaults to ``horn_rows_path(model.key)``.
-        arms: Arms to run; arms without a rendered prompt are skipped.
+        arms: Arms to run; each needs a rendered prompt for every seed.
         s3_uri: ``s3://bucket[/prefix]`` of the store of record; ``None`` keeps rows local.
         push_every: New rows per periodic push; at least 1.
         max_tokens: Requested output cap; ``sweep.run_cell`` cuts it per cell to fit
@@ -1224,6 +1238,8 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         ValueError: If an option does not meet the limit its entry above states.
         RuntimeError: If another sweep holds the rows lock.
         HornRunStopped: If ``max_consecutive_failures`` stopped the run.
+        FileNotFoundError: If a requested arm of a seed has no rendered prompt.
+        OSError: If ``out`` is gone when its rows are pushed.
     """
     if push_every < 1:
         raise ValueError(f"push_every must be >= 1, got {push_every}")
@@ -1315,6 +1331,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                 ramp.release()
 
         stopped: Optional[str] = None
+        missing: Optional[OSError] = None
         with _env(HORN_STREAM_COMPLETIONS="1"), ThreadPoolExecutor(concurrency) as pool:
             futs = [pool.submit(start_cell, c) for c in todo]
             kept: set = set()
@@ -1382,6 +1399,12 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                         if not stopped:
                             raise
                         print(f"{model.key}: final push failed, the rows are in {out}: {err}")
+                    except OSError as err:
+                        if err.filename != str(out) or out.exists():
+                            raise
+                        # The rows file is gone. Raised at the end, so that a stop or an
+                        # error that ended the loop is still the one to report.
+                        missing = err
         # The overlap guard, second half. A failed read is reported, not raised: the rows
         # are on disk and pushed, and the count is only a warning.
         if s3_uri is not None and rows:
@@ -1401,6 +1424,8 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
             print(f"{model.key}: {unstarted} of {len(todo)} cells left unstarted ({why})")
         if stopped:
             raise HornRunStopped(stopped)
+        if missing is not None:
+            raise missing
     return rows
 
 

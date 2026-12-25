@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
+import requests
 from botocore.exceptions import ClientError
 
 from smolbench.deduction.horn import repro as horn_repro
@@ -91,6 +92,21 @@ def test_pick_reasoning_args_falls_through_then_refuses(mantle):
     mantle.queue_response(_final("391"))
     with pytest.raises(RuntimeError, match="no reasoning candidate"):
         bt.pick_reasoning_args(NEMO, "us-east-1")
+
+
+@pytest.mark.parametrize("status, error, sent", [(401, requests.exceptions.HTTPError, 1),
+                                                 (400, RuntimeError, 2), (422, RuntimeError, 2)])
+def test_a_failed_probe_is_raised_and_a_refused_one_tries_the_next_fields(
+    mantle, monkeypatch, status, error, sent
+):
+    def refuse(self):
+        mantle.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self._reply({"error": {"message": "the reason"}}, status)
+
+    monkeypatch.setattr(mantle.RequestHandlerClass, "do_POST", refuse)
+    with pytest.raises(error, match=f"{status} .*the reason"):
+        bt.pick_reasoning_args(GEMMA, "us-east-1")
+    assert len(mantle.requests) == sent
 
 
 def test_resolve_ids_warns_about_an_id_missing_from_the_listing(caplog):
@@ -223,7 +239,8 @@ def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree
 def test_push_and_pull_horn_rows_are_append_only_and_exact(fake_s3, tmp_path, monkeypatch):
     monkeypatch.setattr(bt, "utcnow", lambda: NOW)
     out, key = tmp_path / "rows.jsonl", NEMO.key
-    assert bt.push_horn_rows(key, URI, out=out) is None, "no file, nothing to push"
+    with pytest.raises(FileNotFoundError, match="rows.jsonl"):
+        bt.push_horn_rows(key, URI, out=out)
     out.write_text('{"n": 1}\n{"n": 2}\n{"n": 2}\n')
     first = bt.push_horn_rows(key, URI, out=out)
     assert first == f"{NEMO_HORN}rows--20260810T193000.000000Z.jsonl"

@@ -83,10 +83,8 @@ class _Run(RunModel):
     @model_validator(mode="before")
     @classmethod
     def _fill(cls, data: dict[str, Any]) -> dict[str, Any]:
-        """Treat a null key of one study as left out, and apply ``SMOKE`` to a smoke run."""
-        nullable = cls.model_fields.keys() - _Run.model_fields.keys()
-        given = {key: value for key, value in data.items() if value is not None or key not in nullable}
-        return (cls.SMOKE if data.get("smoke") is True else {}) | given
+        """Apply ``SMOKE`` to a smoke run."""
+        return (cls.SMOKE if data.get("smoke") is True else {}) | dict(data.items())
 
 
 class InductionRun(_Run):
@@ -178,6 +176,7 @@ def _prepare(args: ProtocolRun, s3_uri: Optional[str]) -> tuple[bt.BedrockModel,
 
     Raises:
         RuntimeError: If the bucket is unreachable or the model does not reason.
+        requests.exceptions.RequestException: If the reasoning probe fails.
     """
     if s3_uri is not None:
         bt.check_bucket(s3_uri)
