@@ -9,9 +9,10 @@ An ungated launch can bill 21 spot instances at once.
     scripts/fleet/run_fleet.py [<config.yaml> [<run-name>]] [--dry-run] [--no-gate]
 
 ``FleetPlan`` lists the keys of a run file; with no file, all 21 lanes run. ``--dry-run``
-prints the launch plan (tier, command, full environment per lane) and exits: it launches no
-subprocess, makes no AWS call and skips ``preflight``, so it proves the wiring and not that
-the lanes will start. ``--no-gate`` launches tiers B/C immediately after tiers D/A.
+prints the launch plan (tier, command, full environment per lane with credentials masked)
+and exits: it launches no subprocess, makes no AWS call and skips ``preflight``, so it
+proves the wiring and not that the lanes will start. ``--no-gate`` launches tiers B/C
+immediately after tiers D/A.
 """
 
 from __future__ import annotations
@@ -155,6 +156,8 @@ def _print_dry_run_plan(lanes: dict[str, lane_env.Lane]) -> None:
         print(f"  [{job.label}] command: {' '.join(job.argv)}")
         print(f"  [{job.label}] env:")
         for env_key, env_val in sorted(job.env.items()):
+            if env_val and env_key in lane_env.CREDENTIAL_ENV:
+                env_val = "<set, not shown>"
             print(f"        {env_key}={env_val}")
         print(
             f"  [shutdown] command (after a successful {job.label} exit): "

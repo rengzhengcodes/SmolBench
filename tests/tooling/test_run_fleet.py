@@ -685,6 +685,20 @@ def test_the_dry_run_plan_renders_induction_and_shutdown(
     assert "WIRING preview only" in out
 
 
+def test_the_dry_run_plan_names_the_credentials_and_hides_their_values(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    names = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "HF_TOKEN")
+    for name in names:
+        monkeypatch.setenv(name, f"marker-{name.lower()}")
+    assert fleet.main(["--dry-run", *_argv(tmp_path, lanes=["glm-4.7", "gemma-4-e2b"])]) == 0
+    out = capsys.readouterr().out
+    assert "marker-" not in out
+    for name in names:
+        assert out.count(f" {name}=<set, not shown>\n") == 2
+        # The lane itself still gets the value.
+        assert laneenv.lane_job(laneenv.LANES["glm-4.7"]).env[name] == f"marker-{name.lower()}"
+
+
 def _state_entry(**changes: Any) -> dict[str, Any]:
     """One lane as the first supervisor version stored it."""
     return {"phase_index": 0, "gate_scan_offset": 4096, "crash_relaunches": 0, "reclaim_relaunches": 0,

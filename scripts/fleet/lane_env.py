@@ -237,6 +237,13 @@ PASSTHROUGH_ENV: tuple[str, ...] = (
     "EC2_S3_CACHE_REGION",
     "EC2_VLLM_IMAGE",
 )
+#: Credentials of PASSTHROUGH_ENV, whose values the dry run does not print.
+CREDENTIAL_ENV: tuple[str, ...] = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "HF_TOKEN",
+)
 
 
 def lane_env(
