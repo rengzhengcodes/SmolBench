@@ -77,10 +77,7 @@ class HFTokenizer:
         except Exception as exc:  # noqa: BLE001 -- hub raises a wide family here
             raise RuntimeError(
                 f"could not fetch tokenizer.json from {repo_id!r}: "
-                f"{type(exc).__name__}: {exc}. If this repo ships weights "
-                "only (common for quantized redistributions), point the "
-                "deploy spec's `tokenizer_hf_id` key at a repo that has the "
-                "tokenizer -- normally the unquantized base model."
+                f"{type(exc).__name__}: {exc}"
             ) from exc
         tokenizer = HFTokenizerImpl.from_file(path)
         tokenizer.no_truncation()
@@ -167,6 +164,12 @@ def for_model(model: str) -> Tokenizer:
 
     Args:
         model: A key of ``EC2_DEPLOY_SPECS``.
+
+    Raises:
+        KeyError: If ``model`` has no deploy spec.
+        ValueError: If the spec pins no revision of the tokenizer repository,
+            or its ``--tokenizer-revision`` has no value.
+        RuntimeError: If the tokenizer cannot be fetched.
     """
     spec = EC2_DEPLOY_SPECS.get(model)
     if spec is None:
@@ -176,7 +179,11 @@ def for_model(model: str) -> Tokenizer:
         )
     repo_id: str = spec.get("tokenizer_hf_id") or spec["hf_model_id"]
     revision = _pinned_revision(spec) if repo_id == spec["hf_model_id"] else None
-    logging.info(f"tokenization.for_model: {model!r} -> {repo_id}@{revision or 'HEAD'}")
+    if revision is None:
+        raise ValueError(f"{model!r} pins no tokenizer revision for {repo_id}")
+    logging.info(
+        "tokenization.for_model: %r -> %s@%s", model, repo_id, revision
+    )
     return HFTokenizer.from_repo(repo_id, revision)
 
 

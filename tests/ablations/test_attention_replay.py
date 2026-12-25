@@ -154,6 +154,23 @@ def test_a_tokenizer_config_without_a_special_token_is_refused(tmp_path, monkeyp
         ar.load_chat_template(GEMMA)
 
 
+@pytest.mark.parametrize("load", [ar.load_chat_template, ar.load_model_config])
+@pytest.mark.parametrize("spec, repo", [
+    ({"hf_model_id": "org/base"}, "org/base"),
+    # The pin belongs to the weights repository, never to tokenizer_hf_id's.
+    ({"hf_model_id": "org/fp8", "tokenizer_hf_id": "org/tok",
+      "vllm_args": ["--tokenizer-revision", "abc"]}, "org/tok"),
+])
+def test_a_spec_without_a_pinned_tokenizer_revision_is_refused(monkeypatch, load, spec, repo) -> None:
+    import huggingface_hub
+
+    monkeypatch.setitem(ar.specs.EC2_DEPLOY_SPECS, "unpinned", spec)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", raiser(OSError("the hub was asked")))
+    with pytest.raises(ar.TemplateUnavailable, match=(
+            f"unpinned: .* pins no tokenizer revision for {repo}")):
+        load("unpinned")
+
+
 def test_plan_replay_records_a_missing_template_instead_of_raising(tmp_path: Path, monkeypatch) -> None:
     write_results(tmp_path)
     untemplated = raiser(ar.TemplateUnavailable("not cached"))
@@ -810,6 +827,13 @@ def test_the_mass_audit_accepts_the_extremes_and_an_old_version(tmp_path) -> Non
     store_edited(s3, job, version=1, prompt_entropy=None)
     assert audit(s3, [job]) == {job.job_id: None}
     assert "capture_version" in audit(s3, [job], capture_version=2)[job.job_id]
+
+
+def test_the_mass_audit_refuses_prompt_entropy_under_a_version_1_meta(tmp_path) -> None:
+    job, s3 = _gemma_jobs(tmp_path)[0], FakeAws()
+    store_capture(s3, job, version=1)
+    assert audit(s3, [job])[job.job_id].startswith(
+        "rank 0: npz holds prompt_entropy but the meta names")
 
 
 def _mixed_store(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:

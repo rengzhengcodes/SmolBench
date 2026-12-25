@@ -309,6 +309,14 @@ def test_verify_capture_uploads_checks_the_summary_arrays_and_never_crosses_mode
     assert verify(s3, j)
 
 
+def test_a_summary_upload_without_a_capture_version_fails_that_job_only(caplog) -> None:
+    s3, jobs = FakeAws(), [job("a", 5, 3, "summary"), job("b", 6, 2, "summary")]
+    store_edited(s3, jobs[0], version=3, capture_version=None)
+    store_capture(s3, jobs[1])
+    assert attention.verify_capture_uploads(s3, "b", jobs, 2, sample=2, mode="summary") == (["b"], ["a"])
+    assert "KeyError" in caplog.text and "capture_version" in caplog.text
+
+
 # ------------------------------------------------------------------ engine death
 
 #: The agent's wording for each way a dead vLLM answers, copied from a real run's log.

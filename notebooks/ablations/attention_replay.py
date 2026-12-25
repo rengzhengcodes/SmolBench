@@ -572,7 +572,7 @@ class ChatTemplate:
         )
 
 
-def _spec_repo_revision(model: str) -> Tuple[Dict[str, Any], str, Optional[str]]:
+def _spec_repo_revision(model: str) -> Tuple[Dict[str, Any], str, str]:
     """Return ``(deploy spec, tokenizer repo, pinned revision)`` for `model`.
 
     Matches ``tokenization.for_model``: the pinned revision applies only when the tokenizer comes
@@ -580,12 +580,19 @@ def _spec_repo_revision(model: str) -> Tuple[Dict[str, Any], str, Optional[str]]
 
     Raises:
         KeyError: When `model` has no deploy spec.
+        TemplateUnavailable: When the spec pins no revision of the tokenizer
+            repository.
     """
     spec = specs.EC2_DEPLOY_SPECS.get(model)
     if spec is None:
         raise KeyError(f"no EC2_DEPLOY_SPECS entry for model {model!r}")
     repo = spec.get("tokenizer_hf_id") or spec["hf_model_id"]
     revision = tokenization._pinned_revision(spec) if repo == spec["hf_model_id"] else None
+    if revision is None:
+        raise TemplateUnavailable(
+            f"{model}: the deploy spec pins no tokenizer revision for {repo}; "
+            "the prompt cannot be rebuilt from a moving HEAD"
+        )
     return spec, repo, revision
 
 
@@ -632,8 +639,9 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
 
     Raises:
         KeyError: When `model` has no deploy spec.
-        TemplateUnavailable: When no template can be read, when the config has
-            no text for ``bos_token`` or ``eos_token``, or when fetching
+        TemplateUnavailable: When the deploy spec pins no revision, when no
+            template can be read, when the config has no text for
+            ``bos_token`` or ``eos_token``, or when fetching
             ``chat_template.jinja`` fails without a confirmed "not in the repository" answer
             (including, with `local_files_only`, a file that is simply not cached rather than
             marked ``_CACHED_NO_EXIST``).
@@ -642,7 +650,7 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
     _spec, repo, revision = _spec_repo_revision(model)
-    where = f"{repo}@{revision or 'HEAD'}"
+    where = f"{repo}@{revision}"
     try:
         config = _hub_json(repo, "tokenizer_config.json", revision, local_files_only)
     except Exception as exc:  # noqa: BLE001 -- the hub raises a wide family here
@@ -709,23 +717,23 @@ def load_model_config(model: str) -> Tuple[Dict[str, Any], str]:
         KeyError: When `model` has no deploy spec.
         OSError: When the vendored file cannot be read.
         ValueError: When the vendored file is not valid JSON.
-        TemplateUnavailable: When the vendored copy does not apply and the download fails.
+        TemplateUnavailable: When the deploy spec pins no revision, or when the
+            vendored copy does not apply and the download fails.
     """
     _spec, repo, revision = _spec_repo_revision(model)
-    if revision is not None:
-        entry = json.loads(_ARCH_CONFIGS_PATH.read_text(encoding="utf-8")).get(model)
-        if isinstance(entry, Mapping) and entry.get("revision") == revision and isinstance(
-            entry.get("config"), dict
-        ):
-            return dict(entry["config"]), f"vendored scripts/arch/arch_configs_raw.json @{revision}"
+    entry = json.loads(_ARCH_CONFIGS_PATH.read_text(encoding="utf-8")).get(model)
+    if isinstance(entry, Mapping) and entry.get("revision") == revision and isinstance(
+        entry.get("config"), dict
+    ):
+        return dict(entry["config"]), f"vendored scripts/arch/arch_configs_raw.json @{revision}"
     try:
         config = _hub_json(repo, "config.json", revision, False)
     except Exception as exc:  # noqa: BLE001
         raise TemplateUnavailable(
-            f"{model}: cannot load config.json of {repo}@{revision or 'HEAD'}: "
+            f"{model}: cannot load config.json of {repo}@{revision}: "
             f"{type(exc).__name__}: {exc}"
         ) from exc
-    return config, f"downloaded config.json of {repo}@{revision or 'HEAD'}"
+    return config, f"downloaded config.json of {repo}@{revision}"
 
 
 def attention_shape(config: Mapping[str, Any]) -> Tuple[int, int]:
@@ -2396,7 +2404,7 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
         # Only with the labels (both studies): the per-arm dict of a default plan keeps its keys.
         for labelled, class_id in ((sel.label_added_lines, 1), (sel.label_answer_tokens, attention.ANSWER_CLASS)):
             if labelled:
-                counts = [(p.job.classes or ()).count(class_id) for p in jobs_of_arm]
+                counts = [p.job.classes.count(class_id) for p in jobs_of_arm]
                 stats[f"class{class_id}_tokens"] = sum(counts)
                 stats[f"class{class_id}_tokens_mean"] = sum(counts) / len(counts) if counts else 0.0
 
@@ -2454,7 +2462,8 @@ def plan_replay(
 
     Raises:
         ValueError: When `s3_uri` is malformed, a selection field is invalid,
-            ``capture_max_model_len`` is invalid for a model's spec,
+            ``capture_max_model_len`` is invalid for a model's spec, a model's
+            spec pins no tokenizer revision (no model is planned then),
             ``horn_rows`` names a folder, a line of a rows file other than an
             unterminated last one is malformed, ``job_ids`` or ``horn_rows`` is
             used with multiple models, or ``job_ids`` names unbuilt jobs.
@@ -2643,8 +2652,9 @@ def _mass_checks(
     Args:
         n_layers: Attention layer count from the model config.
         heads_local: Heads per tensor-parallel rank from the model config.
-        capture_version: Rank's meta version; versions >= 2 also run ``_prompt_entropy_checks``
-            after all version-1 checks pass.
+        capture_version: Rank's meta version. After all version-1 checks pass,
+            versions >= 2 also run ``_prompt_entropy_checks``, and a version-1
+            rank must hold no ``prompt_entropy``.
     """
     if not np.array_equal(np.asarray(arrays["classes"]), np.asarray(job.classes)):
         yield "classes differ from the job's"
@@ -2701,6 +2711,11 @@ def _mass_checks(
         )
     if capture_version >= 2:
         yield from _prompt_entropy_checks(arrays, job, entropy, mass, n_layers)
+    elif "prompt_entropy" in arrays:
+        yield (
+            "npz holds prompt_entropy but the meta names capture_version 1 "
+            "(or none): the meta is damaged"
+        )
 
 
 def _cell_text(cell: Sequence[int]) -> str:

@@ -485,9 +485,9 @@ def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
     * mass: `mass` is `[L, P, H_local, N_TOKEN_CLASSES]`, and `entropy` is the
       same without the class axis.
     * summary: `rows` is `P` and every `SUMMARY_V3_ARRAYS` entry is
-      `[L, H_local] + tail`. From `capture_version` 4 on (absent means 3) so is
-      every `SUMMARY_V4_ARRAYS` entry, with a 0-d `rows_answer` in `0..P`; an
-      older file is checked for those only if it holds them.
+      `[L, H_local] + tail`. From `capture_version` 4 on so is every
+      `SUMMARY_V4_ARRAYS` entry, with a 0-d `rows_answer` in `0..P`; an older
+      file is checked for those only if it holds them.
 
     In mass and summary mode `classes` must cover every token, so that the
     uniform baseline `n_c(p) / (p + 1)` is computable offline.
@@ -495,7 +495,8 @@ def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
     Raises:
         ValueError: If a shape or a value differs, or `job.query_start` is
             `None` in mass or summary mode.
-        KeyError: If an array is absent (e.g. an upload of another mode).
+        KeyError: If an array is absent (e.g. an upload of another mode, or a
+            summary without `capture_version`).
     """
 
     def shape(name: str, *want: Optional[int]) -> Tuple[int, ...]:
@@ -531,7 +532,7 @@ def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
     if int(arrays["rows"]) != n_rows:
         raise ValueError(f"rows {arrays['rows']} != the job's {n_rows} rows")
     heads = shape("sum_entropy", None, None)
-    v4 = "capture_version" in arrays and int(arrays["capture_version"]) >= 4
+    v4 = int(arrays["capture_version"]) >= 4
     for name, tail in {**SUMMARY_V3_ARRAYS, **SUMMARY_V4_ARRAYS}.items():
         if v4 or name in SUMMARY_V3_ARRAYS or name in arrays:
             shape(name, *heads, *tail)

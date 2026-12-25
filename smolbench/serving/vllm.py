@@ -38,13 +38,11 @@ class DeploySpec(TypedDict, total=False):
     #: CoT toggle); read via ``spec.get("system_prompt")``. Uniquely, it has no
     #: non-None default: absence means "no provider-injected system prompt".
     system_prompt: str
-    #: Repo id to load this model's TOKENIZER from when that
-    #: differs from ``hf_model_id``; ``tokenization.for_model`` reads it via
-    #: ``spec.get("tokenizer_hf_id")``, falling back to ``hf_model_id``. Exists
-    #: because a quantized redistribution occasionally ships weights with no
-    #: ``tokenizer.json`` while its unquantized base repo has one; the
-    #: tokenizer is identical either way, so pointing at the base repo keeps
-    #: token-matched prompts (the induction noise arm) buildable.
+    #: Repo id of this model's TOKENIZER when that differs from
+    #: ``hf_model_id`` (a quantized redistribution occasionally ships weights
+    #: with no ``tokenizer.json``). No key pins a revision of that repo, and an
+    #: unpinned tokenizer is not loaded: ``tokenization.for_model`` and the
+    #: attention replay refuse a spec that names another repo here.
     tokenizer_hf_id: str
     #: LoRA adapters to stage from S3 and register with vLLM,
     #: as ``[{"name": ..., "s3": "<prefix>/<base_key>[/<sub>]", "region": ...}]``.

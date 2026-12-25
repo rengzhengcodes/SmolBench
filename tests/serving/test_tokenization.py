@@ -57,7 +57,7 @@ def test_the_first_pad_unit_is_pinned() -> None:
 
 
 def test_for_model_resolution(seen: list, monkeypatch: pytest.MonkeyPatch) -> None:
-    """hf_model_id resolves, tokenizer_hf_id overrides it, unknown aliases raise, and it caches."""
+    """An alias resolves at its pinned revision and is cached, or it raises."""
     specs = {
         "plain-model": {"hf_model_id": "Org/M", "vllm_args": ["--tokenizer-revision", "abc"]},
         "weights-only-model": {"hf_model_id": "someone/FP8", "tokenizer_hf_id": "someone/Override",
@@ -69,12 +69,16 @@ def test_for_model_resolution(seen: list, monkeypatch: pytest.MonkeyPatch) -> No
     for alias, spec in specs.items():
         monkeypatch.setitem(EC2_DEPLOY_SPECS, alias, spec)
     assert tokenization.for_model("plain-model") == "tokenizer<Org/M>"
-    assert tokenization.for_model("weights-only-model") == "tokenizer<someone/Override>"
-    assert tokenization.for_model("no-revision-model") == "tokenizer<someone/Base>"
+    # The pin belongs to the weights repository, never to tokenizer_hf_id's.
+    for alias, repo in (("weights-only-model", "someone/Override"),
+                        ("no-revision-model", "someone/Base")):
+        with pytest.raises(ValueError, match=(
+                f"'{alias}' pins no tokenizer revision for {repo}")):
+            tokenization.for_model(alias)
     with pytest.raises(KeyError):
         tokenization.for_model("model-that-does-not-exist")
-    tokenization.for_model("no-revision-model")  # cached: loads nothing
+    tokenization.for_model("plain-model")  # cached: loads nothing
     tokenization.for_model("equals-model")
     with pytest.raises(ValueError, match="--tokenizer-revision has no value"):  # never HEAD unasked
         tokenization.for_model("bare-flag-model")
-    assert seen == [("Org/M", "abc"), ("someone/Override", None), ("someone/Base", None), ("Org/E", "def")]
+    assert seen == [("Org/M", "abc"), ("Org/E", "def")]

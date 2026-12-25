@@ -157,10 +157,16 @@ def load_capture(
 
 
 def safe_divide(total: np.ndarray, count: np.ndarray, dtype: np.typing.DTypeLike = np.float64) -> np.ndarray:
-    """Divide total by count into an array of ``dtype``, leaving NaN where count <= 0."""
+    """Divide total by count as ``dtype``, with NaN where count is 0 or NaN.
+
+    Raises:
+        ValueError: When a count is negative.
+    """
     # where= keeps count 0 out of the divide: NaN, no RuntimeWarning.
     out = np.full(total.shape, np.nan, dtype=dtype)
     np.divide(total, count, out=out, where=count > 0)
+    if np.any(count < 0):
+        raise ValueError(f"negative count {np.nanmin(count)}")
     return out
 
 

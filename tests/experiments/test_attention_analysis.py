@@ -121,6 +121,11 @@ def test_the_synthetic_summary_matches_its_definition_on_known_rows() -> None:
     assert (s["sum_chain_lo"] <= s["sum_m_hp"] + 1e-9).all() and (s["sum_m_hp"] <= s["sum_chain_hi"] + 1e-9).all()
 
 
+def test_safe_divide_refuses_a_negative_count() -> None:
+    with pytest.raises(ValueError, match="negative count -2"):
+        attention_analysis.safe_divide(np.ones(3), np.asarray([1, 0, -2]))
+
+
 def test_entropy_by_layer_averages_over_positions_and_heads_skipping_nan() -> None:
     nan = np.nan
     # [L=3, P=2, H=2]: all defined, half NaN (a window past the prompt), nothing defined.
