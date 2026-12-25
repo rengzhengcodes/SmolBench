@@ -25,6 +25,7 @@ import itertools
 import json
 import logging
 import os
+import posixpath
 import re
 import string
 import sys
@@ -331,11 +332,6 @@ def pick_reasoning_args(model: BedrockModel, region: str) -> tuple[dict, list[di
 # ---------------------------------------------------------------------- bucket
 
 
-def _join_key(*parts: str) -> str:
-    """Join key segments with single slashes, skipping empty ones."""
-    return "/".join(p.strip("/") for p in parts if p.strip("/"))
-
-
 def check_bucket(s3_uri: str) -> None:
     """Fail early with a clear message if the results bucket cannot be reached.
 
@@ -377,7 +373,7 @@ def push_file(path: Path, s3_uri: str, rel_key: str) -> str:
     if not rel_key.strip("/"):
         raise ValueError("rel_key must not be empty")
     bucket, base = parse_s3_uri(s3_uri)
-    key = _join_key(base, rel_key)
+    key = posixpath.join(base, rel_key.strip("/"))
     objects.put_new(objects.fresh_client(RESULTS_S3_REGION), bucket, key, Path(path).read_bytes())
     return key
 
@@ -552,7 +548,7 @@ def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR) -> int:
         Number of files written.
     """
     bucket, base = parse_s3_uri(s3_uri)
-    root = _join_key(base, "induction") + "/"
+    root = posixpath.join(base, "induction", "")
 
     def dest_of(key: str) -> Optional[Path]:
         rest = key[len(root) :]
@@ -989,7 +985,7 @@ def _horn_parts(client: Any, bucket: str, prefix: str) -> list[str]:
 def _open_horn_prefix(s3_uri: str, key: str) -> tuple[Any, str, str]:
     """Return a new S3 client, the bucket and the key prefix of one model's row parts."""
     bucket, base = parse_s3_uri(s3_uri)
-    return objects.fresh_client(RESULTS_S3_REGION), bucket, _join_key(base, "deduction", "horn", key) + "/"
+    return objects.fresh_client(RESULTS_S3_REGION), bucket, posixpath.join(base, "deduction", "horn", key.strip("/"), "")
 
 
 def _remote_horn_lines(client: Any, bucket: str, prefix: str) -> Iterator[str]:
@@ -1020,16 +1016,13 @@ def pull_horn_rows(key: str, s3_uri: str, results_dir: Path = RESULTS_DIR, *, ou
     Returns:
         Number of lines appended.
     """
-    # Made first, so that a bad URI fails before the local file is read; it lists nothing until the loop.
+    # Made first, so that a bad URI fails before the local file is read; it
+    # lists nothing until it is iterated.
     remote = _remote_horn_lines(*_open_horn_prefix(s3_uri, key))
     out = out or horn_rows_path(key, results_dir)
     text = _local_text(out)
     have = set(_row_lines(text))
-    new: list[str] = []
-    for line in remote:
-        if line not in have:
-            have.add(line)
-            new.append(line)
+    new = [line for line in dict.fromkeys(remote) if line not in have]
     if new:
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("ab") as fh:
@@ -1086,21 +1079,19 @@ def count_horn_duplicates(key: str, s3_uri: str, rows: Sequence[dict]) -> int:
     Returns:
         Number of rows in ``rows`` that are duplicates.
     """
-    by_cell: dict[tuple, list[tuple[str, Any]]] = collections.defaultdict(list)
+    by_cell: dict[tuple, list[str]] = collections.defaultdict(list)
     for line in _remote_horn_lines(*_open_horn_prefix(s3_uri, key)):
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
         if isinstance(row, dict):
-            by_cell[row_key(row)].append((line, row.get("verdict")))
+            lines = by_cell[row_key(row)]
+            if row.get("verdict") != "exception":
+                lines.append(line)
     return sum(
-        1
+        any(line != _dump_row(row) for line in by_cell[row_key(row)])
         for row in rows
-        if any(
-            line != _dump_row(row) and verdict != "exception"
-            for line, verdict in by_cell.get(row_key(row), ())
-        )
     )
 
 

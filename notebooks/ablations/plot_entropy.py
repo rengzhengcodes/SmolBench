@@ -95,10 +95,9 @@ def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
     """Draw entropy_ci.pdf and entropy_ci.png under out_dir and return their paths."""
     use_agg()
     intervals = [load_intervals(key) for key, _name, _layers in MODELS]
-    scopes = {"global": "global layers", "all": "all layers"}
     out_dir.mkdir(parents=True, exist_ok=True)
     return interval_grid_figure(
-        columns=[f"{name}\n({scopes[layers]})" for _key, name, layers in MODELS],
+        columns=[f"{name}\n({layers} layers)" for _key, name, layers in MODELS],
         rows=[f"{study_name}\nprompt entropy (nats)" for _study, study_name, _arm_index in STUDIES],
         conditions=[condition[0] for condition in CONDITIONS],
         cells=[

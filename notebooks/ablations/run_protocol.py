@@ -166,12 +166,6 @@ def _horn_scope_text(args: HornRun) -> str:
     return text
 
 
-def _results_location(args: ProtocolRun) -> tuple[Optional[str], Path]:
-    """Return ``(s3_uri, results_dir)``, with ``s3_uri`` as ``None`` when ``s3`` is false."""
-    s3_uri, results = bt.results_location(args.smoke)
-    return s3_uri if args.s3 else None, results
-
-
 def _prepare(args: ProtocolRun, s3_uri: Optional[str]) -> tuple[bt.BedrockModel, dict]:
     """Authenticate and probe reasoning arguments (notebook cells 3 and 5).
 
@@ -221,19 +215,15 @@ def _run_induction(args: InductionRun, s3_uri: Optional[str], results: Path) -> 
     return EXIT_OK
 
 
-def _print_horn_summary(
-    key: str, results: Path, written: Optional[int], label: Optional[str] = None, s3_uri: Optional[str] = None
-) -> None:
-    """Print rows written and verdict/finish-reason counts for the process's rows file.
+def _print_horn_summary(args: HornRun, s3_uri: Optional[str], results: Path) -> None:
+    """Print verdict and finish-reason counts for the process's rows file.
 
-    When ``label`` is set, notes that the file is a working copy and prints the command to
-    refresh the main rows file that reports read.
+    When ``rows_label`` is set, notes that the file is a working copy and
+    prints the command to refresh the main rows file that reports read.
     """
-    if written is not None:
-        print(f"== {key} horn: {written} rows written by this call")
-    path = bt.horn_rows_path(key, results, label)
-    if label is not None:
-        main = bt.horn_rows_path(key, results)
+    path = bt.horn_rows_path(args.model, results, args.rows_label)
+    if args.rows_label is not None:
+        main = bt.horn_rows_path(args.model, results)
         if s3_uri is None:
             print(f"  {path} is a working copy of this process; with s3: false nothing links it to {main}")
         else:
@@ -243,13 +233,14 @@ def _print_horn_summary(
                 f"  Refresh {main} with every row of the bucket (no process may be writing it) by running from "
                 f"the repository root:\n"
                 f"    python -c \"import sys; sys.path.insert(0, 'notebooks/ablations'); import bedrock_trio as bt; "
-                f"print(bt.pull_horn_rows({key!r}, {s3_uri!r}, results_dir=bt.Path({str(results)!r})))\""
+                f"print(bt.pull_horn_rows({args.model!r}, {s3_uri!r}, "
+                f"results_dir=bt.Path({str(results)!r})))\""
             )
     if not path.exists():
         return
     print(f"  counts by (model, arm) over {path}")
     for (model, arm), counts in sorted(bt.horn_breakdown([path]).items()):
-        if model == key:
+        if model == args.model:
             print(f"  {arm}: {counts}")
 
 
@@ -269,9 +260,10 @@ def _run_horn(args: HornRun, s3_uri: Optional[str], results: Path) -> int:
     except bt.HornRunStopped as err:
         # The rows are on disk and pushed; the run is continued by running its entry again.
         LOG.error("stopped: %s", err)
-        _print_horn_summary(model.key, results, None, args.rows_label, s3_uri)
+        _print_horn_summary(args, s3_uri, results)
         return EXIT_STOPPED
-    _print_horn_summary(model.key, results, len(rows), args.rows_label, s3_uri)
+    print(f"== {model.key} horn: {len(rows)} rows written by this call")
+    _print_horn_summary(args, s3_uri, results)
     return EXIT_OK
 
 
@@ -288,7 +280,8 @@ def run(args: ProtocolRun) -> int:
     if args.model not in bt.TRIO:
         print(f"unknown model {args.model!r}: choose one of {', '.join(bt.TRIO)}", file=sys.stderr)
         return EXIT_ERROR
-    s3_uri, results = _results_location(args)
+    s3_uri, results = bt.results_location(args.smoke)
+    s3_uri = s3_uri if args.s3 else None
     arms, deadline = (args.arms, args.deadline) if args.study == "horn" else (bt.INDUCTION_ARMS, None)
     print(
         f"{args.model} {args.study}: seeds {_seed_text(args.seeds)}"
