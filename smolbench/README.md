@@ -9,9 +9,9 @@ and `scripts/` follow the rule of the last row. Only `storage/`, `hosting/` and 
 | `common/` | `Quiz` and `Marks` types, answer parsing, the study roster (`study_config.toml`), the repository root and `s3://` URI parsing | `common` |
 | `storage/` | `s3.py`: clients, listing, mirroring, append-only writes, presigned PUTs for objects an instance uploads, bucket setup, the model-weights cache's bucket. `results.py`: the raw S3 run log | `common` |
 | `io/` | Result-file YAML (`result_files.py`), the results store, S3 access for experiment code (`objects.py`), LaTeX tables (`tables.py`), figures (`figures.py`) | `common`, `storage` |
-| `hosting/` | EC2 lifecycle, the instance GPU table (`instances.py`), EC2 and IAM helpers, instance payloads, the fleet | `common`, `storage` |
+| `hosting/` | EC2 lifecycle, the instance GPU table (`instances.py`), shared EC2 and IAM helpers, instance payloads, the fleet and its supervision | `common`, `storage` |
 | `serving/` | The provider (`provider.py`: the only way to `hosting`, its instances and its fleet, from the layers below), OpenAI-compatible client, EC2 chat client (`ec2.py`), Bedrock adapter (`bedrock.py`), vLLM model roster (`vllm.py`), tokenizers, attention-capture polling (`capture.py`) | `common`, `hosting` |
-| `experiments/`, `induction/`, `deduction/` | Run files, the replicate runner, attention capture jobs and analysis, the studies | `common`, `serving`, `io` |
+| `experiments/`, `induction/`, `deduction/` | Run files, the replicate runner, attention capture jobs and analysis, the studies. `induction/`: the task generator, reproduction CLI and `iclr.json`. `deduction/horn/`: the Horn benchmark (theory generator, arms, checker, scoring modes, statistics), reproduction CLI and `iclr.json` | `common`, `serving`, `io` |
 
 Select the call-time provider with `INFERENCE_PROVIDER`; import `complete`/`evaluate` from `serving/provider.py`,
 which imports one backend at call time, so importing it cannot freeze EC2 environment settings.
@@ -35,7 +35,7 @@ Call these functions on `smolbench.serving.provider`.
 
 `io/results_store.py` writes replicate YAMLs locally by default or to S3 when `SMOLBENCH_RESULTS_S3` is set. It reads this setting at call time because notebooks load environment files after imports. S3 falls back to local outside `repo_root()` to keep `tmp_path` tests hermetic.
 
-Create your own bucket; see the root [README's AWS setup](../README.md#set-up-aws).
+Create your own bucket, by hand or with `scripts/results/provision_results_bucket.py`; see the root [README's AWS setup](../README.md#set-up-aws).
 
 - `SMOLBENCH_RESULTS_S3=s3://<bucket>[/<base-prefix>]` selects the S3 store.
 - `SMOLBENCH_RESULTS_S3_REGION` is the first-choice S3 client region.
@@ -65,15 +65,3 @@ runs:
 ```
 
 `tags` maps each model to its tag; `prefix: one_hop_` supplies a harness prefix. Run this before analysis: analysis scripts read local trees. Sync is one-way and overwrites matching local paths.
-
-## Provisioning the bucket
-
-`scripts/results/provision_results_bucket.py` requires administrator-scoped credentials
-and the pre-existing `smolbench-ec2-operators` IAM group; it attaches
-`SmolbenchResultsBucketRW` to that group. A run file with `bucket` and `policy_name` provisions
-another private bucket of the same shape; the ablations bucket
-`smolbench-rebuttals-414266451290` (policy `SmolbenchRebuttalsBucketRW`) was created
-this way (`scripts/results/configs/provision_results_bucket.yaml`). EC2 model-cache setup may
-also create IAM roles, so grant the required IAM permissions or pre-create the role
-named by `EC2_INSTANCE_ROLE_NAME`. See the root
-[README's AWS setup](../README.md#set-up-aws).

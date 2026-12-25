@@ -46,7 +46,7 @@ development on this repository; see the [runbook](cloud/README.md).
 
 | File | What it's for |
 | --- | --- |
-| `provision_results_bucket.py` | ADMIN-credentialed, one-time idempotent runbook that provisions the S3-backed results bucket. A [run file](../README.md#run-files) with `bucket` and `policy_name` provisions another private bucket of the same shape (`results/configs/provision_results_bucket.yaml`, used for `smolbench-rebuttals-414266451290`). |
+| `provision_results_bucket.py` | ADMIN-credentialed, one-time idempotent runbook that provisions the S3-backed results bucket, or another private bucket from a run file; see the root [README's AWS setup](../README.md#set-up-aws). |
 | `sync_results.py` | Copies the earliest surviving S3 runs into the local results layout, outside a notebook. Run as `sync_results.py <config.yaml> <run-name>`; `results/configs/sync_results.yaml` is an example. |
 | `audit_run_completeness.py` | Finds data faults that row/key counts miss. |
 | `snapshot_analysis_data.py` | Publishes current data with its repair audit trail. |

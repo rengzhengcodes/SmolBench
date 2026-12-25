@@ -99,7 +99,8 @@ What you set up yourself:
    chain is used with fresh sessions/clients, so updated credentials files apply on the
    next operation. First-time role creation needs `iam:CreateRole`,
    `iam:AttachRolePolicy`, `iam:PutRolePolicy`, `iam:CreateInstanceProfile`, and
-   `iam:AddRoleToInstanceProfile`. For the EC2 model-cache path, `AccessDenied` on
+   `iam:AddRoleToInstanceProfile`; grant these or pre-create the role named by
+   `EC2_INSTANCE_ROLE_NAME`. For the EC2 model-cache path, `AccessDenied` on
    `iam:CreateRole` makes the code assume the role/profile already exist. Allow these
    EC2 actions:
    `ec2:DescribeInstances`, `ec2:DescribeSecurityGroups`, `ec2:DescribeVpcs`,
@@ -127,15 +128,17 @@ What you set up yourself:
    versioning enabled, or run
    `.venv/bin/python scripts/results/provision_results_bucket.py`.
    With no arguments the script resolves the bucket from `SMOLBENCH_RESULTS_S3` or
-   `[results].bucket` (a [run file](#run-files) with `bucket` and `policy_name`, such as
-   `scripts/results/configs/provision_results_bucket.yaml`, provisions another private
-   bucket of the same shape), creates it in `us-west-2` (tolerating an existing bucket), enables
+   `[results].bucket`, creates it in `us-west-2` (tolerating an existing bucket), enables
    all four public-access blocks and versioning. It creates or reuses the
    `SmolbenchResultsBucketRW` policy (`ListBucket`, `GetObject`, `PutObject`, and
    `DeleteObject`) and attaches it to the existing `smolbench-ec2-operators` IAM group.
-   Before running it, have an IAM administrator create that group and add your operator
-   IAM user; the script does not create the group and fails if it cannot attach the
-   policy. It needs administrator-scoped credentials. To run the script, allow
+   A [run file](#run-files) with `bucket` and `policy_name`, such as
+   `scripts/results/configs/provision_results_bucket.yaml`, provisions another private
+   bucket of the same shape; the ablations bucket `smolbench-rebuttals-414266451290`
+   (policy `SmolbenchRebuttalsBucketRW`) was created this way.
+   Before running the script, have an IAM administrator create that group and add your
+   operator IAM user; the script does not create the group and fails if it cannot attach
+   the policy. It needs administrator-scoped credentials. To run the script, allow
    `s3:CreateBucket`,
    `s3:PutBucketPublicAccessBlock`, `s3:PutBucketVersioning`, `iam:CreatePolicy`,
    `iam:ListPolicies`, and `iam:AttachGroupPolicy`. Alternatively, provision the bucket
@@ -398,17 +401,8 @@ numbers up to sampling noise, not replicate for replicate.
 ## Ablations
 
 The ablations vary one thing about the two studies and reuse their run code. They are not part
-of the published tables.
-
-| Ablation | Question | Where |
-|---|---|---|
-| Serving stack | Do both studies give the same picture on Amazon Bedrock, for three ladder models from three labs? | `notebooks/ablations/bedrock_trio.ipynb`, `run_protocol.py` |
-| Added induction arm | Does length-matched padding with irrelevant rules (`related_intens`), not whitespace, change accuracy? | `smolbench/induction/periodic.py` (`ABLATION_CONDITIONS`), run by the Bedrock notebook |
-| Added Horn arms | Which part of the low-density prompt costs: line count (`rep`), rule structure (`tjunk`), leaf connection (`fwd`) or not knowing the lemmas (`marked-lemma`)? | `smolbench/deduction/horn/render.py` (`ABLATION_ARMS`), `notebooks/deduction/ablations/` |
-| Attention entropy | How does the entropy of attention over the prompt differ between conditions? | `notebooks/ablations/attention_replay.py`, `run_attention.py`, `plot_entropy.py` |
-| Output cap | Does an endpoint honour an output cap above the model-card cap? | `notebooks/ablations/cap_probe.py` |
-
-`notebooks/ablations/README.md` gives the results, caveats and run commands;
+of the published tables. [`notebooks/ablations/README.md`](notebooks/ablations/README.md)
+lists them and gives the results, caveats and run commands;
 `notebooks/deduction/ablations/README.md` covers the added Horn arms.
 
 ## Run the tests
@@ -424,14 +418,7 @@ The tests run offline. They use stub model servers and need no credentials.
 
 | Path | Contents |
 |---|---|
-| `smolbench/common/` | Quiz and marks types, answer parsing, and the study roster (`study_config.toml`) |
-| `smolbench/storage/` | S3 access: clients, listing, append-only writes, presigned uploads, bucket setup, the raw run log, and the model-weights cache bucket |
-| `smolbench/io/` | Result files, the results store, S3 access for experiment code, LaTeX tables, and figures |
-| `smolbench/hosting/` | EC2 lifecycle, the instance GPU table, instance payloads, shared AWS helpers, and fleet supervision |
-| `smolbench/serving/` | The provider (model calls, the EC2 instance's start, status and stop, and fleet jobs), the model client, Bedrock adapter, vLLM model roster, tokenizers, and attention-capture polling |
-| `smolbench/experiments/` | Run files, the replicate runner, and attention capture jobs and analysis |
-| `smolbench/induction/` | The induction task generator, reproduction CLI, and `iclr.json` |
-| `smolbench/deduction/horn/` | The Horn benchmark: theory generator, arms, checker, scoring modes, statistics, reproduction CLI, and `iclr.json` |
+| `smolbench/` | The Python package; [its README](smolbench/README.md) says what each part holds and may import |
 | `scripts/deduction/horn/` | Sweep drivers for vLLM and Bedrock, chain-length calibration, and the demo |
 | `notebooks/induction/` | The induction study driver, its analysis chain, and the induction table |
 | `notebooks/statistical_analyses.ipynb` | The induction study's cross-cutting statistics |
