@@ -189,23 +189,17 @@ def results_location(smoke: bool) -> tuple[str, Path]:
 # --------------------------------------------------------------------------- auth
 
 
-def mint_token(region: str = DEFAULT_REGION) -> str:
+def mint_token(region: str) -> None:
     """Set ``AWS_BEARER_TOKEN_BEDROCK`` to a short-term token minted from the AWS profile.
 
     An already-set token is kept, so a long-term key or a token minted elsewhere wins.
-
-    Returns:
-        The token in effect.
     """
-    token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
-    if not token:
+    if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
         from aws_bedrock_token_generator import (  # pylint: disable=import-outside-toplevel
             provide_token,
         )
 
-        token = provide_token(region=region)
-        os.environ["AWS_BEARER_TOKEN_BEDROCK"] = token
-    return token
+        os.environ["AWS_BEARER_TOKEN_BEDROCK"] = provide_token(region=region)
 
 
 def base_url(model: BedrockModel, region: str) -> str:
@@ -615,36 +609,6 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
     return out
 
 
-def _expected_extens(intens: str, released: str) -> str:
-    """Rebuild this branch's ``extens`` prompt from an ``intens`` and a released prompt.
-
-    This branch's ``extens`` context is the intensional rules followed by the listing; the
-    released ``extens`` context is the listing only. The prompts of one question share the
-    template text:
-
-    - ``intens``   = template head + rules + template tail
-    - ``released`` = template head + listing + template tail
-    - ``extens``   = template head + rules + listing + template tail
-
-    Both ends are located by the template's own text, not by comparing common prefix and
-    suffix: rules and listing both end in a period and a newline, so a common-suffix match
-    can place the cut one line off.
-
-    Raises:
-        ValueError: If the released prompt has no listing, ``intens`` has no template tail
-            after it, or the rules block is empty.
-    """
-    cut = released.find(LISTING_START)
-    if cut < 0:
-        raise ValueError(f"no listing ({LISTING_START!r}) in the released prompt")
-    end = intens.find(QUESTION_START, cut)
-    if end < 0:
-        raise ValueError(f"no {QUESTION_START!r} after the template head in the intens prompt")
-    if end == cut:
-        raise ValueError("the intens prompt has no rules block")
-    return released[:cut] + intens[cut:end] + released[cut:]
-
-
 def _need(ok: object, problem: str) -> None:
     """Raise an ``AssertionError`` with the message ``problem`` unless ``ok``."""
     if not ok:
@@ -693,10 +657,29 @@ def check_induction_prompts(
         zip(mine["intens"], mine["extens"], mine["noise_intens"], strict=True)
     ):
         _need(intens.prompt == released["intens"][i], f"intens[{i}]: differs from the released prompt")
-        try:
-            expected = _expected_extens(intens.prompt, released["extens"][i])
-        except ValueError as err:
-            raise AssertionError(f"extens[{i}]: {err}") from err
+        # ``intens`` is template head + rules + tail, the released ``extens``
+        # head + listing + tail. Both ends of the rules are located by the
+        # template's own text, not by comparing common prefix and suffix: rules
+        # and listing both end in a period and a newline, so a common-suffix
+        # match can place the cut one line off.
+        prompt, old = intens.prompt, released["extens"][i]
+        cut = old.find(LISTING_START)
+        if cut < 0:
+            raise AssertionError(
+                f"extens[{i}]: no listing ({LISTING_START!r})"
+                " in the released prompt"
+            )
+        end = prompt.find(QUESTION_START, cut)
+        if end < 0:
+            raise AssertionError(
+                f"extens[{i}]: no {QUESTION_START!r} after the template head"
+                " in the intens prompt"
+            )
+        if end == cut:
+            raise AssertionError(
+                f"extens[{i}]: the intens prompt has no rules block"
+            )
+        expected = old[:cut] + prompt[cut:end] + old[cut:]
         _need(
             extens.prompt == expected,
             f"extens[{i}]: not the released prompt with the intens prompt's rules block inserted before the listing",
