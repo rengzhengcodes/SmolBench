@@ -110,25 +110,14 @@ def poll_attn(
         time.sleep(poll_s)
 
 
-def _engine_gone_error(entry: Any) -> Optional[str]:
-    """Return the top-level `"error"` if it matches `ENGINE_GONE_MARKERS`, else `None`.
-
-    Ignores per-rank errors inside rank records.
-    """
-    if not isinstance(entry, Mapping):
-        return None
-    error = entry.get("error")
-    if isinstance(error, str) and any(marker in error for marker in ENGINE_GONE_MARKERS):
-        return error
-    return None
-
-
 def trailing_engine_errors(
     sent: Mapping[str, Any], results: Mapping[str, Any]
 ) -> List[Tuple[str, str]]:
     """Return `(job_id, error)` for the longest suffix of `sent` with engine-gone errors.
 
-    Walks `sent` in send order rather than `results`, which omits unreported jobs.
+    Walks `sent` in send order rather than `results`, which omits unreported
+    jobs. Reads only an entry's top-level `"error"` and ignores the errors inside
+    rank records.
 
     Args:
         sent: Batch jobs in send order (the order of the `/attn` lines).
@@ -140,8 +129,9 @@ def trailing_engine_errors(
     """
     run: List[Tuple[str, str]] = []
     for job_id in reversed(list(sent)):
-        error = _engine_gone_error(results.get(job_id))
-        if error is None:
+        entry = results.get(job_id)
+        error = entry.get("error") if isinstance(entry, Mapping) else None
+        if not isinstance(error, str) or not any(m in error for m in ENGINE_GONE_MARKERS):
             break
         run.append((job_id, error))
     run.reverse()
