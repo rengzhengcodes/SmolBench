@@ -4,7 +4,7 @@ from contextlib import nullcontext
 
 import pytest
 
-from smolbench.storage import weights
+from smolbench.storage import s3 as weights
 from tests.fakes import client_error
 
 _CACHE_BUCKET = "smolbench-model-cache-414266451290"

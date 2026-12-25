@@ -9,6 +9,7 @@ neither credentials nor the SDK.
 """
 
 import json
+import logging
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -322,6 +323,64 @@ def ensure_bucket(client: Any, bucket: str, region: str) -> None:
     except ClientError as err:
         if error_code(err) not in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
             raise
+
+
+def ensure_cache_bucket(uri: str, region: str) -> str:
+    """Return the model-weights cache's bucket, created in ``region`` if absent.
+
+    The instances sync the cache themselves; this side only makes sure that its
+    bucket exists. The instance profile that lets them in is IAM and stays in
+    ``hosting/aws.py``.
+
+    Args:
+        uri: ``s3://bucket/prefix``, the value of ``EC2_S3_MODEL_CACHE``.
+
+    Raises:
+        ValueError: ``uri`` is not an S3 URI.
+        RuntimeError: The bucket exists but this account cannot use it.
+    """
+    from smolbench.common.paths import parse_s3_uri  # lazy: stdlib-only module
+
+    try:
+        bucket = parse_s3_uri(uri)[0]
+    except ValueError as err:
+        raise ValueError(f"EC2_S3_MODEL_CACHE: {err}") from None
+
+    from botocore.exceptions import ClientError
+
+    client = fresh_client("s3", region)
+    try:
+        client.head_bucket(Bucket=bucket)
+        return bucket
+    except ClientError as err:
+        code = error_code(err)
+        # 403/301 is ambiguous: either the name exists in another account
+        # or region (surfaced here rather than failing confusingly at
+        # create), or HEAD is simply denied to scoped credentials (the
+        # EC2-only operator key has no s3:*; instances reach the cache via
+        # their instance profile, not the caller's). An account-id suffix
+        # proves the bucket is ours, and sts:GetCallerIdentity needs no
+        # policy, so the check works for the most restricted principal.
+        if code == "403":
+            caller = fresh_client("sts", region).get_caller_identity()
+            if bucket.endswith(caller["Account"]):
+                logging.info(
+                    f"_ensure_bucket: HEAD s3://{bucket} -> 403 under scoped "
+                    f"credentials; bucket name is suffixed with this account "
+                    f"({caller['Account']}), proceeding"
+                )
+                return bucket
+        if code not in ("404", "NoSuchBucket"):
+            raise RuntimeError(
+                f"S3 bucket {bucket!r} exists but is not accessible from this "
+                f"account/region (HEAD -> {code}); pick another EC2_S3_MODEL_CACHE."
+            ) from err
+    kwargs: dict[str, Any] = {"Bucket": bucket}
+    if region != "us-east-1":  # us-east-1 rejects an explicit LocationConstraint
+        kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
+    client.create_bucket(**kwargs)
+    logging.info(f"_ensure_bucket: created s3://{bucket} in {region}")
+    return bucket
 
 
 def ensure_policy(iam: Any, bucket: str, name: str) -> str:

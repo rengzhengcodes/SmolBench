@@ -43,7 +43,6 @@ from smolbench.hosting.payloads import pack_user_data, render_user_data
 from smolbench.hosting.instances import derive_tp, gpu_info, parse_vllm_flags
 from smolbench.common.paths import repo_root
 from smolbench.storage import s3 as _s3
-from smolbench.storage import weights
 from smolbench.common.study_config import load_study_config
 
 #: Return type of a call wrapped by `_best_effort`.
@@ -559,21 +558,6 @@ def _offers_instance_type(region: str, instance_type: str) -> bool:
     return bool(offers)
 
 
-def _default_vpc_subnets(region: str) -> Tuple[Optional[str], List[Tuple[str, str]]]:
-    """Return (default vpc id, [(subnet_id, az), ...]) for the region."""
-    ec2 = _aws.ec2_client(region)
-    vpcs = ec2.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}])[
-        "Vpcs"
-    ]
-    if not vpcs:
-        return None, []
-    vpc_id = vpcs[0]["VpcId"]
-    subnets = ec2.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}])[
-        "Subnets"
-    ]
-    return vpc_id, sorted((s["SubnetId"], s["AvailabilityZone"]) for s in subnets)
-
-
 def _authorize_ingress(region: str, group_id: str, ip: str) -> None:
     """Open EC2_VLLM_PORT and EC2_AGENT_PORT to ip/32; tolerate existing rules."""
     from botocore.exceptions import ClientError
@@ -681,25 +665,15 @@ def _recover_state_from_instance(
     except Exception as exc:  # noqa: BLE001 -- recovery is best-effort
         logging.warning(f"state recovery: could not read instance user-data: {exc}")
         return None
-    # The env heredoc writes one NAME=value per line at column 0. The
-    # embedded python scripts only ever reference these names via
-    # os.environ, so a plain line scan is unambiguous.
+    # The env heredoc writes one NAME=value per line at column 0, ahead of the
+    # embedded python scripts, so the first line of a name is the one to read.
     env: Dict[str, str] = {}
     for line in user_data.splitlines():
         key, sep, value = line.partition("=")
-        if sep and key in (
-            "CONTROL_TOKEN",
-            "VLLM_API_KEY",
-            "IDLE_TIMEOUT_MIN",
-            "S3_CACHE_URI",
-        ):
+        if sep:
             env.setdefault(key, value)
-    security_groups = instance.get("SecurityGroups") or []
-    if (
-        not env.get("CONTROL_TOKEN")
-        or not env.get("VLLM_API_KEY")
-        or not security_groups
-    ):
+    groups = instance.get("SecurityGroups")
+    if not (env.get("CONTROL_TOKEN") and env.get("VLLM_API_KEY") and groups):
         return None
     launch_time = instance.get("LaunchTime")
     return {
@@ -708,7 +682,7 @@ def _recover_state_from_instance(
         "availability_zone": instance.get("Placement", {}).get("AvailabilityZone", "?"),
         "instance_type": instance.get("InstanceType", "?"),
         "public_ip": instance.get("PublicIpAddress"),
-        "security_group_id": security_groups[0]["GroupId"],
+        "security_group_id": groups[0]["GroupId"],
         "control_token": env["CONTROL_TOKEN"],
         "vllm_api_key": env["VLLM_API_KEY"],
         "idle_timeout_min": int(env.get("IDLE_TIMEOUT_MIN") or EC2_IDLE_TIMEOUT_MIN),
@@ -759,7 +733,7 @@ def _try_launch(region: str, kwargs: Dict[str, Any]) -> str:
 
     One-time spot instances terminate on OS shutdown regardless, so asking for
     ``InstanceInitiatedShutdownBehavior=terminate`` is belt-and-braces; some API
-    paths reject the combination, and this then retries without it.
+    paths reject the pair, and this then drops it from ``kwargs`` and retries.
 
     Returns:
         Launched EC2 instance ID.
@@ -770,18 +744,13 @@ def _try_launch(region: str, kwargs: Dict[str, Any]) -> str:
     try:
         response = ec2.run_instances(**kwargs)
     except ClientError as err:
-        if (
-            _error_code(err) in ("InvalidParameterCombination", "UnsupportedOperation")
-            and "InstanceInitiatedShutdownBehavior" in kwargs
+        if _error_code(err) not in (
+            "InvalidParameterCombination",
+            "UnsupportedOperation",
         ):
-            retry_kwargs = {
-                k: v
-                for k, v in kwargs.items()
-                if k != "InstanceInitiatedShutdownBehavior"
-            }
-            response = ec2.run_instances(**retry_kwargs)
-        else:
             raise
+        del kwargs["InstanceInitiatedShutdownBehavior"]
+        response = ec2.run_instances(**kwargs)
     return response["Instances"][0]["InstanceId"]
 
 
@@ -804,21 +773,17 @@ def _wait_public_ip(region: str, instance_id: str) -> str:
         nonlocal absent_streak
         instance = _describe_instance(region, instance_id)
         inst_state = _state_name(instance)
-        if inst_state == "absent":
-            # Eventual consistency: a just-launched instance can be invisible
-            # for seconds; a reclaimed one stays "terminated" for ~an hour.
-            absent_streak += 1
-            if absent_streak < _ABSENT_STREAK_LIMIT:
-                return None
-        else:
-            absent_streak = 0
+        # Eventual consistency: a just-launched instance can be invisible
+        # for seconds; a reclaimed one stays "terminated" for ~an hour.
+        absent_streak = absent_streak + 1 if inst_state == "absent" else 0
+        if 0 < absent_streak < _ABSENT_STREAK_LIMIT:
+            return None
         if inst_state in ("shutting-down", "terminated", "absent"):
             raise RuntimeError(
                 f"instance {instance_id} went {inst_state} right after launch "
                 "(spot reclaimed?); re-run provision_spot_instance()."
             )
-        ip = (instance or {}).get("PublicIpAddress")
-        return ip or None
+        return (instance or {}).get("PublicIpAddress") or None
 
     return _aws.poll_until(
         check,
@@ -902,49 +867,41 @@ def _wait_agent(state: Dict[str, Any]) -> None:
     """
     from botocore.exceptions import ClientError
 
-    polls = 0
+    misses = 0
 
     def check() -> Optional[bool]:
-        nonlocal polls
+        nonlocal misses
         try:
             _probe_status(state, timeout=5)
             logging.info(f"control agent up at {state['public_ip']}:{EC2_AGENT_PORT}")
             return True
         except (requests.exceptions.RequestException, RuntimeError):
-            pass
-        polls += 1
-        if (
-            polls % _AGENT_PROGRESS_EVERY_N_POLLS == 0
-        ):  # every minute, make sure the box still exists
-            try:
-                inst_state = _instance_state(state["region"], state["instance_id"])
-                if inst_state not in ("pending", "running"):
-                    raise RuntimeError(
-                        f"instance {state['instance_id']} went {inst_state} while waiting "
-                        "for its agent (spot reclaimed?); re-run provision_spot_instance()."
-                    )
-            except ClientError:
-                # A transient describe failure (throttling, a brief AWS-side
-                # blip) must not abort the wait: swallow it and re-check on
-                # the next progress poll. The RuntimeError just above
-                # (instance genuinely gone) is not a ClientError, so it still
-                # propagates out of check(), per poll_until's contract.
-                pass
+            misses += 1
+        if misses % _AGENT_PROGRESS_EVERY_N_POLLS:
+            return None
+        try:  # every minute, make sure the box still exists
+            inst_state = _instance_state(state["region"], state["instance_id"])
+        except ClientError:
+            # A transient describe failure (throttling, an AWS-side blip) must
+            # not abort the wait: the next liveness check decides.
+            return None
+        if inst_state not in ("pending", "running"):
+            raise RuntimeError(
+                f"instance {state['instance_id']} went {inst_state} while waiting "
+                "for its agent (spot reclaimed?); re-run provision_spot_instance()."
+            )
         return None
-
-    def on_timeout() -> TimeoutError:
-        return TimeoutError(
-            f"control agent at {state['public_ip']}:{EC2_AGENT_PORT} not answering after "
-            f"{EC2_PROVISION_TIMEOUT_MIN} min. Debug via the EC2 serial console / "
-            "instance screenshot, or relaunch with EC2_KEY_NAME set for SSH; bootstrap "
-            "logs to /var/log/smolbench-bootstrap.log on the instance."
-        )
 
     _aws.poll_until(
         check,
         timeout_s=EC2_PROVISION_TIMEOUT_MIN * 60,
         interval_s=_AGENT_POLL_S,
-        on_timeout=on_timeout,
+        on_timeout=lambda: TimeoutError(
+            f"control agent at {state['public_ip']}:{EC2_AGENT_PORT} not answering after "
+            f"{EC2_PROVISION_TIMEOUT_MIN} min. Debug via the EC2 serial console / "
+            "instance screenshot, or relaunch with EC2_KEY_NAME set for SSH; bootstrap "
+            "logs to /var/log/smolbench-bootstrap.log on the instance."
+        ),
     )
 
 
@@ -1065,7 +1022,17 @@ def _region_resources(
         The resources; None when the default VPC has no such subnet, and then
         nothing was looked up or created beyond the subnets.
     """
-    vpc_id, subnets = _default_vpc_subnets(region)
+    ec2 = _aws.ec2_client(region)
+    vpcs = ec2.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}])[
+        "Vpcs"
+    ]
+    if not vpcs:
+        return None
+    vpc_id = vpcs[0]["VpcId"]
+    found = ec2.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}])[
+        "Subnets"
+    ]
+    subnets = sorted((s["SubnetId"], s["AvailabilityZone"]) for s in found)
     if az is not None:
         subnets = [pair for pair in subnets if pair[1] == az]
     if vpc_id is None or not subnets:
@@ -1113,15 +1080,6 @@ def _run_instances_kwargs(
         "InstanceType": instance_type,
         "MinCount": 1,
         "MaxCount": 1,
-        "InstanceMarketOptions": {
-            "MarketType": "spot",
-            "SpotOptions": {
-                "SpotInstanceType": "one-time",
-                "InstanceInterruptionBehavior": "terminate",
-                # MaxPrice is added below only when the caller derived a cap;
-                # without it EC2 keeps its default on-demand-price ceiling.
-            },
-        },
         "InstanceInitiatedShutdownBehavior": "terminate",
         "NetworkInterfaces": [
             {
@@ -1162,15 +1120,19 @@ def _run_instances_kwargs(
                 "CapacityReservationId": capacity_reservation_id
             }
         }
-    elif EC2_MARKET == "on-demand":
-        # On-demand = ABSENCE of InstanceMarketOptions (there is no
-        # MarketType="on-demand"); MaxPrice goes with it. Instance type, GPU
-        # count and tp stay IDENTICAL to the spot box; shutdown-terminate and
-        # the idle watchdog still apply (see EC2_MARKET for why that
-        # matters more here).
-        kwargs.pop("InstanceMarketOptions", None)
-    elif max_price:
-        kwargs["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] = max_price
+    elif EC2_MARKET != "on-demand":
+        # On-demand has no branch: it is the ABSENCE of InstanceMarketOptions
+        # (there is no MarketType="on-demand"); MaxPrice goes with it. Instance
+        # type, GPU count and tp stay IDENTICAL to the spot box, and
+        # shutdown-terminate and the idle watchdog still apply (see EC2_MARKET
+        # for why that matters more for on-demand).
+        spot = {
+            "SpotInstanceType": "one-time",
+            "InstanceInterruptionBehavior": "terminate",
+        }
+        if max_price:
+            spot["MaxPrice"] = max_price
+        kwargs["InstanceMarketOptions"] = {"MarketType": "spot", "SpotOptions": spot}
     if EC2_KEY_NAME:
         kwargs["KeyName"] = EC2_KEY_NAME
     if iam_profile:
@@ -1226,7 +1188,7 @@ def _launch_fresh(
         )
     iam_profile: Optional[str] = None
     if EC2_S3_MODEL_CACHE:
-        bucket = weights.ensure_cache_bucket(EC2_S3_MODEL_CACHE, EC2_S3_CACHE_REGION)
+        bucket = _s3.ensure_cache_bucket(EC2_S3_MODEL_CACHE, EC2_S3_CACHE_REGION)
         # IAM is eventually consistent: 12 s is empirically enough for a
         # just-created role or profile to become usable by RunInstances.
         iam_profile = _aws.ensure_instance_profile(EC2_INSTANCE_ROLE_NAME, bucket, 12)
@@ -1533,18 +1495,15 @@ def _wait_model_ready(
             )
         return None
 
-    def on_timeout() -> TimeoutError:
-        return TimeoutError(
-            f"{model!r} not healthy after {timeout_min} min "
-            f"(container={last_status.get('container')}); "
-            f"docker logs tail:\n{last_status.get('log_tail', '')}"
-        )
-
     _aws.poll_until(
         check,
         timeout_s=timeout_min * 60,
         interval_s=_MODEL_READY_POLL_S,
-        on_timeout=on_timeout,
+        on_timeout=lambda: TimeoutError(
+            f"{model!r} not healthy after {timeout_min} min "
+            f"(container={last_status.get('container')}); "
+            f"docker logs tail:\n{last_status.get('log_tail', '')}"
+        ),
     )
 
 
@@ -2022,8 +1981,6 @@ def shutdown_instance(wait: bool = True) -> None:
         wait: Block on the ``instance_terminated`` waiter.
     """
     state = _load_state()
-    region: Optional[str] = None
-    instance_id: Optional[str] = None
     if state is not None:
         region, instance_id = state["region"], state["instance_id"]
         if state.get("s3_cache"):
@@ -2041,18 +1998,18 @@ def shutdown_instance(wait: bool = True) -> None:
             _agent(state, "POST", "/shutdown", timeout=10, connect_retries=0)
         except Exception as exc:  # noqa: BLE001
             logging.info(f"shutdown_instance: graceful shutdown skipped: {exc}")
+    elif (found := _find_tagged_instance()) is not None:
+        region, instance = found
+        instance_id = instance["InstanceId"]
     else:
-        found = _find_tagged_instance()
-        if found is not None:
-            region, instance = found
-            instance_id = instance["InstanceId"]
+        region = instance_id = None
 
     if instance_id is None:
         logging.info("shutdown_instance: nothing to shut down.")
         _clear_state()
         return
 
-    from botocore.exceptions import ClientError
+    from botocore.exceptions import ClientError, WaiterError
 
     ec2 = _aws.ec2_client(region)
     try:
@@ -2067,8 +2024,6 @@ def shutdown_instance(wait: bool = True) -> None:
         return
     logging.info(f"shutdown_instance: terminating {instance_id} ({region}) ...")
     if wait:
-        from botocore.exceptions import WaiterError
-
         try:
             _aws.ec2_client(region).get_waiter("instance_terminated").wait(
                 InstanceIds=[instance_id]
