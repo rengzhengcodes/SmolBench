@@ -34,12 +34,11 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import horn_results as hr  # noqa: E402
+import horn_results as hr
 
-from smolbench.io import tables  # noqa: E402
-from smolbench.io.figures import grouped_outcome_figure, outcome_figure, routes_figure, use_agg  # noqa: E402
-from smolbench.experiments.run_config import run_from_argv  # noqa: E402
+from smolbench.io import tables
+from smolbench.io.figures import grouped_outcome_figure, outcome_figure, routes_figure, use_agg
+from smolbench.experiments.run_config import run_from_argv
 
 ARMS = hr.ARMS
 NON_LEMMA = {"long", "mixed"}

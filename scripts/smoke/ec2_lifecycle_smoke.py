@@ -9,14 +9,10 @@ one, so set them up front too.
 """
 import json
 import os
-import sys
 import time
-from pathlib import Path
 from typing import Literal
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import RunModel, run_from_argv
 
 
 class SmokeStep(RunModel):

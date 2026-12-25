@@ -42,18 +42,15 @@ from typing import Literal
 
 import numpy as np
 
-REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO))
+from smolbench.io import tables
+from smolbench.io.figures import LadderPanel, Series, ladder_figure, use_agg
+from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv
+from smolbench.deduction.horn.extract import DEFAULT_SCORING, SCORING_MODES
+from smolbench.deduction.horn.render import ARMS
+from smolbench.deduction.horn.stats import DELTAS, contrast
+from smolbench.induction.repro import FAMILIES, load_protocol
 
-from smolbench.io import tables  # noqa: E402
-from smolbench.io.figures import LadderPanel, Series, ladder_figure, use_agg  # noqa: E402
-from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv  # noqa: E402
-from smolbench.deduction.horn.extract import DEFAULT_SCORING, SCORING_MODES  # noqa: E402
-from smolbench.deduction.horn.render import ARMS  # noqa: E402
-from smolbench.deduction.horn.stats import DELTAS, contrast  # noqa: E402
-from smolbench.induction.repro import FAMILIES, load_protocol  # noqa: E402
-
-OUT = REPO / "notebooks" / "deduction" / "results"
+OUT = Path(__file__).resolve().parents[1] / "results"
 #: A token the Bedrock DeepSeek-V3.1 endpoint inserts into atoms (``bakal(极)``). Rows
 #: that contain it are scored as written and counted in the notes.
 CORRUPT_TOKEN = "极"

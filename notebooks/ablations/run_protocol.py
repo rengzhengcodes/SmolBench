@@ -50,13 +50,9 @@ from pydantic import AwareDatetime, BeforeValidator, Field, NonNegativeInt, Posi
 
 from smolbench.experiments.run_config import Indices, RunModel, Seeds, run_from_argv
 
-# ``bedrock_trio.py`` is not a package: its folder goes on ``sys.path``, as in the notebook
-# (running this file does that already; an import of this module from elsewhere does not).
-# An already-registered ``bedrock_trio`` is reused, so a caller keeps one shared copy.
-_HERE = str(Path(__file__).resolve().parent)
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
-import bedrock_trio as bt  # noqa: E402  # pylint: disable=wrong-import-position
+# An already-registered ``bedrock_trio`` is reused, so a caller keeps one
+# shared copy.
+import bedrock_trio as bt
 
 LOG = logging.getLogger("run_protocol")
 

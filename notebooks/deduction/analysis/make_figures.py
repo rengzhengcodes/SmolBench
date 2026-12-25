@@ -11,25 +11,17 @@ summary, ladder figures), ``horn_routes.py`` (proof routes) and
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
-for p in (str(REPO), str(HERE)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+import horn_reasoning_figure
+import horn_results
+import horn_routes
 
-# pylint: disable=wrong-import-position
-import horn_reasoning_figure  # noqa: E402
-import horn_results  # noqa: E402
-import horn_routes  # noqa: E402
-
-from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv  # noqa: E402
-from smolbench.deduction.horn.extract import SCORING_MODES  # noqa: E402
-from smolbench.deduction.horn.repro import check_data  # noqa: E402
+from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv
+from smolbench.deduction.horn.extract import SCORING_MODES
+from smolbench.deduction.horn.repro import check_data
 
 
 class FiguresRun(RunModel):

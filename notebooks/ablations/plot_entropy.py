@@ -63,8 +63,6 @@ def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
     Reads results/attention-v2 via attention_replay.read_entropy_table and writes
     results/attention_ci--<model>.json. Requires the cached model configuration.
     """
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
     import attention_replay as ar  # pylint: disable=import-outside-toplevel
 
     for key, _name, layers in models:

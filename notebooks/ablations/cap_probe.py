@@ -23,16 +23,12 @@ from __future__ import annotations
 import json
 import os
 import sys
-from pathlib import Path
 from typing import Literal
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bedrock_trio as bt
 
-import bedrock_trio as bt  # noqa: E402  pylint: disable=wrong-import-position
-
-# pylint: disable=wrong-import-position
-from smolbench.io.results_store import format_run_ts, utcnow  # noqa: E402
-from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv  # noqa: E402
+from smolbench.io.results_store import format_run_ts, utcnow
+from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv
 from smolbench.deduction.horn import bedrock_sweep, repro
 
 PROBE_DIR = bt.RESULTS_DIR / "cap_probe"

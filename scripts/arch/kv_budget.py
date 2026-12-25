@@ -10,16 +10,12 @@ layer mix, shared and latent KV), and at the deployment spec's tp.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-_HERE = Path(__file__).resolve().parent
-_CONFIGS = _HERE / "arch_configs_raw.json"
-sys.path.insert(0, str(_HERE.parent.parent))
+from smolbench.experiments.run_config import RunModel, run_from_argv
 
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
-
+_CONFIGS = Path(__file__).resolve().parent / "arch_configs_raw.json"
 BYTES_BF16 = 2
 
 

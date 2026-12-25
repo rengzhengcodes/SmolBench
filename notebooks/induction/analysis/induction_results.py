@@ -30,15 +30,10 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO))
-
-# pylint: disable=wrong-import-position
-from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv  # noqa: E402
-from smolbench.io.tables import accuracy_table, write_texts  # noqa: E402
-from smolbench.induction.repro import (  # noqa: E402
+from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv
+from smolbench.io.tables import accuracy_table, write_texts
+from smolbench.induction.repro import (
     DELTAS,
     FAMILIES,
     check_data,

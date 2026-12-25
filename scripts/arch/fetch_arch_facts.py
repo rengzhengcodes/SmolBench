@@ -9,7 +9,6 @@ writes nothing on a mismatch, preserving prior audit files.
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -18,12 +17,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
+from smolbench.experiments.run_config import RunModel, run_from_argv
+
 _HERE = Path(__file__).resolve().parent
 _REPO_ROOT = _HERE.parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-
-from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 
 #: Exclude the smoke-test entry from the study roster.
 _SMOKE_KEY = "qwen2.5-1.5b"
