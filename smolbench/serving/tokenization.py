@@ -139,13 +139,8 @@ class TiktokenTokenizer:
 
     def __init__(self, encoding_name: str = "cl100k_base") -> None:
         """Load a ``tiktoken`` encoding by any name ``get_encoding`` accepts."""
-        try:
-            import tiktoken
-        except ImportError as exc:  # pragma: no cover -- optional extra
-            raise ImportError(
-                "TiktokenTokenizer needs `tiktoken` "
-                f"(pip install tiktoken): {exc}"
-            ) from exc
+        import tiktoken
+
         self.name = f"tiktoken:{encoding_name}"
         self._encoding = tiktoken.get_encoding(encoding_name)
 

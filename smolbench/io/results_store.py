@@ -443,17 +443,10 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
     """
     store = resolve_store(results_dir, prefix)
     if not isinstance(store, S3ResultsStore):
-        uri = os.environ.get("SMOLBENCH_RESULTS_S3", "").strip()
-        if not uri:
-            raise RuntimeError(
-                "sync_down: SMOLBENCH_RESULTS_S3 is unset or empty -- export "
-                f"it, e.g. SMOLBENCH_RESULTS_S3={default_results_uri()!r}."
-            )
         raise RuntimeError(
-            f"sync_down: {results_dir} is not under repo_root() "
-            f"({repo_root()}), so resolve_store uses the local store for it "
-            f"and there is no S3 log to sync down from "
-            f"(SMOLBENCH_RESULTS_S3={uri!r})."
+            f"sync_down: no S3 log for {results_dir}: it must be under "
+            f"repo_root() ({repo_root()}), and SMOLBENCH_RESULTS_S3 must be "
+            f"set, e.g. SMOLBENCH_RESULTS_S3={default_results_uri()!r}."
         )
 
     local = LocalResultsStore(results_dir.resolve(), prefix)

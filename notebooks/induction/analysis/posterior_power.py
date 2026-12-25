@@ -274,7 +274,6 @@ def true_null(
     alpha: float,
     gen: np.random.Generator,
     mei: float | None = None,
-    rate: float = 0.5,
 ) -> dict[str, Any]:
     """Tally verdicts and the false-DECIDED rate over simulated true-null contrasts.
 
@@ -287,8 +286,6 @@ def true_null(
         r: Replicate blocks per arm.
         alpha: Decision threshold.
         mei: Minimum effect of interest, or ``None`` to skip the intervals.
-        rate: Success probability both arms share (logit-scale baseline when
-            ``cluster_sd > 0``).
 
     Returns:
         Dict with the inputs, ``verdicts``, ``decided`` count, false-DECIDED
@@ -302,8 +299,8 @@ def true_null(
     verdicts: Counter[str] = Counter()
     deffs = []
     for _ in range(n_sim):
-        a, seed_idx = synth(rate, r, gen, cluster_sd)
-        b, _ = synth(rate, r, gen, cluster_sd)
+        a, seed_idx = synth(0.5, r, gen, cluster_sd)
+        b, _ = synth(0.5, r, gen, cluster_sd)
         if mei is None:
             decided = cmh_unpaired_p(a, b, harm_idx) < alpha
             verdicts["DECIDED" if decided else "UNDECIDED"] += 1

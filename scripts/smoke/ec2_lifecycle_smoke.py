@@ -12,7 +12,9 @@ import os
 import time
 from typing import Literal
 
+from smolbench.common import ToF
 from smolbench.experiments.run_config import RunModel, run_from_argv
+from smolbench.serving import provider
 
 
 class SmokeStep(RunModel):
@@ -30,8 +32,6 @@ def log(msg: str) -> None:
     print(f"[{time.time() - T0:7.1f}s] {msg}", flush=True)
 
 
-from smolbench.serving import provider  # noqa: E402  (the shell already set env vars)
-
 log(f"tag={provider.experiment_tag()} types={provider.instance_types()} "
     f"regions={provider.regions()} state_file={provider.state_path()}")
 
@@ -41,7 +41,6 @@ if STEP == "provision":
         f"region={state['region']} ip={state['public_ip']}")
 elif STEP == "serve_eval":
     os.environ["INFERENCE_PROVIDER"] = "ec2"
-    from smolbench.common import ToF
     how = "Answer True or False only."
     quiz = tuple(
         ToF(prompt=f"Is {n} a prime number? {how}", answer=prime)

@@ -173,18 +173,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     selected = sorted(set(plan.only_shards or range(plan.count)))
-    if plan.only_shards:
-        logging.info(
-            "running %d of %d shard(s): %s (the rest are not launched, so they "
-            "cannot provision no-op boxes)",
-            len(selected),
-            plan.count,
-            selected,
-        )
 
     # Snapshot the inherited launch environment once.
     jobs = [shard_job(plan, index) for index in selected]
-    logging.info(f"run_shards[{plan.model}]: supervising {len(jobs)} shard(s)")
+    logging.info(
+        "run_shards[%s]: shards %s of %d", plan.model, selected, plan.count
+    )
     return 1 if provider.submit_shards("run_shards", jobs, LOG_DIR) else 0
 
 

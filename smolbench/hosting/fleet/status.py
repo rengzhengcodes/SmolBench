@@ -30,7 +30,7 @@ def fleet_rows(
 
     Returns:
         Row dicts with keys `region`, `experiment_tag`, `lane`, `instance_id`, `instance_type`,
-        `availability_zone`, `state`, `launch_time`, and `age_hours` as `format_fleet_table`
+        `availability_zone`, `state`, and `age_hours` as `format_fleet_table`
         requires.
     """
     rows: list[dict] = []
@@ -69,7 +69,6 @@ def fleet_rows(
                         "AvailabilityZone", "?"
                     ),
                     "state": instance.get("State", {}).get("Name", "?"),
-                    "launch_time": launch_time,
                     "age_hours": age_hours,
                 }
             )
