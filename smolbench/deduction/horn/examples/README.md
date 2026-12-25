@@ -2,7 +2,7 @@
 
 The m = 6 rung of seed 7, rendered in the four arms: 6 chain lemmas, 30 open alternatives
 (five per chain lemma), a depth-2 derivation tree per lemma. `render_examples.sh` regenerates
-them; `theory.json` is the generated theory and `system.md` the system message every arm uses.
+them; `cli.build_theory(7, m=6)` is the theory and `system.md` the system message every arm uses.
 
 Goal: `gari(leb)`. Facts: 7 (m + 1), each a premise of a chain lemma.
 
@@ -13,7 +13,7 @@ Goal: `gari(leb)`. Facts: 7 (m + 1), each a premise of a chain lemma.
 | `disc.prompt.md` | disc | 164 | 4103 | the lemmas, with the trees whose leaves are renamed, so no tree can be entered |
 | `both.prompt.md` | both | 164 | 4083 | the lemmas and every lemma's derivation tree (axioms over fresh intermediates) |
 
-`<arm>.proof.txt` is the 6-step lemma route the certificate verified for that arm.
+`lem.proof.txt` is the 6-step lemma route the certificate verified in every arm.
 `both.tree_proof.txt` is the 18-step tree route (every chain lemma replaced by its axioms),
 valid in `both` only.
 
