@@ -1179,21 +1179,19 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
     ramp_start: Optional[int] = None,
     ramp_minutes: float = 30,
 ) -> list[dict]:
-    """Run and score every outstanding Horn cell of one model with ``sweep.run_cell``.
+    """Run and score one model's outstanding Horn cells with ``sweep.run_cell``.
 
     Uses the replicate index as decoding seed and temperature 0.7 (ICLR protocol). Skips
     rows already in ``out`` other than ``exception`` rows.
 
-    With ``s3_uri``, pulls bucket rows into ``out`` after acquiring the per-file rows lock,
-    pushes new rows every ``push_every`` rows, and pushes again in a ``finally`` block. Do
-    not call ``pull_horn_rows`` on a locked ``out`` file (pull does not take the lock).
-    Prints a pre-run count of already-done cells, a post-push duplicate count (when
-    ``s3_uri`` is set), and any unstarted cell count.
+    With ``s3_uri``, pulls bucket rows into ``out`` under the per-file rows
+    lock, pushes new rows periodically, and pushes again in a ``finally`` block.
+    Do not call ``pull_horn_rows`` on a locked ``out`` file (pull does not take
+    the lock). Prints a pre-run count of already-done cells, a post-push
+    duplicate count (when ``s3_uri`` is set), and any unstarted cell count.
 
-    ``rep_indices`` and a distinct ``out`` (via ``horn_rows_path(key, label=...)``) allow
-    parallel processes for one model on disjoint cells. After ``deadline`` no new cell
-    starts; after ``max_consecutive_failures`` consecutive ``exception`` rows the run
-    halts and raises ``HornRunStopped`` after finishing running cells and the final push.
+    ``rep_indices`` and a distinct ``out`` (``horn_rows_path(key, label=...)``)
+    allow parallel processes for one model on disjoint cells.
 
     Args:
         model: Model to run.
@@ -1210,8 +1208,8 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         max_tokens: Requested output cap; ``sweep.run_cell`` cuts it per cell to fit
             ``HORN_CONTEXT_LENGTH``.
         deadline: Timezone-aware stop instant for starting new cells; ``None`` means none.
-        max_consecutive_failures: Consecutive ``exception`` rows (in write order) that stop
-            the run; ``0`` disables the check.
+        max_consecutive_failures: Consecutive ``exception`` rows (in write
+            order) that stop the run; at least 0, and ``0`` disables the check.
         rep_indices: Replicate indices within ``range(reps)`` to run; ``None`` runs all,
             and an empty sequence runs nothing.
         ramp_start: Initial in-flight cell limit in ``1..concurrency``; ``None`` disables
@@ -1223,13 +1221,9 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         The rows written by this call.
 
     Raises:
-        ValueError: If ``push_every < 1``, ``max_consecutive_failures < 0``, ``deadline``
-            is naive, any ``rep_indices`` entry is outside ``range(reps)``, ``ramp_start``
-            is outside ``1..concurrency``, or ``ramp_minutes`` is not positive and finite
-            while ``ramp_start`` is set.
+        ValueError: If an option does not meet the limit its entry above states.
         RuntimeError: If another sweep holds the rows lock.
-        HornRunStopped: If ``max_consecutive_failures`` consecutive ``exception`` rows
-            occurred (raised after the final push).
+        HornRunStopped: If ``max_consecutive_failures`` stopped the run.
     """
     if push_every < 1:
         raise ValueError(f"push_every must be >= 1, got {push_every}")
