@@ -3,7 +3,9 @@
 import json
 from pathlib import Path
 
+import boto3
 import pytest
+from botocore.exceptions import ParamValidationError
 
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from smolbench.io.result_files import yaml_dumps, yaml_loads
@@ -12,7 +14,7 @@ from smolbench.induction import repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
 from smolbench.io.tables import fmt_delta
 from tests._paths import NOTEBOOKS, REPO_ROOT, load_by_path
-from tests.fakes import FakeAws, _argv
+from tests.fakes import FakeAws, _argv, set_fake_key
 
 ARMS = ("intens", "noise_intens", "extens")
 CORRECT = dict(zip(ARMS, (9, 6, 3)))  # right answers of 9 at seed 0; one fewer per later seed
@@ -123,6 +125,15 @@ def test_fetch_keeps_the_layout_and_resumes(tmp_path):
     assert (tmp_path / key.removeprefix("runs/")).read_bytes() == b"abc"
     assert repro.fetch(tmp_path, "b", "runs", client) == (0, 1)
     assert [call["Key"] for call in client.sent("get_object")] == [key]
+
+
+def test_an_empty_bucket_name_is_refused_and_not_read_as_the_public_bucket(tmp_path, monkeypatch):
+    set_fake_key(monkeypatch)
+    # Port 9 has no listener: a request that boto3 lets through stays local.
+    client = boto3.client("s3", "us-west-2", endpoint_url="http://127.0.0.1:9")
+    monkeypatch.setattr(repro, "s3_client", lambda *args: client)
+    with pytest.raises(ParamValidationError, match='Invalid bucket name ""'):
+        repro.main(_argv(tmp_path, command="fetch", out=str(tmp_path / "o"), bucket=""))
 
 
 def test_only_the_public_bucket_is_read_without_credentials(monkeypatch):

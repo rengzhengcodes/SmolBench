@@ -319,7 +319,7 @@ def cmd_models(_: ModelsRun) -> int:
 def cmd_fetch(a: FetchRun) -> int:
     """Download a results prefix into a local folder."""
     proto = load_protocol()
-    bucket = a.bucket or proto["bucket"]
+    bucket = proto["bucket"] if a.bucket is None else a.bucket
     region = a.region or (proto["region"] if bucket == proto["bucket"] else None)
     got, skipped = fetch(
         Path(a.out), bucket, a.prefix.strip("/"), s3_client(bucket, region)

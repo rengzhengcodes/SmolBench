@@ -6,6 +6,7 @@ import re
 import string
 from math import lcm, prod
 
+import numpy as np
 import pytest
 from conftest import StubTokenizer
 from tests.induction._periodic import TOF_PROMPTER, build_quizzes
@@ -95,6 +96,12 @@ def test_period_validation(kwargs, match):
         PeriodicConfig(seed=3, **kwargs)
 
 
+@pytest.mark.parametrize("periods", [(2.9, 5.2), (2, 5.0), (np.array(2.9), 5)])
+def test_periods_that_are_not_integers_are_refused(periods):
+    with pytest.raises(ValueError, match=re.escape(f"Periods must be integers, got {periods}.")):
+        PeriodicConfig(n=2, labels=2, seed=3, periods=periods)
+
+
 def _render(range_free_template=RANGE_FREE_TMPL, cfg=PeriodicConfig(n=4, labels=4, seed=3), **kwargs):
     prompter = Prompter(NUM_TMPL, numeric_count_query_gen, range_free_template=range_free_template)
     return list(get_periodic_prompts(cfg, prompter, tokenizer=StubTokenizer(), **kwargs))
@@ -136,6 +143,23 @@ def test_a_single_digit_range_does_not_refuse_a_range_free_template():
 def test_a_range_free_template_that_is_missing_or_states_the_range_is_refused(template, match):
     with pytest.raises(ValueError, match=match):
         _render(range_free_template=template)
+
+
+def test_a_query_without_the_range_is_refused_under_the_zero_arm():
+    prompter = Prompter(NUM_TMPL, lambda *_: [({"label": "ab"}, 1)], range_free_template=RANGE_FREE_TMPL)
+    with pytest.raises(KeyError, match="seq_len"):
+        list(get_periodic_prompts(PeriodicConfig(n=4, labels=4, seed=3), prompter, tokenizer=StubTokenizer(),
+                                  conditions={"zero": CONDITIONS["zero"]}))
+
+
+@pytest.mark.parametrize("question, error, match", [
+    ("How many include '$lable'?", KeyError, "lable"),
+    # A literal dollar is written $$.
+    ("How many $5 labels include '$label'?", ValueError, "Invalid placeholder"),
+])
+def test_a_placeholder_that_the_query_cannot_fill_is_refused(question, error, match):
+    with pytest.raises(error, match=match):
+        _render(range_free_template=string.Template("$positive_info\n" + question))
 
 
 @pytest.mark.parametrize("target", ("nope", "noise_intens"))  # absent from the mapping, or itself padded

@@ -40,8 +40,8 @@ class Prompter:
     """Bundle a generated-context prompt.
 
     Templates require ``$positive_info`` and query keys; range-free templates must omit range
-    placeholders. ``safe_substitute`` permits literal ``$`` but leaves misspelled placeholders
-    verbatim.
+    placeholders. A placeholder that the query does not supply raises
+    ``KeyError``. Write a literal dollar as ``$$``.
     """
 
     #: Prompt template.
@@ -158,8 +158,21 @@ class PeriodicConfig:
             # minimum allows one letter.
             labels = random_labels(labels, self.seed, _LABEL_CHARSET, min_length=2)
         labels = tuple(labels)
-        raw = self.periods
-        periods = range(1, self.n + 1) if raw is None else tuple(map(int, raw))
+        if self.periods is None:
+            periods = range(1, self.n + 1)
+        else:
+            periods = tuple(self.periods)
+            check(
+                # An array or a tensor has ``__index__`` whatever it holds;
+                # ``item`` shows the value.
+                all(
+                    hasattr(p.item() if hasattr(p, "item") else p, "__index__")
+                    for p in periods
+                    if hasattr(p, "dtype") or not hasattr(p, "__index__")
+                ),
+                f"Periods must be integers, got {periods}.",
+            )
+            periods = tuple(map(int, periods))
         # Duplicate labels would create contradictory ground truths.
         for name, values in (("Periods", periods), ("Labels", labels)):
             check(
@@ -396,6 +409,7 @@ def _verify_no_range_leak(
         template: Template whose placeholders must not expose range values.
 
     Raises:
+        KeyError: If ``query`` has no ``seq_len`` to search for.
         ValueError: If ``template`` references ``seq_len`` or ``rendered`` contains its value when
             at least ``_MIN_SEARCHABLE_RANGE_VALUE_LEN`` characters long.
     """
@@ -404,7 +418,7 @@ def _verify_no_range_leak(
             f"condition {name!r} is omit_range=True but its "
             "range_free_template substitutes seq_len."
         )
-    value = str(query.get("seq_len", ""))
+    value = str(query["seq_len"])
     if len(value) >= _MIN_SEARCHABLE_RANGE_VALUE_LEN and value in rendered:
         raise ValueError(
             f"condition {name!r} is omit_range=True but its rendered "
@@ -570,10 +584,13 @@ def get_periodic_prompts(
         tokenizer: Must be the model under test's own.
 
     Raises:
+        KeyError: If a query lacks a key that a template names, or lacks
+            ``seq_len`` under an ``omit_range`` condition.
         ValueError: Before rendering if a condition's ``match_tokens_to`` is not an unpadded
             condition in ``conditions``; during rendering if ``range_free_template`` is missing for
             an ``omit_range`` condition, if padding or filler cannot reach the target token count,
-            or if a range leak is detected.
+            if a range leak is detected, or if a template has a ``$`` that
+            starts no placeholder.
     """
     padded = {n: c for n, c in conditions.items() if c.match_tokens_to is not None}
     for name, condition in padded.items():
@@ -618,7 +635,7 @@ def get_periodic_prompts(
 
             def render(context: str, template=template, query=query) -> str:
                 # ``positive_info`` wins collisions so arms cannot collapse into one.
-                return template.safe_substitute(query | {"positive_info": context})
+                return template.substitute(query | {"positive_info": context})
 
             context = condition.context(contexts)
             if name not in padded:
