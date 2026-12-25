@@ -87,11 +87,11 @@ S3 layout, append-only rule, and approval gate:
     active: idle watchdog, lifetime backstop, and termination in a ``finally`` block.
 
 The deduction (Horn) replay:
-    ``study="horn"`` reads the model's JSONL rows file (default ``bt.horn_rows_path(model)``, or
-    ``horn_rows=`` as a file, a folder containing ``<model>.jsonl``, or a per-model mapping) and
-    rendered rungs (``<rungs_dir>/<rung>/s<seed:04d>/<arm>/prompt.md`` and ``system.md``, default
-    ``bt.RUNGS_DIR``). ``results_root`` is ignored. Each row holds ``content``, ``reasoning``,
-    token counts, and ``ts``.
+    ``study="horn"`` reads the model's JSONL rows file (``horn_rows=``, default
+    ``bt.horn_rows_path(model)``) and rendered rungs
+    (``<rungs_dir>/<rung>/s<seed:04d>/<arm>/prompt.md`` and ``system.md``,
+    default ``bt.RUNGS_DIR``). ``results_root`` is ignored. Each row holds
+    ``content``, ``reasoning``, token counts, and ``ts``.
 
     ``_horn_select`` picks one generation row per cell, and ``_horn_cell_inputs`` checks that row
     against its rendered cell.
@@ -1573,11 +1573,9 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
     #: Induction: folder holding ``induction/<model>/...`` (see ``find_runs``). Ignored for
     #: ``study="horn"``.
     results_root: Path = DEFAULT_RESULTS_ROOT
-    #: Deduction only. ``None`` (default): ``bt.horn_rows_path(model)`` for each model. A
-    #: folder: ``<folder>/<model>.jsonl`` for each model. A file: that file, for ONE model
-    #: (refused for several). A mapping: the entry of each model (a model without an entry is
-    #: refused).
-    horn_rows: Union[Path, Mapping[str, Path], None] = None
+    #: Deduction only: the rows file of the ONE model planned (refused for
+    #: several). ``None`` (default): ``bt.horn_rows_path(model)`` for each one.
+    horn_rows: Optional[Path] = None
     #: Deduction only: the rendered rungs; default ``bt.RUNGS_DIR``.
     rungs_dir: Optional[Path] = None
     #: Deduction only: keep only these arms (their order orders the plan) / replicate numbers.
@@ -1654,30 +1652,18 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
         for name, value in clean.items():
             object.__setattr__(self, name, value)
 
-    def rows_file(self, model: str, n_models: int = 1) -> Path:
-        """Return the deduction rows file of `model` (see ``horn_rows``).
-
-        A non-existent file path is returned as is (handled as a plan error later). A mapping
-        missing `model` is refused rather than defaulted.
+    def rows_file(self, model: str) -> Path:
+        """Return the deduction rows file of `model`, whether or not it exists.
 
         Raises:
-            ValueError: When a mapping has no entry for `model`, or a single rows file is given
-                with ``n_models > 1``.
+            ValueError: When ``horn_rows`` names a folder.
         """
-        rows = self.horn_rows
-        if rows is None:
+        if self.horn_rows is None:
             return bt.horn_rows_path(model)
-        if isinstance(rows, Mapping):
-            if model not in rows:
-                raise ValueError(f"horn_rows has no entry for model {model!r}")
-            rows, n_models = rows[model], 1  # the mapping already names one file per model
-        path = Path(rows)
+        path = Path(self.horn_rows)
         if path.is_dir():
-            return path / f"{model}.jsonl"
-        if n_models > 1:
             raise ValueError(
-                "horn_rows names one rows file, but several models are planned; pass a folder "
-                "holding <model>.jsonl or a mapping model -> file"
+                f"horn_rows must name one rows file, not the folder {path}"
             )
         return path
 
@@ -2369,9 +2355,9 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
     built.
 
     Raises:
-        ValueError: When ``capture_max_model_len`` is invalid for the model's spec, ``horn_rows``
-            has no file for the model, or ``job_ids`` names ids not among the built jobs (the
-            message lists every missing id, sorted).
+        ValueError: When ``capture_max_model_len`` is invalid for the model's
+            spec, ``horn_rows`` names a folder, or ``job_ids`` names ids not
+            among the built jobs (the message lists every missing id, sorted).
     """
     horn = sel.study == "horn"
     spec = specs.EC2_DEPLOY_SPECS[model]
@@ -2486,8 +2472,8 @@ def plan_replay(
             ``study="horn"``.
         models: Roster keys; defaults to ``bedrock_trio.TRIO``.
         s3_uri: Destination URI; only its key prefix is used to name jobs.
-        **select: Additional ``ReplaySelection`` fields applied to every model. ``job_ids`` is
-            accepted for one model only.
+        **select: Additional ``ReplaySelection`` fields applied to every model.
+            ``job_ids`` and ``horn_rows`` are accepted for one model only.
 
     Returns:
         Mapping from model key to its plan. Missing result or rows files yield zero marks. A
@@ -2497,9 +2483,11 @@ def plan_replay(
 
     Raises:
         ValueError: When `s3_uri` is malformed, a selection field is invalid,
-            ``capture_max_model_len`` is invalid for a model's spec, ``horn_rows`` does not fit
-            the models, or ``job_ids`` is used with multiple models or names unbuilt jobs.
-        TypeError: When a keyword is not a ``ReplaySelection`` field.
+            ``capture_max_model_len`` is invalid for a model's spec,
+            ``horn_rows`` names a folder, ``job_ids`` or ``horn_rows`` is used
+            with multiple models, or ``job_ids`` names unbuilt jobs.
+        TypeError: When a keyword is not a ``ReplaySelection`` field, or
+            ``horn_rows`` is not a path.
         KeyError: When a model has no deploy spec.
     """
     _bucket, prefix = parse_s3_uri(s3_uri)
@@ -2510,10 +2498,15 @@ def plan_replay(
             f"job_ids selects the jobs of one model, but {len(model_list)} models were given: "
             "plan each model with its own list"
         )
-    if sel.study == "horn":
-        # Before any model is planned, so a bad argument fails the call whole.
-        for model in model_list:
-            sel.rows_file(model, len(model_list))
+    if sel.horn_rows is not None and model_list:
+        # Looked at here, so that a bad path fails the call whole.
+        sel.rows_file(model_list[0])
+        if len(model_list) > 1:
+            raise ValueError(
+                "horn_rows names the rows file of one model, but "
+                f"{len(model_list)} models were given: "
+                "plan each model with its own file"
+            )
     return {model: _plan_one(model, sel, prefix)[0] for model in model_list}
 
 
@@ -3541,13 +3534,14 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             missing rank objects are written. Complete jobs go to ``skipped_existing``; partial
             jobs pass ``attention.fill_refusal`` (same mode, capture version, and tp) and go
             to ``refilled``. Any refusal raises before provisioning listing every refused job.
-            Passed to ``ec2.serve_model`` when ``True`` and to ``attention.run_capture_batches``.
-        gate_tol: Plugin self-consistency tolerance in ``(0, MAX_GATE_TOL]``; omitted from the
-            serve call when ``None`` (keeps ``PLUGIN_DEFAULT_GATE_TOL``).
+            Passed to ``ec2.serve_model`` and ``attention.run_capture_batches``.
+        gate_tol: Plugin self-consistency tolerance in ``(0, MAX_GATE_TOL]``;
+            ``None`` keeps ``PLUGIN_DEFAULT_GATE_TOL``.
         execute_model_timeout_s: Engine step timeout in seconds, at least
-            ``lifecycle.MIN_CAPTURE_EXECUTE_TIMEOUT_S``; omitted from the serve call when ``None``.
-        gpu_memory_utilization: vLLM GPU memory fraction in ``(0, 1)``; omitted from the serve
-            call when ``None`` (keeps the spec's value).
+            ``lifecycle.MIN_CAPTURE_EXECUTE_TIMEOUT_S``; ``None`` keeps the
+            serve's default.
+        gpu_memory_utilization: vLLM GPU memory fraction in ``(0, 1)``; ``None``
+            keeps the spec's value.
         engine_log_dir: Folder for engine-death logs (created if absent); defaults to
             ``STATE_DIR``.
         **select: Additional ``ReplaySelection`` fields. `job_ids` is required when `fill` is
@@ -3587,14 +3581,16 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     # an injected ``ec2``. A KeyError for an unknown model surfaces here exactly as it does when
     # the plan is built.
     spec = specs.EC2_DEPLOY_SPECS[model_key]
-    serve_options: Dict[str, Any] = {
+    # The serve gets these raw settings (an unset one keeps the serve's own
+    # default); ``serve`` holds the effective values, for the record only.
+    capture_settings: Dict[str, Any] = {
         "fill": fill, "gate_tol": gate_tol, "execute_model_timeout_s": execute_model_timeout_s,
         "gpu_memory_utilization": gpu_memory_utilization,
     }
     serve = serve_settings(
         spec=spec,
         capture_max_model_len=capture_max_model_len(model_key, spec, sel.capture_max_model_len),
-        **serve_options,
+        **capture_settings,
     )
 
     # Phase 1: offline plan and the launch summary, shown before the gate.
@@ -3724,12 +3720,6 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     primary: Optional[BaseException] = None
     shutdown_exc: Optional[Exception] = None
     tag = run_tag(model_key, run_label, sel.study)
-    # The caller's raw settings, and only those the caller set: an unset one (``None``, or
-    # ``fill`` False) is left out, which is what ``None`` means to the serve (its own default;
-    # ``serve_settings`` already worked out the effective value for the record). Design: omit
-    # instead of passing ``None`` so a provider or fake that predates a setting is not handed a
-    # keyword it does not know when the run does not use it.
-    serve_kwargs = {name: value for name, value in serve_options.items() if value not in (None, False)}
 
     def save_engine_log(status: Mapping[str, Any]) -> None:
         """Write the box's log tail to a new file while the box is still up."""
@@ -3759,12 +3749,11 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             tp = ec2.derive_tp(model_key, state["instance_type"], spec)
             report.tp = tp
             with ec2.serve_model(
-                model_key, capture=True,
+                model_key, capture=capture_settings,
                 max_model_len=(
                     max_len if sel.capture_max_model_len is not None
                     else CAPTURE_MAX_MODEL_LEN.get(model_key)
                 ),
-                **serve_kwargs,
             ) as served:
                 report.served_model_name = served
                 result = attention.run_capture_batches(
@@ -4842,8 +4831,6 @@ def read_entropy_table(
     mirror_root: Path,
     *,
     config: Optional[Mapping[str, Any]] = None,
-    require_verified: bool = True,
-    rung: Optional[str] = None,
 ) -> Dict[Tuple[str, str], Dict[str, Any]]:
     """Return per-arm statistics for both studies in one dict keyed ``(study, arm)``.
 
@@ -4855,24 +4842,19 @@ def read_entropy_table(
         model_key: Roster key.
         mirror_root: Root of the local mirror (see ``pull_captures``).
         config: Parsed ``config.json``; loaded once via ``load_model_config`` when ``None``.
-        require_verified: Passed to ``read_captures``.
-        rung: Deduction rung to read (see ``read_captures``); ignored for induction.
 
     Returns:
         Mapping of ``(study, arm)`` to the dict returned by ``read_captures``.
 
     Raises:
-        ValueError: As for ``read_captures`` (for example, multiple deduction rungs when
-            ``rung=None``).
+        ValueError: As for ``read_captures``. A mirror with several deduction
+            rungs is refused here; read one of them with
+            ``read_captures(rung=)``.
     """
     if config is None:
         config = load_model_config(model_key)[0]  # once, not once per study
-    table: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    for study in STUDIES:
-        stats = read_captures(
-            model_key, mirror_root, study=study, config=config, require_verified=require_verified,
-            rung=rung if study == "horn" else None,
-        )
-        for arm, value in stats.items():
-            table[(study, arm)] = value
-    return table
+    return {
+        (study, arm): stats
+        for study in STUDIES
+        for arm, stats in read_captures(model_key, mirror_root, study=study, config=config).items()
+    }

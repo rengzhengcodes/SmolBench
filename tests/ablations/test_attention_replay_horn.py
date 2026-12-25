@@ -76,6 +76,20 @@ def test_the_plan_filters_overrides_the_context_and_reports_unreadable_rows(tmp_
     assert plan.jobs == 0 and plan.errors and "absent.jsonl" in plan.errors[0]
 
 
+def test_horn_rows_is_one_file_of_one_model(tmp_path: Path, horn) -> None:
+    with pytest.raises(
+        ValueError,
+        match="horn_rows names the rows file of one model, but 2 models",
+    ):
+        ar.plan_replay(models=[GEMMA, NEMO], s3_uri=S3_URI, **horn)
+    with pytest.raises(
+        ValueError, match="horn_rows must name one rows file, not the folder"
+    ):
+        horn_plan(horn | {"horn_rows": tmp_path / "horn"})
+    with pytest.raises(TypeError):
+        horn_plan(horn | {"horn_rows": {GEMMA: horn["horn_rows"]}})
+
+
 def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(horn) -> None:
     tok = CharTokenizer()
     planned, errors = build_jobs(UNUSED, **horn, tok=tok)

@@ -1,6 +1,7 @@
 """Offline tests for hosting/lifecycle.py's provisioning helpers, server_config and live probes."""
 
 import gzip
+import inspect
 from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace
@@ -204,6 +205,7 @@ def test_provision_reuses_a_live_box_and_obeys_a_reservation(
     if reservation:
         monkeypatch.setenv("EC2_CAPACITY_RESERVATION", reservation)
     waits, launched, written, ingress = [], [], [], []
+    fresh = inspect.signature(ec2._launch_fresh)
     stubs = {"_my_public_ip": lambda: "203.0.113.7", "_load_state": lambda: saved and dict(saved),
              "_describe_instance": lambda region, iid: described,
              "_find_tagged_instance": lambda: recovered and ("us-west-2", _LIVE),
@@ -211,12 +213,15 @@ def test_provision_reuses_a_live_box_and_obeys_a_reservation(
              "_authorize_ingress": lambda *a: ingress.append(a), "_save_state": written.append,
              "_clear_state": lambda: None, "_wait_agent": lambda state: None,
              "shutdown_instance": lambda wait=True: waits.append(wait),
-             "_launch_fresh": lambda *a, **k: launched.append(1) or dict(_FRESH)}
+             "_launch_fresh": lambda *a, **k: launched.append(fresh.bind(*a, **k).arguments) or dict(_FRESH)}
     for name, stub in stubs.items():
         monkeypatch.setattr(ec2, name, stub)
     state = ec2.provision_spot_instance()
     assert waits == [False] * replaced  # must not block on p5-class teardown
-    assert len(launched) == (expected is _FRESH)
+    assert launched == [{
+        "instance_types": tuple(ec2.EC2_INSTANCE_TYPES), "regions": tuple(ec2.EC2_REGIONS),
+        "volume_gb": ec2.EC2_ROOT_VOLUME_GB, "idle_timeout_min": ec2.EC2_IDLE_TIMEOUT_MIN,
+        "max_lifetime_min": ec2.EC2_MAX_LIFETIME_MIN, "my_ip": "203.0.113.7"}] * (expected is _FRESH)
     if expected is _ADOPTED:
         assert state == (recovered or saved) | {"public_ip": "1.2.3.4"} == written[-1]
         assert ingress == [("us-west-2", "sg-1", "203.0.113.7")]

@@ -19,7 +19,7 @@ depends only on the prefix, so these rows are the attention of generation.
 
 1. **Generation serve**: unchanged study args (`--no-enable-prefix-caching`,
    `--max-num-seqs 1`, ...). Requests carry `return_token_ids: true`.
-2. **Capture serve** (`ec2.serve_model(model, capture=True)`): the same
+2. **Capture serve** (`ec2.serve_model(model, capture={})`): the same
    spec plus
    `--enforce-eager --max-num-batched-tokens <max_model_len>` (a Python
    wrapper with tensor math and file IO cannot live inside vLLM's fullgraph

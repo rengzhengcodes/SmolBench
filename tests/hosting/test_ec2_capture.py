@@ -1,4 +1,4 @@
-"""``serve_model(capture=True)``, the ``/attn`` helpers and the lazily read plugin asset, offline."""
+"""Capture serves, the ``/attn`` helpers and the lazy plugin asset, offline."""
 import ast
 import copy
 from pathlib import Path
@@ -71,7 +71,7 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
     """Default settings: the study's own args plus the ceiling, the plugin's env and its package."""
     spec_before = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
     _serve()
-    _serve(capture=True)
+    _serve(capture={})
     plain, capture = _served(calls)
     assert plain == {"served_model_name": MODEL, "hf_model_id": spec_before["hf_model_id"], "tp": 4,
                      "max_model_len": 131072, "vllm_args": spec_before["vllm_args"]}
@@ -105,7 +105,7 @@ def test_the_plugin_asset_is_read_lazily_not_at_import():
 
 def test_a_capture_serve_is_not_satisfied_by_a_generation_serve(calls):
     # generation, the same again (skipped), capture (swaps), generation (swaps back)
-    for capture, serves in ((False, 1), (False, 0), (True, 1), (False, 1)):
+    for capture, serves in ((None, 1), (None, 0), ({}, 1), (None, 1)):
         calls.clear()
         _serve(capture=capture)
         assert len(_served(calls)) == serves
@@ -124,20 +124,30 @@ def test_attn_helpers_post_and_poll_the_agent(calls, monkeypatch):
 
 @pytest.mark.parametrize("name, bad", [(n, bad) for n, values in _BAD_SETTINGS.items() for bad in values])
 def test_a_bad_capture_serve_is_refused_before_serving(calls, name, bad):
+    given = {"capture": {}, name: bad} if name == "max_model_len" else {"capture": {name: bad}}
     with pytest.raises(ValueError, match=f"^'{MODEL}': {name} must be"):
-        _serve(capture=True, **{name: bad})
+        _serve(**given)
     assert calls == []
 
 
 @pytest.mark.parametrize("name, value", [*_GOOD_SETTINGS.items(), ("gate_tol", 5), ("fill", "yes")])
 def test_a_capture_only_setting_is_refused_on_a_generation_serve(calls, name, value):
-    """Named alone, although others are given at their defaults, and before its value is checked."""
-    defaults = dict.fromkeys(_GOOD_SETTINGS) | {"fill": False}
-    with pytest.raises(ValueError, match=f"^'{MODEL}': {name} is capture-only; pass capture=True$"):
-        _serve(**defaults | {name: value})
+    """Only the ``capture`` value holds one, and a generation serve has none."""
+    with pytest.raises(
+        TypeError, match=f"unexpected keyword argument '{name}'"
+    ):
+        _serve(**{name: value})
     assert calls == []
-    _serve(**defaults)
+    _serve(capture=None)
     assert len(_served(calls)) == 1
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_a_bare_capture_switch_is_refused_before_serving(calls, switch):
+    """``False`` must not start a capture serve, nor ``True`` a generation."""
+    with pytest.raises(TypeError, match="must be a mapping, not bool"):
+        _serve(capture=switch)
+    assert calls == []
 
 
 _KV_SHARING = "--kv-sharing-fast-prefill cannot be combined"
@@ -203,7 +213,7 @@ def test_a_capture_serve_refuses_a_spec_that_would_corrupt_the_capture(calls, sp
     removed, added, kwargs, error = _UNFIT_SPECS[case]
     spec_args[:] = [a for a in spec_args if a not in removed] + [*added]
     with pytest.raises(ValueError, match=error):
-        _serve(capture=True, **kwargs, **settings)
+        _serve(capture=settings, **kwargs)
     assert calls == []
 
 
@@ -233,8 +243,8 @@ def test_a_capture_serve_reads_the_equals_spelling_and_repeats_no_flag(calls, sp
     at = spec_args.index("--gpu-memory-utilization")
     spec_args[at:at + 2] = ["--gpu-memory-utilization=0.92"]
     spec_args.append("--max-num-batched-tokens=131072")
-    _serve(capture=True)
-    _serve(capture=True, gpu_memory_utilization=0.9)
+    _serve(capture={})
+    _serve(capture={"gpu_memory_utilization": 0.9})
     kept, replaced = (payload["vllm_args"] for payload in _served(calls))
     assert kept == spec_args
     assert replaced == [*spec_args[:at], "--gpu-memory-utilization", "0.9", *spec_args[at + 1:]]
@@ -244,9 +254,9 @@ def test_a_capture_serve_adds_only_the_flags_a_spec_lacks(calls, spec_args):
     at = spec_args.index("--gpu-memory-utilization")
     del spec_args[at:at + 2]
     spec_args.remove("--enforce-eager")
-    _serve(capture=True, gpu_memory_utilization=0.9)
+    _serve(capture={"gpu_memory_utilization": 0.9})
     spec_args += ["--enforce-eager", "--max-num-batched-tokens", "131072"]  # nothing left to add
-    _serve(capture=True)
+    _serve(capture={})
     base = spec_args[:-3]
     first, second = (payload["vllm_args"] for payload in _served(calls))
     assert first == [*base, "--enforce-eager", "--max-num-batched-tokens", "131072",
@@ -259,7 +269,7 @@ def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(calls
     override holds for its own serve only."""
     for kwargs, context in (({"max_model_len": 49152}, 49152), ({}, 131072), ({"max_model_len": None}, 131072)):
         calls.clear()
-        _serve(capture=True, force=True, **kwargs)
+        _serve(capture={}, force=True, **kwargs)
         (payload,) = _served(calls)
         assert payload["max_model_len"] == context
         assert payload["vllm_args"][-2:] == ["--max-num-batched-tokens", str(context)]
@@ -268,7 +278,7 @@ def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(calls
 
 def test_a_capture_serve_carries_the_optional_settings_when_given(calls):
     spec_before = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
-    _serve(capture=True, **_GOOD_SETTINGS)
+    _serve(capture=_GOOD_SETTINGS)
     (payload,) = _served(calls)
     assert payload["env"] == _ENV | {"VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "7200",
                                      "SMOLBENCH_ATTN_GATE_TOL": "0.05", "SMOLBENCH_ATTN_FILL": "1"}
@@ -280,7 +290,7 @@ def test_a_capture_serve_carries_the_optional_settings_when_given(calls):
 
 
 def test_the_lowest_execute_timeout_accepted_is_300(calls):
-    _serve(capture=True, execute_model_timeout_s=300)
+    _serve(capture={"execute_model_timeout_s": 300})
     assert _served(calls)[0]["env"] == _ENV | {"VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "300"}
 
 

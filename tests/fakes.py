@@ -455,8 +455,10 @@ class CaptureBox:
     """Fake EC2 provider: records the lifecycle calls; ``/attn`` uploads as the plugin does.
 
     Provision and serve take only the arguments of the real provider. ``provisions`` holds the
-    (experiment tag, state file) of each provision, ``serve_kwargs`` each serve's arguments and
-    ``shutdowns`` each shutdown's ``wait`` and the SIGINT handler then in force.
+    (experiment tag, state file) of each provision, ``serve_kwargs`` each
+    serve's context and the capture settings that were set (an unset one is
+    ``None`` or ``False``), and ``shutdowns`` each shutdown's ``wait`` and the
+    SIGINT handler then in force.
 
     Every upload goes through the minted URL and honours the condition that URL signed. In fill
     mode (what the serve was told, or ``fill`` for a box used without a serve) a rank whose npz
@@ -531,10 +533,14 @@ class CaptureBox:
         return self.tp
 
     @contextlib.contextmanager
-    def serve_model(self, model, capture=False, **kw):
+    def serve_model(self, model, *, capture=None, **kw):
         self._bind("serve_model", model, capture=capture, **kw)
-        self.serve_kwargs.append(kw)
-        self.calls.append(f"serve:{model}:capture={capture}")
+        if capture is not None:
+            from smolbench.serving import provider
+
+            provider.check_capture_settings(**capture)
+        self.serve_kwargs.append(kw | {k: v for k, v in (capture or {}).items() if v not in (None, False)})
+        self.calls.append(f"serve:{model}:capture={capture is not None}")
         yield model
 
     def _put(self, url: str, body: bytes) -> int | str:

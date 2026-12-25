@@ -13,11 +13,9 @@ from tests._paths import REPO_ROOT
 MODEL = "glm-4.7-flash"
 SPEC, HEADS = vllm.EC2_DEPLOY_SPECS[MODEL], vllm.MODEL_ATTENTION_HEADS[MODEL]
 STATE, JOBS = {"instance_id": "i-1"}, {"jobs": []}
-LAUNCH = {"instance_types": ("p5.48xlarge",), "regions": ("us-east-2",), "volume_gb": 1, "idle_timeout_min": 2,
-          "max_lifetime_min": 3}
-SERVE = {"timeout_min": 1, "force": True, "capture": True, "max_model_len": 2, "execute_model_timeout_s": 300,
-         "gate_tol": 0.01, "fill": True, "gpu_memory_utilization": 0.5}
-CAPTURE = {k: SERVE[k] for k in ("execute_model_timeout_s", "gate_tol", "fill", "gpu_memory_utilization")}
+LAUNCH = {"instance_types": ("p5.48xlarge",)}
+CAPTURE = {"execute_model_timeout_s": 300, "gate_tol": 0.01, "fill": True, "gpu_memory_utilization": 0.5}
+SERVE = {"capture": CAPTURE, "max_model_len": 2, "force": True}
 
 
 @pytest.mark.parametrize("env_value,expected", [
@@ -81,6 +79,7 @@ def test_serve_model_keeps_the_lifecycles_defaults():
     theirs = [p for p in inspect.signature(lifecycle.serve_model).parameters.values() if p.name not in extra]
     ours = list(inspect.signature(provider.serve_model).parameters.values())
     assert [(p.name, p.kind, p.default) for p in ours] == [(p.name, p.kind, p.default) for p in theirs]
+    assert [p.name for p in ours if p.kind is not p.KEYWORD_ONLY] == ["model"]
 
 
 def test_an_unknown_model_is_refused_before_any_state_is_read(monkeypatch):

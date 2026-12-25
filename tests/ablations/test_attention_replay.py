@@ -305,10 +305,10 @@ def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(tmp_pa
     monkeypatch.setattr(ar, "STATE_DIR", tmp_path / "state")
     fakes = {
         # A box with two GPUs, so that the provider's own ``derive_tp`` gives the fake's two ranks.
-        "provision_spot_instance": lambda types, *_defaults:
+        "provision_spot_instance": lambda types:
             box.provision_spot_instance(types) | {"instance_type": "g7.12xlarge"},
-        "serve_model": lambda model, spec, heads, list_models, timeout_min, force, capture, max_model_len, **kw:
-            box.serve_model(model, capture=capture, max_model_len=max_model_len, **kw),
+        "serve_model": lambda model, spec, heads, list_models, *, capture, max_model_len, force:
+            box.serve_model(model, capture=capture, max_model_len=max_model_len),
         "shutdown_instance": lambda wait: box.shutdown_instance(wait),
         "attn_start": box.attn_start, "attn_status": box.attn_status, "EC2_S3_MODEL_CACHE": "",
     }

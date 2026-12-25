@@ -19,6 +19,7 @@ providers per model in one process, import the backend module (``smolbench.servi
 """
 
 import importlib
+import inspect
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -89,44 +90,31 @@ def _ec2() -> ModuleType:
 
 def provision_spot_instance(
     instance_types: Optional[Tuple[str, ...]] = None,
-    regions: Optional[Tuple[str, ...]] = None,
-    volume_gb: Optional[int] = None,
-    idle_timeout_min: Optional[int] = None,
-    max_lifetime_min: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Provision or reattach to the experiment's instance; see ``lifecycle.provision_spot_instance``."""
-    return _ec2().lifecycle.provision_spot_instance(
-        instance_types, regions, volume_gb, idle_timeout_min, max_lifetime_min
-    )
+    return _ec2().lifecycle.provision_spot_instance(instance_types)
 
 
 def serve_model(
     model: str,
-    timeout_min: Optional[int] = None,
-    force: bool = False,
-    capture: bool = False,
-    max_model_len: Optional[int] = None,
     *,
-    execute_model_timeout_s: Optional[int] = None,
-    gate_tol: Optional[float] = None,
-    fill: bool = False,
-    gpu_memory_utilization: Optional[float] = None,
+    capture: Optional[Mapping[str, Any]] = None,
+    max_model_len: Optional[int] = None,
+    force: bool = False,
 ) -> ContextManager[str]:
     """Serve the roster entry ``model`` for a ``with`` body; see ``lifecycle.serve_model``."""
     ec2 = _ec2()
+    if capture is not None:  # Names are checked and values fixed at the call.
+        settings = inspect.signature(ec2.lifecycle.CaptureSettings)
+        capture = settings.bind(**capture).arguments
     return ec2.lifecycle.serve_model(
         model,
         vllm.EC2_DEPLOY_SPECS.get(model),
         vllm.MODEL_ATTENTION_HEADS.get(model),
         ec2.list_models,
-        timeout_min,
-        force,
-        capture,
-        max_model_len,
-        execute_model_timeout_s=execute_model_timeout_s,
-        gate_tol=gate_tol,
-        fill=fill,
-        gpu_memory_utilization=gpu_memory_utilization,
+        capture=capture,
+        max_model_len=max_model_len,
+        force=force,
     )
 
 
@@ -163,16 +151,9 @@ def attn_full_status(state: Dict[str, Any]) -> Dict[str, Any]:
     return _ec2().lifecycle.attn_full_status(state)
 
 
-def check_capture_settings(
-    execute_model_timeout_s: Optional[int] = None,
-    gate_tol: Optional[float] = None,
-    fill: bool = False,
-    gpu_memory_utilization: Optional[float] = None,
-) -> None:
+def check_capture_settings(*args: Any, **kwargs: Any) -> None:
     """Raise ``ValueError`` for a setting a capture serve would refuse; see ``lifecycle.CaptureSettings``."""
-    _ec2().lifecycle.CaptureSettings(
-        execute_model_timeout_s, gate_tol, fill, gpu_memory_utilization
-    )
+    _ec2().lifecycle.CaptureSettings(*args, **kwargs)
 
 
 def default_capture_execute_timeout_s() -> int:

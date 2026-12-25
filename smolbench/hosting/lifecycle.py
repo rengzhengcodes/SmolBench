@@ -1382,37 +1382,33 @@ def _launch_fresh(
 
 def provision_spot_instance(
     instance_types: Optional[Tuple[str, ...]] = None,
-    regions: Optional[Tuple[str, ...]] = None,
-    volume_gb: Optional[int] = None,
-    idle_timeout_min: Optional[int] = None,
-    max_lifetime_min: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Provision (or reattach to) the experiment's EC2 spot instance.
 
     Idempotent, so re-running the cell after a kernel restart is safe. Tries,
     in order, ``_adopt_existing`` (state-file box, else a live tagged one;
     re-authorizes the security group for the caller's current IP) and
-    ``_launch_fresh`` (type-major capacity hunt). Each argument defaults to the
-    matching ``EC2_*`` constant.
+    ``_launch_fresh`` (type-major capacity hunt), with the launch settings of
+    the ``EC2_*`` constants.
 
     When ``EC2_CAPACITY_RESERVATION`` is set the reservation is authoritative:
     a live instance outside that block is terminated rather than reused, since
     reuse would bill Spot on top of the already-paid block.
 
     Args:
-        volume_gb: Root-volume size in GiB.
-        idle_timeout_min: Idle watchdog timeout in minutes.
-        max_lifetime_min: Maximum instance lifetime in minutes.
+        instance_types: Types to try in priority order; None means
+            ``EC2_INSTANCE_TYPES``.
 
     Returns:
         State for the launched instance, persisted to ``EC2_STATE_FILE``.
     """
-    instance_types = tuple(instance_types or EC2_INSTANCE_TYPES)
-    regions = tuple(regions or EC2_REGIONS)
-    volume_gb = volume_gb or EC2_ROOT_VOLUME_GB
-    idle_timeout_min = idle_timeout_min or EC2_IDLE_TIMEOUT_MIN
-    max_lifetime_min = max_lifetime_min or EC2_MAX_LIFETIME_MIN
-
+    launch_settings = {  # Read before the network calls below.
+        "instance_types": tuple(instance_types or EC2_INSTANCE_TYPES),
+        "regions": tuple(EC2_REGIONS),
+        "volume_gb": EC2_ROOT_VOLUME_GB,
+        "idle_timeout_min": EC2_IDLE_TIMEOUT_MIN,
+        "max_lifetime_min": EC2_MAX_LIFETIME_MIN,
+    }
     my_ip = _my_public_ip()
     cb_id = os.getenv("EC2_CAPACITY_RESERVATION", "")
     state = _adopt_existing(my_ip)
@@ -1427,22 +1423,15 @@ def provision_spot_instance(
         # wait=False: the block's capacity is independent of the dying box,
         # and a waiter timeout must not kill the whole provision.
         shutdown_instance(wait=False)
-    return _launch_fresh(
-        instance_types, regions, volume_gb, idle_timeout_min, max_lifetime_min, my_ip
-    )
+    return _launch_fresh(**launch_settings, my_ip=my_ip)
 
 
-def _wait_model_ready(
-    state: Dict[str, Any], model: str, timeout_min: int = EC2_SERVE_TIMEOUT_MIN
-) -> None:
+def _wait_model_ready(state: Dict[str, Any], model: str) -> None:
     """Poll the agent until vLLM answers /health for ``model``.
 
     First-time serves are dominated by the checkpoint download (hundreds of
-    GB); cached swaps take minutes. On timeout the error reports the last
-    polled ``container`` state and ``log_tail``.
-
-    Args:
-        timeout_min: Readiness timeout in minutes.
+    GB); cached swaps take minutes. After ``EC2_SERVE_TIMEOUT_MIN`` the error
+    reports the last polled ``container`` state and ``log_tail``.
     """
     last_status: Dict[str, Any] = {}
     consec_failures = 0
@@ -1495,12 +1484,13 @@ def _wait_model_ready(
             )
         return None
 
+    minutes = EC2_SERVE_TIMEOUT_MIN
     _aws.poll_until(
         check,
-        timeout_s=timeout_min * 60,
+        timeout_s=minutes * 60,
         interval_s=_MODEL_READY_POLL_S,
         on_timeout=lambda: TimeoutError(
-            f"{model!r} not healthy after {timeout_min} min "
+            f"{model!r} not healthy after {minutes} min "
             f"(container={last_status.get('container')}); "
             f"docker logs tail:\n{last_status.get('log_tail', '')}"
         ),
@@ -1707,15 +1697,10 @@ def serve_model(
     spec: Optional[Mapping[str, Any]],
     heads: Optional[int],
     list_models: Callable[[], List[str]],
-    timeout_min: Optional[int] = None,
-    force: bool = False,
-    capture: bool = False,
-    max_model_len: Optional[int] = None,
     *,
-    execute_model_timeout_s: Optional[int] = None,
-    gate_tol: Optional[float] = None,
-    fill: bool = False,
-    gpu_memory_utilization: Optional[float] = None,
+    capture: Optional[Mapping[str, Any]] = None,
+    max_model_len: Optional[int] = None,
+    force: bool = False,
 ) -> Iterator[str]:
     """Point the provisioned instance's vLLM at ``model`` for a ``with`` body.
 
@@ -1728,11 +1713,9 @@ def serve_model(
         heads: The model's attention-head count, None when unknown
             (see ``instances.derive_tp``).
         list_models: Returns the model names the endpoint serves.
-        timeout_min: Health-wait budget in minutes; None means
-            ``EC2_SERVE_TIMEOUT_MIN``.
-        force: Whether to replace a healthy serving process for ``model``.
-        capture: Serve the same checkpoint for attention capture rather than for
-            generation: the spec's own args plus ``--enforce-eager`` and
+        capture: None serves for generation. A mapping of ``CaptureSettings``
+            fields, ``{}`` for their defaults, serves the same checkpoint for
+            attention capture: the spec's own args plus ``--enforce-eager`` and
             ``--max-num-batched-tokens <max_model_len>`` (each only when absent;
             every spec already carries the first through ``DETERMINISM_ARGS``),
             the capture plugin's environment, and the plugin package in the
@@ -1749,31 +1732,27 @@ def serve_model(
         max_model_len: Context length for this serve only, replacing the spec's
             (the ``EC2_DEPLOY_SPECS`` entry is not modified). None changes
             nothing. Must be an ``int`` (not ``bool``) with
-            ``0 < max_model_len <= spec max_model_len``. With ``capture=True``
+            ``0 < max_model_len <= spec max_model_len``. In a capture serve
             the appended ``--max-num-batched-tokens`` equals it. The
             already-serving fast path compares the whole payload, so a
             different context swaps the container.
-        execute_model_timeout_s: Capture-only, as are the three below; each is the
-            ``CaptureSettings`` field of the same name.
-        gate_tol: The plugin's gate tolerance.
-        fill: Whether the plugin completes partially stored captures.
-        gpu_memory_utilization: Replaces the spec's GPU memory share.
+        force: Whether to replace a healthy serving process for ``model``.
 
     Yields:
         Served model identifier.
 
     Raises:
         KeyError: ``model`` has no ``EC2_DEPLOY_SPECS`` entry.
-        FileNotFoundError: ``capture=True`` and the plugin asset is missing.
+        FileNotFoundError: The plugin asset of a capture serve is missing.
             Raised while the payload is built, before ``/serve`` is posted, so
             the box is never left running vLLM with ``VLLM_PLUGINS`` set and no
             plugin to load.
         ValueError: ``max_model_len`` is not an int in
-            ``(0, spec max_model_len]``, a capture setting has an invalid type
-            or value, or one is given with ``capture=False``; raised before any
-            state or agent access. Or, with ``capture=True``, the spec's args do
-            not fit a capture (see ``CaptureSettings.apply``); raised before
-            ``/serve`` is posted.
+            ``(0, spec max_model_len]``, or a capture setting has an invalid
+            type or value; raised before any state or agent access. Or the
+            spec's args do not fit a capture (see ``CaptureSettings.apply``);
+            raised before ``/serve`` is posted.
+        TypeError: ``capture`` is not a mapping of ``CaptureSettings`` fields.
         RuntimeError: The instance became healthy serving something else.
     """
     if spec is None:
@@ -1793,22 +1772,12 @@ def serve_model(
                 f"{model!r}: max_model_len must be an int with 0 < max_model_len <= "
                 f"{spec_max_model_len}, got {max_model_len!r}"
             )
-    given = {
-        "execute_model_timeout_s": execute_model_timeout_s,
-        "gate_tol": gate_tol,
-        "fill": fill,
-        "gpu_memory_utilization": gpu_memory_utilization,
-    }
-    if not capture:
-        for setting in dataclasses.fields(CaptureSettings):
-            if given[setting.name] is not setting.default:
-                raise ValueError(
-                    f"{model!r}: {setting.name} is capture-only; pass capture=True"
-                )
-    try:
-        settings = CaptureSettings(**given)
-    except ValueError as err:
-        raise ValueError(f"{model!r}: {err}") from None
+    settings = None
+    if capture is not None:
+        try:
+            settings = CaptureSettings(**capture)
+        except ValueError as err:
+            raise ValueError(f"{model!r}: {err}") from None
     state = _require_state()
     # BEFORE the swap: a mismatched box must not generate one row.
     _assert_required_gpu(state, model)
@@ -1827,7 +1796,7 @@ def serve_model(
         # LoRA adapters staged from S3 on the box before launch (see
         # _serve).
         serve_payload["adapters"] = [dict(a) for a in spec["adapters"]]
-    if capture:
+    if settings is not None:
         settings.apply(serve_payload, context_overridden=max_model_len is not None)
     if not force:
         # Decide BEFORE yielding: the yield must sit outside this try, or an
@@ -1852,7 +1821,7 @@ def serve_model(
             return
     logging.info(f"serve_model: requesting {model!r} ({spec['hf_model_id']}) ...")
     _agent(state, "POST", "/serve", serve_payload)
-    _wait_model_ready(state, model, timeout_min or EC2_SERVE_TIMEOUT_MIN)
+    _wait_model_ready(state, model)
     served = list_models()
     if model not in served:
         raise RuntimeError(
