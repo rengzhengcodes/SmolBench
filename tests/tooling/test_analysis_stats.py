@@ -44,7 +44,7 @@ def test_tie_order_invariance_and_stepping(method: str, stepped: list[bool], pva
     ([3, 1, 1], 2 / 8),  # totals +-3 +-1 / +-5 +-3 +-3 +-1: only |T_obs|
     ([2, -1, 1], 6 / 8),  # |T| >= 2 in 6 of 8
     ([2, 1, 0], 2 / 4),  # a zero cluster doubles tail and denominator
-    ([0, 0, 0], 1.0), ([], 1.0),  # |T_obs| = 0 matches all; empty family guarded
+    ([0, 0, 0], 1.0),  # |T_obs| = 0 matches all
 ])
 def test_signflip_exact_p_matches_hand_enumeration(diffs: list[int], expected: float) -> None:
     p = study_design.signflip_exact_p(diffs)
@@ -53,6 +53,11 @@ def test_signflip_exact_p_matches_hand_enumeration(diffs: list[int], expected: f
     assert 0 < p <= 1
     if diffs:  # the observed assignment and its global negation always qualify
         assert p >= 2 / 2 ** len(diffs)
+
+
+def test_signflip_exact_p_refuses_an_empty_family() -> None:
+    with pytest.raises(ValueError, match="no per-seed differences"):
+        study_design.signflip_exact_p([])
 
 
 @pytest.mark.parametrize("nb, nc", [(0, 0), (1, 0), (2, 3), (3, 1), (5, 1), (4, 4), (7, 2)])

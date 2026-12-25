@@ -359,6 +359,14 @@ def test_study_design_effect_ignores_a_checkpoint_without_replicates(tmp_path: P
     assert multiplicity_sim.study_design_effect(tmp_path) is None
 
 
+def test_study_design_effect_refuses_a_tree_too_thin_to_measure(
+    tmp_path: Path,
+) -> None:
+    build_tree(tmp_path, depth=2)
+    with pytest.raises(SystemExit, match=f"{tmp_path} has a measurable"):
+        multiplicity_sim.study_design_effect(tmp_path)
+
+
 @pytest.mark.parametrize("part, kwargs, digest", [
     ("part1", {"n_sims": 400, "step": 0.02}, "cd362c459124c474"),
     ("part2", {"n_sims": 100, "search_sims": 50, "null_sims": 200}, "33538ca5dc1d825d"),

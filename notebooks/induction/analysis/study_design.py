@@ -377,8 +377,13 @@ def signflip_exact_p(diffs: Iterable[int]) -> float:
 
     Args:
         diffs: Per-seed arm differences.
+
+    Raises:
+        ValueError: If ``diffs`` is empty.
     """
     diffs = [int(d) for d in diffs]
+    if not diffs:
+        raise ValueError("no per-seed differences to test")
     dist: dict[int, int] = {0: 1}
     for d in diffs:
         nxt: dict[int, int] = defaultdict(int)
@@ -398,10 +403,13 @@ def cmh_unpaired_p(a: np.ndarray, b: np.ndarray, harm_idx: np.ndarray) -> float:
         a: First arm's matched marks.
         b: Second arm's matched marks.
         harm_idx: Harmonic index for each matched mark.
+
+    Raises:
+        ValueError: If ``harm_idx`` is empty.
     """
     strata = np.unique(harm_idx)
     if strata.size == 0:
-        return 1.0
+        raise ValueError("no matched marks to test")
     counts = np.array([(harm_idx == k).sum() for k in strata])
     succ_a = np.array([a[harm_idx == k].sum() for k in strata])
     succ_b = np.array([b[harm_idx == k].sum() for k in strata])

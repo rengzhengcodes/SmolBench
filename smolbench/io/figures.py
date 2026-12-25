@@ -110,13 +110,20 @@ def ladder_figure(
 ) -> list[Path]:
     """Draw one panel per family ladder, up to seven, with the legend in the last panel.
 
+    The legend names every series that a panel draws. Its order is that of the
+    first panel, or with ``bands`` of the first panel that holds every series.
+
     Args:
         panels: Family -> the tick label of each model, and legend label ->
             points, in colour order.
-        bands: Draw differences around zero with interval bands, with the legend of the
-            first panel that holds every series (none if no panel does). Otherwise draw
-            pass rates from 0 to 1 with error bars and the first panel's legend.
+        bands: Draw differences around zero with interval bands. Otherwise draw
+            pass rates from 0 to 1 with error bars.
+
+    Raises:
+        ValueError: If there are more than seven panels.
     """
+    if len(panels) > 7:
+        raise ValueError(f"{len(panels)} panels; the figure holds up to seven")
     import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
 
     fig, axes = plt.subplots(2, 4, figsize=(11, 5.4), sharey=True)
@@ -135,8 +142,15 @@ def ladder_figure(
     if bands:
         filled = (all(lines.values()) for _, lines in panels.values())
         source = next((ax for ax, full in zip(axes, filled) if full), None)
-    if source is not None:
-        axes[-1].legend(*source.get_legend_handles_labels(), loc="center", frameon=False, fontsize=9,
+    handles, labels = source.get_legend_handles_labels() if source else ([], [])
+    # The other panels add the series that the source panel does not draw.
+    for ax in axes:
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            if label not in labels:
+                handles.append(handle)
+                labels.append(label)
+    if labels or source is not None:
+        axes[-1].legend(handles, labels, loc="center", frameon=False, fontsize=9,
                         title=legend_title, title_fontsize=9)
     fig.suptitle(title, fontsize=11, color=INK, x=0.01, ha="left")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
@@ -213,10 +227,16 @@ def _stack(ax, xs: np.ndarray, bars: Sequence[Mapping[str, float]], segments: Ma
 
     Args:
         annotate: If true, label segments of 4% or more with their value.
+
+    Raises:
+        KeyError: If a bar that is not empty lacks a segment.
     """
     bottom = np.zeros(len(bars))
     for key, label in segments.items():
         color, hatch, alpha = OUTCOME_STYLE[key]
+        # An empty bar is an arm without rows and is drawn as nothing.
+        if any(bar.get(key) is None and len(bar) for bar in bars):
+            raise KeyError(key)
         vals = np.array([bar.get(key, 0.0) for bar in bars])
         ax.bar(xs, vals, bottom=bottom, color=color, hatch=hatch, edgecolor="white", alpha=alpha,
                label=label if labelled else None, **style)

@@ -97,6 +97,29 @@ def test_make_figures_without_a_low_density_arm(data, tmp_path):
     assert (out / "iclr" / "horn_routes.png").exists() and not (out / "default").exists()
 
 
+def test_make_figures_refuses_a_rung_without_a_chain_length(data, tmp_path):
+    folder, rows = data
+    path = folder / "horn" / "rows" / f"{MODEL}.jsonl"
+    make_figures = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
+    write_rows(path, [{**r, "rung": "calib_m6"} for r in rows])
+    models, _ = make_figures.horn_results.load_data(folder, "iclr")
+    assert models[MODEL].m == 6
+    write_rows(path, [{**r, "rung": "pilot"} for r in rows])
+    keys = {"data": str(folder), "out": str(tmp_path / "out"), "skip_check": True}
+    with pytest.raises(ValueError, match="rung 'pilot'"):
+        make_figures.main(_argv(tmp_path, **keys))
+
+
+def test_make_figures_refuses_an_arm_with_one_seed(data, tmp_path):
+    folder, rows = data
+    path = folder / "horn" / "rows" / f"{MODEL}.jsonl"
+    write_rows(path, [r for r in rows if r["arm"] != "pad" or r["seed"] == 100])
+    make_figures = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
+    keys = {"data": str(folder), "out": str(tmp_path / "out"), "skip_check": True}
+    with pytest.raises(ValueError, match=r"one seed only \[100\]"):
+        make_figures.main(_argv(tmp_path, **keys))
+
+
 def test_the_figure_scripts_declare_their_runs():
     folder = REPO_ROOT / "notebooks" / "deduction" / "analysis"
     mf = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)

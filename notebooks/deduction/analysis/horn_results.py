@@ -86,10 +86,16 @@ MIN_PLOT_SEEDS = 10
 # ----------------------------------------------------------------------------- loading
 
 
-def rung_m(rung: str) -> int | None:
-    """Extract the chain length from a rung name such as ``m48`` or ``calib_m48``."""
+def rung_m(rung: str) -> int:
+    """Extract the chain length from a rung name such as ``m48``, ``calib_m48``.
+
+    Raises:
+        ValueError: If the name does not end in ``m<digits>``.
+    """
     mt = re.search(r"m(\d+)$", str(rung))
-    return int(mt.group(1)) if mt else None
+    if mt is None:
+        raise ValueError(f"rung {rung!r} does not end in m<chain length>")
+    return int(mt.group(1))
 
 
 @dataclass
@@ -115,7 +121,8 @@ def load_data(data: Path, scoring: str) -> tuple[dict[str, ModelRows], list[str]
         Mapping ``model -> ModelRows`` in ``MODELS`` order, and the load notes.
 
     Raises:
-        ValueError: If a model file contains more than one chain length.
+        ValueError: If a model file contains more than one chain length, or a
+            rung name without one.
     """
     models: dict[str, ModelRows] = {}
     anomalies: list[str] = []
@@ -183,16 +190,22 @@ def mean_ci(x: np.ndarray, rng: np.random.Generator) -> tuple[float, float, floa
 
 
 def arm_stats(per_seed: dict[int, list[bool]], rng: np.random.Generator) -> dict:
-    """Return mean per-seed pass@1, 95% bootstrap CI, sd over seeds, and cell count."""
+    """Return mean per-seed pass@1, 95% bootstrap CI, sd over seeds, cell count.
+
+    Raises:
+        ValueError: If there is only one seed, which has no spread.
+    """
     means = np.array([sum(v) / len(v) for v in per_seed.values()], dtype=float)
     if means.size == 0:
         return {"mean": None, "lo": None, "hi": None, "sd": None, "n": 0, "n_seeds": 0}
+    if means.size == 1:
+        raise ValueError(f"one seed only {list(per_seed)}; a spread needs two")
     mean, lo, hi = mean_ci(means, rng)
     return {
         "mean": mean,
         "lo": lo,
         "hi": hi,
-        "sd": float(means.std(ddof=1)) if means.size > 1 else 0.0,
+        "sd": float(means.std(ddof=1)),
         "n": sum(len(v) for v in per_seed.values()),
         "n_seeds": int(means.size),
     }

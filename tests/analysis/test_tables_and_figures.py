@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from smolbench.io import tables
+from smolbench.io import figures, tables
 from tests._paths import NOTEBOOKS, load_by_path
 
 
@@ -34,6 +34,12 @@ def test_pass_rate_table_marks_the_full_layout_and_not_the_plain_one():
         r"B & $0.500 \pm 0.250$ & -- & -- \\", r"\bottomrule", r"\end{tabular}"]
 
 
+def test_half_width_refuses_an_unknown_spread():
+    assert tables.half_width(_cell(0.5), "ci") == pytest.approx(0.1)
+    with pytest.raises(ValueError, match="unknown spread '2sd'"):
+        tables.half_width(_cell(0.5), "2sd")
+
+
 def test_accuracy_table_bolds_every_tied_best_and_separates_families():
     def model(name, family, *means):
         return {"name": name, "family": family, "arms": {a: {"mean": m, "sd": 0.1} for a, m in zip("xyz", means)},
@@ -48,9 +54,50 @@ def test_accuracy_table_bolds_every_tied_best_and_separates_families():
     assert lines[-4:] == [r"    \end{tabular}", r"    \caption{Cap.}", r"    \label{tab:t}", r"\end{table}"]
 
 
+def test_accuracy_table_refuses_a_column_without_a_heading():
+    row = {"name": "A", "family": "F", "deltas": {"x-z": 1.0, "y-z": 2.0},
+           "arms": {a: {"mean": 0.5, "sd": 0.1} for a in "wxyz"}}
+    with pytest.raises(ValueError, match="6 numbers under five headings"):
+        tables.accuracy_table([row], "wxyz", ("x-z", "y-z"), "sd", "C", "l")
+
+
 def test_markdown_helpers():
     assert tables.md_table(["a", "b"], [["1", ""]]) == "| a | b |\n|---|---|\n| 1 | |\n"
     assert [tables.stars(p) for p in (0.0005, 0.005, 0.03, 0.05, math.nan)] == ["***", "**", "*", "", ""]
+
+
+def test_ladder_figure_names_every_series_and_refuses_an_eighth_panel(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("matplotlib")
+    from matplotlib.figure import Figure
+
+    saved = []
+    monkeypatch.setattr(Figure, "savefig", lambda fig, *_, **__: saved.append(fig))
+    words = {"legend_title": "t", "ylabel": "y", "title": "T"}
+    point = [(0, 0.5, 0.4, 0.6)]
+    split = {"F": (["a"], {"x": [], "y": point}), "G": (["b"], {"x": point, "y": []})}
+    for bands in (False, True):
+        figures.ladder_figure(split, tmp_path, "s", bands=bands, **words)
+        legend = saved[-1].axes[-1].get_legend()
+        assert [t.get_text() for t in legend.get_texts()] == ["y", "x"]
+    seven = {f"F{i}": split["F"] for i in range(7)}
+    figures.ladder_figure(seven, tmp_path, "s", bands=False, **words)
+    with pytest.raises(ValueError, match="8 panels"):
+        figures.ladder_figure(
+            {**seven, "F7": split["F"]}, tmp_path, "s", bands=False, **words
+        )
+
+
+def test_an_outcome_bar_without_a_segment_is_refused(tmp_path):
+    pytest.importorskip("matplotlib")
+    segments = {"lemma_success": "ok", "lemma_fail": "failed"}
+    whole = {"lemma_success": 60.0, "lemma_fail": 40.0}
+    figures.outcome_figure({"a": whole, "gap": {}}, segments, "%", tmp_path, "s")
+    with pytest.raises(KeyError, match="lemma_fail"):
+        figures.outcome_figure(
+            {"a": {"lemma_success": 60.0}}, segments, "%", tmp_path, "s"
+        )
 
 
 def test_entropy_plot_draws_one_labelled_bar_per_condition(tmp_path, monkeypatch):

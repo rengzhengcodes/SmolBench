@@ -31,6 +31,12 @@ def test_cmh_stat_matches_statsmodels() -> None:
         assert np.allclose(ours, reference, atol=1e-9), (ours, reference)
 
 
+def test_cmh_unpaired_p_refuses_an_empty_comparison() -> None:
+    marks = np.array([], dtype=bool)
+    with pytest.raises(ValueError, match="no matched marks"):
+        study_design.cmh_unpaired_p(marks, marks, np.array([], dtype=int))
+
+
 def _landis_gcmh(counts: np.ndarray) -> float:
     """Landis, Heyman & Koch (1978) general-association statistic of a (row, column, stratum) table."""
     n_i, n_j, _ = counts.shape

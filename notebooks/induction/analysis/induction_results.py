@@ -87,11 +87,16 @@ def spread_of(sd: float, n: int, spread: str) -> float:
         ``sd``, ``2 * sd``, or the 95% t half-width ``t * sd / sqrt(n)``, with the
         two-sided t quantile for ``n - 1`` degrees of freedom rounded to three decimals
         (2.045 for 30 seeds).
+
+    Raises:
+        ValueError: If ``spread`` is not a ``SPREADS`` key.
     """
     if spread == "sd":
         return sd
     if spread == "2sd":
         return 2 * sd
+    if spread != "ci":
+        raise ValueError(f"unknown spread {spread!r}; known: {list(SPREADS)}")
     from scipy.stats import t  # pylint: disable=import-outside-toplevel
 
     return round(float(t.ppf(0.975, n - 1)), 3) * sd / n**0.5
@@ -110,11 +115,17 @@ def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]
         Mapping of model to ``{"name", "family", "n", "arms", "deltas"}``. Each
         ``arms[arm]`` holds ``mean`` and the ``±`` spread under every ``SPREADS`` key
         (including ``sd``).
+
+    Raises:
+        KeyError: If a model lacks one of ``ARMS``.
     """
     names = {key: e["name"] for key, e in load_protocol()["models"].items()}
     family = {m: f for f, ms in FAMILIES for m in ms}
     summary = {}
     for model, stats, deltas in model_stats(cells, ARMS, DELTAS):
+        for arm in ARMS:
+            if arm not in stats:
+                raise KeyError((model, arm))
         n = min(len(cells[model, arm]) for arm in stats)
         summary[model] = {
             "name": names.get(model, model),
@@ -153,6 +164,9 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
     Args:
         summary: Output of ``summarise``.
         spread: A ``SPREADS`` key.
+
+    Raises:
+        KeyError: If a model lacks an arm or a delta of the table.
     """
     head = "| Model | n | high density | high density + irrelevant | low density | Δ (high − low) | Δ (irrelevant − low) |"
     lines = [head, "|---|---:|---:|---:|---:|---:|---:|"]
@@ -160,11 +174,13 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
         cells = [s["name"], str(s["n"])]
         for arm in ARMS:
             a = s["arms"].get(arm)
-            cells.append(f"{a['mean']:.3f} ± {a[spread]:.3f}" if a else "")
-        cells += [
-            f"{s['deltas'][f'{a}-{b}']:+.1f}" if f"{a}-{b}" in s["deltas"] else ""
-            for a, b in DELTAS
-        ]
+            if not a:
+                raise KeyError(arm)
+            cells.append(f"{a['mean']:.3f} ± {a[spread]:.3f}")
+        for name in [f"{a}-{b}" for a, b in DELTAS]:
+            if name not in s["deltas"]:
+                raise KeyError(name)
+            cells.append(f"{s['deltas'][name]:+.1f}")
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 

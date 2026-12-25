@@ -428,7 +428,10 @@ def study_design_effect(results_dir: Path) -> Optional[float]:
         results_dir: Study replicate tree.
 
     Returns:
-        Median measurable design effect, or ``None`` if none is measurable.
+        Median measurable design effect, or ``None`` without a study replicate.
+
+    Raises:
+        SystemExit: If no contrast of the replicates has a design effect.
     """
     store = LocalResultsStore(results_dir)
     if not any(
@@ -437,7 +440,12 @@ def study_design_effect(results_dir: Path) -> Optional[float]:
         return None
     rows = labeled_rows(load_marks(results_dir), build_primary_contrasts())
     deffs = [row["de"] for row in rows if row["de"] is not None]
-    return float(np.median(deffs)) if deffs else None
+    if not deffs:
+        raise SystemExit(
+            f"No contrast in {results_dir} has a measurable design effect; "
+            "one needs three common seeds and marks that vary"
+        )
+    return float(np.median(deffs))
 
 
 def _pairing_gain_rows(

@@ -54,7 +54,11 @@ def best_worst(arms: Mapping[str, dict]) -> tuple[str | None, str | None]:
 
 def half_width(cell: dict, spread: str) -> float:
     """Return the ``±`` of a cell: its ``sd``, or half its ``lo`` to ``hi`` interval for ``"ci"``."""
-    return cell["sd"] if spread == "sd" else (cell["hi"] - cell["lo"]) / 2
+    if spread == "sd":
+        return cell["sd"]
+    if spread != "ci":
+        raise ValueError(f"unknown spread {spread!r}; known: sd, ci")
+    return (cell["hi"] - cell["lo"]) / 2
 
 
 def write_texts(out: Path, texts: Mapping[str, str]) -> list[Path]:
@@ -180,6 +184,9 @@ def accuracy_table(
             density + irrelevant, low density.
         deltas: The two keys of ``deltas`` to print, in the order of the headings.
         spread: Key of the ``±`` to print.
+
+    Raises:
+        ValueError: If ``arms`` and ``deltas`` give more columns than headings.
     """
     rows = []
     families = [None]  # no gap before the first row
@@ -191,6 +198,8 @@ def accuracy_table(
             body = f"{a['mean']:.3f} \\pm {a[spread]:.3f}"
             cells.append(f"$\\mathbf{{{body}}}$" if a["mean"] == best else f"${body}$")
         rows.append(cells + [fmt_delta(s["deltas"][key]) for key in deltas])
+        if len(rows[-1]) > 6:
+            raise ValueError(f"{len(rows[-1]) - 1} numbers under five headings")
         families.append(s["family"])
     first, *widths = [max(len(cells[i]) for cells in rows) for i in range(6)]
     lines = [_ACCURACY_HEADER]
