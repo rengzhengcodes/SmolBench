@@ -142,6 +142,7 @@ class Theory:
             Lemma(**{**lm, "body": tuple(lm["body"])}) for lm in d["library"]
         ]
         d["facts"] = tuple(d["facts"])
+        # rows and rules stay generators: lists change a bad file's exception.
         rows = (r for r in d["rules"] if r["kind"] != "sublemma")
         rules = (Rule(**{**r, "body": tuple(r["body"])}) for r in rows)
         d["rules"] = {rule.key: rule for rule in rules}

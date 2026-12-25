@@ -1,10 +1,10 @@
 """Provide AWS provisioning primitives for the EC2 provider and the fleet.
 
 Includes the live-instance lookup by experiment tag, IAM role and instance-profile
-creation, and a poll loop; clients and ``Error.Code`` extraction come from
-``smolbench.storage.s3``. There is deliberately no shared
-provision -> poll -> teardown framework: ``ec2`` provisions one instance per
-experiment and tears down nothing on exit (an on-box idle watchdog plus a
+creation, and a poll loop; clients, ``Error.Code`` extraction and the bucket
+policy document come from ``smolbench.storage.s3``. There is deliberately no
+shared provision -> poll -> teardown framework: ``ec2`` provisions one instance
+per experiment and tears down nothing on exit (an on-box idle watchdog plus a
 max-lifetime shutdown cover abandonment, since the instance outlives any one
 section).
 

@@ -81,15 +81,12 @@ CellVectors = dict[CellKey, np.ndarray]
 
 
 def load_outcomes(results_dir: Path = RESULTS_DIR) -> CellVectors:
-    """Load pilot outcomes by model and information type.
+    """Return `N_HARMONICS` 0/1 pilot outcomes per ``(model, info)`` cell.
 
     Only ``Mark.score`` is read: a harmonic counts as a success when its score is 1.
 
     Args:
         results_dir: Local results tree in the ``rep_<seed>.yaml`` layout.
-
-    Returns:
-        One length-`N_HARMONICS` 0/1 vector per ``(model, info)`` cell.
 
     Raises:
         SystemExit: If a pilot replicate is missing or does not have `N_HARMONICS` marks.
@@ -126,7 +123,7 @@ def replicates_needed(
     rates_b: tuple[float, ...],
     alpha: float = ALPHA_PRIMARY,
 ) -> _Needed:
-    """Find the smallest replicate count for each power target.
+    """Return the smallest sustained replicate count for each power target.
 
     Memoized on the rate tuples (hence tuples, not arrays) and seeded per scan,
     so cache hits and recomputations agree; the mapping is read-only because
@@ -139,9 +136,6 @@ def replicates_needed(
 
     Args:
         alpha: Per-test significance threshold.
-
-    Returns:
-        Power target -> smallest R from which power stays at or above it.
 
     Raises:
         ValueError: If `rates_a` and `rates_b` differ in length.
@@ -349,15 +343,12 @@ _SizingResult = tuple[str, CellKey, CellKey, _Needed, _Needed]
 def _compute_sizing_results(
     contrasts: list[Contrast], rates: CellVectors, pooled: CellVectors, alpha: float
 ) -> list[_SizingResult]:
-    """Size every contrast under the shrunk and the pooled rates, in input order.
+    """Return per-contrast sizes under shrunk and pooled rates, in input order.
 
     Args:
         rates: Shrunk-toward-mean rates keyed by ``(model, info)`` cell.
         pooled: Condition-mean-only rates keyed the same way.
         alpha: Per-test significance threshold.
-
-    Returns:
-        One `_SizingResult` per contrast.
     """
     return [
         (

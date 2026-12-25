@@ -72,13 +72,10 @@ def load_protocol() -> dict:
 
 
 def parse_seeds(spec: str) -> list[int]:
-    """Expand a seed list such as ``"0-29"`` or ``"0-2,7"``.
+    """Return seeds listed like ``"0-29"`` or ``"0-2,7"``, in the order given.
 
     Args:
         spec: Comma-separated seeds and inclusive ``a-b`` ranges.
-
-    Returns:
-        The seeds in the order given.
     """
     seeds: list[int] = []
     for part in spec.split(","):

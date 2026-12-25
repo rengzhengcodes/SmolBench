@@ -23,16 +23,13 @@ METADATA_TIMEOUT_S: int = 120
 
 
 def metadata_get(url: str, api_key: str, *, check_status: bool, timeout_s: int = METADATA_TIMEOUT_S) -> Any:
-    """Fetch a bearer-authenticated metadata JSON body.
+    """Return a bearer-authenticated metadata GET's parsed JSON response body.
 
     Args:
         url: Metadata endpoint URL.
         api_key: Bearer token for the request.
         check_status: When True, raise before parsing (``model_ids``).
         timeout_s: Connect and read timeout, in seconds.
-
-    Returns:
-        Parsed JSON response body.
 
     Raises:
         requests.exceptions.HTTPError: On 4xx/5xx when ``check_status`` is True.
@@ -136,7 +133,7 @@ def grade(
     model: str,
     log_invalid: bool = False,
 ) -> Marks:
-    """Grade ``(content, reasoning)`` responses in quiz order.
+    """Return graded ``Marks`` of ``(content, reasoning)`` pairs in quiz order.
 
     Compliance is preserved independently of score so malformed correct answers
     remain visible.
@@ -146,9 +143,6 @@ def grade(
         responses: Content and reasoning pairs in quiz order.
         model: Model label stored on the returned ``Marks``.
         log_invalid: Log unparseable responses at INFO.
-
-    Returns:
-        Marks for the quiz responses.
     """
     # Late, so that a teardown, which imports this module, never needs the parser.
     from smolbench.common.parsing import parse_for
@@ -284,7 +278,7 @@ class ChatClient:
         request_timeout: Optional[int] = None,
         max_retries: Optional[int] = None,
     ) -> ChatResult:
-        """Query a model and return its complete response.
+        """Return the full chat-completion result of querying a model.
 
         Extra arguments cannot override the seed or streaming keys. Reads
         ``{env_prefix}_STREAM_COMPLETIONS``, ``{env_prefix}_INFO``, and
@@ -302,9 +296,6 @@ class ChatClient:
                 ``read_timeout_s``.
             max_retries: Cap on retryable failures (HTTP 429/5xx or other
                 ``RequestException`` failures, including timeouts and connection errors).
-
-        Returns:
-            Full chat-completion result.
 
         Raises:
             requests.exceptions.RequestException: On a non-retryable HTTP error

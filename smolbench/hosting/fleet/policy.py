@@ -24,7 +24,7 @@ RECLAIM_RE = re.compile(
 
 
 def classify_exit(log_tail: str, instance_present: bool) -> str:
-    """Classify a lane's non-zero exit as a spot reclaim or a real crash.
+    """Return "reclaim" (a spot reclaim) or "crash" for a lane's non-zero exit.
 
     Treats an absent instance or a reclaim marker as reclaim; otherwise crash, avoiding abandoned
     interruptions or money-burning crash retries.
@@ -32,9 +32,6 @@ def classify_exit(log_tail: str, instance_present: bool) -> str:
     Args:
         log_tail: Recent child-process log output.
         instance_present: Whether the lane's EC2 instance remains present.
-
-    Returns:
-        "reclaim" or "crash".
     """
     if instance_present and not RECLAIM_RE.search(log_tail):
         return "crash"

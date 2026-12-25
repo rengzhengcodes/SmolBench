@@ -1,6 +1,6 @@
 """Publish an analysis-ready induction snapshot to S3.
 
-Copy into ``<dest>/<source key>`` without modifying sources; matching-size
+Copy into ``<dest>/induction/<model>/...``, sources unmodified; matching-size
 objects resume safely. Server-side copying keeps ~4.5 GB across ~55k objects
 off this host. Include superseded, stale, and broken files as the repair audit trail.
 Write ``<dest>/MANIFEST.json`` with computed counts only, no prose.

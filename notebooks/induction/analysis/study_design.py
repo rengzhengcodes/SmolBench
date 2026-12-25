@@ -73,16 +73,13 @@ Contrast = tuple[str, CellKey, CellKey]
 def mcnemar_exact_p(
     b: Union[int, np.ndarray], c: Union[int, np.ndarray]
 ) -> Union[float, np.ndarray]:
-    """Compute two-sided exact McNemar p-values.
+    """Return two-sided exact conditional McNemar p-values.
 
     Returns 1.0 when there are no discordant pairs.
 
     Args:
         b: First discordant count.
         c: Second discordant count.
-
-    Returns:
-        Exact two-sided conditional p-values.
     """
     nd = b + c
     # NumPy evaluates both branches.
@@ -142,7 +139,7 @@ def reject_rate(stat: np.ndarray, alpha: float, df: int) -> float:
 
 
 def gcmh_stat(succ: np.ndarray, n_per_stratum: int) -> np.ndarray:
-    """Compute generalized-CMH statistics for ``N_RUNGS``-rung families.
+    """Return generalized-CMH statistics for ``N_RUNGS``-rung families.
 
     Uniform rung and stratum trials permit the fixed covariance shortcut.
     Singular batches return zero because their residual is zero.
@@ -150,9 +147,6 @@ def gcmh_stat(succ: np.ndarray, n_per_stratum: int) -> np.ndarray:
     Args:
         succ: Success counts with shape ``(n_sims, N_RUNGS, K)``.
         n_per_stratum: Trials per rung and stratum.
-
-    Returns:
-        GCMH statistics.
 
     Raises:
         ValueError: If axis 1 is not length ``N_RUNGS`` or ``n_per_stratum`` is less than 1.
@@ -326,14 +320,11 @@ def load_marks(
 
 
 def common_seeds(marks: CellMarks, *keys: CellKey) -> list[int]:
-    """Return sorted replicate seeds present in every cell of ``keys``.
+    """Return the replicate seeds present in every cell of ``keys``, ascending.
 
     Args:
         marks: Parsed marks from ``load_marks``.
         *keys: Cells to intersect; at least one.
-
-    Returns:
-        Seeds present in every cell, ascending.
     """
     return sorted(set.intersection(*(set(marks.correct[k]) for k in keys)))
 
@@ -368,30 +359,24 @@ def aligned(
 
 
 def seed_diffs(a: np.ndarray, b: np.ndarray, seed_idx: np.ndarray) -> list[int]:
-    """Return one arm difference per seed.
+    """Return one arm difference per unique seed.
 
     Args:
         a: First arm's matched marks.
         b: Second arm's matched marks.
         seed_idx: Replicate index for each matched mark.
-
-    Returns:
-        Arm differences, one per unique seed.
     """
     d = a.astype(np.int64) - b.astype(np.int64)
     return [int(d[seed_idx == s].sum()) for s in np.unique(seed_idx)]
 
 
 def signflip_exact_p(diffs: Iterable[int]) -> float:
-    """Compute an exact seed-level two-sided sign-flip p-value.
+    """Return an exact seed-level two-sided sign-flip p-value.
 
     Seeds, not marks, are independent because harmonic items share a seed.
 
     Args:
         diffs: Per-seed arm differences.
-
-    Returns:
-        Exact two-sided sign-flip p-value.
     """
     diffs = [int(d) for d in diffs]
     dist: dict[int, int] = {0: 1}
@@ -407,15 +392,12 @@ def signflip_exact_p(diffs: Iterable[int]) -> float:
 
 
 def cmh_unpaired_p(a: np.ndarray, b: np.ndarray, harm_idx: np.ndarray) -> float:
-    """Compute continuity-corrected CMH p-value by harmonic stratum.
+    """Return the continuity-corrected 2x2xK CMH p-value by harmonic stratum.
 
     Args:
         a: First arm's matched marks.
         b: Second arm's matched marks.
         harm_idx: Harmonic index for each matched mark.
-
-    Returns:
-        P-value of the continuity-corrected 2x2xK CMH test.
     """
     strata = np.unique(harm_idx)
     if strata.size == 0:

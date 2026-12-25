@@ -42,13 +42,10 @@ DRIFT_TOL = 0.0005
 def build_posterior_contrasts(
     models: Sequence[str], infos: Sequence[str]
 ) -> list[Contrast]:
-    """Build every labelled contrast in the posterior family.
+    """Return label and two condition keys of every posterior-family contrast.
 
     Args:
         infos: Information-arm names.
-
-    Returns:
-        Label and two condition keys for each contrast.
     """
     out = []
     for info in infos:
@@ -72,15 +69,12 @@ def classify(
     r_min: int,
     alpha: float,
 ) -> str:
-    """Classify one contrast as decided, equivalent, or undecided.
+    """Return ``DECIDED``, ``EQUIVALENT``, or ``UNDECIDED`` for one contrast.
 
     Args:
         mei: Minimum effect of interest.
         r_min: Smaller arm's replicate count.
         alpha: Decision threshold.
-
-    Returns:
-        ``DECIDED``, ``EQUIVALENT``, or ``UNDECIDED``.
     """
     if p < alpha:
         return "DECIDED"

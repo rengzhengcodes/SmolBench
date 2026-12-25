@@ -242,7 +242,7 @@ PASSTHROUGH_ENV: tuple[str, ...] = (
 def lane_env(
     lane: Lane, base_env: Optional[Mapping[str, str]] = None
 ) -> dict[str, str]:
-    """Build an isolated lane environment.
+    """Return an isolated lane subprocess environment.
 
     Lane image pins override operator exports, which override `ec2`'s default. Always returns a
     new dict and never mutates `base_env`: across 21 lanes, lane N+1 could otherwise inherit lane
@@ -250,9 +250,6 @@ def lane_env(
 
     Args:
         base_env: Source environment; None reads `os.environ`.
-
-    Returns:
-        Lane subprocess environment.
     """
     if base_env is None:
         base_env = os.environ

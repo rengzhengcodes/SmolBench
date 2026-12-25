@@ -164,13 +164,10 @@ def base_experiment_tag() -> str:
 
 
 def find_shared_context_limit(lengths: dict[str, int]) -> int:
-    """Return the single context window shared by every model in `lengths`.
+    """Return the one context-window length shared by every model in `lengths`.
 
     Args:
         lengths: Mapping of model keys to served context-window lengths.
-
-    Returns:
-        The shared context-window length.
 
     Raises:
         SystemExit: If `lengths` is empty or holds more than one distinct value.
