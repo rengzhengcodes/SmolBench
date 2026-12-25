@@ -177,12 +177,9 @@ def _sustained_crossing(curve: dict[int, float], target: float) -> Optional[int]
     Returns:
         Smallest sustaining R, or ``None`` when `curve` ends below `target`.
     """
-    needed = None
-    for n_reps in range(MAX_REPLICATES, 0, -1):
-        if curve[n_reps] < target:
-            break
-        needed = n_reps
-    return needed
+    below = [n_reps for n_reps, power in curve.items() if power < target]
+    needed = 1 + max(below, default=0)
+    return needed if needed <= MAX_REPLICATES else None
 
 
 def fisher_check(
@@ -231,12 +228,13 @@ def _equivalence_power_curve(
     z = norm.isf(alpha)
     cum_a = _cumulative_successes(rng, common, n_sims)
     cum_b = _cumulative_successes(rng, common, n_sims)
-    # Successes pooled over harmonics at every R: shape ``(n_sims, MAX_REPLICATES)``.
-    total = np.arange(1, MAX_REPLICATES + 1) * N_HARMONICS
-    adj_a = (cum_a.sum(axis=2, dtype=np.int64) + 1) / (total + 2)
-    adj_b = (cum_b.sum(axis=2, dtype=np.int64) + 1) / (total + 2)
+    # Adjusted trials at every R; the successes are pooled over harmonics to
+    # match, which leaves shape ``(n_sims, MAX_REPLICATES)``.
+    n = np.arange(1, MAX_REPLICATES + 1) * N_HARMONICS + 2
+    adj_a = (cum_a.sum(axis=2, dtype=np.int64) + 1) / n
+    adj_b = (cum_b.sum(axis=2, dtype=np.int64) + 1) / n
     diff = adj_a - adj_b
-    se = np.sqrt(adj_a * (1 - adj_a) / (total + 2) + adj_b * (1 - adj_b) / (total + 2))
+    se = np.sqrt(adj_a * (1 - adj_a) / n + adj_b * (1 - adj_b) / n)
     power = ((diff + z * se < delta) & (diff - z * se > -delta)).mean(axis=0)
     return dict(zip(range(1, MAX_REPLICATES + 1), power.tolist()))
 
@@ -379,33 +377,37 @@ def fmt_r(r: Optional[int]) -> str:
 
 
 def _print_sizing_table(
-    sections: list[tuple[Optional[str], list[_SizingResult]]], outcomes: CellVectors
+    rows: list[_SizingResult], outcomes: CellVectors, captions: Mapping[int, str]
 ) -> None:
-    """Print the sizing column header, then each ``(caption, rows)`` section.
+    """Print the sizing column header, then one line per contrast.
 
     Args:
-        sections: Captioned row groups; ``None`` prints the rows without a caption.
         outcomes: Pilot 0/1 marks keyed by ``(model, info)`` cell, for the rates column.
+        captions: Row index -> caption printed above that row, or after the
+            last row when there are fewer.
     """
-    label_w = max(len(name) for _, rows in sections for name, *_ in rows)
+    label_w = max(len(name) for name, *_ in rows)
     header = (
         f"{'contrast':{label_w}s} {'rates':13s} "
         f"{f'R({SIZING_PCT})':>7s} {f'R({POWER_TARGETS[1]:.0%})':>7s} "
         f"{f'R{SIZING_PCT} pooled':>11s} {'extra questions':>15s}"
     )
     print(f"{header}\n{'-' * len(header)}")
-    for caption, rows in sections:
-        if caption is not None:
+    for i, row in enumerate(rows):
+        if i in captions:
+            print(captions[i])
+        name, key_a, key_b, needed, needed_pooled = row
+        r80, r90 = needed[SIZING_TARGET], needed[POWER_TARGETS[1]]
+        # Questions beyond the pilot run: (R - 1) more runs of N_HARMONICS each.
+        extra = "n/a" if r80 is None else str((r80 - 1) * N_HARMONICS)
+        obs = f"{outcomes[key_a].mean():.2f} vs {outcomes[key_b].mean():.2f}"
+        print(
+            f"{name:{label_w}s} {obs:13s} {fmt_r(r80):>7s} {fmt_r(r90):>7s} "
+            f"{fmt_r(needed_pooled[SIZING_TARGET]):>11s} {extra:>15s}"
+        )
+    for i, caption in captions.items():
+        if i >= len(rows):
             print(caption)
-        for name, key_a, key_b, needed, needed_pooled in rows:
-            r80, r90 = needed[SIZING_TARGET], needed[POWER_TARGETS[1]]
-            # Questions beyond the pilot run: (R - 1) more runs of N_HARMONICS each.
-            extra = "n/a" if r80 is None else str((r80 - 1) * N_HARMONICS)
-            obs = f"{outcomes[key_a].mean():.2f} vs {outcomes[key_b].mean():.2f}"
-            print(
-                f"{name:{label_w}s} {obs:13s} {fmt_r(r80):>7s} {fmt_r(r90):>7s} "
-                f"{fmt_r(needed_pooled[SIZING_TARGET]):>11s} {extra:>15s}"
-            )
     print()
 
 
@@ -489,19 +491,13 @@ def render_primary_contrasts_table(data: dict, outcomes: CellVectors) -> None:
     """Print the PRIMARY sizing table `primary_contrasts_table` returns."""
     results = data["results"]
     print(f"Tier 2 -- PRIMARY pairwise contrasts ({N_PRIMARY} tests):")
-    _print_sizing_table(
-        [
-            (
-                "-- ladder contrasts (within family, across rungs) --",
-                results[:N_LADDER_CONTRASTS],
-            ),
-            (
-                "\n-- info-arm contrasts (within model, across info types) --",
-                results[N_LADDER_CONTRASTS:],
-            ),
-        ],
-        outcomes,
-    )
+    captions = {
+        0: "-- ladder contrasts (within family, across rungs) --",
+        N_LADDER_CONTRASTS: (
+            "\n-- info-arm contrasts (within model, across info types) --"
+        ),
+    }
+    _print_sizing_table(results[:], outcomes, captions)
 
 
 def render_omnibus_gates(rates: CellVectors, r_star: int) -> None:
@@ -536,7 +532,7 @@ def render_secondary_contrasts_table(
         f"Tier 3 -- SECONDARY pairwise contrasts ({N_SECONDARY} tests, "
         f"cross-family, size-matched, intens only):"
     )
-    _print_sizing_table([(None, results)], outcomes)
+    _print_sizing_table(results, outcomes, {})
 
 
 def render_recommended_replicates(primary: dict) -> None:

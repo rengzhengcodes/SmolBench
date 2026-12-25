@@ -87,10 +87,9 @@ def mcnemar_exact_p(
     nd = b + c
     # NumPy evaluates both branches.
     p = 2.0 * binom.cdf(np.minimum(b, c), np.maximum(nd, 1), 0.5)
-    # Doubling the one-sided tail exceeds 1 when b == c.
-    p = np.where(nd == 0, 1.0, np.clip(p, 0.0, 1.0))
-    # Preserve scalar output for serialization.
-    return p[()] if p.ndim == 0 else p
+    # Doubling the one-sided tail exceeds 1 when b == c. Indexing with ()
+    # preserves scalar output for serialization.
+    return np.where(nd == 0, 1.0, np.minimum(p, 1.0))[()]
 
 
 def cmh_stat(
@@ -188,7 +187,7 @@ def gcmh_stat(succ: np.ndarray, n_per_stratum: int) -> np.ndarray:
 def build_primary_contrasts() -> list[Contrast]:
     """Build PRIMARY ladder and information contrasts.
 
-    Keep ladder contrasts first: the report and multiplicity_sim's PART 4 slice at that boundary.
+    Keep ladder contrasts first: the report and multiplicity_sim's PART 4 split at that boundary.
     """
     ladders = [
         (
@@ -224,33 +223,6 @@ def build_secondary_contrasts() -> list[Contrast]:
     ]
 
 
-def _stepup(ok: np.ndarray) -> np.ndarray:
-    """Reject every sorted position at or below the last threshold-satisfying one.
-
-    Args:
-        ok: Threshold-satisfied mask in sorted-p order, one family per row.
-
-    Returns:
-        Rejection mask in sorted-p order.
-    """
-    return np.logical_or.accumulate(ok[:, ::-1], axis=1)[:, ::-1]
-
-
-def _unsort(rejected: np.ndarray, order: np.ndarray) -> np.ndarray:
-    """Scatter a sorted-position mask back to the input column order.
-
-    Args:
-        rejected: Rejection mask in sorted-p order.
-        order: The ``np.argsort(pv, axis=1)`` indices that produced that order.
-
-    Returns:
-        Rejection mask in input column order.
-    """
-    out = np.zeros_like(rejected)
-    np.put_along_axis(out, order, rejected, axis=1)
-    return out
-
-
 def apply_corrections(pv: np.ndarray, alpha: float) -> dict[str, np.ndarray]:
     """Apply Bonferroni, Holm, Hochberg, and BH corrections.
 
@@ -273,16 +245,22 @@ def apply_corrections(pv: np.ndarray, alpha: float) -> dict[str, np.ndarray]:
     if pv.ndim != 2:
         raise ValueError(f"pv must be two-dimensional, got shape {pv.shape}")
     m = pv.shape[1]
-    order = np.argsort(pv, axis=1)
-    sortedp = np.take_along_axis(pv, order, axis=1)
+    sortedp = np.sort(pv, axis=1)
     ranks = np.arange(1, m + 1)
-    # Holm steps down and Hochberg steps up through the same thresholds.
+    # Holm steps down and Hochberg steps up through the same thresholds: Holm
+    # rejects below the smallest p that misses its threshold, a step-up method
+    # up to the largest p that meets its own. fmin skips NaN p-values.
     fwer_ok = sortedp <= alpha / (m - ranks + 1)
+    bh_ok = sortedp <= alpha * ranks / m
+    missed = np.where(fwer_ok, np.inf, sortedp)
+    holm = np.fmin.reduce(missed, axis=1, initial=np.inf)
+    hochberg = np.where(fwer_ok, sortedp, -np.inf).max(axis=1, initial=-np.inf)
+    bh = np.where(bh_ok, sortedp, -np.inf).max(axis=1, initial=-np.inf)
     return {
         "Bonferroni": pv <= alpha / m,
-        "Holm": _unsort(np.logical_and.accumulate(fwer_ok, axis=1), order),
-        "Hochberg": _unsort(_stepup(fwer_ok), order),
-        "BH": _unsort(_stepup(sortedp <= alpha * ranks / m), order),
+        "Holm": pv < holm[:, None],
+        "Hochberg": pv <= hochberg[:, None],
+        "BH": pv <= bh[:, None],
     }
 
 
@@ -416,8 +394,6 @@ def signflip_exact_p(diffs: Iterable[int]) -> float:
         Exact two-sided sign-flip p-value.
     """
     diffs = [int(d) for d in diffs]
-    if not diffs:
-        return 1.0
     dist: dict[int, int] = {0: 1}
     for d in diffs:
         nxt: dict[int, int] = defaultdict(int)

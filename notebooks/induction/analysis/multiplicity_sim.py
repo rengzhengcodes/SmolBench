@@ -265,14 +265,11 @@ def part3(rng: np.random.Generator, n_sims: int = 200000, chunk: int = 20000) ->
         phis = []
         while done < n_sims:
             s = min(chunk, n_sims - done)
-            u_a = rng.standard_normal((s, N_REPLICATES, 1), dtype=np.float32)
-            u_b = (
-                u_a
-                if variant == "shared"
-                else rng.standard_normal((s, N_REPLICATES, 1), dtype=np.float32)
-            )
-            ea = rng.standard_normal((s, N_REPLICATES, N_HARMONICS), dtype=np.float32)
-            eb = rng.standard_normal((s, N_REPLICATES, N_HARMONICS), dtype=np.float32)
+            normal = functools.partial(rng.standard_normal, dtype=np.float32)
+            u_a = normal((s, N_REPLICATES, 1))
+            u_b = u_a if variant == "shared" else normal((s, N_REPLICATES, 1))
+            ea = normal((s, N_REPLICATES, N_HARMONICS))
+            eb = normal((s, N_REPLICATES, N_HARMONICS))
             w1, w2 = np.sqrt(icc), np.sqrt(1.0 - icc)
             ma = (w1 * u_a + w2 * ea) < thr
             mb = (w1 * u_b + w2 * eb) < thr
@@ -394,7 +391,7 @@ def _paired_powers(
 
     Item-level McNemar assumes independent marks, so it is anticonservative
     at ``icc > 0`` (PART 3); the study's primary test uses seed-level sign-flips.
-    Disabling diagnostics preserves powers and avoids costly float upcasts.
+    Disabling diagnostics leaves both powers unchanged and saves time.
 
     Args:
         p_a: Arm A marginal mark rate.
@@ -415,9 +412,9 @@ def _paired_powers(
     if not stats:
         # ``None`` distinguishes unmeasured diagnostics from zero.
         return *powers, None, None
-    xa, xb = ma.astype(np.float64), mb.astype(np.float64)
-    va, vb = xa.mean() * (1 - xa.mean()), xb.mean() * (1 - xb.mean())
-    phi = ((xa * xb).mean() - xa.mean() * xb.mean()) / np.sqrt(max(va * vb, 1e-12))
+    ra, rb = ma.mean(), mb.mean()
+    va, vb = ra * (1 - ra), rb * (1 - rb)
+    phi = ((ma & mb).mean() - ra * rb) / np.sqrt(max(va * vb, 1e-12))
     return *powers, float(phi), float((ma == mb).mean())
 
 
@@ -510,64 +507,6 @@ def _pairing_gain_rows(
     return rows
 
 
-def _null_calibration(
-    rng: np.random.Generator, icc: float, null_sims: int
-) -> dict[float, dict[str, float]]:
-    """Compute unpaired and item-McNemar Type-I rates under the null, printed as computed.
-
-    Args:
-        icc: Within-replicate latent correlation of the simulated marks.
-        null_sims: Simulations per rho.
-
-    Returns:
-        Mapping from rho to ``unpaired_t1`` and ``mcnemar_t1`` at ``p_a = p_b = 0.90``.
-    """
-    nulls = {}
-    for rho in (0.0, 0.5, 0.9):
-        # 60000 draws give ~14 expected null rejections at ALPHA_PRIMARY,
-        # enough to resolve the McNemar inflation.
-        u, p = _paired_powers(
-            0.90, 0.0, rho, N_REPLICATES, null_sims, rng, stats=False, icc=icc
-        )[:2]
-        nulls[rho] = {"unpaired_t1": u, "mcnemar_t1": p}
-        _log(f"  icc={icc} NULL rho={rho}: unpaired T1={u:.6f} mcnemar T1={p:.6f}")
-    return nulls
-
-
-def _simulated_design_effect(
-    rng: np.random.Generator, icc: float, n_sims: int
-) -> Optional[float]:
-    """Compute median measurable design effect of null marks at rho=0.5, printed as computed.
-
-    Args:
-        icc: Within-replicate latent correlation of the simulated marks.
-        n_sims: Simulated datasets the median is taken over.
-
-    Returns:
-        Median of the measurable ratios, or ``None`` when none is measurable.
-    """
-    # Match the null calibration at p_a=p_b=0.90, rho=0.5.
-    ma, mb = paired_marks(0.90, 0.90, 0.5, n_sims, N_REPLICATES, rng, icc=icc)
-    seed_idx = np.repeat(np.arange(N_REPLICATES), N_HARMONICS)
-    harm_idx = np.tile(np.arange(N_HARMONICS), N_REPLICATES)
-    deffs = [
-        design_effect(ma[i].ravel(), mb[i].ravel(), seed_idx, harm_idx)
-        for i in range(n_sims)
-    ]
-    measurable = [d for d in deffs if d is not None]
-    # An unmeasurable block must not report a placeholder number.
-    deff_sim = float(np.median(measurable)) if measurable else None
-    _log(
-        f"  icc={icc} design_effect_simulated: "
-        + (
-            f"{deff_sim:.3f} (median of {len(measurable)}/{n_sims} measurable)"
-            if measurable
-            else f"no measurable ratio in {n_sims} simulations"
-        )
-    )
-    return deff_sim
-
-
 def part2(
     rng: np.random.Generator,
     results_dir: Path,
@@ -583,7 +522,7 @@ def part2(
 
     Args:
         results_dir: Study replicate tree for the measured design effect.
-        n_sims: Main power simulation count.
+        n_sims: Simulations per power row and per design-effect median.
         search_sims: Per-depth equivalent-R search simulation count.
         null_sims: Null-calibration simulation count.
 
@@ -606,17 +545,38 @@ def part2(
         f"(within {EQ_R_TOL}); gaps <= {EQ_R_TOL} are within Monte-Carlo error "
         f"and reported unsearched at R={N_REPLICATES}"
     )
+    seed_idx, harm_idx = np.indices((N_REPLICATES, N_HARMONICS)).reshape(2, -1)
     icc_blocks = {}
     for icc in ICC_GRID:
         _log(f"\n--- PART 2 table, icc={icc} ---")
         # Rows, nulls, then the design effect: the RNG draw order main() checkpoints.
         rows = _pairing_gain_rows(rng, icc, n_sims, search_sims)
-        nulls = _null_calibration(rng, icc, null_sims)
-        deff_sim = _simulated_design_effect(rng, icc, n_sims)
+        # Type-I rates at p_a = p_b = 0.90. 60000 draws give ~14 expected null
+        # rejections at ALPHA_PRIMARY, enough to resolve the McNemar inflation.
+        nulls = {}
+        for rho in (0.0, 0.5, 0.9):
+            u, p, *_ = _paired_powers(
+                0.90, 0.0, rho, N_REPLICATES, null_sims, rng, stats=False, icc=icc
+            )
+            nulls[rho] = {"unpaired_t1": u, "mcnemar_t1": p}
+            _log(f"  icc={icc} NULL rho={rho}: unpaired T1={u:.6f} mcnemar T1={p:.6f}")
+        # The median design effect of the same null at rho = 0.5.
+        ma, mb = paired_marks(0.90, 0.90, 0.5, n_sims, N_REPLICATES, rng, icc=icc)
+        deffs = [
+            design_effect(a.ravel(), b.ravel(), seed_idx, harm_idx)
+            for a, b in zip(ma, mb)
+        ]
+        ratios = [d for d in deffs if d is not None]
+        # An unmeasurable block must not report a placeholder number.
+        deff, text = None, f"no measurable ratio in {n_sims} simulations"
+        if ratios:
+            deff = float(np.median(ratios))
+            text = f"{deff:.3f} (median of {len(ratios)}/{n_sims} measurable)"
+        _log(f"  icc={icc} design_effect_simulated: {text}")
         icc_blocks[str(icc)] = {
             "rows": rows,
             "nulls": nulls,
-            "design_effect_simulated": deff_sim,
+            "design_effect_simulated": deff,
         }
 
     # icc keys are strings: JSON has no float keys.
@@ -688,18 +648,11 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     # MODELS is family-major, so the cells enumerate in the index order of `rates`.
     index = dict(zip(product(MODELS, INFOS), np.ndindex(rates.shape), strict=True))
     contrasts = [(index[a], index[b]) for _, a, b in build_primary_contrasts()]
-    # Raise survives ``-O``; this family sets every correction denominator.
-    if len(contrasts) != N_PRIMARY:
-        raise RuntimeError(
-            f"PART 4 built {len(contrasts)} contrasts but N_PRIMARY = {N_PRIMARY}; "
-            "the simulated Bonferroni alpha would be wrong."
-        )
     true_diff = np.array([abs(rates[a] - rates[b]) for a, b in contrasts])
     is_null = true_diff == 0.0
     n_true = int((~is_null).sum())
     n_true_ladder = int((~is_null[:N_LADDER_CONTRASTS]).sum())
-    ladder_rates = rates.transpose(0, 2, 1).reshape(N_LADDERS, N_RUNGS)
-    ladder_nonflat = ~np.all(ladder_rates == ladder_rates[:, :1], axis=1)
+    ladder_nonflat = np.ptp(rates, axis=1).ravel() > 0  # axis 1: rungs
     _log(
         f"  config: {n_true} true effects ({n_true_ladder} ladder, "
         f"{n_true - n_true_ladder} info-arm) / {int(is_null.sum())} true nulls; "
@@ -715,15 +668,13 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     pv = np.column_stack(
         [cmh_p(succ[:, *a, :], succ[:, *b, :], N_REPLICATES) for a, b in contrasts]
     )
-    trend_p = np.column_stack(
-        [
-            chi2.sf(trend_stat(succ[:, f, :, i, :], N_REPLICATES), df=1)
-            for f, i in np.ndindex(N_FAMILIES, N_INFOS)
-        ]
-    )
+    # trend_stat reads (rung, harmonic) last; one column per (family, info).
+    trend = trend_stat(succ.swapaxes(2, 3), N_REPLICATES).reshape(n_sims, -1)
+    trend_p = chi2.sf(trend, df=1)
     pv_red = np.concatenate([trend_p, pv[:, N_LADDER_CONTRASTS:]], axis=1)
     null_red = np.concatenate([~ladder_nonflat, is_null[N_LADDER_CONTRASTS:]])
-    # PART 5 uses this reduced-family correction denominator.
+    # PART 5 uses this reduced-family correction denominator. A primary
+    # family that is not N_PRIMARY long fails here too. Raise survives ``-O``.
     if pv_red.shape[1] != N_REDUCED:
         raise RuntimeError(
             f"PART 4 built {pv_red.shape[1]} reduced tests but N_REDUCED = {N_REDUCED}; "

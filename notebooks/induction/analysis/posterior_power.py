@@ -113,36 +113,6 @@ def boot_resamples(alpha: float) -> int:
     return BOOT_RESAMPLE_CAP
 
 
-def _bca_bounds(
-    theta_star: np.ndarray, theta_hat: float, jack: np.ndarray, alpha: float
-) -> tuple[float, float, bool]:
-    """Compute BCa interval endpoints.
-
-    Args:
-        theta_star: Bootstrap values.
-        theta_hat: Full-sample value.
-        jack: One value per replicate block.
-        alpha: Two-sided error rate.
-
-    Returns:
-        Lower bound, upper bound, and percentile-fallback flag for undefined z0.
-    """
-    lo_pct, hi_pct = np.percentile(theta_star, [100 * alpha / 2, 100 * (1 - alpha / 2)])
-    prop = float(np.mean(theta_star < theta_hat))
-    if prop <= 0.0 or prop >= 1.0:
-        return float(lo_pct), float(hi_pct), True  # z0 undefined -> percentile
-    z0 = norm.ppf(prop)
-    jbar = jack.mean()
-    num = float(np.sum((jbar - jack) ** 3))
-    den = 6.0 * float(np.sum((jbar - jack) ** 2)) ** 1.5
-    a = num / den if den > 0 else 0.0
-    out = []
-    for z in (norm.ppf(alpha / 2), norm.ppf(1 - alpha / 2)):
-        adj = z0 + (z0 + z) / (1 - a * (z0 + z))
-        out.append(float(np.percentile(theta_star, 100 * norm.cdf(adj))))
-    return out[0], out[1], False
-
-
 def paired_diff_ci(
     a: np.ndarray,
     b: np.ndarray,
@@ -186,9 +156,20 @@ def paired_diff_ci(
     diff = float(hat[0] - hat[1])
     # The BCa acceleration jackknifes replicate blocks.
     jack = (succ.sum(axis=0) - succ) / (size.sum() - size)[:, None]
-    lo, hi, fallback = _bca_bounds(star, diff, jack[:, 0] - jack[:, 1], alpha)
+    jack = jack[:, 0] - jack[:, 1]
+    tails = np.array([alpha / 2, 1 - alpha / 2])
+    prop = float(np.mean(star < diff))
+    fallback = not 0.0 < prop < 1.0  # z0 undefined -> plain percentiles
+    if not fallback:
+        z0 = norm.ppf(prop)
+        dev = jack.mean() - jack
+        den = 6.0 * float(np.sum(dev**2)) ** 1.5
+        accel = float(np.sum(dev**3)) / den if den > 0 else 0.0
+        shifted = z0 + norm.ppf(tails)
+        tails = norm.cdf(z0 + shifted / (1 - accel * shifted))
+    lo, hi = np.percentile(star, 100 * tails)
     se = float(star.std(ddof=1))
-    return {"diff": diff, "lo": lo, "hi": hi, "se": se, "fallback": fallback}
+    return {"diff": diff, "lo": float(lo), "hi": float(hi), "se": se, "fallback": fallback}
 
 
 def verdict(
@@ -275,24 +256,13 @@ def resample_sweep(
         for the first point), and ``expected_tail``.
     """
     rows: list[dict[str, float | int | None]] = []
-    prev: tuple[float, float] | None = None
     for index, n_boot in enumerate(B_GRID):
         ci = paired_diff_ci(a, b, seed_idx, alpha, n_boot, 1000 + index)
-        drift = (
-            None
-            if prev is None
-            else max(abs(ci["lo"] - prev[0]), abs(ci["hi"] - prev[1]))
-        )
-        rows.append(
-            {
-                "B": n_boot,
-                "lo": ci["lo"],
-                "hi": ci["hi"],
-                "drift": drift,
-                "expected_tail": n_boot * alpha / 2,
-            }
-        )
-        prev = (ci["lo"], ci["hi"])
+        row = {"B": n_boot, "lo": ci["lo"], "hi": ci["hi"], "drift": None}
+        if rows:
+            row["drift"] = max(abs(row[k] - rows[-1][k]) for k in ("lo", "hi"))
+        row["expected_tail"] = n_boot * alpha / 2
+        rows.append(row)
     return rows
 
 
