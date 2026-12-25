@@ -20,7 +20,7 @@ Keep these files together: they import each other as siblings. `status.py` and `
 without a run file; `fleet/configs/` holds one for each.
 
 These scripts choose what to run and pass it as job payloads to `smolbench/serving/provider.py`
-(`submit_lanes`, `submit_shards`, `fleet_status`, `teardown_fleet`). The code behind the provider
+(`LaneFleet`, `submit_shards`, `fleet_status`, `teardown_fleet`). The code behind the provider
 does not know which study it runs. It is in `smolbench/hosting/fleet/`:
 
 | Module | What it's for |

@@ -33,7 +33,7 @@ import bedrock_trio as bt  # noqa: E402  pylint: disable=wrong-import-position
 # pylint: disable=wrong-import-position
 from smolbench.io.results_store import format_run_ts, utcnow  # noqa: E402
 from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv  # noqa: E402
-from smolbench.deduction.horn import repro
+from smolbench.deduction.horn import bedrock_sweep, repro
 
 PROBE_DIR = bt.RESULTS_DIR / "cap_probe"
 # Rungs of the probe are kept apart from the rungs of the study runs.
@@ -83,8 +83,6 @@ def run_probe(a: ProbeRun) -> list[dict]:
             max_tokens=a.max_tokens,
         )  # fmt: skip
     else:
-        path = bt.REPO_ROOT / "scripts" / "deduction" / "horn" / "bedrock_sweep.py"
-        bedrock_sweep = bt._load_script("smolbench_horn_bedrock_sweep", path)
         # The id of the published Converse cells, which can differ from the bedrock-mantle id in ``bt.TRIO``.
         bedrock_sweep.run(bedrock_sweep.BedrockRun(
             model=repro.model_entry(a.model)["bedrock_model_id"], spec_key=a.model, region=a.region,

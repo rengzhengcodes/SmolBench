@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 from conftest import chat_completion
 
+from smolbench.deduction.horn import bedrock_sweep
+from smolbench.deduction.horn import sweep as horn_sweep
 from smolbench.deduction.horn.checker import designed_proof
 from smolbench.experiments.run_config import load_run
 from smolbench.deduction.horn.cli import RenderRun, cmd_render
@@ -33,7 +35,7 @@ def _argv(folder, **keys):
 
 @pytest.fixture(scope="module")
 def sweep():
-    return _load("sweep")
+    return horn_sweep
 
 
 @pytest.fixture(scope="module")
@@ -69,8 +71,8 @@ def test_sweep_request_reasoning_split_and_cap_hit(sweep, rung, stub_server, tmp
     stub_server.queue_response(chat_completion(final, reasoning_content=f"try {first}", usage=usage))
     stub_server.default_response = chat_completion(f"<think>try {first}</think>\n{final}", usage=usage)
     args = _args(stub_server.base_url, rung, out, seeds="0", replicates=2, concurrency=1)
-    assert sweep.main([*args, "--dry-run"]) == 0 and not out.exists() and stub_server.requests == []
-    assert sweep.main(args) == 0
+    assert _load("sweep").main([*args, "--dry-run"]) == 0 and not out.exists() and stub_server.requests == []
+    assert _load("sweep").main(args) == 0
     body = stub_server.requests[0]["body"]
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
     assert body["max_tokens"] == 32768 and body["temperature"] == 0.7 and body["stream"] is True
@@ -79,7 +81,7 @@ def test_sweep_request_reasoning_split_and_cap_hit(sweep, rung, stub_server, tmp
     assert [(r["finish_reason"], r["verdict"]) for r in rows] == [("length", "length")] + [("stop", "success")] * 3
     assert rows[0]["content"] == "" and all(r["reasoning_chars"] > 0 for r in rows)
     assert all(r["sampling"]["max_tokens"] == r["max_tokens_sent"] == 32768 for r in rows)
-    assert sweep.main(args) == 0  # a cap hit is a scored cell: nothing is left to send
+    assert _load("sweep").main(args) == 0  # a cap hit is a scored cell: nothing is left to send
     assert len(stub_server.requests) == 4 and _rows(out) == rows
 
 
@@ -96,14 +98,14 @@ def test_concurrent_cells_second_rung_and_torn_tail(sweep, rung, monkeypatch, tm
     rung_b, out = tmp_path / "rung_b", tmp_path / "rows.jsonl"
     shutil.copytree(rung, rung_b)
     for n, directory in enumerate((rung, rung_b), 1):
-        assert sweep.main(_args("http://x", directory, out, replicates=2, concurrency=4)) == 0
+        assert _load("sweep").main(_args("http://x", directory, out, replicates=2, concurrency=4)) == 0
         rows = _rows(out)
         assert len(rows) == len(sent) == 8 * n and {r["verdict"] for r in rows} == {"success"}
         assert len({(r["rung"], r["arm"], r["seed"], r["rep"]) for r in rows}) == 8 * n
     assert {r["rung"] for r in rows} == {"rung_a", "rung_b"}
     with out.open("a") as fh:
         fh.write('{"model": "stub-model", "rung": "x", "arm": "lem", "seed": 0, "re')
-    assert sweep.main(_args("http://x", rung, out, replicates=2)) == 0
+    assert _load("sweep").main(_args("http://x", rung, out, replicates=2)) == 0
     assert _rows(out) == rows and len(sent) == 16
 
 
@@ -153,7 +155,7 @@ def test_abort_is_exception_retried_and_nonzero_exit(sweep, stub_server, tmp_pat
     aborted["choices"][0]["finish_reason"] = "abort"
     stub_server.queue_response(aborted)
     args = _args(stub_server.base_url, rung, out, spec_key="ministral-3-8b", concurrency=1, replicates=1)
-    assert sweep.main(args) == 1
+    assert _load("sweep").main(args) == 1
     rows = _rows(out)
     exc = [r for r in rows if r["verdict"] == "exception"]
     assert exc and all("abort" in r["reason"] for r in exc)
@@ -164,13 +166,13 @@ def test_abort_is_exception_retried_and_nonzero_exit(sweep, stub_server, tmp_pat
     assert all(r["provider_system_prompt"] for r in rows)
     # aborted cells are not done: a rerun sends only them again and, once they stop, exits 0
     n_before = len(stub_server.requests)
-    assert sweep.main(args) == 0
+    assert _load("sweep").main(args) == 0
     assert len(stub_server.requests) == n_before + len(exc)
 
 
 def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(monkeypatch):
     """The token of ``.env`` must be in the environment before the client is built."""
-    bedrock, built = _load("bedrock_sweep"), []
+    bedrock, built = bedrock_sweep, []
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "")
     monkeypatch.setattr("dotenv.load_dotenv", lambda path: monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", f"from {path}"))
     monkeypatch.setattr("boto3.client", lambda service, **kw: built.append(
@@ -183,7 +185,7 @@ def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(monk
 
 
 def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
-    bedrock = _load("bedrock_sweep")
+    bedrock = bedrock_sweep
     rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
     _render(rung, seeds="0,1", arms=["lem"])
     (rung / "s0001" / "lem" / "meta.json").write_text("{torn")
@@ -193,7 +195,7 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
     monkeypatch.setattr(bedrock, "connect", lambda region, _st: BedrockClient(fake, region))
     keys = {"model": "id", "spec_key": "k", "rung_dir": rung, "arms": ["lem"], "out": out, "replicates": 1,
             "context_length": 4000, "extra_fields": {"a": 1}, "concurrency": 1}
-    assert bedrock.main(_argv(tmp_path, **keys)) == 1  # seed 1 does not load
+    assert _load("bedrock_sweep").main(_argv(tmp_path, **keys)) == 1  # seed 1 does not load
     ok, bad = _rows(out)
     head = ["model", "spec_key", "rung", "arm", "seed", "rep", "provider", "sampling", "ts"]
     assert list(ok) == head + [
@@ -223,7 +225,7 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(tmp_path, mon
     keys = {"calib_root": "rungs", "out_dir": tmp_path, "model": "M", "spec_key": "K", "timeout": 9}
     assert calibrate.main(_argv(tmp_path, **keys)) == 0
     ((_, script, *argv),) = commands
-    run = load_run(*argv, _load("bedrock_sweep").BedrockRun)
+    run = load_run(*argv, bedrock_sweep.BedrockRun)
     assert script.endswith("bedrock_sweep.py") and (run.rung_dir, run.spec_key) == ("rungs/calib_m12", "K")
     assert (run.timeout, run.max_tokens, run.replicates, run.arms) == (9, 131072, 1, ["lem"])
     assert (run.concurrency, run.max_retries, run.seeds) == (10, 6, list(range(200, 210)))

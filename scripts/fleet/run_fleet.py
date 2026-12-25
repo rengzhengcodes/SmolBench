@@ -187,16 +187,16 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     preflight(list(lanes.values()))
     logging.info(f"run_fleet: launching against {lane_env.FLEET_IMAGE}.")
-    provider.submit_lanes(
+    fleet = provider.LaneFleet(
         "run_fleet",
         [lane_env.lane_job(lane) for lane in lanes.values()],
         log_dir,
         first_tiers=FIRST_TIERS,
         gated_tiers=GATED_TIERS,
         gate_keys=GATE_MODELS,
-        gate="--no-gate" not in given,
         check=check_cot,
     )
+    fleet.run(gate="--no-gate" not in given)
     return 0
 
 

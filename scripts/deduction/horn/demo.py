@@ -22,14 +22,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Literal
 
-HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parents[2]
-for p in (str(REPO_ROOT), str(HERE)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 # pylint: disable=wrong-import-position
-import sweep  # noqa: E402  (scripts/deduction/horn/sweep.py)
+from smolbench.deduction.horn import sweep  # noqa: E402
 from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.extract import SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.repro import render_rung, report  # noqa: E402

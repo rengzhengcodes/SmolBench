@@ -38,13 +38,13 @@ from ruamel.yaml import YAML
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 # pylint: disable=wrong-import-position
-import bedrock_sweep  # noqa: E402  (same directory; it puts the repository root on sys.path)
-import sweep  # noqa: E402
+# Same directory; it puts the repository root on sys.path.
 from calibration_pick import (  # noqa: E402
     pick,
     read_rows,
     tally,
 )
+from smolbench.deduction.horn import bedrock_sweep, sweep  # noqa: E402
 from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
 
 #: Sweep keys that a calibration run passes on as they are; a null one is left to the sweep's default.

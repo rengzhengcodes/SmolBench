@@ -218,38 +218,6 @@ def _fetch(
     return payload, resolved_revision, None
 
 
-def _rle(items: List[Any]) -> List[Dict[str, Any]]:
-    """Run-length encode a per-layer list into ``[{value, count}, ...]``."""
-    runs: List[Dict[str, Any]] = []
-    for item in items:
-        if runs and runs[-1]["value"] == item:
-            runs[-1]["count"] += 1
-        else:
-            runs.append({"value": item, "count": 1})
-    return runs
-
-
-def _motif(items: List[Any]) -> Optional[Dict[str, Any]]:
-    """Find the shortest repeating motif that tiles ``items`` exactly.
-
-    Reports the motif and multiplier rather than 61 individual layers.
-
-    Returns:
-        ``{"pattern": ..., "repeats": ...}``, or ``None`` for an irregular or
-        empty sequence.
-    """
-    n = len(items)
-    if n == 0:
-        return None
-    for period in range(1, n // 2 + 1):
-        if n % period:
-            continue
-        pattern = items[:period]
-        if all(items[i] == pattern[i % period] for i in range(n)):
-            return {"pattern": pattern, "repeats": n // period}
-    return None
-
-
 def _hoist(config: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """Hoist a multimodal wrapper's ``text_config`` up with any sibling towers.
 
@@ -290,34 +258,6 @@ def _classify(config: Dict[str, Any]) -> Dict[str, Any]:
         if key not in claimed and not key.startswith("_")
     }
     return classified
-
-
-def _layer_view(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Derive the drawable layer sequence: run-length runs plus a motif.
-
-    Normalizes ``layer_types`` and ``hybrid_override_pattern`` to one sequence.
-    """
-    view: Dict[str, Any] = {}
-    layer_types = config.get("layer_types")
-    if isinstance(layer_types, list) and layer_types:
-        view["source"] = "layer_types"
-        view["sequence"] = layer_types
-    else:
-        pattern = config.get("hybrid_override_pattern")
-        if isinstance(pattern, str) and pattern:
-            view["source"] = "hybrid_override_pattern"
-            # Nemotron-H alphabet: M = Mamba-2, * = self-attention, - = MLP.
-            view["sequence"] = list(pattern)
-    sequence = view.get("sequence")
-    if not sequence:
-        return {"source": None}
-    view["length"] = len(sequence)
-    view["runs"] = _rle(sequence)
-    view["motif"] = _motif(sequence)
-    view["counts"] = {
-        value: sequence.count(value) for value in sorted(set(sequence), key=str)
-    }
-    return view
 
 
 def spec_revision(spec: Dict[str, Any]) -> str:
@@ -397,7 +337,6 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
                 "vllm_args": spec.get("vllm_args", []),
             },
             "derived": _classify(hoisted),
-            "layers": _layer_view(hoisted),
             "generation_config": generation,
         }
     return {"fetched_at": fetched_at, "raw": raw, "facts": facts}

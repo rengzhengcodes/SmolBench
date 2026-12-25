@@ -77,7 +77,7 @@ aws = [
     "boto3>=1.43",
     # scripts/smoke/bedrock_smoke.py mints its Bedrock bearer token with this.
     "aws-bedrock-token-generator>=1.0",
-    # scripts/deduction/horn/bedrock_sweep.py reads AWS settings from a .env file.
+    # smolbench/deduction/horn/bedrock_sweep.py reads AWS settings from a .env file.
     "python-dotenv>=1.0.1",
 ]
 

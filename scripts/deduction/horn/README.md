@@ -17,7 +17,8 @@ Each script takes a run file and a run name (see [Run files](../../../README.md#
 The `command` run of `smolbench/deduction/horn/configs/repro.yaml` prints a model's sweep run
 file and command with the ICLR settings.
 
-`sweep.py` keys worth knowing (`EndpointRun` lists them all):
+`sweep.py` keys worth knowing (`EndpointRun` in `smolbench/deduction/horn/sweep.py`
+lists them all):
 
 - `spec_key` selects the roster model's thinking arguments; `thinking: on` or `off`
   overrides them.

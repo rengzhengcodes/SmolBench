@@ -322,7 +322,7 @@ def _reject(mantle, monkeypatch, rejects=lambda n: True):
 
 def _slow_cells(monkeypatch, seconds, before=lambda: None):
     """Make every Horn cell call ``before`` and wait; return the real ``run_cell``."""
-    sweep = bt.load_sweep()
+    sweep = bt.sweep
     run_cell = sweep.run_cell
 
     def cell(*args):
@@ -544,7 +544,7 @@ def test_horn_deadline_passing_mid_run_keeps_started_cells_and_a_rerun_sends_the
     assert len(local) == started and _bucket_lines(fake_s3) == sorted(local)
     assert f"{8 - started} of 8 cells left unstarted" in capsys.readouterr().out
 
-    monkeypatch.setattr(bt.load_sweep(), "run_cell", run_cell)
+    monkeypatch.setattr(bt.sweep, "run_cell", run_cell)
     assert len(_horn_run(rung, out, s3_uri=URI)) == 8 - started
     assert len(mantle.requests) == 8, "the rerun sends exactly the cells the deadline left"
 
@@ -762,7 +762,7 @@ def _ramp_run(mantle, tmp_path, monkeypatch, sleep, **kw):
     Returns the rows and, as each cell began, (cells in flight, seconds since the ramp started).
     """
     rung = _proof_response(mantle, tmp_path, reasoning="plan")
-    sweep, run_cell, clock = bt.load_sweep(), bt.load_sweep().run_cell, bt._ramp_clock
+    sweep, run_cell, clock = bt.sweep, bt.sweep.run_cell, bt._ramp_clock
     started, lock, inflight, seen = [], threading.Lock(), [0], []
 
     def watched_clock():

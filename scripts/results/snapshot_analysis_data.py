@@ -1,6 +1,6 @@
 """Publish an analysis-ready induction snapshot to S3.
 
-Copy into ``<dest>/<leg>/<model>/...`` without modifying sources; matching-size
+Copy into ``<dest>/<source key>`` without modifying sources; matching-size
 objects resume safely. Server-side copying keeps ~4.5 GB across ~55k objects
 off this host. Include superseded, stale, and broken files as the repair audit trail.
 Write ``<dest>/MANIFEST.json`` with computed counts only, no prose.
@@ -43,26 +43,20 @@ def _s3() -> Any:
     return objects.fresh_client()
 
 
-def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, str, str, int]]:
-    """Return ``(leg, model, source_key, size)`` per induction object.
+def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, int]]:
+    """Return ``(key, size)`` of every ``induction/<model>/...`` object.
 
     Excludes ``SKIP_SUBSTRINGS`` and stray objects directly under
     ``induction/``. Keeps ``bucket`` parameterized for redirects.
     """
-    out: List[Tuple[str, str, str, int]] = []
     paginator = client.get_paginator("list_objects_v2")
-    prefix = "induction/"
-    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
-        for obj in page.get("Contents", []):
-            key = obj["Key"]
-            if any(s in key for s in SKIP_SUBSTRINGS):
-                continue
-            rest = key[len(prefix) :]
-            model = rest.split("/", 1)[0]
-            if "/" not in rest:
-                continue  # skip a stray object directly under the prefix
-            out.append(("induction", model, key, obj["Size"]))
-    return out
+    return [
+        (obj["Key"], obj["Size"])
+        for page in paginator.paginate(Bucket=bucket, Prefix="induction/")
+        for obj in page.get("Contents", [])
+        if obj["Key"].count("/") > 1
+        and not any(s in obj["Key"] for s in SKIP_SUBSTRINGS)
+    ]
 
 
 def copy_one(client: Any, bucket: str, src_key: str, dest_key: str, size: int) -> str:
@@ -109,20 +103,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     client = _s3()
     rows = iter_source_keys(client, bucket=bucket)
-    per_model: Dict[Tuple[str, str], Dict[str, int]] = collections.defaultdict(
+    per_model: Dict[str, Dict[str, int]] = collections.defaultdict(
         lambda: {"objects": 0, "bytes": 0}
     )
-    for leg, model, _key, size in rows:
-        per_model[(leg, model)]["objects"] += 1
-        per_model[(leg, model)]["bytes"] += size
+    for key, size in rows:
+        agg = per_model["/".join(key.split("/")[:2])]  # "induction/<model>"
+        agg["objects"] += 1
+        agg["bytes"] += size
 
     total_objects = len(rows)
-    total_bytes = sum(r[3] for r in rows)
+    total_bytes = sum(size for _key, size in rows)
     logging.info(
         f"{total_objects} object(s), {total_bytes/1e9:.2f} GB across "
-        f"{len({m for _l, m in per_model})} model(s), 1 leg -> s3://{bucket}/{run.dest}/"
+        f"{len(per_model)} model(s), 1 leg -> s3://{bucket}/{run.dest}/"
     )
-    for (leg, model), agg in sorted(per_model.items()):
+    for name, agg in sorted(per_model.items()):
+        leg, model = name.split("/")
         logging.info(
             f"  {leg:<10} {model:<30} {agg['objects']:>6} obj  {agg['bytes']/1e6:>9.1f} MB"
         )
@@ -136,11 +132,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     counts = collections.Counter()
     done = 0
 
-    def _one(item: Tuple[str, str, str, int]) -> str:
-        leg, model, key, size = item
-        prefix = "induction/"
-        tail = key[len(prefix) :].split("/", 1)[1]
-        return copy_one(client, bucket, key, f"{run.dest}/{leg}/{model}/{tail}", size)
+    def _one(item: Tuple[str, int]) -> str:
+        key, size = item
+        return copy_one(client, bucket, key, f"{run.dest}/{key}", size)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=run.workers) as pool:
         for result in pool.map(_one, rows):
@@ -172,9 +166,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "copied": counts["copied"],
         "skipped_already_present": counts["skipped"],
         "provenance_docs": counts["provenance"],
-        "per_model": {
-            f"{leg}/{model}": agg for (leg, model), agg in sorted(per_model.items())
-        },
+        "per_model": dict(sorted(per_model.items())),
         "provenance_keys": provenance_keys,
     }
     client.put_object(

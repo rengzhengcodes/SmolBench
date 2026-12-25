@@ -5,7 +5,7 @@ import random
 import pytest
 
 from smolbench.experiments.run_config import load_run, parse_seeds
-from smolbench.deduction.horn import repro
+from smolbench.deduction.horn import bedrock_sweep, repro, sweep
 from smolbench.deduction.horn.render import ARMS
 from smolbench.deduction.horn.stats import contrast, format_p, load_rows, pass_rate
 from tests._paths import REPO_ROOT, load_by_path
@@ -70,7 +70,7 @@ def _printed_run(tmp_path, capsys, **keys):
     config, command = capsys.readouterr().out.split("<<'EOF'\n")[1].split("EOF\n")
     _python, script, file, name = command.split()
     (tmp_path / file).write_text(config)
-    schema = _load("bedrock_sweep").BedrockRun if "bedrock" in script else _load("sweep").EndpointRun
+    schema = bedrock_sweep.BedrockRun if "bedrock" in script else sweep.EndpointRun
     return script, load_run(tmp_path / file, name, schema)
 
 
@@ -124,7 +124,6 @@ def test_report_compares_with_the_published_values(tmp_path):
 
 
 def test_lock_rows_refuses_a_second_writer_and_drops_a_torn_line(tmp_path):
-    sweep = _load("sweep")
     out = tmp_path / "rows.jsonl"
     out.write_text('{"a": 1}\n{"b": ')
     fh = sweep.lock_rows(out)

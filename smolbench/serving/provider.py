@@ -7,7 +7,8 @@ from the state file written by ``provision_spot_instance``.
 
 Every other function is about EC2, whatever INFERENCE_PROVIDER says, and only delegates to
 ``smolbench.hosting``. The instance functions add what that layer may not import: the model's
-deploy spec and the chat client. The fleet functions pass a caller's job payloads on. Code outside
+deploy spec and the chat client. Lanes are started through hosting's own class,
+``LaneFleet``; the fleet functions pass a caller's job payloads on. Code outside
 ``serving`` and ``hosting`` calls these.
 
 Dispatch happens at call time: the env var is read and the backend imported on each call, so a
@@ -232,31 +233,8 @@ def gpu_info(instance_type: str) -> Optional[tuple[str, int]]:
     return instances.gpu_info(instance_type)
 
 
-def submit_lanes(
-    name: str,
-    jobs: Sequence[LaneJob],
-    log_dir: Path,
-    *,
-    first_tiers: Sequence[str],
-    gated_tiers: Sequence[str],
-    gate_keys: Sequence[str],
-    gate: bool,
-    check: Optional[lanes.OutputCheck] = None,
-) -> dict[str, str]:
-    """Run one box per lane until every lane completes or halts, and return the halt reasons.
-
-    See `lanes.LaneFleet` for the arguments; ``gate=False`` launches the gated tiers at once.
-    """
-    fleet = lanes.LaneFleet(
-        name,
-        jobs,
-        log_dir,
-        first_tiers=first_tiers,
-        gated_tiers=gated_tiers,
-        gate_keys=gate_keys,
-        check=check,
-    )
-    return fleet.run(gate=gate)
+#: Supervisor of one box per lane; its ``run`` returns the halt reasons.
+LaneFleet = lanes.LaneFleet
 
 
 def submit_shards(name: str, jobs: Sequence[ShardJob], log_dir: Path) -> dict[str, str]:

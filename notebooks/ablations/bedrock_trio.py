@@ -3,7 +3,7 @@
 The notebook ``bedrock_trio.ipynb`` drives this module. Everything here reuses the
 existing run code: ``serving.bedrock`` (bedrock-mantle, OpenAI-compatible) sends the
 requests, ``ReplicateHarness`` and ``notebooks/induction/run_study.make_quizzes`` run
-the induction study, and ``scripts/deduction/horn/sweep.py`` runs and scores the Horn
+the induction study, and ``smolbench/deduction/horn/sweep.py`` runs and scores the Horn
 cells. This module adds only what Bedrock needs on top: the model roster, a per-model
 endpoint switch, a results store with the released-results layout, and a check that
 every response was reasoned. The induction study also has one opt-in ablation arm,
@@ -37,6 +37,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
+from smolbench.deduction.horn import sweep
 from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.stats import model_key, parse_rows, row_key
 from smolbench.common import Marks
@@ -436,21 +437,22 @@ class ReproLayoutStore(ResultsStore):
         return f"local {self.root}/induction"
 
 
-def _load_script(name: str, path: Path) -> ModuleType:
-    """Import a non-package script by path and cache it under ``sys.modules[name]``."""
+def load_run_study() -> ModuleType:
+    """Import ``notebooks/induction/run_study.py`` for its quiz factory, once.
+
+    The script is not in a package, so it is loaded by path and cached in
+    ``sys.modules``.
+    """
+    name = "smolbench_run_study"
     if name in sys.modules:
         return sys.modules[name]
+    path = REPO_ROOT / "notebooks" / "induction" / "run_study.py"
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def load_run_study() -> ModuleType:
-    """Import ``notebooks/induction/run_study.py`` (not a package) for its quiz factory."""
-    return _load_script("smolbench_run_study", REPO_ROOT / "notebooks" / "induction" / "run_study.py")
 
 
 def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
@@ -872,11 +874,6 @@ def induction_reasoning_report(results_dir: Path = RESULTS_DIR) -> dict[tuple[st
 # --------------------------------------------------------------------------- horn
 
 
-def load_sweep() -> ModuleType:
-    """Import ``scripts/deduction/horn/sweep.py`` (not a package) for its cell runner."""
-    return _load_script("smolbench_horn_sweep", REPO_ROOT / "scripts" / "deduction" / "horn" / "sweep.py")
-
-
 def horn_m(key: str) -> int:
     """Return the model's ICLR chain length."""
     from smolbench.deduction.horn import repro  # pylint: disable=import-outside-toplevel
@@ -1277,7 +1274,6 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         if not 0 < ramp_minutes < float("inf"):
             raise ValueError(f"ramp_minutes must be positive and finite, got {ramp_minutes}")
     push_errors = objects.aws_errors()
-    sweep = load_sweep()
     out = out or horn_rows_path(model.key)
     out.parent.mkdir(parents=True, exist_ok=True)
     st = sweep.Settings(
