@@ -25,7 +25,7 @@ def test_a_shard_terminates_the_instance_of_its_state_file(monkeypatch, tmp_path
     monkeypatch.setattr(s3, "fresh_client", client.fresh)
     plan = shards.ShardPlan(model="m", count=1, types="t", regions="r")
     monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
-    state = tmp_path / ".ec2_state_induction-m-s0of1.json"
+    state = tmp_path / ".ec2_state_induction-scaling-m-s0of1.json"
     state.write_text(json.dumps({"instance_id": "i-ours", "region": "us-east-2"}))
     ShardRun(job=shards.shard_job(plan, 0), log_dir=tmp_path).shutdown()
     assert client.calls == [("fresh_client", {"service": "ec2", "region": "us-east-2"}),

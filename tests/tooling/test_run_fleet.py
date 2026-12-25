@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from conftest import import_run_study
 
 from smolbench.hosting import instances
 from smolbench.hosting import lifecycle as ec2
@@ -300,10 +301,21 @@ def test_shard_env_and_state_file(monkeypatch: pytest.MonkeyPatch) -> None:
     assert no_shard["INDUCTION_STATE_FILE"] == ".ec2_state_x.json"
     assert no_shard["INDUCTION_FORCE_RERUN"] == "0-11"
     name = shards.state_file_for(plan, 2).name
-    assert name == ".ec2_state_induction-gemma-4-12b-s2of3.json"
+    assert name == ".ec2_state_induction-scaling-gemma-4-12b-s2of3.json"
     assert name != laneenv.LANES["gemma-4-12b"].state_file
     assert not name.startswith(".ec2_state_scaling_")
     assert shards.state_file_for(solo, 0).name == ".ec2_state_x.json"
+
+
+def test_a_shards_driver_records_its_box_where_the_supervisor_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under another name, a finished shard's box would keep billing."""
+    monkeypatch.setattr(os, "environ", {**os.environ, "INDUCTION_STATE_FILE": "inherited.json"})
+    plan = shards.ShardPlan(**_SHARDS)
+    driver, exc, _env = import_run_study("induction_run_study_shard", shards.shard_env(plan, 2))
+    assert exc is None, exc
+    driver.EXPERIMENT._apply_env()
+    assert os.environ["EC2_EXPERIMENT_TAG"] == "induction-scaling-gemma-4-12b-s2of3"
+    assert os.environ["EC2_STATE_FILE"] == str(shards.state_file_for(plan, 2))
 
 
 def test_shard_tag_defaults_outside_the_fleet_teardown_blast_radius() -> None:

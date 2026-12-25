@@ -72,8 +72,8 @@ class ShardPlan(RunModel):
 def shard_env(plan: ShardPlan, index: int) -> Dict[str, str]:
     """Build the complete child environment for shard ``index``.
 
-    Preserves the base tag because the driver derives shard tags and state
-    paths.
+    Preserves the base tag because the driver derives shard tags. Names the
+    state file so that an inherited name cannot replace it.
 
     Args:
         index: Zero-based shard index.
@@ -91,21 +91,24 @@ def shard_env(plan: ShardPlan, index: int) -> Dict[str, str]:
         env["INDUCTION_STATE_FILE"] = plan.state_file
     else:
         env["INDUCTION_SHARD"] = f"{index}/{plan.count}"
+        env["INDUCTION_STATE_FILE"] = state_file_for(plan, index).name
     return env
 
 
 def state_file_for(plan: ShardPlan, index: int) -> Path:
     """Return shard ``index``'s EC2 state file path, anchored at the repo root.
 
-    Shards use ``.ec2_state_induction-<model>-s<i>of<n>.json``, mirroring the
-    driver's ``_LANE`` suffix, so state stays separate from fleet tags.
+    Shards use ``.ec2_state_<tag>-<model>-s<i>of<n>.json``, like the driver's own
+    default, so plans with different tags do not share a box.
 
     Args:
         index: Zero-based shard index.
     """
     if plan.no_shard:
         return REPO_ROOT / plan.state_file
-    return REPO_ROOT / f".ec2_state_induction-{plan.model}-s{index}of{plan.count}.json"
+    # The driver reads an empty tag as the study's standalone tag.
+    tag = plan.tag or FLEET.standalone_tag
+    return REPO_ROOT / f".ec2_state_{tag}-{plan.model}-s{index}of{plan.count}.json"
 
 
 def shard_job(plan: ShardPlan, index: int) -> provider.ShardJob:
