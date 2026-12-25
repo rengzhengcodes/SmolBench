@@ -35,6 +35,7 @@ import dataclasses
 import functools
 import json
 import random
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -52,6 +53,8 @@ _RENAME_SALTS = {"disc": 3, "fwd": 5, "tjunk": 7}
 #: Arms in which the trees can be used to reach the goal.
 USABLE_TREE_ARMS = frozenset({"both", "marked-lemma"})
 
+#: The heading line that opens the rule list of a rendered prompt.
+LIBRARY_HEADING = "## Library"
 LEMMA_TAG = "[lemma] "
 MARKED_NOTE = (
     "Rules marked [lemma] are enough: the goal has a proof that uses only [lemma] rules."
@@ -166,16 +169,10 @@ def _filler_line(tok: Tokenizer, target: int, salt: int) -> str:
     def build(n: int) -> str:
         return " ".join(_LOREM[(salt + k) % len(_LOREM)] for k in range(n))
 
-    lo, hi = 1, max(4, target * 2)
+    hi = max(4, target * 2)
     while tok.count(build(hi)) < target:
         hi *= 2
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if tok.count(build(mid)) < target:
-            lo = mid + 1
-        else:
-            hi = mid
-    return build(lo)
+    return build(bisect_left(range(hi), target, lo=1, key=lambda n: tok.count(build(n))))
 
 
 def _tree_renamer(theory: Theory, arm: str, tok: Tokenizer) -> Callable[[Rule], Rule]:
@@ -235,7 +232,7 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
         "## Facts",
         *_fact_lines(theory),
         "",
-        "## Library",
+        LIBRARY_HEADING,
     ]
     ids: dict[str, str] = {}
     lines: list[str] = []

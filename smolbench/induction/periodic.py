@@ -468,36 +468,21 @@ def _largest_fitting_count(
             in the number of lines.
     """
     prev = state.last_fit
-    guess = _FILLER_INITIAL_GUESS if prev is None else prev
-    step = guess if prev is None else 1
+    n = _FILLER_INITIAL_GUESS if prev is None else prev
+    step = n if prev is None else 1
 
-    # Phase 1: bracket. Invariant: f(lo) <= target; f(hi) > target once set.
-    lo, hi = 0, None
-    n = state.ensure(guess)
-    if n < guess and f(n) <= target:
-        return n  # the stream ended below the guess and everything fits
-    if n < guess or f(n) > target:
-        hi = n
-        # Gallop downward from the over-target guess.
-        while True:
-            m = max(hi - step, 0)
-            if f(m) <= target:
-                lo = m
-                break
-            hi = m
-            step *= 2
-    else:
-        lo = n
-        # Gallop upward from the fitting guess.
-        while hi is None:
-            m = state.ensure(lo + step)
-            if m < lo + step and f(m) <= target:
+    # Phase 1: gallop away from the guess, up while the lines fit and down while they do
+    # not, until f(lo) <= target < f(hi).
+    lo = hi = None
+    while lo is None or hi is None:
+        m = state.ensure(n)
+        if f(m) <= target:
+            if m < n:
                 return m  # the stream ended and every line fits
-            if m < lo + step or f(m) > target:
-                hi = m
-            else:
-                lo = m
-                step *= 2
+            lo, n = m, m + step
+        else:
+            hi, n = m, max(m - step, 0)
+        step *= 2
 
     # Phase 2: bisect to the largest fitting count.
     while hi - lo > 1:

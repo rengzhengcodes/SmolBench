@@ -22,13 +22,14 @@ from smolbench.common.quiz import COMPLIANT
 METADATA_TIMEOUT_S: int = 120
 
 
-def metadata_get(url: str, api_key: str, *, check_status: bool) -> Any:
+def metadata_get(url: str, api_key: str, *, check_status: bool, timeout_s: int = METADATA_TIMEOUT_S) -> Any:
     """Fetch a bearer-authenticated metadata JSON body.
 
     Args:
         url: Metadata endpoint URL.
         api_key: Bearer token for the request.
-        check_status: When True, raise before parsing (``list_models``: AWS, EC2).
+        check_status: When True, raise before parsing (``model_ids``).
+        timeout_s: Connect and read timeout, in seconds.
 
     Returns:
         Parsed JSON response body.
@@ -41,11 +42,17 @@ def metadata_get(url: str, api_key: str, *, check_status: bool) -> Any:
     response = requests.get(
         url=url,
         headers={"Authorization": f"Bearer {api_key}"},
-        timeout=METADATA_TIMEOUT_S,
+        timeout=timeout_s,
     )
     if check_status:
         response.raise_for_status()
     return response.json()
+
+
+def model_ids(base_url: str, api_key: str, *, timeout_s: int = METADATA_TIMEOUT_S) -> List[str]:
+    """Return the ``data[].id`` values of ``GET {base_url}/models``; raises as ``metadata_get`` does."""
+    listing = metadata_get(f"{base_url}/models", api_key, check_status=True, timeout_s=timeout_s)
+    return [m["id"] for m in listing.get("data", [])]
 
 
 def collect_stream(response: requests.Response) -> Dict[str, Any]:

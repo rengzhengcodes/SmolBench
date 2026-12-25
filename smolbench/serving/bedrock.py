@@ -33,16 +33,11 @@ Request errors reach the caller unchanged, as ``botocore`` or ``requests`` raise
 import os
 from typing import Any, Tuple
 
-import requests
-
-from smolbench.serving.client import ChatClient, ChatResult, metadata_get
+from smolbench.serving.client import ChatClient, ChatResult, model_ids
 
 AWS_BEDROCK_RETRY_BACKOFF_SECONDS: int = 60
 #: Base URL of a bedrock-mantle path, such as ``/v1`` or ``/openai/v1``.
 MANTLE_URL: str = "https://bedrock-mantle.{region}.api.aws{path}"
-# Default bedrock-mantle base URL, a format template so ``region`` resolves at
-# CALL time (``_region()``), per the inference path's call-time env policy.
-AWS_BEDROCK_DEFAULT_BASE_URL_TEMPLATE: str = MANTLE_URL.replace("{path}", "/v1")
 # Fallback context window (tokens) when ``AWS_BEDROCK_CONTEXT_LENGTH`` is
 # unset. Bedrock's OpenAI-compatible endpoints don't expose per-model context
 # windows, so this is a conservative soft default.
@@ -59,13 +54,9 @@ def _base_url() -> str:
 
     Uses ``AWS_INFERENCE_BASE_URL`` if set (for example bedrock-runtime's OpenAI
     surface ``https://bedrock-runtime.<region>.amazonaws.com/openai/v1``,
-    gpt-oss only); otherwise formats the bedrock-mantle default with
-    ``_region()``.
+    gpt-oss only); otherwise bedrock-mantle's ``/v1`` path in ``_region()``.
     """
-    return os.getenv(
-        "AWS_INFERENCE_BASE_URL",
-        AWS_BEDROCK_DEFAULT_BASE_URL_TEMPLATE.format(region=_region()),
-    ).rstrip("/")
+    return os.getenv("AWS_INFERENCE_BASE_URL", mantle_url(_region(), "/v1")).rstrip("/")
 
 
 def _api_key() -> str:
@@ -105,8 +96,7 @@ def list_models(model: str = "") -> list[str]:
     Args:
         model: Unused; kept for parity with the EC2 provider.
     """
-    response = metadata_get(f"{_base_url()}/models", _api_key(), check_status=True)
-    return [m["id"] for m in response.get("data", [])]
+    return model_ids(_base_url(), _api_key())
 
 
 _CLIENT = ChatClient(
@@ -139,13 +129,7 @@ def list_mantle_models(region: str, path: str = "/v1") -> list[str]:
 
     Reads ``AWS_BEARER_TOKEN_BEDROCK`` for the bearer token.
     """
-    resp = requests.get(
-        f"{mantle_url(region, path)}/models",
-        headers={"Authorization": f"Bearer {os.environ['AWS_BEARER_TOKEN_BEDROCK']}"},
-        timeout=60,
-    )
-    resp.raise_for_status()
-    return [m["id"] for m in resp.json().get("data", [])]
+    return model_ids(mantle_url(region, path), os.environ["AWS_BEARER_TOKEN_BEDROCK"], timeout_s=60)
 
 
 def mantle_client(

@@ -27,16 +27,15 @@ from pydantic import Field, model_validator
 from ruamel.yaml import YAML
 
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
-from smolbench.experiments.run_config import RunModel, run_from_argv
+from smolbench.experiments.run_config import RunModel, Seeds, parse_seeds, run_from_argv
 
-from .cli import Seeds, build_theory, parse_seeds, write_seed
+from .cli import build_theory, write_seed
 from .render import ARMS, Tokenizer
-from .stats import arm_order, contrast, format_p, load_rows, pass_rate
+from .stats import DELTAS, arm_order, contrast, format_p, load_rows, parse_rows, pass_rate
 
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
 #: Files of one theory that the digest covers, relative to ``<rung>/s<seed>/``.
 ARM_FILES = ("prompt.md", "system.md", "meta.json")
-DELTAS = (("lem", "both"), ("pad", "both"), ("disc", "both"))
 SWEEP = "scripts/deduction/horn/sweep.py"
 BEDROCK_SWEEP = "scripts/deduction/horn/bedrock_sweep.py"
 
@@ -71,12 +70,10 @@ def verify_rung(rung: Path, m: int, seeds: list[int] | None = None) -> list[str]
             problems.append(f"s{s:04d}: missing")
         else:
             try:
-                got = seed_digest(sd)
+                if seed_digest(sd) != recorded[str(s)]:
+                    problems.append(f"s{s:04d}: digest differs from the served rung")
             except FileNotFoundError as err:
                 problems.append(f"s{s:04d}: {err.filename} missing")
-                continue
-            if got != recorded[str(s)]:
-                problems.append(f"s{s:04d}: digest differs from the served rung")
     return problems
 
 
@@ -95,22 +92,17 @@ def check_data(data: Path) -> list[str]:
         if not path.exists():
             problems.append(f"{rel}: missing")
             continue
-        h = hashlib.sha256()
         with path.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        if h.hexdigest() != info["sha256"]:
-            problems.append(f"{rel}: checksum differs from the MANIFEST")
+            if hashlib.file_digest(fh, "sha256").hexdigest() != info["sha256"]:
+                problems.append(f"{rel}: checksum differs from the MANIFEST")
     for rung, info in manifest.get("prompts", {}).items():
         for seed, digest in info["digests"].items():
             rel = f"horn/prompts/{rung}/s{int(seed):04d}"
             try:
-                got = seed_digest(data / rel, tuple(info["arms"]))
+                if seed_digest(data / rel, tuple(info["arms"])) != digest:
+                    problems.append(f"{rel}: digest differs from the MANIFEST")
             except FileNotFoundError as err:
                 problems.append(f"{rel}: {Path(err.filename).name} missing")
-                continue
-            if got != digest:
-                problems.append(f"{rel}: digest differs from the MANIFEST")
     return problems
 
 
@@ -221,12 +213,8 @@ def _scorings(paths: list[Path]) -> list[str]:
     """Return scoring modes found in `paths` (rows without the field default to `iclr`)."""
     found: set[str] = set()
     for path in paths:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                try:
-                    found.add(json.loads(line).get("scoring") or "iclr")
-                except json.JSONDecodeError:
-                    continue
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        found.update(r.get("scoring") or "iclr" for r in parse_rows(lines))
     return sorted(found) or ["iclr"]
 
 

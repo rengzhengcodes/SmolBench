@@ -32,124 +32,120 @@ _RAW_PATH = _HERE / "arch_configs_raw.json"
 _FACTS_PATH = _HERE / "arch_facts.json"
 _FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "roster_configs.json"
 
-# Group known keys; retain unknown keys under ``unclassified``.
-
-_SHAPE_KEYS = (
-    "model_type",
-    "num_hidden_layers",
-    "hidden_size",
-    "intermediate_size",
-    "vocab_size",
-    "tie_word_embeddings",
-    "torch_dtype",
-    "dtype",
-    "hidden_act",
-    "hidden_activation",
-    "mlp_hidden_act",
-    "hidden_size_per_layer_input",
-    "use_double_wide_mlp",
-    "num_experts_per_layer_input",
-    "rms_norm_eps",
-    "layer_norm_epsilon",
-    "final_logit_softcapping",
-    "attn_logit_softcapping",
-)
-
-_ATTENTION_KEYS = (
-    "num_attention_heads",
-    "num_key_value_heads",
-    "head_dim",
-    "global_head_dim",
-    "num_global_key_value_heads",
-    "attention_bias",
-    "attention_dropout",
-    "attn_output_gate",
-    "attention_k_eq_v",
-    "sliding_window",
-    "layer_types",
-    "full_attention_interval",
-    "num_kv_shared_layers",
-    "use_qk_norm",
-    "qk_layernorm",
-    "sliding_window_pattern",
-    "attention_chunk_size",
-    "use_bidirectional_attention",
-    "linear_num_key_heads",
-    "linear_num_value_heads",
-    "linear_key_head_dim",
-    "linear_value_head_dim",
-    "linear_conv_kernel_dim",
-    "decoder_sparse_step",
-)
-
-_MLA_KEYS = (
-    "q_lora_rank",
-    "kv_lora_rank",
-    "qk_nope_head_dim",
-    "qk_rope_head_dim",
-    "v_head_dim",
-    "qk_head_dim",
-    "index_head_dim",
-    "index_n_heads",
-    "index_topk",
-)
-
-_ROPE_KEYS = (
-    "rope_theta",
-    "rope_scaling",
-    "rope_parameters",
-    "rope_local_base_freq",
-    "partial_rotary_factor",
-    "max_position_embeddings",
-    "rope_traditional",
-    "no_rope_layers",
-    "nope_layer_interval",
-)
-
-_MOE_KEYS = (
-    "num_experts",
-    "n_routed_experts",
-    "num_local_experts",
-    "num_experts_per_tok",
-    "top_k_experts",
-    "n_shared_experts",
-    "shared_expert_intermediate_size",
-    "moe_intermediate_size",
-    "expert_intermediate_size",
-    "moe_layer_freq",
-    "first_k_dense_replace",
-    "norm_topk_prob",
-    "scoring_func",
-    "topk_method",
-    "n_group",
-    "topk_group",
-    "routed_scaling_factor",
-    "router_aux_loss_coef",
-    "enable_moe_block",
-    "num_nextn_predict_layers",
-    "mtp_num_layers",
-    "use_grouped_topk",
-    "n_group_experts",
-)
-
-_SSM_KEYS = (
-    "hybrid_override_pattern",
-    "mamba_num_heads",
-    "mamba_head_dim",
-    "ssm_state_size",
-    "conv_kernel",
-    "n_groups",
-    "expand",
-    "chunk_size",
-    "time_step_rank",
-    "time_step_min",
-    "time_step_max",
-    "time_step_floor",
-    "use_mamba_kernels",
-    "mamba_hidden_act",
-    "mamba_proj_bias",
-    "use_conv_bias",
-)
+#: Section of a ``derived`` record -> the config keys it holds.
+_SECTIONS: Dict[str, Tuple[str, ...]] = {
+    "shape": (
+        "model_type",
+        "num_hidden_layers",
+        "hidden_size",
+        "intermediate_size",
+        "vocab_size",
+        "tie_word_embeddings",
+        "torch_dtype",
+        "dtype",
+        "hidden_act",
+        "hidden_activation",
+        "mlp_hidden_act",
+        "hidden_size_per_layer_input",
+        "use_double_wide_mlp",
+        "num_experts_per_layer_input",
+        "rms_norm_eps",
+        "layer_norm_epsilon",
+        "final_logit_softcapping",
+        "attn_logit_softcapping",
+    ),
+    "attention": (
+        "num_attention_heads",
+        "num_key_value_heads",
+        "head_dim",
+        "global_head_dim",
+        "num_global_key_value_heads",
+        "attention_bias",
+        "attention_dropout",
+        "attn_output_gate",
+        "attention_k_eq_v",
+        "sliding_window",
+        "layer_types",
+        "full_attention_interval",
+        "num_kv_shared_layers",
+        "use_qk_norm",
+        "qk_layernorm",
+        "sliding_window_pattern",
+        "attention_chunk_size",
+        "use_bidirectional_attention",
+        "linear_num_key_heads",
+        "linear_num_value_heads",
+        "linear_key_head_dim",
+        "linear_value_head_dim",
+        "linear_conv_kernel_dim",
+        "decoder_sparse_step",
+    ),
+    "mla": (
+        "q_lora_rank",
+        "kv_lora_rank",
+        "qk_nope_head_dim",
+        "qk_rope_head_dim",
+        "v_head_dim",
+        "qk_head_dim",
+        "index_head_dim",
+        "index_n_heads",
+        "index_topk",
+    ),
+    "positional": (
+        "rope_theta",
+        "rope_scaling",
+        "rope_parameters",
+        "rope_local_base_freq",
+        "partial_rotary_factor",
+        "max_position_embeddings",
+        "rope_traditional",
+        "no_rope_layers",
+        "nope_layer_interval",
+    ),
+    "moe": (
+        "num_experts",
+        "n_routed_experts",
+        "num_local_experts",
+        "num_experts_per_tok",
+        "top_k_experts",
+        "n_shared_experts",
+        "shared_expert_intermediate_size",
+        "moe_intermediate_size",
+        "expert_intermediate_size",
+        "moe_layer_freq",
+        "first_k_dense_replace",
+        "norm_topk_prob",
+        "scoring_func",
+        "topk_method",
+        "n_group",
+        "topk_group",
+        "routed_scaling_factor",
+        "router_aux_loss_coef",
+        "enable_moe_block",
+        "num_nextn_predict_layers",
+        "mtp_num_layers",
+        "use_grouped_topk",
+        "n_group_experts",
+    ),
+    "ssm": (
+        "hybrid_override_pattern",
+        "mamba_num_heads",
+        "mamba_head_dim",
+        "ssm_state_size",
+        "conv_kernel",
+        "n_groups",
+        "expand",
+        "chunk_size",
+        "time_step_rank",
+        "time_step_min",
+        "time_step_max",
+        "time_step_floor",
+        "use_mamba_kernels",
+        "mamba_hidden_act",
+        "mamba_proj_bias",
+        "use_conv_bias",
+    ),
+}
 
 #: Keys that carry no architectural signal: token ids, plumbing, HF bookkeeping.
 _IGNORED_KEYS = frozenset(
@@ -281,24 +277,13 @@ def _hoist(config: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
 
 
 def _classify(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Group a hoisted config's keys into structural sections."""
-    groups = {
-        "shape": _SHAPE_KEYS,
-        "attention": _ATTENTION_KEYS,
-        "mla": _MLA_KEYS,
-        "positional": _ROPE_KEYS,
-        "moe": _MOE_KEYS,
-        "ssm": _SSM_KEYS,
+    """Group a hoisted config's keys by ``_SECTIONS``; unknown keys go to ``unclassified``."""
+    classified: Dict[str, Any] = {
+        section: {key: config[key] for key in keys if key in config}
+        for section, keys in _SECTIONS.items()
     }
-    classified: Dict[str, Any] = {name: {} for name in groups}
-    claimed = set(_IGNORED_KEYS)
-    for name, keys in groups.items():
-        for key in keys:
-            if key in config:
-                classified[name][key] = config[key]
-                claimed.add(key)
     classified["quantization"] = config.get("quantization_config")
-    claimed.add("quantization_config")
+    claimed = _IGNORED_KEYS.union({"quantization_config"}, *_SECTIONS.values())
     classified["unclassified"] = {
         key: value
         for key, value in config.items()
@@ -386,11 +371,10 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
         detail = "" if error is None else f"  <- {error}"
         print(f"{status}  {spec_key:<28} {repo}{detail}", flush=True)
 
+        # Every record keeps both SHAs so cross_check can report moved or deleted pins.
+        identity = {"repo": repo, "pinned_revision": pinned, "revision": revision}
         raw[spec_key] = {
-            "repo": repo,
-            # Keep both SHAs to detect moved or deleted pins.
-            "pinned_revision": pinned,
-            "revision": revision,
+            **identity,
             "fetched_at": fetched_at,
             "config": config,
             "config_error": error,
@@ -398,20 +382,12 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
             "generation_config_error": generation_error,
         }
         if config is None:
-            # Keep ``revision`` so cross_check reports missing pins.
-            facts[spec_key] = {
-                "repo": repo,
-                "pinned_revision": pinned,
-                "revision": revision,
-                "error": error,
-            }
+            facts[spec_key] = {**identity, "error": error}
             continue
 
         hoisted, siblings = _hoist(config)
         facts[spec_key] = {
-            "repo": repo,
-            "pinned_revision": pinned,
-            "revision": revision,
+            **identity,
             "fetched_at": fetched_at,
             "architecture": (config.get("architectures") or [None])[0],
             "wrapper_towers": siblings,

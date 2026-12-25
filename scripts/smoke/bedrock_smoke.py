@@ -1,7 +1,7 @@
 """Run a Bedrock-mantle live smoke test: list_models plus one seeded evaluate.
 
 Checks ``smolbench/serving/bedrock.py`` end to end: ``list_models``, the
-call-time formatting of ``AWS_BEDROCK_DEFAULT_BASE_URL_TEMPLATE``,
+default bedrock-mantle base URL built at call time,
 ``get_model_context_length``'s env-or-default path, and one seeded inference
 round trip.
 """

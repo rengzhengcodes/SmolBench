@@ -27,7 +27,7 @@ import horn_reasoning_figure  # noqa: E402
 import horn_results  # noqa: E402
 import horn_routes  # noqa: E402
 
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.extract import SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.repro import check_data  # noqa: E402
 
@@ -36,8 +36,8 @@ class FiguresRun(RunModel):
     """The keys of this script."""
 
     #: The released results folder.
-    data: horn_results.FilePath
-    out: horn_results.FilePath = horn_results.OUT
+    data: FilePath
+    out: FilePath = horn_results.OUT
     scoring: Annotated[list[Literal[SCORING_MODES]], Field(min_length=1)] = list(SCORING_MODES)
     #: Do not verify the MANIFEST checksums.
     skip_check: bool = False

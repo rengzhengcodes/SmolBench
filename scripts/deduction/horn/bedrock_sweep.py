@@ -81,20 +81,7 @@ class BedrockRun(sweep.SweepRun):
 def run(a: BedrockRun, dry_run: bool = False) -> int:
     """Run one Bedrock sweep and return the exit code of `sweep.run_sweep`."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    st = sweep.Settings(
-        model=a.model,
-        spec_key=a.spec_key or a.model,
-        extra_args={
-            "max_tokens": a.max_tokens,
-            "temperature": a.temperature,
-            "extra_fields": a.extra_fields,
-        },
-        context_length=a.context_length,
-        timeout=a.timeout,
-        max_retries=a.max_retries,
-        system_prompt=None,
-        scoring=a.scoring,
-    )
+    st = a.settings({"extra_fields": a.extra_fields})
     return sweep.run_sweep(a, st, lambda: connect(a.region, st), run_cell, dry_run=dry_run)
 
 

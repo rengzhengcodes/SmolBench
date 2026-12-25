@@ -99,24 +99,23 @@ _MAX_ANSWER_DIGITS = 40
 _TOF_TOKEN = re.compile(r"\b(true|false)\b", re.IGNORECASE)
 _INT = re.compile(r"-?\d+")
 _ANSWER_LEAD = re.compile(r"answer\s*[:\-=]*\s*\**\s*", re.IGNORECASE)
-_TERMINAL_TOF = re.compile(
-    r"(?:answer\s*[:\-=]*\s*)?\**\s*(true|false)\s*[.!*\"'`]*\s*$", re.IGNORECASE
-)
-_TERMINAL_YES_NO = re.compile(
-    r"(?:answer\s*[:\-=]*\s*)?\**\s*(yes|no)\s*[.!*\"'`]*\s*$", re.IGNORECASE
-)
-_TERMINAL_INT = re.compile(
-    r"(?:answer\s*[:\-=]*\s*)?\**\s*\\?boxed\{?\s*(-?\d+)\s*\}?\**\s*[.!*\"'`]*\s*$",
-    re.IGNORECASE,
-)
+
+
+def _terminal(core: str) -> re.Pattern[str]:
+    """Match ``core`` at the end of a text, allowing a lead-in and closing punctuation."""
+    return re.compile(
+        r"(?:answer\s*[:\-=]*\s*)?\**\s*" + core + r"\s*[.!*\"'`]*\s*$", re.IGNORECASE
+    )
+
+
+_TERMINAL_TOF = _terminal(r"(true|false)")
+_TERMINAL_YES_NO = _terminal(r"(yes|no)")
+_TERMINAL_INT = _terminal(r"\\?boxed\{?\s*(-?\d+)\s*\}?\**")
 #: The multi-integer tail check: like ``_TERMINAL_INT`` but the ``boxed``
 #: markup itself is optional, so a plain concluding integer ("... = 315")
 #: also counts as the stated result. ``_TERMINAL_INT`` keeps ``boxed``
 #: mandatory because its fullmatch branch labels the whole response MARKUP.
-_TERMINAL_ANSWER_INT = re.compile(
-    r"(?:answer\s*[:\-=]*\s*)?\**\s*(?:\\?boxed\{?\s*)?(-?\d+)\s*\}?\**\s*[.!*\"'`]*\s*$",
-    re.IGNORECASE,
-)
+_TERMINAL_ANSWER_INT = _terminal(r"(?:\\?boxed\{?\s*)?(-?\d+)\s*\}?\**")
 
 
 @dataclass(frozen=True)
@@ -258,30 +257,25 @@ def parse_tof(text: str) -> ParseResult:
         return ParseResult(_TOF_TOKEN.search(stripped).group(1).lower() == "true", MARKUP)
 
     # A response that ENDS in a verdict did conclude, however much text came
-    # before it. An earlier DIFFERENT verdict is the more informative violation
-    # to report than whatever wrapping the final verdict wore.
+    # before it; failing that, a short one is mined for its last verdict. An
+    # earlier DIFFERENT verdict is the more informative violation to report
+    # than whatever wrapping the final verdict wore.
+    short = len(stripped) <= _LONG_RESPONSE
+    tokens = [t.lower() for t in _TOF_TOKEN.findall(stripped)]
     terminal = _TERMINAL_TOF.search(stripped[-_TAIL_WINDOW:])
-    if terminal:
-        verdict = terminal.group(1).lower() == "true"
-        distinct = {t.lower() for t in _TOF_TOKEN.findall(stripped)}
-        violation = MULTIPLE_VALUES if len(distinct) > 1 else _preamble(stripped)
-        return ParseResult(verdict, violation)
+    if terminal or (short and tokens):
+        # Not always the last token: "untrue" is a terminal match but no token.
+        verdict = terminal.group(1).lower() if terminal else tokens[-1]
+        violation = MULTIPLE_VALUES if len(set(tokens)) > 1 else _preamble(stripped)
+        return ParseResult(verdict == "true", violation)
 
-    if len(stripped) <= _LONG_RESPONSE:
-        tokens = [t.lower() for t in _TOF_TOKEN.findall(stripped)]
-        if tokens:
-            if len(set(tokens)) == 1:
-                return ParseResult(tokens[0] == "true", _preamble(stripped))
-            return ParseResult(tokens[-1] == "true", MULTIPLE_VALUES)
-        # Right meaning, wrong vocabulary.
-        terminal_yn = _TERMINAL_YES_NO.search(stripped)
-        if terminal_yn:
-            return ParseResult(terminal_yn.group(1).lower() == "yes", WRONG_LEXICON)
-        return ParseResult(None, UNPARSEABLE)
+    # Right meaning, wrong vocabulary.
+    if short and (yes_no := _TERMINAL_YES_NO.search(stripped)):
+        return ParseResult(yes_no.group(1).lower() == "yes", WRONG_LEXICON)
 
-    # Long and never concluded: a chain cut off mid-thought, deliberately not
-    # mined for a verdict -- see the module docstring.
-    return ParseResult(None, TRUNCATED)
+    # No verdict. Long text here is a chain cut off mid-thought, deliberately not
+    # mined for one -- see the module docstring.
+    return ParseResult(None, UNPARSEABLE if short else TRUNCATED)
 
 
 def parse_numeric(text: str) -> ParseResult:

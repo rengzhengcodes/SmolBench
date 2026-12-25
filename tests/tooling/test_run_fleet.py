@@ -826,7 +826,7 @@ def test_the_status_and_teardown_scripts_act_through_the_provider_only_when_told
            "availability_zone": "us-east-2b", "state": "running", "age_hours": 3.5, "experiment_tag": "scaling-glm-4.7"}
     ec2_client = FakeAws(replies={"terminate_instances": None})
     monkeypatch.setattr(status, "fleet_rows", lambda: [row])
-    monkeypatch.setattr(status, "_default_client_factory", lambda region: ec2_client)
+    monkeypatch.setattr(status._aws, "ec2_client", lambda region: ec2_client)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
     configs = SCRIPTS / "fleet" / "configs"
     assert status_cli.main([]) == status_cli.main([str(configs / "status.yaml"), "fleet"]) == 0

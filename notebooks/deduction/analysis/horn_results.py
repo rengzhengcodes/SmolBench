@@ -38,29 +38,26 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
 
 import numpy as np
-from pydantic import Field
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
 from smolbench.io import tables  # noqa: E402
 from smolbench.io.figures import LadderPanel, Series, ladder_figure, use_agg  # noqa: E402
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv  # noqa: E402
 from smolbench.deduction.horn.extract import DEFAULT_SCORING, SCORING_MODES  # noqa: E402
-from smolbench.deduction.horn.stats import contrast  # noqa: E402
-from smolbench.induction.repro import load_protocol  # noqa: E402
+from smolbench.deduction.horn.render import ARMS  # noqa: E402
+from smolbench.deduction.horn.stats import DELTAS, contrast  # noqa: E402
+from smolbench.induction.repro import FAMILIES, load_protocol  # noqa: E402
 
 OUT = REPO / "notebooks" / "deduction" / "results"
 #: A token the Bedrock DeepSeek-V3.1 endpoint inserts into atoms (``bakal(极)``). Rows
 #: that contain it are scored as written and counted in the notes.
 CORRUPT_TOKEN = "极"
 
-ARMS = ("lem", "pad", "disc", "both")
-#: (a, b) -> column "a - b", all relative to the low-density arm.
-DELTAS = (("lem", "both"), ("pad", "both"), ("disc", "both"))
 #: The paper table (``horn_table.tex``): three arms, two deltas, full model names, no m or n.
 PAPER_ARMS = ("lem", "pad", "both")
 PAPER_DELTAS = (("lem", "both"), ("pad", "both"))
@@ -68,15 +65,6 @@ ARM_NAME = {"lem": "high density", "pad": "high density + irrelevant", "both": "
 DELTA_NAME = {("lem", "both"): "$\\Delta$ (high $-$ low)", ("pad", "both"): "$\\Delta$ (irrelevant $-$ low)"}
 FAIL = {"length", "invalid_step", "incomplete", "given_up", "no_answer", "missing"}
 
-#: Family -> models, small to large, in the paper's family order.
-FAMILIES = (
-    ("Gemma 4", ("gemma-4-e2b", "gemma-4-12b", "gemma-4-31b")),
-    ("Nemotron 3", ("nemotron-3-nano-4b", "nemotron-3-nano-30b-a3b", "nemotron-3-super-120b-a12b")),
-    ("Qwen3.5", ("qwen3.5-27b", "qwen3.5-122b-a10b", "qwen3.5-397b-a17b")),
-    ("DeepSeek", ("deepseek-v4-flash", "deepseek-v3.1")),
-    ("GLM", ("glm-4.7-flash", "glm-4.7")),
-    ("Ministral 3", ("ministral-3-3b", "ministral-3-8b", "ministral-3-14b")),
-)
 MODELS = tuple(m for _, ms in FAMILIES for m in ms)
 DISPLAY = {
     "gemma-4-e2b": "E2B",
@@ -107,7 +95,6 @@ BELOW_FLOOR = {"ministral-3-3b", "ministral-3-8b"}
 N_FULL = 1200
 N_SEEDS = 100
 N_REPS = 3
-SEED0 = 100
 N_BOOT = 5000
 ALPHA = 0.05
 #: Data checks that compare arms or judge the calibration wait for this many cells per model:
@@ -137,25 +124,22 @@ class ModelRows:
     arms: dict[str, list[dict]]
 
 
-def load_data(
-    data: Path, anomalies: list[str], scoring: str = DEFAULT_SCORING, keep_text: bool = False
-) -> dict[str, ModelRows]:
+def load_data(data: Path, scoring: str) -> tuple[dict[str, ModelRows], list[str]]:
     """Read ``<data>/horn/rows/<model>.jsonl`` for every model.
 
     A repeated ``(arm, seed, rep)`` keeps its first position and last row.
 
     Args:
-        anomalies: List that receives load warnings and summary notes.
         scoring: Verdict mode to extract (``"default"`` overlays ``scoring_default``).
-        keep_text: Retain ``content``, ``reasoning``, and ``answer`` fields when True.
 
     Returns:
-        Mapping ``model -> ModelRows`` in ``MODELS`` order.
+        Mapping ``model -> ModelRows`` in ``MODELS`` order, and the load notes.
 
     Raises:
         ValueError: If a model file contains more than one chain length.
     """
     models: dict[str, ModelRows] = {}
+    anomalies: list[str] = []
     corrupt: collections.Counter = collections.Counter()
     for model in MODELS:
         path = data / "horn" / "rows" / f"{model}.jsonl"
@@ -172,9 +156,8 @@ def load_data(
             r.pop("scoring_default", None)
             if CORRUPT_TOKEN in (r.get("content") or ""):
                 corrupt[(model, r["arm"])] += 1
-            if not keep_text:
-                for heavy in ("content", "reasoning", "answer"):
-                    r.pop(heavy, None)
+            for heavy in ("content", "reasoning", "answer"):
+                r.pop(heavy, None)
             levels.add(rung_m(r["rung"]))
             n_missing += r["verdict"] == "missing"
             by_arm.setdefault(r["arm"], {})[(int(r["seed"]), int(r["rep"]))] = r
@@ -192,7 +175,7 @@ def load_data(
             f"{model}: {sum(per_arm.values())} rows contain the stray token {CORRUPT_TOKEN!r} "
             f"(provider output corruption; still scored) {per_arm}"
         )
-    return models
+    return models, anomalies
 
 
 def cells(model: str, arms: dict[str, list[dict]]) -> dict[str, dict[int, list[bool]]]:
@@ -210,20 +193,28 @@ def cells(model: str, arms: dict[str, list[dict]]) -> dict[str, dict[int, list[b
 # --------------------------------------------------------------------------- statistics
 
 
+def mean_ci(x: np.ndarray, rng: np.random.Generator) -> tuple[float, float, float] | tuple[None, None, None]:
+    """Return the mean of ``x`` and its 95% percentile-bootstrap CI, or three ``None`` when ``x`` is empty."""
+    if x.size == 0:
+        return None, None, None
+    if x.size == 1:  # percentiles interpolate, so one infinite value would give nan
+        return (float(x[0]),) * 3
+    draws = x[rng.integers(0, x.size, size=(N_BOOT, x.size))].mean(axis=1)
+    return float(x.mean()), float(np.percentile(draws, 2.5)), float(np.percentile(draws, 97.5))
+
+
 def arm_stats(per_seed: dict[int, list[bool]], rng: np.random.Generator) -> dict:
     """Return mean per-seed pass@1, 95% bootstrap CI, sd over seeds, and cell count."""
     means = np.array([sum(v) / len(v) for v in per_seed.values()], dtype=float)
-    n_cells = sum(len(v) for v in per_seed.values())
     if means.size == 0:
         return {"mean": None, "lo": None, "hi": None, "sd": None, "n": 0, "n_seeds": 0}
-    idx = rng.integers(0, means.size, size=(N_BOOT, means.size))
-    bs = means[idx].mean(axis=1)
+    mean, lo, hi = mean_ci(means, rng)
     return {
-        "mean": float(means.mean()),
-        "lo": float(np.percentile(bs, 2.5)),
-        "hi": float(np.percentile(bs, 97.5)),
+        "mean": mean,
+        "lo": lo,
+        "hi": hi,
         "sd": float(means.std(ddof=1)) if means.size > 1 else 0.0,
-        "n": n_cells,
+        "n": sum(len(v) for v in per_seed.values()),
         "n_seeds": int(means.size),
     }
 
@@ -295,12 +286,10 @@ def diagnostics(models: dict[str, ModelRows]) -> dict[str, dict[str, dict]]:
     return out
 
 
-def diagnostics_markdown(diag: dict[str, dict[str, dict]], only: set[str] | None = None) -> str:
+def diagnostics_markdown(diag: dict[str, dict[str, dict]]) -> str:
     heads = ["Model", "arm", "n", "success", "length", "invalid_step", "incomplete", "no_answer", "missing", "mean out tok", "mean in tok"]
     rows = []
     for model, per_arm in diag.items():
-        if only and model not in only:
-            continue
         for arm in ARMS:
             d = per_arm[arm]
             if d["n"] == 0:
@@ -331,23 +320,15 @@ def flags(s: dict) -> str:
     return f
 
 
-def latex_table(summary: dict[str, dict], spread: str, with_n: bool, layout: str = "full") -> str:
-    """Format the summary as a LaTeX tabular environment.
+def paper_table(summary: dict[str, dict]) -> str:
+    """Return ``horn_table.tex``: ``PAPER_ARMS`` with sd and ``PAPER_DELTAS`` as plain point values."""
+    arms = {a: ARM_NAME[a] for a in PAPER_ARMS}
+    deltas = {d: DELTA_NAME[d] for d in PAPER_DELTAS}
+    return tables.pass_rate_table(summary, FAMILIES, PAPER_NAME, arms, deltas, "sd", plain=True)
 
-    Args:
-        spread: ``"sd"`` for standard deviation or ``"ci"`` for 95% CI half-width
-            (``layout="paper"`` always prints sd).
-        layout: ``"full"`` uses family groups, short ``DISPLAY`` names, ``m``, ``n``,
-            four arms, and three deltas with significance marks and CIs. ``"paper"``
-            uses ``PAPER_NAME`` in one flat column, ladder order, no family rows, no
-            ``m`` or ``n``, the three ``PAPER_ARMS`` under ``ARM_NAME`` headings, and
-            ``PAPER_DELTAS`` as plain point values with no bold, italic, stars,
-            daggers, flags, or CIs.
-    """
-    if layout == "paper":
-        arms = {a: ARM_NAME[a] for a in PAPER_ARMS}
-        deltas = {d: DELTA_NAME[d] for d in PAPER_DELTAS}
-        return tables.pass_rate_table(summary, FAMILIES, PAPER_NAME, arms, deltas, "sd", plain=True)
+
+def full_table(summary: dict[str, dict], spread: str, with_n: bool) -> str:
+    """Return ``horn_table_full.tex``: family groups, every arm and delta, significance marks and CIs."""
     return tables.pass_rate_table(
         summary, FAMILIES, DISPLAY, {a: a for a in ARMS}, {(a, b): f"{a}$-${b}" for a, b in DELTAS}, spread,
         flags={model: flags(s) for model, s in summary.items()}, with_n=with_n,
@@ -475,42 +456,12 @@ class Results:
     anomalies: list[str]
 
 
-def run_pipeline(data: Path, scoring: str = DEFAULT_SCORING, keep_text: bool = False) -> Results:
+def run_pipeline(data: Path, scoring: str) -> Results:
     """Load, summarise, check, and diagnose without writing any files."""
-    anomalies: list[str] = []
-    models = load_data(data, anomalies, scoring, keep_text)
+    models, anomalies = load_data(data, scoring)
     summary = summarise(models)
     data_checks(summary, anomalies)
     return Results(models, summary, diagnostics(models), anomalies)
-
-
-def write_outputs(res: Results, out: Path = OUT, spread: str = "ci", with_n: bool = True, figures: bool = True) -> list[Path]:
-    """Write tables, JSON summary, and optional figures under ``out``."""
-    out.mkdir(parents=True, exist_ok=True)
-    md = markdown_table(res.summary, spread)
-    diag_md = diagnostics_markdown(res.diag)
-    written = [
-        out / "horn_table.md",
-        out / "horn_diagnostics.md",
-        out / "horn_table.tex",
-        out / "horn_table_full.tex",
-        out / "horn_summary.json",
-    ]
-    written[0].write_text(md + "\n## Diagnostics per arm\n\n" + diag_md, encoding="utf-8")
-    written[1].write_text(diag_md, encoding="utf-8")
-    written[2].write_text(latex_table(res.summary, spread, with_n, "paper"), encoding="utf-8")
-    written[3].write_text(latex_table(res.summary, spread, with_n, "full"), encoding="utf-8")
-    written[4].write_text(
-        json.dumps({"models": res.summary, "diagnostics": res.diag, "anomalies": res.anomalies}, indent=1),
-        encoding="utf-8",
-    )
-    if figures:
-        written += figure_arms(res.summary, out) + figure_deltas(res.summary, out)
-    return written
-
-
-#: A path written as text in the run file (strict mode alone takes only ``Path`` objects).
-FilePath = Annotated[Path, Field(strict=False)]
 
 
 class HornRun(RunModel):
@@ -538,11 +489,24 @@ def run(a: ResultsRun) -> int:
     if not a.no_figures:
         use_agg()
     res = run_pipeline(a.data, a.scoring)
-    written = write_outputs(res, a.out / a.scoring, a.spread, not a.no_n, not a.no_figures)
+    summary = res.summary
+    out = a.out / a.scoring
+    out.mkdir(parents=True, exist_ok=True)
+    diag_md = diagnostics_markdown(res.diag)
+    texts = {
+        "horn_table.md": markdown_table(summary, a.spread) + "\n## Diagnostics per arm\n\n" + diag_md,
+        "horn_diagnostics.md": diag_md,
+        "horn_table.tex": paper_table(summary),
+        "horn_table_full.tex": full_table(summary, a.spread, not a.no_n),
+        "horn_summary.json": json.dumps(
+            {"models": summary, "diagnostics": res.diag, "anomalies": res.anomalies}, indent=1
+        ),
+    }
+    written = tables.write_texts(out, texts)
+    if not a.no_figures:
+        written += figure_arms(summary, out) + figure_deltas(summary, out)
 
-    print(markdown_table(res.summary, a.spread))
-    print("## Diagnostics per arm\n")
-    print(diagnostics_markdown(res.diag))
+    print(texts["horn_table.md"])
     print("Notes:")
     for line in res.anomalies:
         print(f"- {line}")

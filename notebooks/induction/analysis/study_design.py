@@ -137,6 +137,11 @@ def cmh_p(
     return chi2.sf(cmh_stat(succ_a, succ_b, n), df=1)
 
 
+def reject_rate(stat: np.ndarray, alpha: float, df: int) -> float:
+    """Fraction of simulations rejecting at `alpha` on a chi-square statistic."""
+    return float((stat > chi2.isf(alpha, df)).mean())
+
+
 def gcmh_stat(succ: np.ndarray, n_per_stratum: int) -> np.ndarray:
     """Compute generalized-CMH statistics for ``N_RUNGS``-rung families.
 
@@ -183,7 +188,7 @@ def gcmh_stat(succ: np.ndarray, n_per_stratum: int) -> np.ndarray:
 def build_primary_contrasts() -> list[Contrast]:
     """Build PRIMARY ladder and information contrasts.
 
-    Keep ladder contrasts first because the report slices at that boundary.
+    Keep ladder contrasts first: the report and multiplicity_sim's PART 4 slice at that boundary.
     """
     ladders = [
         (
@@ -307,7 +312,7 @@ def load_marks(
     """
     views = CellMarks({}, {})
     store = LocalResultsStore(results_dir)
-    expected = set(range(BASE_SEED, BASE_SEED + N_REPLICATES))
+    expected = set(_CONFIG.study.all_seeds)
     wanted = "" if only_seed is None else f" with seed {only_seed}"
     for model, info in product(MODELS, INFOS):
         seeds = store.list_seeds(None, model, info)

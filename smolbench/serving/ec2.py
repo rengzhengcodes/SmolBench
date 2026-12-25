@@ -10,7 +10,7 @@ import os
 from typing import Callable, List, Tuple
 
 from smolbench.hosting import lifecycle
-from smolbench.serving.client import ChatClient, metadata_get
+from smolbench.serving.client import ChatClient, model_ids
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
 # evaluate()'s default fan-out is the EC2_MAX_PARALLEL_REQUESTS env var
@@ -42,10 +42,8 @@ def get_model_context_length(model: str) -> int:
     Models without a deploy spec (or without ``max_model_len``) use
     ``EC2_CONTEXT_LENGTH``.
     """
-    spec = EC2_DEPLOY_SPECS.get(model)
-    if spec and "max_model_len" in spec:
-        return spec["max_model_len"]
-    return lifecycle.EC2_CONTEXT_LENGTH
+    spec = EC2_DEPLOY_SPECS.get(model) or {}
+    return spec.get("max_model_len", lifecycle.EC2_CONTEXT_LENGTH)
 
 
 def list_models(model: str = "") -> List[str]:
@@ -54,9 +52,7 @@ def list_models(model: str = "") -> List[str]:
     Args:
         model: Accepted and ignored.
     """
-    base, key = lifecycle.endpoint()
-    response = metadata_get(f"{base}/models", key, check_status=True)
-    return [m["id"] for m in response.get("data", [])]
+    return model_ids(*lifecycle.endpoint())
 
 
 def _connection(model: str) -> Tuple[str, str]:

@@ -105,11 +105,7 @@ if str(_HERE) not in sys.path:
 import attention_replay as ar  # noqa: E402 -- must follow the environment defaults above
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
 from smolbench.io.results_store import format_run_ts, utcnow  # noqa: E402
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
-from smolbench.deduction.horn.cli import Seeds  # noqa: E402
-
-#: Sub-folder of the destination holding the captures (the notebook's ``attention-v2``).
-ATTENTION_SUBPREFIX: str = "attention-v2"
+from smolbench.experiments.run_config import FilePath, RunModel, Seeds, run_from_argv  # noqa: E402
 
 EXIT_OK: int = 0
 EXIT_EXCEPTION: int = 1
@@ -132,7 +128,7 @@ def default_locations(smoke: bool) -> Tuple[Path, str]:
         ``<bt.RESULTS_S3>[/<smoke prefix>]/attention-v2``.
     """
     s3_root, results_dir = ar.bt.results_location(smoke)
-    return results_dir / "induction", f"{s3_root}/{ATTENTION_SUBPREFIX}"
+    return results_dir / "induction", f"{s3_root}/{ar.CAPTURE_FOLDER}"
 
 
 def _expand_job_ids(raw: List[str]) -> List[str]:
@@ -160,10 +156,10 @@ def _expand_job_ids(raw: List[str]) -> List[str]:
     return ids
 
 
-#: A path given as text (a strict schema takes only ``Path`` objects).
-_Path = Annotated[Path, Field(strict=False)]
 #: One or more names.
 _Names = Annotated[List[str], Field(min_length=1)]
+#: The keys that set up a capture serve, so an audit refuses them.
+_SERVE_KEYS = ("fill", "gate_tol", "execute_model_timeout_s", "gpu_memory_utilization")
 
 
 class AttentionRun(RunModel):
@@ -177,13 +173,13 @@ class AttentionRun(RunModel):
     audit_only: bool = False
 
     #: Folder holding ``induction/<model>/seed=<s>/`` (default: the induction mirror).
-    results_root: Optional[_Path] = None
+    results_root: Optional[FilePath] = None
     #: ``s3://bucket/prefix`` destination (default: ``<RESULTS_S3>/attention-v2``).
     s3_uri: Optional[str] = None
     #: Use the smoke mirror folder and the smoke S3 prefix for the two defaults above.
     smoke: bool = False
     #: Where the JSON report goes (default: the results folder next to the mirror).
-    report_dir: Optional[_Path] = None
+    report_dir: Optional[FilePath] = None
 
     #: Only these seeds, e.g. ``0-9`` or ``0,2,5-7`` (default: every seed).
     seeds: Optional[Seeds] = None
@@ -194,9 +190,9 @@ class AttentionRun(RunModel):
     #: Horn only: these replicates, e.g. ``0-1`` or ``0,2`` (default: every replicate).
     reps: Optional[Seeds] = None
     #: Horn only: the model's rows file (default: ``<results folder>/horn/<model>.jsonl``).
-    horn_rows: Optional[_Path] = None
+    horn_rows: Optional[FilePath] = None
     #: Horn only: folder of the stored rung prompts (default: ``bedrock_trio.RUNGS_DIR``).
-    rungs_dir: Optional[_Path] = None
+    rungs_dir: Optional[FilePath] = None
 
     #: Capture mode (default: mass for induction and summary for horn).
     mode: Optional[Literal[ar.MODES]] = None
@@ -244,9 +240,7 @@ class AttentionRun(RunModel):
             raise ValueError(f"{keys}: only valid with study: horn")
         if self.fill and self.job_ids is None:
             raise ValueError("fill requires job_ids (fill must never re-send a whole seed range)")
-        if self.audit_only and (
-            keys := given("fill", "gate_tol", "execute_model_timeout_s", "gpu_memory_utilization")
-        ):
+        if self.audit_only and (keys := given(*_SERVE_KEYS)):
             raise ValueError(f"{keys}: no effect with audit_only (the audit launches nothing)")
         return self
 
@@ -373,7 +367,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "rungs_dir": args.rungs_dir or ar.bt.RUNGS_DIR,
             **options("arms", "reps"),
         }
-    serve = options("fill", "gate_tol", "execute_model_timeout_s", "gpu_memory_utilization")
+    serve = options(*_SERVE_KEYS)
     try:
         if args.audit_only:
             # Design: checked before --approved so that the two together can never

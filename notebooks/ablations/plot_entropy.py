@@ -68,7 +68,7 @@ def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
     import attention_replay as ar  # pylint: disable=import-outside-toplevel
 
     for key, _name, layers in models:
-        table = ar.read_entropy_table(key, RESULTS_DIR / "attention-v2")
+        table = ar.read_entropy_table(key, RESULTS_DIR / ar.CAPTURE_FOLDER)
         out: Dict[str, Dict[str, object]] = {}
         for (study, arm), stats in table.items():
             mean, lower, upper, n, n_seeds = ar.entropy_ci(stats, layers=layers, n_boot=N_BOOT, seed=0)

@@ -88,8 +88,7 @@ def shard_env(plan: ShardPlan, index: int) -> Dict[str, str]:
     if plan.force_rerun:
         env["INDUCTION_FORCE_RERUN"] = plan.force_rerun
     if plan.no_shard:
-        if plan.state_file:
-            env["INDUCTION_STATE_FILE"] = plan.state_file
+        env["INDUCTION_STATE_FILE"] = plan.state_file
     else:
         env["INDUCTION_SHARD"] = f"{index}/{plan.count}"
     return env

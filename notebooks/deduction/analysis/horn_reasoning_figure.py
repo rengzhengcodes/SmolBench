@@ -25,6 +25,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import horn_results as hr  # noqa: E402
 
+from smolbench.io import tables  # noqa: E402
 from smolbench.io.figures import ratio_figure, use_agg  # noqa: E402
 from smolbench.experiments.run_config import run_from_argv  # noqa: E402
 
@@ -50,10 +51,10 @@ INDUCTION = {
     "ministral-3-14b": (6.41, 8.00, 22.00),
 }
 
-def deduction_ratios(res: hr.Results) -> dict[str, dict[str, float]]:
+def deduction_ratios(models: dict[str, hr.ModelRows]) -> dict[str, dict[str, float]]:
     """Return model -> arm -> ratio of mean output tokens to lem over shared seeds."""
     out: dict[str, dict[str, float]] = {}
-    for model, mr in res.models.items():
+    for model, mr in models.items():
         per_seed: dict[str, dict[int, list[float]]] = {a: collections.defaultdict(list) for a in ("lem", "pad", "both")}
         for arm, by_seed in per_seed.items():
             for r in mr.arms[arm]:
@@ -70,12 +71,12 @@ def deduction_ratios(res: hr.Results) -> dict[str, dict[str, float]]:
     return out
 
 
-def combined_ratios(res: hr.Results) -> dict[str, dict[str, tuple[float, float, float]]]:
+def combined_ratios(models: dict[str, hr.ModelRows]) -> dict[str, dict[str, tuple[float, float, float]]]:
     """Return paper name -> arm -> (induction ratio, deduction ratio, geometric mean).
 
     Entries follow ladder order.
     """
-    ded = deduction_ratios(res)
+    ded = deduction_ratios(models)
     out = {}
     for model in hr.MODELS:
         if model not in ded:
@@ -88,16 +89,14 @@ def combined_ratios(res: hr.Results) -> dict[str, dict[str, tuple[float, float, 
     return out
 
 
-def figure(res: hr.Results, out: Path):
-    """Save the figure under out and return the combined ratios it draws."""
-    detail = combined_ratios(res)
+def figure(detail: dict[str, dict[str, tuple[float, float, float]]], out: Path) -> None:
+    """Save the figure of the combined ratios under out."""
     ratios = {}
     for arm, label in (("pad", "high density + irrelevant"), ("both", "low density")):
         ys = [v[arm][2] if arm in v else np.nan for v in detail.values()]
         ratios[label] = [*ys, float(np.exp(np.nanmean(np.log(ys))))]
     ratio_figure([*detail, "geomean"], ratios, "high density", "normalized reasoning tokens", out,
                  "reasoning_length_increase")
-    return detail
 
 
 def run(a: hr.HornRun) -> int:
@@ -105,16 +104,15 @@ def run(a: hr.HornRun) -> int:
     out = a.out / a.scoring
     out.mkdir(parents=True, exist_ok=True)
     use_agg()
-    res = hr.run_pipeline(a.data, scoring=a.scoring)
-    detail = figure(res, out)
-    print("| Model | + irrelevant: induction | deduction | average | low density: induction | deduction | average |")
-    print("|---|---|---|---|---|---|---|")
-    for name, v in detail.items():
-        cells = []
-        for arm in ("pad", "both"):
-            i, d, g = v.get(arm, (float("nan"),) * 3)
-            cells += [f"{(i - 1) * 100:+,.0f}%", f"{(d - 1) * 100:+,.0f}%", f"{(g - 1) * 100:+,.0f}%"]
-        print(f"| {name} | " + " | ".join(cells) + " |")
+    detail = combined_ratios(hr.run_pipeline(a.data, a.scoring).models)
+    figure(detail, out)
+    heads = ["Model", "+ irrelevant: induction", "deduction", "average",
+             "low density: induction", "deduction", "average"]
+    rows = [
+        [name, *(f"{(x - 1) * 100:+,.0f}%" for arm in ("pad", "both") for x in v.get(arm, (float("nan"),) * 3))]
+        for name, v in detail.items()
+    ]
+    print(tables.md_table(heads, rows), end="")
     print(f"\nWrote {out / 'reasoning_length_increase.png'} and .pdf")
     return 0
 

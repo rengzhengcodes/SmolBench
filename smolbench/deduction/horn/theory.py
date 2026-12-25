@@ -136,7 +136,7 @@ class Theory:
     def to_json(self) -> str:
         """Serialize the theory to JSON."""
         d = asdict(self)
-        d["rules"] = [asdict(self.rules[k]) for k in self.rules]
+        d["rules"] = list(d["rules"].values())
         return json.dumps(d, ensure_ascii=False, indent=1)
 
     @classmethod
@@ -167,14 +167,10 @@ class Theory:
             Lemma(**{**lm, "body": tuple(lm["body"])}) for lm in d["library"]
         ]
         d["facts"] = tuple(d["facts"])
-        rules: dict[str, Rule] = {}
-        for r in d["rules"]:
-            if r["kind"] == "sublemma":
-                continue
-            r["body"] = tuple(r["body"])
-            rules[r["key"]] = Rule(**r)
-        d["rules"] = rules
-        d["order"] = [k for k in d["order"] if k in rules]
+        rows = (r for r in d["rules"] if r["kind"] != "sublemma")
+        rules = (Rule(**{**r, "body": tuple(r["body"])}) for r in rows)
+        d["rules"] = {rule.key: rule for rule in rules}
+        d["order"] = [k for k in d["order"] if k in d["rules"]]
         return cls(**d)
 
 

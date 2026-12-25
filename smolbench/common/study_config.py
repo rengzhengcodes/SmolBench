@@ -105,6 +105,11 @@ class StudyParams:
         _check_int("[study] base_seed", self.base_seed, 0)
         _check_int("[study] n_harmonics", self.n_harmonics, 1)
 
+    @property
+    def all_seeds(self) -> range:
+        """Every replicate seed of the study, before any sharding."""
+        return range(self.base_seed, self.base_seed + self.n_replicates)
+
 
 @dataclass(frozen=True)
 class AnalysisParams:
@@ -196,3 +201,20 @@ def tag_for(key: str) -> str:
         KeyError: If ``key`` is not in the roster.
     """
     return load_study_config().roster.tags[key]
+
+
+def thinking_toggle(key: str) -> dict[str, Any]:
+    """Return the request arguments that switch on the thinking of checkpoint ``key``.
+
+    Ministral needs no toggle, because the system prompt in its deploy spec turns thinking
+    on; DeepSeek spells it ``thinking``; the rest take ``enable_thinking``. Gemma-4 and
+    EXAONE default thinking off, so their ``True`` is load-bearing. Detecting the toggle
+    from each model's Hugging Face chat template instead is issue #65.
+
+    Args:
+        key: Roster checkpoint spec key; membership is the caller's to check.
+    """
+    if key.startswith("ministral"):
+        return {}
+    flag = "thinking" if key.startswith("deepseek") else "enable_thinking"
+    return {"chat_template_kwargs": {flag: True}}

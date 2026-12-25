@@ -59,7 +59,7 @@ def test_mantle_models_are_listed_on_the_named_path(monkeypatch):
         raise_for_status = staticmethod(lambda: calls.append("checked"))
         json = staticmethod(lambda: {"data": [{"id": "a"}, {"id": "b"}]})
 
-    monkeypatch.setattr(bedrock.requests, "get", lambda url, **kw: calls.append((url, kw)) or Response)
+    monkeypatch.setattr("smolbench.serving.client.requests.get", lambda url, **kw: calls.append((url, kw)) or Response)
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
     assert bedrock.list_mantle_models("us-east-2", "/openai/v1") == ["a", "b"]
     assert calls == [("https://bedrock-mantle.us-east-2.api.aws/openai/v1/models",

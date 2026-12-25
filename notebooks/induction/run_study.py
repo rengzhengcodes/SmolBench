@@ -104,7 +104,7 @@ SHARD = _parse_shard("INDUCTION_SHARD")
 # The provider freezes EC2_* constants at its first EC2 call, so imports follow load_dotenv.
 # pylint: disable=wrong-import-position
 from smolbench.common import Numeric
-from smolbench.experiments.experiment import validate_experiment_tag
+from smolbench.experiments.experiment import default_tag, validate_experiment_tag
 from smolbench.serving import provider
 from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.common.study_config import (
@@ -112,6 +112,7 @@ from smolbench.common.study_config import (
     load_study_config,
     roster_keys,
     tag_for,
+    thinking_toggle,
 )
 from smolbench.serving.tokenization import for_model
 from smolbench.induction.experiment import InductionExperiment
@@ -134,16 +135,11 @@ MODELS: dict[str, str] = {key: tag_for(key) for key in roster_keys()}
 # Shards need distinct tags and state files to prevent model swaps.
 _LANE = ""
 if SHARD is not None:
-    # Canonical order makes equivalent model selections share a lane.
-    _requested = [
-        key.strip()
-        for key in os.environ.get("INDUCTION_MODELS", "").split(",")
-        if key.strip()
-    ]
-    # Unknown keys are rejected by ``selected_models`` before anything runs.
-    _chosen = set(_requested)
-    _lane_models = [model for model in MODELS if model in _chosen]
-    _LANE = "-" + "-".join(_lane_models) if _lane_models else ""
+    _requested = os.environ.get("INDUCTION_MODELS", "").split(",")
+    _chosen = {key.strip() for key in _requested}
+    # Canonical order makes equivalent model selections share a lane. Unknown keys are
+    # rejected by ``selected_models`` before anything runs.
+    _LANE = "".join(f"-{model}" for model in MODELS if model in _chosen)
 
 
 def base_experiment_tag() -> str:
@@ -159,9 +155,7 @@ def base_experiment_tag() -> str:
     Raises:
         SystemExit: If the base tag is not itself a valid experiment tag.
     """
-    tag = (
-        os.environ.get("EC2_EXPERIMENT_TAG") or load_study_config().fleet.standalone_tag
-    )
+    tag = default_tag()
     try:
         validate_experiment_tag(tag, None)
     except ValueError as exc:
@@ -268,23 +262,8 @@ def _zero_template(base: string.Template) -> string.Template:
     return string.Template(base.template.replace(RANGE_CLAUSE, ""))
 
 
-# Derived from the roster so omissions cannot reach a billing box. Detecting
-# the toggle from each model's Hugging Face chat template instead is issue #65.
-# Ministral needs no toggle; DeepSeek spells it ``thinking``; the rest take
-# ``enable_thinking`` -- Gemma-4-* and EXAONE default thinking OFF, so their
-# True is load-bearing.
-COT_ARGS: dict[str, dict] = {
-    key: (
-        {}
-        if key.startswith("ministral")
-        else {
-            "chat_template_kwargs": {
-                "thinking" if key.startswith("deepseek") else "enable_thinking": True
-            }
-        }
-    )
-    for key in roster_keys()
-}
+# Derived from the roster so omissions cannot reach a billing box.
+COT_ARGS: dict[str, dict] = {key: thinking_toggle(key) for key in roster_keys()}
 
 
 def rendered_queries(
@@ -404,8 +383,7 @@ EXPERIMENT = InductionExperiment(
     shard=SHARD,
     # Sharding limits forced reruns to owned seeds.
     force_seeds=_parse_force_seeds(
-        os.environ.get("INDUCTION_FORCE_RERUN", ""),
-        range(BASE_SEED, BASE_SEED + N_REPLICATES),
+        os.environ.get("INDUCTION_FORCE_RERUN", ""), STUDY.all_seeds
     ),
 )
 
@@ -432,8 +410,7 @@ def selected_models() -> tuple[str, ...]:
         raise SystemExit(
             f"INDUCTION_MODELS: unknown key(s) {unknown}; pick from {sorted(MODELS)}"
         )
-    chosen = set(keys)
-    return tuple(m for m in MODELS if m in chosen)
+    return tuple(m for m in MODELS if m in keys)
 
 
 def main(argv: Optional[list[str]] = None) -> None:
@@ -455,11 +432,10 @@ def main(argv: Optional[list[str]] = None) -> None:
     logging.info(f"running models: {list(models)}")
 
     # Fail before provisioning if tokenizer or budget setup fails.
-    seeds = range(BASE_SEED, BASE_SEED + EXPERIMENT.n_replicates)
     budgets: dict[str, int] = {}
     for model in models:
         logging.info(f"warming tokenizer for {model}: {for_model(model).name}")
-        budgets[model] = completion_budget(model, seeds)
+        budgets[model] = completion_budget(model, STUDY.all_seeds)
 
     # Avoid provisioning an idle billing instance.
     outstanding = [m for m in models if EXPERIMENT.harness.has_outstanding(m)]

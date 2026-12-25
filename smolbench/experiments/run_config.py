@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Annotated, Any, Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import (
+    AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, NonNegativeInt, ValidationError, model_validator,
+)
 from ruamel.yaml import YAML, YAMLError
 
 
@@ -19,6 +21,38 @@ class RunModel(BaseModel):
     """Base of run schemas: no type coercion (but an int is a valid float), no unknown keys, read-only."""
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+def parse_seeds(spec: str) -> list[int]:
+    """Parse seeds from a comma list of numbers and inclusive a-b ranges.
+
+    Duplicates are removed while preserving first occurrence.
+
+    Raises:
+        ValueError: If spec is malformed or a range is inverted.
+    """
+    out: list[int] = []
+    for part in spec.split(","):
+        lo, sep, hi = part.partition("-")
+        try:
+            first, last = int(lo), int(hi if sep else lo)
+        except ValueError:
+            first, last = 0, -1
+        if last < first:
+            raise ValueError(
+                f"bad seed list {spec!r}: {part!r} is neither a seed nor a range such as 100-129"
+            )
+        out += range(first, last + 1)
+    return list(dict.fromkeys(out))
+
+
+#: A path written as text (strict mode takes only ``Path`` objects). Unlike pydantic's
+#: ``FilePath``, the path need not exist.
+FilePath = Annotated[Path, Field(strict=False)]
+#: One or more non-negative integers, repeats dropped.
+Indices = Annotated[list[NonNegativeInt], Field(min_length=1), AfterValidator(lambda v: list(dict.fromkeys(v)))]
+#: ``Indices``, or text such as ``100-129``.
+Seeds = Annotated[Indices, BeforeValidator(lambda v: parse_seeds(v) if isinstance(v, str) else v)]
 
 
 class RunFile[Run](RunModel):

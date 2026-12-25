@@ -10,8 +10,7 @@ from conftest import StubTokenizer
 # pylint: disable-next=unused-import
 from test_bedrock_trio import HIGH, NEMO, _final, _lines, _proof_response, bt, mantle  # noqa: F401
 from smolbench.io.result_files import yaml_dumps, yaml_loads
-from smolbench.experiments.run_config import load_run
-from smolbench.deduction.horn.cli import parse_seeds
+from smolbench.experiments.run_config import load_run, parse_seeds
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import raiser
 

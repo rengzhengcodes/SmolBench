@@ -82,11 +82,10 @@ def preflight(lanes: Sequence[lane_env.Lane]) -> None:
         SystemExit: Names every failed lane before any subprocess is launched.
     """
     run_study = lane_env.run_study
-    seeds = range(run_study.BASE_SEED, run_study.BASE_SEED + run_study.N_REPLICATES)
     failures = []
     for lane in lanes:
         try:
-            run_study.completion_budget(lane.key, seeds)
+            run_study.completion_budget(lane.key, run_study.STUDY.all_seeds)
         # SystemExit isn't an Exception; both are collected.
         except (Exception, SystemExit) as exc:  # noqa: BLE001
             failures.append(f"{lane.key}: {type(exc).__name__}: {exc}")

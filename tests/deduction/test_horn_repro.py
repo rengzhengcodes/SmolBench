@@ -4,9 +4,8 @@ import random
 
 import pytest
 
-from smolbench.experiments.run_config import load_run
+from smolbench.experiments.run_config import load_run, parse_seeds
 from smolbench.deduction.horn import repro
-from smolbench.deduction.horn.cli import parse_seeds
 from smolbench.deduction.horn.render import ARMS
 from smolbench.deduction.horn.stats import contrast, format_p, load_rows, pass_rate
 from tests._paths import REPO_ROOT, load_by_path

@@ -14,14 +14,6 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-__all__ = [
-    "ENGINE_GONE_MARKERS",
-    "capture_job_failure",
-    "capture_rank_records",
-    "poll_attn",
-    "trailing_engine_errors",
-]
-
 #: Substrings of the agent's per-job ``{"error": str(exc)}`` that mean the vLLM
 #: server did not answer as a live engine. When the engine dies (a model step
 #: outlasted vLLM's step timeout) the in-flight request gets ``HTTP Error 500``

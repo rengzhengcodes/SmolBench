@@ -104,27 +104,13 @@ def ensure_instance_profile(role_name: str, bucket: str, propagation_sleep_s: in
             return name
         if s3.error_code(err) != "EntityAlreadyExists":
             raise
+    # The instance role gets no DeleteObject, which policy_document's default would add.
+    cache_policy = s3.policy_document(bucket, object_actions=["s3:GetObject", "s3:PutObject"])
     # put_role_policy overwrites idempotently, so the grant tracks the bucket.
     iam.put_role_policy(
         RoleName=name,
         PolicyName="smolbench-s3-model-cache",
-        PolicyDocument=_json.dumps(
-            {
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Effect": "Allow",
-                        "Action": ["s3:ListBucket"],
-                        "Resource": f"arn:aws:s3:::{bucket}",
-                    },
-                    {
-                        "Effect": "Allow",
-                        "Action": ["s3:GetObject", "s3:PutObject"],
-                        "Resource": f"arn:aws:s3:::{bucket}/*",
-                    },
-                ],
-            }
-        ),
+        PolicyDocument=_json.dumps(cache_policy),
     )
     iam.attach_role_policy(
         RoleName=name,

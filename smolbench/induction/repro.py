@@ -28,6 +28,7 @@ import hashlib
 import json
 import statistics
 import sys
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Union
 
@@ -39,6 +40,16 @@ from smolbench.io.results_store import earliest_local_runs
 from smolbench.experiments.run_config import RunModel, run_from_argv
 
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
+#: Family -> models, small to large, in the paper's family order: the model order of ``iclr.json``,
+#: which ``model_stats`` follows.
+FAMILIES = (
+    ("Gemma 4", ("gemma-4-e2b", "gemma-4-12b", "gemma-4-31b")),
+    ("Nemotron 3", ("nemotron-3-nano-4b", "nemotron-3-nano-30b-a3b", "nemotron-3-super-120b-a12b")),
+    ("Qwen3.5", ("qwen3.5-27b", "qwen3.5-122b-a10b", "qwen3.5-397b-a17b")),
+    ("DeepSeek", ("deepseek-v4-flash", "deepseek-v3.1")),
+    ("GLM", ("glm-4.7-flash", "glm-4.7")),
+    ("Ministral 3", ("ministral-3-3b", "ministral-3-8b", "ministral-3-14b")),
+)
 #: (a, b) -> delta "a-b", both relative to the low-density arm.
 DELTAS = (("intens", "extens"), ("noise_intens", "extens"))
 #: Ablation-arm deltas: no published value, so kept out of ``DELTAS``, which the
@@ -192,6 +203,22 @@ def delta(mean_a: float, mean_b: float) -> float:
     return 100 * (round(mean_a, 3) - round(mean_b, 3))
 
 
+def model_stats(
+    cells: Cells, arms: Sequence[str], pairs: Sequence[tuple[str, str]]
+) -> Iterator[tuple[str, dict[str, tuple[float, float]], dict[str, float]]]:
+    """Yield ``(model, {arm: (mean, sd)}, {"a-b": points})`` for every model in ``cells``.
+
+    Models come in protocol order, then any others by name. An arm that a model lacks is
+    left out, and so is every pair with it.
+    """
+    found = {model for model, _ in cells}
+    roster = load_protocol()["models"]
+    for model in [m for m in roster if m in found] + sorted(found.difference(roster)):
+        stats = {arm: cell_stats(cells[model, arm]) for arm in arms if (model, arm) in cells}
+        points = {f"{a}-{b}": delta(stats[a][0], stats[b][0]) for a, b in pairs if a in stats and b in stats}
+        yield model, stats, points
+
+
 def report(data: Path) -> str:
     """Format accuracies and deltas per model next to the published values.
 
@@ -201,17 +228,9 @@ def report(data: Path) -> str:
     proto = load_protocol()
     cells = load_cells(data)
     lines = []
-    order = list(proto["models"])
-    for model in sorted(
-        {m for m, _ in cells},
-        key=lambda m: (order.index(m) if m in order else len(order), m),
-    ):
+    arms = (*proto["arms"], *ABLATION_ARMS)
+    for model, stats, deltas in model_stats(cells, arms, DELTAS + ABLATION_DELTAS):
         ref = proto["models"].get(model, {}).get("results", {})
-        stats = {
-            arm: cell_stats(cells[model, arm])
-            for arm in (*proto["arms"], *ABLATION_ARMS)
-            if (model, arm) in cells
-        }
         seeds = sorted({s for (m, _), v in cells.items() if m == model for s in v})
         lines.append(f"== {model}: {len(seeds)} seeds")
         lines.append(
@@ -223,13 +242,9 @@ def report(data: Path) -> str:
             if arm in ref:
                 row += f" {ref[arm]['mean']:9.3f} {ref[arm]['sd']:6.3f}"
             lines.append(row)
-        for a, b in DELTAS + ABLATION_DELTAS:
-            if a in stats and b in stats:
-                name = f"{a}-{b}"
-                row = f"   {name:20s} {delta(stats[a][0], stats[b][0]):+6.1f}"
-                lines.append(
-                    row + (f" {'':6s} {ref[name]:+9.1f}" if name in ref else "")
-                )
+        for name, points in deltas.items():
+            row = f"   {name:20s} {points:+6.1f}"
+            lines.append(row + (f" {'':6s} {ref[name]:+9.1f}" if name in ref else ""))
     return "\n".join(lines)
 
 

@@ -38,7 +38,7 @@ from types import ModuleType
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from smolbench.deduction.horn.render import ALL_ARMS
-from smolbench.deduction.horn.stats import model_key
+from smolbench.deduction.horn.stats import model_key, parse_rows, row_key
 from smolbench.common import Marks
 from smolbench.common.paths import parse_s3_uri
 from smolbench.io import objects
@@ -243,13 +243,13 @@ def _env(**env: str) -> Iterator[None]:
                 os.environ[k] = v
 
 
-def use_model(model: BedrockModel, region: str, stream: bool = True) -> contextlib.AbstractContextManager:
+def use_model(model: BedrockModel, region: str) -> contextlib.AbstractContextManager:
     """Route ``smolbench.serving.provider`` calls to this model on bedrock-mantle.
 
     ``serving.bedrock`` reads these environment variables on each request, so the roster key
     stays the model name everywhere else (harness tags, tokenizer, result paths) while the
-    request body carries the Bedrock ID. Streaming defaults to ``True`` because long
-    reasoning responses can outlast an idle non-streamed connection.
+    request body carries the Bedrock ID. Responses are streamed because long reasoning
+    responses can outlast an idle non-streamed connection.
     """
     return _env(
         INFERENCE_PROVIDER="aws",
@@ -257,7 +257,7 @@ def use_model(model: BedrockModel, region: str, stream: bool = True) -> contextl
         AWS_INFERENCE_BASE_URL=base_url(model, region),
         AWS_INFERENCE_BODY_MODEL=model.bedrock_id,
         AWS_BEDROCK_CONTEXT_LENGTH=str(model.context_length),
-        AWS_BEDROCK_STREAM_COMPLETIONS="1" if stream else "0",
+        AWS_BEDROCK_STREAM_COMPLETIONS="1",
     )
 
 
@@ -335,12 +335,7 @@ def _join_key(*parts: str) -> str:
     return "/".join(p.strip("/") for p in parts if p.strip("/"))
 
 
-def _s3(region: str) -> Any:
-    """Return an uncached S3 client (matching ``S3ResultsStore``) so rotated credentials apply."""
-    return objects.fresh_client(region)
-
-
-def check_bucket(s3_uri: str, region: str = RESULTS_S3_REGION) -> None:
+def check_bucket(s3_uri: str) -> None:
     """Fail early with a clear message if the results bucket cannot be reached.
 
     Makes one listing (``MaxKeys=1``) under the URI's prefix. The notebook calls this
@@ -355,15 +350,15 @@ def check_bucket(s3_uri: str, region: str = RESULTS_S3_REGION) -> None:
         ValueError: If ``s3_uri`` is malformed.
     """
     bucket, base = parse_s3_uri(s3_uri)
-    err = objects.listing_error(bucket, f"{base}/" if base else "", region)
+    err = objects.listing_error(bucket, f"{base}/" if base else "", RESULTS_S3_REGION)
     if err is not None:
         raise RuntimeError(
-            f"cannot list {s3_uri} in {region}: {type(err).__name__}: {err}. "
+            f"cannot list {s3_uri} in {RESULTS_S3_REGION}: {type(err).__name__}: {err}. "
             "Refresh the AWS credentials, or set RESULTS_S3 = None to keep results local."
         ) from err
 
 
-def push_file(path: Path, s3_uri: str, rel_key: str, region: str = RESULTS_S3_REGION) -> str:
+def push_file(path: Path, s3_uri: str, rel_key: str) -> str:
     """Upload one local file to ``<prefix>/<rel_key>``.
 
     Args:
@@ -382,7 +377,7 @@ def push_file(path: Path, s3_uri: str, rel_key: str, region: str = RESULTS_S3_RE
         raise ValueError("rel_key must not be empty")
     bucket, base = parse_s3_uri(s3_uri)
     key = _join_key(base, rel_key)
-    objects.put_new(_s3(region), bucket, key, Path(path).read_bytes())
+    objects.put_new(objects.fresh_client(RESULTS_S3_REGION), bucket, key, Path(path).read_bytes())
     return key
 
 
@@ -485,7 +480,6 @@ def induction_harness(
     seeds: Sequence[int],
     results_dir: Path = RESULTS_DIR,
     s3_uri: Optional[str] = None,
-    s3_region: str = RESULTS_S3_REGION,
 ):
     """Build a ``ReplicateHarness`` over the three ICLR arms and ``related_intens``.
 
@@ -502,7 +496,6 @@ def induction_harness(
             ``<prefix>/induction/<model>/seed=<seed>/<arm>--<stamp>.yaml`` and nothing is
             written locally; ``pull_induction`` mirrors them afterwards. ``None`` writes
             to ``results_dir``.
-        s3_region: Region of the bucket.
 
     Returns:
         ``ReplicateHarness`` backed by ``S3ResultsStore`` (if ``s3_uri`` is set) or
@@ -525,7 +518,7 @@ def induction_harness(
     else:
         bucket, base = parse_s3_uri(s3_uri)
         harness.__dict__["store"] = S3ResultsStore(
-            bucket, base_prefix=base, experiment="induction", region=s3_region
+            bucket, base_prefix=base, experiment="induction", region=RESULTS_S3_REGION
         )
     return harness
 
@@ -534,7 +527,7 @@ def induction_harness(
 _INDUCTION_KEY = re.compile(r"[^/]+/seed=\d+/[^/]+--[^/]+\.(?:yaml|superseded)")
 
 
-def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR, region: str = RESULTS_S3_REGION) -> int:
+def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR) -> int:
     """Mirror the bucket's induction replicates into the local released-results layout.
 
     Copies ``<prefix>/induction/<rest>`` to ``<results_dir>/induction/induction/<rest>``,
@@ -552,7 +545,6 @@ def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR, region: str = R
     Args:
         s3_uri: ``s3://bucket[/prefix]`` of the results store.
         results_dir: Local mirror root.
-        region: Region of the bucket.
 
     Returns:
         Number of files written.
@@ -564,7 +556,7 @@ def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR, region: str = R
         rest = key[len(root) :]
         return results_dir / "induction" / "induction" / rest if _INDUCTION_KEY.fullmatch(rest) else None
 
-    return objects.mirror_objects(_s3(region), bucket, root, dest_of)[0]
+    return objects.mirror_objects(objects.fresh_client(RESULTS_S3_REGION), bucket, root, dest_of)[0]
 
 
 def induction_budget(key: str) -> int:
@@ -575,28 +567,19 @@ def induction_budget(key: str) -> int:
     reserve.
     """
     rs = load_run_study()
-    return rs.completion_budget(key, range(rs.BASE_SEED, rs.BASE_SEED + rs.N_REPLICATES))
+    return rs.completion_budget(key, rs.STUDY.all_seeds)
 
 
 def run_induction(
-    harness,
-    model: BedrockModel,
-    region: str,
-    reasoning_args: dict,
-    max_parallel: int = 8,
-    stream: bool = True,
-    budget: Optional[int] = None,
+    harness, model: BedrockModel, region: str, reasoning_args: dict, max_parallel: int = 8
 ) -> None:
     """Collect every outstanding induction replicate of one model.
 
     Temperature is not sent: the ICLR induction runs used the server default.
-
-    Args:
-        budget: Completion budget; defaults to ``induction_budget(model.key)``.
     """
-    budget = induction_budget(model.key) if budget is None else budget
+    budget = induction_budget(model.key)
     extra_args = {"max_completion_tokens": budget} | reasoning_args
-    with use_model(model, region, stream):
+    with use_model(model, region):
         harness.run_replicates(
             model.key,
             extra_args=extra_args,
@@ -664,6 +647,12 @@ def _expected_extens(intens: str, released: str) -> str:
     return released[:cut] + intens[cut:end] + released[cut:]
 
 
+def _need(ok: object, problem: str) -> None:
+    """Raise an ``AssertionError`` with the message ``problem`` unless ``ok``."""
+    if not ok:
+        raise AssertionError(problem)
+
+
 def check_induction_prompts(
     mine: Mapping[str, Sequence[Any]], released: Mapping[str, Sequence[str]], tokenizer: Any
 ) -> list[dict]:
@@ -697,31 +686,26 @@ def check_induction_prompts(
             arm is missing or has a different number of questions.
     """
     for arm in INDUCTION_PAPER_ARMS:
-        if not mine.get(arm):
-            raise AssertionError(f"{arm}: no prompts of this branch to check")
+        _need(mine.get(arm), f"{arm}: no prompts of this branch to check")
         if arm != "noise_intens":
-            if not released.get(arm):
-                raise AssertionError(f"{arm}: the released file has no prompts")
-            if len(released[arm]) != len(mine[arm]):
-                raise AssertionError(f"{arm}: {len(mine[arm])} prompts, released {len(released[arm])}")
+            _need(released.get(arm), f"{arm}: the released file has no prompts")
+            n_mine, n_released = len(mine[arm]), len(released[arm])
+            _need(n_mine == n_released, f"{arm}: {n_mine} prompts, released {n_released}")
     for i, (intens, extens, noise) in enumerate(
         zip(mine["intens"], mine["extens"], mine["noise_intens"], strict=True)
     ):
-        if intens.prompt != released["intens"][i]:
-            raise AssertionError(f"intens[{i}]: differs from the released prompt")
+        _need(intens.prompt == released["intens"][i], f"intens[{i}]: differs from the released prompt")
         try:
             expected = _expected_extens(intens.prompt, released["extens"][i])
         except ValueError as err:
             raise AssertionError(f"extens[{i}]: {err}") from err
-        if extens.prompt != expected:
-            raise AssertionError(
-                f"extens[{i}]: not the released prompt with the intens prompt's rules "
-                "block inserted before the listing"
-            )
-        if tokenizer.count(noise.prompt) != tokenizer.count(extens.prompt):
-            raise AssertionError(f"noise_intens[{i}]: token count differs from the extens prompt's")
-    if not mine.get("related_intens"):
-        raise AssertionError("related_intens: no prompts of this branch to check")
+        _need(
+            extens.prompt == expected,
+            f"extens[{i}]: not the released prompt with the intens prompt's rules block inserted before the listing",
+        )
+        same_count = tokenizer.count(noise.prompt) == tokenizer.count(extens.prompt)
+        _need(same_count, f"noise_intens[{i}]: token count differs from the extens prompt's")
+    _need(mine.get("related_intens"), "related_intens: no prompts of this branch to check")
     return check_related_prompts(mine["intens"], mine["extens"], mine["related_intens"], tokenizer)
 
 
@@ -779,95 +763,81 @@ def check_related_prompts(
         AssertionError: On the first failed check, prefixed with ``related_intens[i]: ``
             (or ``related_intens: `` for the length check).
     """
-    if not len(intens) == len(extens) == len(related):
-        raise AssertionError(
-            f"related_intens: {len(intens)} intens, {len(extens)} extens and "
-            f"{len(related)} related_intens prompts; expected the same number"
-        )
+    _need(
+        len(intens) == len(extens) == len(related),
+        f"related_intens: {len(intens)} intens, {len(extens)} extens and "
+        f"{len(related)} related_intens prompts; expected the same number",
+    )
     # Phase 1: per-question structure, before any cross-question or token check.
     parsed = []
     for i, (base, rel) in enumerate(zip(intens, related)):
         tag = f"related_intens[{i}]: "
         base_text, rel_text = base.prompt, rel.prompt
         q = base_text.find(QUESTION_START)
-        if q < 0:
-            raise AssertionError(f"{tag}the intens prompt has no question text ({QUESTION_START!r})")
+        _need(q >= 0, f"{tag}the intens prompt has no question text ({QUESTION_START!r})")
         head = base_text[:q]
         real = _RULE_LINE.findall(head)
-        if not real:
-            raise AssertionError(f"{tag}no rules in the intens prompt's head")
+        _need(real, f"{tag}no rules in the intens prompt's head")
         real_labels = [label for _k, label in real]
         real_periods = {int(k) for k, _label in real}
         base_len = len(real_labels[0])
-        if any(len(label) != base_len for label in real_labels):
-            raise AssertionError(f"{tag}the real rules' labels differ in length")
-        if not rel_text.startswith(head):
-            raise AssertionError(f"{tag}does not start with the intens prompt's rules")
+        _need(len(set(map(len, real_labels))) == 1, f"{tag}the real rules' labels differ in length")
+        _need(rel_text.startswith(head), f"{tag}does not start with the intens prompt's rules")
         t = rel_text.rfind(QUESTION_START)
-        if t < 0 or rel_text[t:] != base_text[q:]:
-            raise AssertionError(f"{tag}question text differs from the intens prompt's")
+        _need(t >= 0 and rel_text[t:] == base_text[q:], f"{tag}question text differs from the intens prompt's")
         middle = _RELATED_MIDDLE.fullmatch(rel_text, len(head), t)
-        if middle is None:
-            raise AssertionError(f"{tag}between the rules and the question is neither rule lines nor whitespace")
+        _need(middle is not None, f"{tag}between the rules and the question is neither rule lines nor whitespace")
         added = middle.group(1)
         pairs = [(int(k), label) for k, label in _RULE_LINE.findall(added)]
         for k, label in pairs:
-            if k not in real_periods:
-                raise AssertionError(f"{tag}period {k} is not a real period {sorted(real_periods)}")
-            if (
-                len(label) < base_len
-                or any(r in label or label in r for r in real_labels)
-            ):
-                raise AssertionError(
-                    f"{tag}label {label!r} is shorter than the real labels, or is a real "
-                    "label, or contains or is contained in one"
-                )
-        if len(set(pairs)) != len(pairs):
-            dup = next(p for p in pairs if pairs.count(p) > 1)
-            raise AssertionError(f"{tag}pair {dup} repeats")
+            _need(k in real_periods, f"{tag}period {k} is not a real period {sorted(real_periods)}")
+            _need(
+                len(label) >= base_len and not any(r in label or label in r for r in real_labels),
+                f"{tag}label {label!r} is shorter than the real labels, or is a real "
+                "label, or contains or is contained in one",
+            )
+        dup = next((p for p, n in collections.Counter(pairs).items() if n > 1), None)
+        _need(dup is None, f"{tag}pair {dup} repeats")
         lengths = [len(label) for _k, label in pairs]
         for before, after in zip(lengths, lengths[1:]):
-            if after < before:
-                raise AssertionError(
-                    f"{tag}a length-{before} label comes before the length-{after} pool "
-                    "is used up (label lengths must not decrease)"
-                )
-        if lengths and max(lengths) > base_len:
-            # A longer label is allowed only once every shorter pair is used.
-            for short in range(base_len, max(lengths)):
-                used = len({p for p in pairs if len(p[1]) == short})
-                pool = _permitted_labels(short, real_labels) * len(real_periods)
-                if used != pool:
-                    raise AssertionError(
-                        f"{tag}a length-{max(lengths)} label appears before the length-{short} "
-                        f"pool is used up ({used} of {pool} pairs)"
-                    )
+            _need(
+                after >= before,
+                f"{tag}a length-{before} label comes before the length-{after} pool "
+                "is used up (label lengths must not decrease)",
+            )
+        # A longer label is allowed only once every shorter pair is used.
+        longest = max(lengths, default=base_len)
+        for short in range(base_len, longest):
+            used = lengths.count(short)  # no pair repeats
+            pool = _permitted_labels(short, real_labels) * len(real_periods)
+            _need(
+                used == pool,
+                f"{tag}a length-{longest} label appears before the length-{short} "
+                f"pool is used up ({used} of {pool} pairs)",
+            )
         parsed.append((head, t, added, real))
     # Phase 2: one stream, so every added block is a prefix of the longest (first on ties).
     reference = max((p[2] for p in parsed), key=len)
     for i, (_head, _t, added, _real) in enumerate(parsed):
-        if not reference.startswith(added):
-            raise AssertionError(
-                f"related_intens[{i}]: added lines are not a prefix of the stream the other "
-                "questions share"
-            )
+        _need(
+            reference.startswith(added),
+            f"related_intens[{i}]: added lines are not a prefix of the stream the other questions share",
+        )
     # Phase 3: token count of the extens prompt, and a pad that is under a few lines.
     report = []
     for i, (ext, rel, (head, t, added, real)) in enumerate(zip(extens, related, parsed)):
         tag = f"related_intens[{i}]: "
         rel_text = rel.prompt
         total, target = tokenizer.count(rel_text), tokenizer.count(ext.prompt)
-        if total != target:
-            raise AssertionError(f"{tag}token count {total} differs from the extens prompt's {target}")
+        _need(total == target, f"{tag}token count {total} differs from the extens prompt's {target}")
         pad_tokens = total - tokenizer.count(rel_text[: len(head)] + added + rel_text[t:])
         lines = [f"Every {k} positions write {label}.\n" for k, label in real]
         lines += added.splitlines(keepends=True)
         line_tokens = max(tokenizer.count(line) for line in lines)
-        if pad_tokens > _MAX_PAD_LINES * line_tokens:
-            raise AssertionError(
-                f"{tag}leftover whitespace of {pad_tokens} tokens exceeds {_MAX_PAD_LINES} "
-                f"lines of {line_tokens} tokens"
-            )
+        _need(
+            pad_tokens <= _MAX_PAD_LINES * line_tokens,
+            f"{tag}leftover whitespace of {pad_tokens} tokens exceeds {_MAX_PAD_LINES} lines of {line_tokens} tokens",
+        )
         report.append({"added_lines": len(added.splitlines()), "pad_tokens": pad_tokens})
     return report
 
@@ -1019,16 +989,16 @@ def _horn_parts(client: Any, bucket: str, prefix: str) -> list[str]:
     )
 
 
-def _part_lines(client: Any, bucket: str, key: str) -> list[str]:
-    """Return the row lines of one S3 part."""
-    return _row_lines(client.get_object(Bucket=bucket, Key=key)["Body"].read().decode("utf-8"))
+def _open_horn_prefix(s3_uri: str, key: str) -> tuple[Any, str, str]:
+    """Return a new S3 client, the bucket and the key prefix of one model's row parts."""
+    bucket, base = parse_s3_uri(s3_uri)
+    return objects.fresh_client(RESULTS_S3_REGION), bucket, _join_key(base, "deduction", "horn", key) + "/"
 
 
-def _remote_horn_lines(client: Any, bucket: str, base: str, key: str) -> Iterator[str]:
-    """Yield every row line of ``key`` in the bucket, in part-key and line order."""
-    prefix = _join_key(base, "deduction", "horn", key) + "/"
+def _remote_horn_lines(client: Any, bucket: str, prefix: str) -> Iterator[str]:
+    """Yield every row line under ``prefix``, in part-key and line order."""
     for part in _horn_parts(client, bucket, prefix):
-        yield from _part_lines(client, bucket, part)
+        yield from _row_lines(client.get_object(Bucket=bucket, Key=part)["Body"].read().decode("utf-8"))
 
 
 def _local_text(out: Path) -> str:
@@ -1036,13 +1006,7 @@ def _local_text(out: Path) -> str:
     return out.read_bytes().decode("utf-8") if out.exists() else ""
 
 
-def pull_horn_rows(
-    key: str,
-    s3_uri: str,
-    results_dir: Path = RESULTS_DIR,
-    region: str = RESULTS_S3_REGION,
-    out: Optional[Path] = None,
-) -> int:
+def pull_horn_rows(key: str, s3_uri: str, results_dir: Path = RESULTS_DIR, *, out: Optional[Path] = None) -> int:
     """Append the bucket's rows of one model to the local rows file.
 
     Downloads every part under ``<prefix>/deduction/horn/<key>/`` in key order (cost grows
@@ -1054,19 +1018,18 @@ def pull_horn_rows(
         key: Roster key of the model.
         s3_uri: ``s3://bucket[/prefix]`` of the results store.
         results_dir: Local mirror root; sets the default ``out``.
-        region: Region of the bucket.
         out: Target rows file; defaults to ``horn_rows_path(key, results_dir)``.
 
     Returns:
         Number of lines appended.
     """
-    bucket, base = parse_s3_uri(s3_uri)
+    # Made first, so that a bad URI fails before the local file is read; it lists nothing until the loop.
+    remote = _remote_horn_lines(*_open_horn_prefix(s3_uri, key))
     out = out or horn_rows_path(key, results_dir)
-    client = _s3(region)
     text = _local_text(out)
     have = set(_row_lines(text))
     new: list[str] = []
-    for line in _remote_horn_lines(client, bucket, base, key):
+    for line in remote:
         if line not in have:
             have.add(line)
             new.append(line)
@@ -1077,13 +1040,7 @@ def pull_horn_rows(
     return len(new)
 
 
-def push_horn_rows(
-    key: str,
-    s3_uri: str,
-    results_dir: Path = RESULTS_DIR,
-    region: str = RESULTS_S3_REGION,
-    out: Optional[Path] = None,
-) -> Optional[str]:
+def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
     """Upload local rows of one model missing from the bucket as a single new part.
 
     Writes ``<prefix>/deduction/horn/<key>/rows--<stamp>.jsonl`` using
@@ -1094,18 +1051,13 @@ def push_horn_rows(
     Args:
         key: Roster key of the model.
         s3_uri: ``s3://bucket[/prefix]`` of the results store.
-        results_dir: Local mirror root; sets the default ``out``.
-        region: Region of the bucket.
-        out: Source rows file; defaults to ``horn_rows_path(key, results_dir)``.
+        out: Source rows file.
 
     Returns:
         The key written, or ``None`` (with no upload) when no new whole lines exist.
     """
-    bucket, base = parse_s3_uri(s3_uri)
-    out = out or horn_rows_path(key, results_dir)
-    client = _s3(region)
-    prefix = _join_key(base, "deduction", "horn", key) + "/"
-    remote = set(_remote_horn_lines(client, bucket, base, key))
+    client, bucket, prefix = _open_horn_prefix(s3_uri, key)
+    remote = set(_remote_horn_lines(client, bucket, prefix))
     # dict.fromkeys: each missing line once, in file order.
     text = _local_text(out)
     whole = text if text.endswith("\n") else text[: text.rfind("\n") + 1]
@@ -1120,17 +1072,7 @@ def push_horn_rows(
     return part
 
 
-def _cell_key(row: dict) -> tuple:
-    """Return a Horn row's resume key (model, rung, arm, seed, rep), as ``sweep.done_keys`` does."""
-    return tuple(row.get(f) for f in ("model", "rung", "arm", "seed", "rep"))
-
-
-def count_horn_duplicates(
-    key: str,
-    s3_uri: str,
-    rows: Sequence[dict],
-    region: str = RESULTS_S3_REGION,
-) -> int:
+def count_horn_duplicates(key: str, s3_uri: str, rows: Sequence[dict]) -> int:
     """Count rows in ``rows`` that duplicate another bucket row for the same cell.
 
     A row is a duplicate when the bucket holds a different line with the same
@@ -1143,27 +1085,24 @@ def count_horn_duplicates(
         s3_uri: ``s3://bucket[/prefix]`` of the results store.
         rows: Already-pushed rows with the ``provider`` field, as returned by ``run_horn``.
             Rows absent from the bucket are not counted.
-        region: Region of the bucket.
 
     Returns:
         Number of rows in ``rows`` that are duplicates.
     """
-    bucket, base = parse_s3_uri(s3_uri)
-    client = _s3(region)
     by_cell: dict[tuple, list[tuple[str, Any]]] = collections.defaultdict(list)
-    for line in _remote_horn_lines(client, bucket, base, key):
+    for line in _remote_horn_lines(*_open_horn_prefix(s3_uri, key)):
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
         if isinstance(row, dict):
-            by_cell[_cell_key(row)].append((line, row.get("verdict")))
+            by_cell[row_key(row)].append((line, row.get("verdict")))
     return sum(
         1
         for row in rows
         if any(
             line != _dump_row(row) and verdict != "exception"
-            for line, verdict in by_cell.get(_cell_key(row), ())
+            for line, verdict in by_cell.get(row_key(row), ())
         )
     )
 
@@ -1259,10 +1198,8 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
     reps: int,
     concurrency: int = 8,
     out: Optional[Path] = None,
-    stream: bool = True,
     arms: Sequence[str] = HORN_ARMS,
     s3_uri: Optional[str] = None,
-    s3_region: str = RESULTS_S3_REGION,
     push_every: int = 200,
     max_tokens: int = HORN_MAX_TOKENS,
     deadline: Optional[datetime] = None,
@@ -1296,10 +1233,8 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         reps: Replicates per ``(arm, seed)``.
         concurrency: Parallel requests.
         out: Local rows file; defaults to ``horn_rows_path(model.key)``.
-        stream: Whether to stream responses.
         arms: Arms to run; arms without a rendered prompt are skipped.
         s3_uri: ``s3://bucket[/prefix]`` of the store of record; ``None`` keeps rows local.
-        s3_region: Region of the bucket.
         push_every: New rows per periodic push; at least 1.
         max_tokens: Requested output cap; ``sweep.run_cell`` cuts it per cell to fit
             ``HORN_CONTEXT_LENGTH``.
@@ -1371,7 +1306,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         # Pull under the lock and before ``done_keys``: another process cannot append
         # meanwhile, and the cells another machine finished are not run again.
         if s3_uri is not None:
-            pull_horn_rows(model.key, s3_uri, region=s3_region, out=out)
+            pull_horn_rows(model.key, s3_uri, out=out)
         done = sweep.done_keys(out)
         # Each arm once: a repeated arm would run and bill every cell twice.
         cells = sweep.cells_in(rung, list(dict.fromkeys(arms)), list(seeds), reps)
@@ -1416,7 +1351,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                 ramp.release()
 
         stopped: Optional[str] = None
-        with _env(HORN_STREAM_COMPLETIONS="1" if stream else "0"), ThreadPoolExecutor(concurrency) as pool:
+        with _env(HORN_STREAM_COMPLETIONS="1"), ThreadPoolExecutor(concurrency) as pool:
             futs = [pool.submit(start_cell, c) for c in todo]
             kept: set = set()
             unpushed = 0
@@ -1455,7 +1390,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                     if s3_uri is not None and unpushed >= push_every:
                         # The rows are safe on disk; the push after the loop retries.
                         try:
-                            push_horn_rows(model.key, s3_uri, region=s3_region, out=out)
+                            push_horn_rows(model.key, s3_uri, out=out)
                             unpushed = 0
                         except push_errors as err:
                             print(f"{model.key}: periodic push failed, continuing: {err}")
@@ -1476,7 +1411,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                         print(f"{model.key}: a running cell left no row: {err!r}")
                 if s3_uri is not None:
                     try:
-                        push_horn_rows(model.key, s3_uri, region=s3_region, out=out)
+                        push_horn_rows(model.key, s3_uri, out=out)
                     except push_errors as err:
                         # A run stopped by failures usually has expired credentials, and the
                         # push fails with them. The stop is the error to report.
@@ -1487,7 +1422,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         # are on disk and pushed, and the count is only a warning.
         if s3_uri is not None and rows:
             try:
-                dups = count_horn_duplicates(model.key, s3_uri, rows, region=s3_region)
+                dups = count_horn_duplicates(model.key, s3_uri, rows)
                 print(
                     f"{model.key}: {dups} of {len(rows)} rows written by this call duplicate "
                     f"cells that another row in the bucket covers"
@@ -1513,11 +1448,7 @@ def horn_breakdown(paths: Sequence[Path]) -> dict[tuple[str, str], dict]:
     """
     out: dict[tuple[str, str], dict] = collections.defaultdict(collections.Counter)
     for path in paths:
-        for line in _row_lines(Path(path).read_text(encoding="utf-8")):
-            try:
-                r = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        for r in parse_rows(_row_lines(Path(path).read_text(encoding="utf-8"))):
             c = out[(model_key(r), r["arm"])]
             c["rows"] += 1
             c[f"verdict:{r['verdict']}"] += 1

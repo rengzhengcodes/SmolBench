@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np
 import statsmodels.api as sm
-from scipy.stats import chi2, fisher_exact, norm
+from scipy.stats import fisher_exact, norm
 from statsmodels.tools.sm_exceptions import PerfectSeparationWarning
 from study_design import (
     ALPHA,
@@ -55,6 +55,7 @@ from study_design import (
     cmh_stat,
     gcmh_stat,
     load_marks,
+    reject_rate,
 )
 
 N_SIMS = 10_000  # Monte Carlo SE of a power estimate <= 0.005.
@@ -67,6 +68,9 @@ MAX_REPLICATES = 200
 NEAR_TIE_R = 20
 #: c in p_k = (y_k + c*p_bar)/(1+c); c=1 pulls a one-replicate rate halfway to its mean.
 SHRINKAGE = 1.0
+#: The power every recommendation and TOST search aims at, and its printed form.
+SIZING_TARGET = POWER_TARGETS[0]
+SIZING_PCT = f"{SIZING_TARGET:.0%}"
 
 # Degrees of freedom of the model-by-info interaction diagnostic.
 DF_INTERACTION = (len(MODELS) - 1) * (N_INFOS - 1)
@@ -148,7 +152,6 @@ def replicates_needed(
             f"{len(rates_a)} and {len(rates_b)}"
         )
     rng = np.random.default_rng(SEED)
-    crit = chi2.isf(alpha, df=1)
     cum_a = _cumulative_successes(rng, np.asarray(rates_a), N_SIMS)
     cum_b = _cumulative_successes(rng, np.asarray(rates_b), N_SIMS)
     curve: dict[int, float] = {}
@@ -158,7 +161,7 @@ def replicates_needed(
             cum_b[:, n_reps - 1].astype(np.int64),
             n_reps,
         )
-        curve[n_reps] = float((stat > crit).mean())
+        curve[n_reps] = reject_rate(stat, alpha, 1)
     return MappingProxyType({t: _sustained_crossing(curve, t) for t in POWER_TARGETS})
 
 
@@ -246,14 +249,14 @@ def equivalence_replicates(
     alpha: float = ALPHA,
     n_sims: int = N_SIMS,
 ) -> Optional[int]:
-    """Find the smallest R for TOST equivalence power at ``POWER_TARGETS[0]``.
+    """Find the smallest R for TOST equivalence power at `SIZING_TARGET`.
 
     Simulate both arms at their mean because this tests a true tie.
     The interval is Agresti–Caffo: one success and one failure are added to each
     arm, and both the centre and the standard error use those adjusted
     proportions, so a saturated arm never yields a zero-width interval.
     Power uses common random numbers across nested replicate counts and the
-    `_sustained_crossing` of the first `POWER_TARGETS` target.
+    `_sustained_crossing` of `SIZING_TARGET`.
 
     Args:
         delta: Equivalence margin.
@@ -264,7 +267,7 @@ def equivalence_replicates(
     """
     common = (rates_a + rates_b) / 2.0
     curve = _equivalence_power_curve(common, delta, rng, alpha, n_sims)
-    return _sustained_crossing(curve, POWER_TARGETS[0])
+    return _sustained_crossing(curve, SIZING_TARGET)
 
 
 def omnibus_power(
@@ -287,7 +290,7 @@ def omnibus_power(
         [np.concatenate([rates[(rung, info)] for info in INFOS]) for rung in rungs]
     )
     succ = rng.binomial(n_reps, cell_rates, size=(N_SIMS, *cell_rates.shape))
-    return (gcmh_stat(succ, n_reps) > chi2.isf(ALPHA_OMNIBUS, df=N_RUNGS - 1)).mean()
+    return reject_rate(gcmh_stat(succ, n_reps), ALPHA_OMNIBUS, N_RUNGS - 1)
 
 
 def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
@@ -307,40 +310,25 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
     """
     # Isolate diagnostic draws from sizing draws.
     rng = np.random.default_rng(SEED + 1)
-    # Design matrices are fixed across simulations.
+    # Dummy-coded designs, fixed across simulations: one row per cell, model-major
+    # and harmonic-minor; dropping column 0 of each block makes level 0 the reference.
     cells = [(m, i, k) for m in MODELS for i in INFOS for k in range(N_HARMONICS)]
-
-    def design(interaction: bool) -> np.ndarray:
-        """Dummy-coded design over `cells`.
-
-        Intercept, model, info and harmonic main effects, plus model x info
-        when `interaction`.
-        """
-        cols = [np.ones(len(cells))]
-        cols += [np.array([c[0] == m for c in cells], float) for m in MODELS[1:]]
-        cols += [np.array([c[1] == i for c in cells], float) for i in INFOS[1:]]
-        cols += [
-            np.array([c[2] == k for c in cells], float) for k in range(1, N_HARMONICS)
-        ]
-        if interaction:
-            cols += [
-                np.array([c[0] == m and c[1] == i for c in cells], float)
-                for m in MODELS[1:]
-                for i in INFOS[1:]
-            ]
-        return np.column_stack(cols)
-
-    x_null, x_full = design(False), design(True)
+    m_idx, i_idx, k_idx = np.array([(MODELS.index(m), INFOS.index(i), k) for m, i, k in cells]).T
+    model = np.eye(len(MODELS))[m_idx, 1:]
+    info = np.eye(N_INFOS)[i_idx, 1:]
+    harmonic = np.eye(N_HARMONICS)[k_idx, 1:]
+    x_null = np.column_stack([np.ones(m_idx.size), model, info, harmonic])
+    model_by_info = (model[:, :, None] * info[:, None, :]).reshape(m_idx.size, -1)
+    x_full = np.column_stack([x_null, model_by_info])
     df_extra = x_full.shape[1] - x_null.shape[1]
     if df_extra != DF_INTERACTION:
         raise RuntimeError(
             f"interaction design gained {df_extra} df, expected "
             f"DF_INTERACTION={DF_INTERACTION}"
         )
-    crit = chi2.isf(ALPHA, df=df_extra)
     cell_rates = np.array([rates[(m, i)][k] for m, i, k in cells])
 
-    rejections = 0
+    lr = []
     for _ in range(N_SIMS_OMNIBUS_DIAGNOSTIC):
         succ = rng.binomial(n_reps, cell_rates)
         endog = np.column_stack([succ, n_reps - succ])
@@ -352,9 +340,8 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
                 sm.GLM(endog, x, family=sm.families.Binomial()).fit().llf
                 for x in (x_null, x_full)
             )
-        if 2 * (llf_full - llf_null) > crit:
-            rejections += 1
-    return rejections / N_SIMS_OMNIBUS_DIAGNOSTIC
+        lr.append(2 * (llf_full - llf_null))
+    return reject_rate(np.array(lr), ALPHA, df_extra)
 
 
 #: A `Contrast` with its R per power target under the shrunk, then the pooled, rates.
@@ -403,21 +390,21 @@ def _print_sizing_table(
     label_w = max(len(name) for _, rows in sections for name, *_ in rows)
     header = (
         f"{'contrast':{label_w}s} {'rates':13s} "
-        f"{f'R({POWER_TARGETS[0]:.0%})':>7s} {f'R({POWER_TARGETS[1]:.0%})':>7s} "
-        f"{f'R{POWER_TARGETS[0]:.0%} pooled':>11s} {'extra questions':>15s}"
+        f"{f'R({SIZING_PCT})':>7s} {f'R({POWER_TARGETS[1]:.0%})':>7s} "
+        f"{f'R{SIZING_PCT} pooled':>11s} {'extra questions':>15s}"
     )
     print(f"{header}\n{'-' * len(header)}")
     for caption, rows in sections:
         if caption is not None:
             print(caption)
         for name, key_a, key_b, needed, needed_pooled in rows:
-            r80, r90 = needed[POWER_TARGETS[0]], needed[POWER_TARGETS[1]]
+            r80, r90 = needed[SIZING_TARGET], needed[POWER_TARGETS[1]]
             # Questions beyond the pilot run: (R - 1) more runs of N_HARMONICS each.
             extra = "n/a" if r80 is None else str((r80 - 1) * N_HARMONICS)
             obs = f"{outcomes[key_a].mean():.2f} vs {outcomes[key_b].mean():.2f}"
             print(
                 f"{name:{label_w}s} {obs:13s} {fmt_r(r80):>7s} {fmt_r(r90):>7s} "
-                f"{fmt_r(needed_pooled[POWER_TARGETS[0]]):>11s} {extra:>15s}"
+                f"{fmt_r(needed_pooled[SIZING_TARGET]):>11s} {extra:>15s}"
             )
     print()
 
@@ -475,32 +462,26 @@ def primary_contrasts_table(rates: CellVectors, pooled: CellVectors) -> dict:
         pooled: Condition-mean-only sensitivity assumption.
 
     Returns:
-        Dict with keys `results`, `r_star`, `n_censored`, `label_w`.
+        Dict with keys `results`, `r_star`, `n_censored`.
 
     Raises:
-        SystemExit: If no PRIMARY contrast reaches ``POWER_TARGETS[0]`` power
-            within `MAX_REPLICATES`.
+        SystemExit: If no PRIMARY contrast reaches `SIZING_TARGET` power within
+            `MAX_REPLICATES`.
     """
     results = _compute_sizing_results(
         build_primary_contrasts(), rates, pooled, ALPHA_PRIMARY
     )
-    feasible = [
-        n[POWER_TARGETS[0]]
-        for *_, n, _pooled in results
-        if n[POWER_TARGETS[0]] is not None
-    ]
+    needed = [n[SIZING_TARGET] for *_, n, _pooled in results]
+    feasible = [r for r in needed if r is not None]
     if not feasible:
         raise SystemExit(
-            f"No PRIMARY contrast reaches {POWER_TARGETS[0]:.0%} power within "
+            f"No PRIMARY contrast reaches {SIZING_PCT} power within "
             f"R <= {MAX_REPLICATES}; the pilot cannot size R at all."
         )
-    r_star = max(feasible)
-    n_censored = len(results) - len(feasible)
     return {
         "results": results,
-        "r_star": r_star,
-        "n_censored": n_censored,
-        "label_w": max(len(name) for name, *_ in results),
+        "r_star": max(feasible),
+        "n_censored": len(results) - len(feasible),
     }
 
 
@@ -565,7 +546,7 @@ def render_recommended_replicates(primary: dict) -> None:
     print(
         f"Recommended replicates per condition: {r_star} -- the smallest "
         f"R at which every\n  PRIMARY contrast that is powerable within "
-        f"R <= {MAX_REPLICATES} reaches {POWER_TARGETS[0]:.0%} "
+        f"R <= {MAX_REPLICATES} reaches {SIZING_PCT} "
         f"({n_primary - n_censored} of {n_primary}).\n"
         f"  = {r_star - 1} additional quiz runs "
         f"({(r_star - 1) * N_HARMONICS} more questions) per condition beyond "
@@ -575,7 +556,7 @@ def render_recommended_replicates(primary: dict) -> None:
         print(
             f"  Whole-family sizing is CENSORED: {n_censored} of "
             f"{n_primary} PRIMARY contrasts never reached "
-            f"{POWER_TARGETS[0]:.0%}\n  within "
+            f"{SIZING_PCT}\n  within "
             f"R <= {MAX_REPLICATES}, so no R in range powers the full family. "
             f"At R={r_star} they stay\n  underpowered and are reported as "
             f"such; the recommendation does not size them away."
@@ -583,7 +564,7 @@ def render_recommended_replicates(primary: dict) -> None:
     else:
         print(
             f"  All {n_primary} PRIMARY contrasts reach "
-            f"{POWER_TARGETS[0]:.0%} by "
+            f"{SIZING_PCT} by "
             f"R={r_star}; the family is fully powered."
         )
     print(
@@ -601,22 +582,22 @@ def render_recommended_replicates(primary: dict) -> None:
 
 
 def render_equivalence_checks(
-    primary_results: list[_SizingResult], rates: CellVectors, label_w: int, r_star: int
+    primary_results: list[_SizingResult], rates: CellVectors, r_star: int
 ) -> None:
     """Print the Fisher cross-check at `r_star` and TOST sizing for near-tie PRIMARY contrasts.
 
     Args:
         primary_results: PRIMARY sizing results in input order.
         rates: Shrunk rates keyed by model and information type.
-        label_w: Contrast label column width.
         r_star: Replicate count for the Fisher cross-check.
     """
+    label_w = max(len(name) for name, *_ in primary_results)
     print(
         f"Cross-check at R={r_star} (pooled two-sided Fisher exact, PRIMARY "
         f"alpha={ALPHA_PRIMARY:.6f}):"
     )
     for name, key_a, key_b, needed, _pooled in primary_results:
-        if needed[POWER_TARGETS[0]] is not None:
+        if needed[SIZING_TARGET] is not None:
             p_fisher = fisher_check(
                 rates[key_a], rates[key_b], r_star, np.random.default_rng(SEED)
             )
@@ -625,15 +606,15 @@ def render_equivalence_checks(
     near_ties = [
         (name, key_a, key_b)
         for name, key_a, key_b, needed, _pooled in primary_results
-        if needed[POWER_TARGETS[0]] is None or needed[POWER_TARGETS[0]] > NEAR_TIE_R
+        if needed[SIZING_TARGET] is None or needed[SIZING_TARGET] > NEAR_TIE_R
     ]
     n_ties = len(near_ties)
     print()
     if not n_ties:
         print(
             f"No near-tie PRIMARY contrasts (all reached "
-            f"{POWER_TARGETS[0]:.0%} power within "
-            f"R({POWER_TARGETS[0]:.0%}) <= {NEAR_TIE_R}) -- skipping TOST equivalence "
+            f"{SIZING_PCT} power within "
+            f"R({SIZING_PCT}) <= {NEAR_TIE_R}) -- skipping TOST equivalence "
             "sizing."
         )
         return
@@ -647,7 +628,7 @@ def render_equivalence_checks(
         f"assuming a true tie at the contrasts' mean rate (alpha="
         f"{ALPHA}/{n_ties} = {alpha_eq:.4f} per one-sided test, "
         f"Bonferroni over the {n_ties}-test family; "
-        f"{POWER_TARGETS[0]:.0%} power):\n{eq_header}\n{'-' * len(eq_header)}"
+        f"{SIZING_PCT} power):\n{eq_header}\n{'-' * len(eq_header)}"
     )
     for name, key_a, key_b in near_ties:
         cells = [
@@ -696,7 +677,7 @@ def main(results_dir: Path = RESULTS_DIR) -> None:
     render_secondary_contrasts_table(rates, pooled, outcomes)
     render_recommended_replicates(primary)
 
-    render_equivalence_checks(primary["results"], rates, primary["label_w"], r_star)
+    render_equivalence_checks(primary["results"], rates, r_star)
     render_interaction_diagnostic(rates, r_star)
 
 

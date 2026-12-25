@@ -52,32 +52,28 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 # pylint: disable=wrong-import-position
+from smolbench.common.study_config import roster_keys, thinking_toggle
 from smolbench.deduction.horn.extract import (  # noqa: E402
     DEFAULT_SCORING,
     SCORING_MODES,
     verdict_fields,
 )
-from smolbench.deduction.horn.cli import Seeds  # noqa: E402
 from smolbench.deduction.horn.render import ARMS, Rendered, load_arm  # noqa: E402
+from smolbench.deduction.horn.stats import KEY_FIELDS, parse_rows, row_key
 from smolbench.deduction.horn.theory import Theory  # noqa: E402
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
 from smolbench.serving.client import ChatClient, ChatResult  # noqa: E402
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv  # noqa: E402
 
 _FINAL_REASONS = ("stop", "length")
 
 
 def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
-    """Return chat-template arguments that enable a roster model's thinking.
-
-    Mirrors ``COT_ARGS`` in ``notebooks/induction/run_study.py``: Ministral needs no
-    toggle because its thinking comes from ``provider_system_prompt``; DeepSeek spells
-    the flag ``thinking``; the remaining roster models take ``enable_thinking``
-    (Gemma-4 and EXAONE default it off, so ``True`` is load-bearing).
+    """Return the request arguments that set a model's thinking.
 
     Args:
-        mode: ``"auto"`` applies the roster rule, ``"on"`` forces ``enable_thinking``,
-            and ``"off"`` returns an empty dict.
+        mode: ``"auto"`` applies the roster rule (``thinking_toggle``), ``"on"`` forces
+            ``enable_thinking``, and ``"off"`` returns an empty dict.
 
     Raises:
         SystemExit: If ``mode`` is ``"auto"`` and ``spec_key`` is not a roster key, so
@@ -87,18 +83,11 @@ def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
         return {}
     if mode == "on":
         return {"chat_template_kwargs": {"enable_thinking": True}}
-    from smolbench.common.study_config import (  # pylint: disable=import-outside-toplevel
-        roster_keys,
-    )
-
     if spec_key not in roster_keys():
         raise SystemExit(
             f"spec_key {spec_key!r} is not a roster key; set thinking to on or off explicitly"
         )
-    if spec_key.startswith("ministral"):
-        return {}
-    flag = "thinking" if spec_key.startswith("deepseek") else "enable_thinking"
-    return {"chat_template_kwargs": {flag: True}}
+    return thinking_toggle(spec_key)
 
 
 def provider_system_prompt(spec_key: str) -> str | None:
@@ -150,10 +139,6 @@ def cells_in(
     return out
 
 
-def _row_key(row: dict) -> tuple:
-    return (row["model"], row["rung"], row["arm"], row["seed"], row["rep"])
-
-
 def lock_rows(out: Path) -> IO[str] | None:
     """Open ``out`` for appending under an exclusive lock and drop a torn last line.
 
@@ -183,13 +168,9 @@ def done_keys(out: Path) -> set[tuple]:
     keys: set[tuple] = set()
     if not out.exists():
         return keys
-    for line in out.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-            if row.get("verdict") != "exception":
-                keys.add(_row_key(row))
-        except (json.JSONDecodeError, KeyError):
-            continue
+    for row in parse_rows(out.read_text(encoding="utf-8").splitlines()):
+        if row.get("verdict") != "exception" and row.keys() >= set(KEY_FIELDS):
+            keys.add(row_key(row))
     return keys
 
 
@@ -425,6 +406,19 @@ class SweepRun(RunModel):
     #: JSONL results file (appended; resumes).
     out: str
 
+    def settings(self, own_args: dict[str, Any], system_prompt: str | None = None) -> Settings:
+        """Return the run's request settings; ``own_args`` are the transport's sampling arguments."""
+        return Settings(
+            model=self.model,
+            spec_key=self.spec_key or self.model,
+            extra_args={"max_tokens": self.max_tokens, "temperature": self.temperature} | own_args,
+            context_length=self.context_length,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            system_prompt=system_prompt,
+            scoring=self.scoring,
+        )
+
 
 class EndpointRun(SweepRun):
     """The keys of a sweep over an OpenAI-compatible endpoint."""
@@ -542,16 +536,9 @@ def run(a: EndpointRun, dry_run: bool = False) -> int:
     api_key = os.getenv("HORN_API_KEY", "EMPTY")
     os.environ["HORN_STREAM_COMPLETIONS"] = "1" if a.stream else "0"
     spec_key = a.spec_key or a.model
-    st = Settings(
-        model=a.model,
-        spec_key=spec_key,
-        extra_args={"max_tokens": a.max_tokens, "temperature": a.temperature}
-        | thinking_args(spec_key, a.thinking),
-        context_length=a.context_length,
-        timeout=a.timeout,
-        max_retries=a.max_retries,
+    st = a.settings(
+        thinking_args(spec_key, a.thinking),
         system_prompt=provider_system_prompt(spec_key) if a.thinking != "off" else None,
-        scoring=a.scoring,
     )
     endpoint = a.endpoint.rstrip("/")
     return run_sweep(

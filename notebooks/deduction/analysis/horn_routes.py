@@ -41,11 +41,10 @@ from smolbench.io import tables  # noqa: E402
 from smolbench.io.figures import grouped_outcome_figure, outcome_figure, routes_figure, use_agg  # noqa: E402
 from smolbench.experiments.run_config import run_from_argv  # noqa: E402
 
-ARMS = ("lem", "pad", "disc", "both")
+ARMS = hr.ARMS
 NON_LEMMA = {"long", "mixed"}
 ROUTES = (("short", "lemma only"), ("mixed", "mixed"), ("long", "tree only"))
 LENGTH_ARMS = (("lem", "high density (lem)"), ("both", "low density (both)"))
-N_BOOT = 5000
 #: Output cap of the roster runs (tokens).
 OUTPUT_CAP = "131k"
 #: Failure kinds, in table order. ``no_route`` = an invalid or incomplete answer whose first
@@ -68,16 +67,6 @@ def _pct(k: int, n: int) -> float | None:
     return 100.0 * k / n if n else None
 
 
-def _mean_ci(x: np.ndarray, rng: np.random.Generator) -> tuple[float, float, float] | None:
-    """Return the mean and 95% percentile-bootstrap CI over cells."""
-    if x.size == 0:
-        return None
-    if x.size == 1:
-        return float(x[0]), float(x[0]), float(x[0])
-    draws = rng.choice(x, size=(N_BOOT, x.size), replace=True).mean(axis=1)
-    return float(x.mean()), float(np.percentile(draws, 2.5)), float(np.percentile(draws, 97.5))
-
-
 def _fail_kind(r: dict) -> str:
     v = r.get("verdict")
     if v == "length":
@@ -94,31 +83,31 @@ def arm_stats(rows: list[dict], m: int, rng: np.random.Generator) -> dict:
     """Compute counts, non-lemma shares, and steps/m on successes for one model and arm."""
     succ = [r for r in rows if r.get("verdict") == "success"]
     fail = [r for r in rows if r.get("verdict") != "success"]
-    fail_routed = [r for r in fail if r.get("route")]
     steps_m = np.array(
         [r["steps"] / m for r in succ if isinstance(r.get("steps"), (int, float))], dtype=float
     )
-    ci = _mean_ci(steps_m, rng)
+    mean, lo, hi = hr.mean_ci(steps_m, rng)
     routes = {k: sum(r.get("route") == k for r in succ) for k, _ in ROUTES}
+    n_fail_routed = sum(bool(r.get("route")) for r in fail)
+    non_lemma_succ = sum(r.get("route") in NON_LEMMA for r in succ)
+    non_lemma_fail = sum(r.get("route") in NON_LEMMA for r in fail)
     return {
         "n": len(rows),
         "n_success": len(succ),
         "n_fail": len(fail),
-        "n_fail_routed": len(fail_routed),
+        "n_fail_routed": n_fail_routed,
         "pass_rate": _pct(len(succ), len(rows)),
-        "non_lemma_all": _pct(sum(r.get("route") in NON_LEMMA for r in rows), len(rows)),
-        "non_lemma_success": _pct(sum(r.get("route") in NON_LEMMA for r in succ), len(succ)),
-        "non_lemma_fail": _pct(sum(r.get("route") in NON_LEMMA for r in fail), len(fail)),
-        "non_lemma_fail_routed": _pct(
-            sum(r.get("route") in NON_LEMMA for r in fail_routed), len(fail_routed)
-        ),
+        "non_lemma_all": _pct(non_lemma_succ + non_lemma_fail, len(rows)),
+        "non_lemma_success": _pct(non_lemma_succ, len(succ)),
+        "non_lemma_fail": _pct(non_lemma_fail, len(fail)),
+        "non_lemma_fail_routed": _pct(non_lemma_fail, n_fail_routed),
         "success_routes": routes,
-        "n_non_lemma_success": sum(r.get("route") in NON_LEMMA for r in succ),
-        "n_non_lemma_fail": sum(r.get("route") in NON_LEMMA for r in fail),
+        "n_non_lemma_success": non_lemma_succ,
+        "n_non_lemma_fail": non_lemma_fail,
         "fail_breakdown": {k: sum(_fail_kind(r) == k for r in fail) for k, _ in FAIL_KINDS},
         "success_routes_pct_attempts": {k: _pct(v, len(rows)) for k, v in routes.items()},
-        "steps_m_mean": ci[0] if ci else None,
-        "steps_m_ci": [ci[1], ci[2]] if ci else None,
+        "steps_m_mean": mean,
+        "steps_m_ci": [lo, hi] if steps_m.size else None,
         "steps_m_median": float(np.median(steps_m)) if steps_m.size else None,
         "steps_m_p25": float(np.percentile(steps_m, 25)) if steps_m.size else None,
         "steps_m_p75": float(np.percentile(steps_m, 75)) if steps_m.size else None,
@@ -127,15 +116,15 @@ def arm_stats(rows: list[dict], m: int, rng: np.random.Generator) -> dict:
     }
 
 
-def route_stats(res: hr.Results, seed: int = 0) -> dict[str, dict]:
+def route_stats(models: dict[str, hr.ModelRows]) -> dict[str, dict]:
     """Return per-model (ladder order) ``{"m": m, "arms": {arm: stats}}``.
 
     Imputed ``missing`` cells (flag ``d`` in the main table) carry no route or
     steps and are omitted, so ``n`` can be slightly below the main table's.
     """
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(0)
     out: dict[str, dict] = {}
-    for model, mr in res.models.items():
+    for model, mr in models.items():
         by_arm = {a: [r for r in mr.arms[a] if r.get("verdict") != "missing"] for a in ARMS}
         out[model] = {"m": mr.m, "arms": {a: arm_stats(by_arm[a], mr.m, rng) for a in ARMS}}
     return out
@@ -314,7 +303,6 @@ def figure(stats: dict[str, dict], out: Path) -> list[Path]:
     )
 
 
-OUTCOME_ARMS = ("lem", "pad", "both")
 #: Outcome segments, bottom to top of a bar: ``figures.OUTCOME_STYLE`` key -> label.
 SEGMENTS = {
     "lemma_success": "lemma, success",
@@ -356,7 +344,7 @@ def model_shares(stats: dict[str, dict], split: bool) -> dict[str, dict[str, dic
     """Return paper name -> arm -> segment -> % of that model's attempts."""
     out = {}
     for model, s in stats.items():
-        per_arm = {a: _percentages(s["arms"][a], split) for a in OUTCOME_ARMS if s["arms"][a]["n"]}
+        per_arm = {a: _percentages(s["arms"][a], split) for a in hr.PAPER_ARMS if s["arms"][a]["n"]}
         if per_arm:
             out[hr.PAPER_NAME[model]] = per_arm
     return out
@@ -372,7 +360,7 @@ def mean_shares(stats: dict[str, dict], split: bool) -> dict[str, dict[str, floa
     """
     by_model = model_shares(stats, split).values()
     out: dict[str, dict[str, float]] = {}
-    for arm in OUTCOME_ARMS:
+    for arm in hr.PAPER_ARMS:
         rows = [d[arm] for d in by_model if arm in d]
         out[arm] = {k: float(np.mean([r[k] for r in rows])) if rows else 0.0 for k in _segments(split)}
     return out
@@ -381,7 +369,7 @@ def mean_shares(stats: dict[str, dict], split: bool) -> dict[str, dict[str, floa
 def _with_mean(by_model: dict[str, dict[str, dict[str, float]]]) -> dict[str, dict[str, dict[str, float]]]:
     """Return ``by_model`` plus a ``mean`` group with per-segment arithmetic means."""
     mean = {}
-    for arm in OUTCOME_ARMS:
+    for arm in hr.PAPER_ARMS:
         rows = [d[arm] for d in by_model.values() if arm in d]
         if rows:
             # Summed model by model, unlike mean_shares; the two can differ in the last bit.
@@ -399,7 +387,7 @@ def figure_outcomes(stats: dict[str, dict], out: Path, split: bool) -> list[Path
     shares = mean_shares(stats, split)
     n_models = sum(1 for s in stats.values() if s["arms"]["both"]["n"])
     return outcome_figure(
-        {OUTCOME_ARM_LABEL[a]: shares[a] for a in OUTCOME_ARMS}, _segments(split),
+        {OUTCOME_ARM_LABEL[a]: shares[a] for a in hr.PAPER_ARMS}, _segments(split),
         f"% of attempts, mean over {n_models} models", out,
         "horn_route_outcomes5" if split else "horn_route_outcomes",
     )
@@ -421,7 +409,7 @@ def outcomes_markdown(stats: dict[str, dict], split: bool, per_model: bool = Fal
         ([name] if per_model else [])
         + [OUTCOME_ARM_LABEL[arm].replace("\n", " "), *(f"{v:.1f}" for v in d[arm].values())]
         for name, d in groups.items()
-        for arm in OUTCOME_ARMS
+        for arm in hr.PAPER_ARMS
         if arm in d
     ]
     return tables.md_table(heads, rows)
@@ -429,39 +417,15 @@ def outcomes_markdown(stats: dict[str, dict], split: bool, per_model: bool = Fal
 
 def decomposition_markdown(stats: dict[str, dict]) -> str:
     """Format failure kinds per arm as % of attempts, pooled over all models."""
-    heads = ["failure kind"] + list(ARMS)
-    rows = []
-    n = {a: sum(s["arms"][a]["n"] for s in stats.values()) for a in ARMS}
-    for key, label in FAIL_KINDS:
-        cells = []
-        for a in ARMS:
-            k = sum(s["arms"][a]["fail_breakdown"][key] for s in stats.values())
-            cells.append(f"{100.0 * k / n[a]:.1f}" if n[a] else "—")
-        rows.append([label, *cells])
-    succ = [f"{100.0 * sum(s['arms'][a]['n_success'] for s in stats.values()) / n[a]:.1f}" if n[a] else "—" for a in ARMS]
-    rows.append(["success", *succ])
-    rows.append(["n attempts", *(str(n[a]) for a in ARMS)])
-    return tables.md_table(heads, rows)
+    arms = {a: [s["arms"][a] for s in stats.values()] for a in ARMS}
+    n = {a: sum(d["n"] for d in arms[a]) for a in ARMS}
+    counts = {label: {a: sum(d["fail_breakdown"][key] for d in arms[a]) for a in ARMS} for key, label in FAIL_KINDS}
+    counts["success"] = {a: sum(d["n_success"] for d in arms[a]) for a in ARMS}
+    rows = [[label, *(_f(_pct(k[a], n[a]), "{:.1f}") for a in ARMS)] for label, k in counts.items()]
+    return tables.md_table(["failure kind", *ARMS], [*rows, ["n attempts", *(str(n[a]) for a in ARMS)]])
 
 
 # --------------------------------------------------------------------------- driver
-
-
-def write_outputs(stats: dict[str, dict], out: Path = hr.OUT, figures: bool = True) -> list[Path]:
-    out.mkdir(parents=True, exist_ok=True)
-    written = [out / "horn_routes.md", out / "horn_routes.tex", out / "horn_routes.json"]
-    written[0].write_text(markdown(stats), encoding="utf-8")
-    written[1].write_text(latex(stats), encoding="utf-8")
-    slim = {
-        m: {"m": s["m"], "arms": {a: {k: v for k, v in d.items() if k != "steps_m"} for a, d in s["arms"].items()}}
-        for m, s in stats.items()
-    }
-    written[2].write_text(json.dumps(slim, indent=1), encoding="utf-8")
-    if figures:
-        written += figure(stats, out)
-        written += figure_outcomes(stats, out, split=False) + figure_outcomes(stats, out, split=True)
-        written += figure_outcomes_models(stats, out)
-    return written
 
 
 class RoutesRun(hr.HornRun):
@@ -474,10 +438,24 @@ def run(a: RoutesRun) -> int:
     """Write the route tables and figures of one run and print the markdown ones."""
     if not a.no_figures:
         use_agg()
-    res = hr.run_pipeline(a.data, scoring=a.scoring)
-    stats = route_stats(res)
-    written = write_outputs(stats, a.out / a.scoring, not a.no_figures)
-    print(markdown(stats))
+    stats = route_stats(hr.run_pipeline(a.data, a.scoring).models)
+    out = a.out / a.scoring
+    out.mkdir(parents=True, exist_ok=True)
+    slim = {
+        m: {"m": s["m"], "arms": {arm: {k: v for k, v in d.items() if k != "steps_m"} for arm, d in s["arms"].items()}}
+        for m, s in stats.items()
+    }
+    texts = {
+        "horn_routes.md": markdown(stats),
+        "horn_routes.tex": latex(stats),
+        "horn_routes.json": json.dumps(slim, indent=1),
+    }
+    written = tables.write_texts(out, texts)
+    if not a.no_figures:
+        written += figure(stats, out)
+        written += figure_outcomes(stats, out, split=False) + figure_outcomes(stats, out, split=True)
+        written += figure_outcomes_models(stats, out)
+    print(texts["horn_routes.md"])
     print("Wrote " + ", ".join(str(p) for p in written))
     return 0
 

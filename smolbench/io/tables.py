@@ -1,10 +1,11 @@
 """LaTeX tables, and the markdown helpers that share their formatting.
 
 Used by the analysis scripts under ``notebooks/``. A script passes numbers, headings and
-captions and gets the table back as text, which it writes itself.
+captions and gets the table back as text, which it saves with ``write_texts``.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
 
 # ------------------------------------------------------------------------------ shared
 
@@ -54,6 +55,13 @@ def best_worst(arms: Mapping[str, dict]) -> tuple[str | None, str | None]:
 def half_width(cell: dict, spread: str) -> float:
     """Return the ``±`` of a cell: its ``sd``, or half its ``lo`` to ``hi`` interval for ``"ci"``."""
     return cell["sd"] if spread == "sd" else (cell["hi"] - cell["lo"]) / 2
+
+
+def write_texts(out: Path, texts: Mapping[str, str]) -> list[Path]:
+    """Write each ``file name -> text`` into the existing folder ``out``; return the paths in order."""
+    for name, text in texts.items():
+        (out / name).write_text(text, encoding="utf-8")
+    return [out / name for name in texts]
 
 
 # --------------------------------------------------------------------------- deduction

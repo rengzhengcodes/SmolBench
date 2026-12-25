@@ -48,14 +48,6 @@ from smolbench.experiments.attention import (
     rank_keys,
 )
 
-__all__ = [
-    "PAD_CLASS",
-    "entropy_by_layer",
-    "load_capture",
-    "pad_ratio_sums",
-    "whitespace_ratio",
-]
-
 #: Index into the class axis of ``mass`` of the whitespace PAD class -- the
 #: appended ``pad_unit * n`` run of the noise arm. Fixed by the capture
 #: contract's class encoding (0 info, 1 pad, 2 other whitespace, 3 completion).
@@ -216,12 +208,23 @@ def load_capture(store: Any, prefix: str, job_id: str, tp: int) -> Dict[str, Any
     return joined
 
 
-def safe_divide(total: np.ndarray, count: np.ndarray) -> np.ndarray:
-    """Divide total by count into a float64 array, leaving NaN where count <= 0."""
+def safe_divide(total: np.ndarray, count: np.ndarray, dtype: np.typing.DTypeLike = np.float64) -> np.ndarray:
+    """Divide total by count into an array of ``dtype``, leaving NaN where count <= 0."""
     # where= keeps count 0 out of the divide: NaN, no RuntimeWarning.
-    out = np.full(total.shape, np.nan, dtype=np.float64)
+    out = np.full(total.shape, np.nan, dtype=dtype)
     np.divide(total, count, out=out, where=count > 0)
     return out
+
+
+def nan_sums(values: np.ndarray, axis: int | Tuple[int, ...]) -> Tuple[np.ndarray, np.ndarray]:
+    """Return the float64 sum and the int64 number of the non-NaN values along ``axis``.
+
+    The sum of a float32 array and that of its float64 copy can differ in the last bit, so adding
+    or dropping a cast in a caller can change results.
+    """
+    defined = ~np.isnan(values)
+    total = np.where(defined, values, 0.0).sum(axis=axis, dtype=np.float64)
+    return total, defined.sum(axis=axis, dtype=np.int64)
 
 
 def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
@@ -279,10 +282,7 @@ def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
 
     def _mean_and_count(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Compute per-layer NaN-skipping mean and defined-value count of ``[L, P, H]``."""
-        values = values.astype(np.float64)
-        defined = ~np.isnan(values)
-        count = defined.sum(axis=(1, 2)).astype(np.int64)
-        total = np.where(defined, values, 0.0).sum(axis=(1, 2))
+        total, count = nan_sums(values.astype(np.float64), (1, 2))
         return safe_divide(total, count), count
 
     n_layers = entropy.shape[0]
@@ -371,10 +371,7 @@ def pad_ratio_sums(job: Mapping[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
     ratio = whitespace_ratio(
         np.asarray(job["mass"]).astype(np.float32), job["classes"], int(job["query_start"])
     )
-    defined = ~np.isnan(ratio)
-    # float64 accumulation: the float32 ratios are summed over thousands of rows.
-    sums = np.where(~defined, 0.0, ratio).sum(axis=1, dtype=np.float64)
-    return sums, defined.sum(axis=1).astype(np.int64)
+    return nan_sums(ratio, axis=1)
 
 
 def whitespace_ratio(mass: np.ndarray, classes: np.ndarray, query_start: int) -> np.ndarray:
@@ -437,10 +434,5 @@ def whitespace_ratio(mass: np.ndarray, classes: np.ndarray, query_start: int) ->
     # float16 in -> float32 out: the ratio is what gets averaged, and nan (the
     # undefined-baseline marker) must be representable in the result dtype.
     out_dtype = np.result_type(mass.dtype, np.float32)
-    result = np.full(observed.shape, np.nan, dtype=out_dtype)
-    # ``where=`` is the mechanism that keeps a zero baseline out of the divide
-    # (those entries keep the pre-filled nan, so no inf is ever produced);
-    # ``errstate`` is belt-and-braces so no numpy warning can print per call.
-    with np.errstate(divide="ignore", invalid="ignore"):
-        np.divide(observed, baseline, out=result, where=baseline > 0)
-    return result
+    with np.errstate(divide="ignore", invalid="ignore"):  # no warning for a signalling nan in ``mass``
+        return safe_divide(observed, baseline, out_dtype)

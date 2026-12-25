@@ -5,13 +5,12 @@ Exits 1 for an empty grid or any missing or unexpected seed.
 """
 
 import logging
-import os
 import pathlib
 from typing import Optional, Sequence
 
 from dotenv import load_dotenv
 
-from smolbench.io.results_store import S3ResultsStore, resolve_results_location
+from smolbench.io.results_store import S3ResultsStore, resolve_results_location, results_region
 from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.common.study_config import load_study_config, roster_keys, tag_for
 from smolbench.induction.periodic import CONDITIONS
@@ -26,21 +25,13 @@ INDUCTION_EXPERIMENT = "induction"
 
 
 def _induction_store() -> S3ResultsStore:
-    """Build the S3ResultsStore used to list induction seeds.
-
-    Region follows SMOLBENCH_RESULTS_S3_REGION, then AWS_REGION.
-    """
+    """Build the S3ResultsStore used to list induction seeds; no configured region applies."""
     bucket, base_prefix = resolve_results_location()
-    region = (
-        os.environ.get("SMOLBENCH_RESULTS_S3_REGION")
-        or os.environ.get("AWS_REGION")
-        or None
-    )
     return S3ResultsStore(
         bucket=bucket,
         base_prefix=base_prefix,
         experiment=INDUCTION_EXPERIMENT,
-        region=region,
+        region=results_region(),
     )
 
 
@@ -64,8 +55,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("An empty grid is not a pass. Check the configured induction roster.")
         return 1
 
-    study = load_study_config().study
-    expected = set(range(study.base_seed, study.base_seed + study.n_replicates))
+    expected = set(load_study_config().study.all_seeds)
     store = _induction_store()
     faults = 0
     for model, arm in cells:

@@ -82,10 +82,6 @@ def parse(text: str) -> tuple[list[Step], bool, int]:
     return steps, gave_up, ignored
 
 
-def _atom(pred: str, c: str) -> str:
-    return f"{pred}({c})"
-
-
 def _predicate(atom: str, c: str) -> str:
     """Return the predicate of ``pred(c)`` or bare ``pred``; raise ``ValueError`` otherwise."""
     mt = _SPLIT_ATOM_RE.fullmatch(atom)
@@ -103,13 +99,8 @@ def extra_rules(rendered: Rendered) -> list[Rule]:
 
 def content_index(theory: Theory, rendered: Rendered) -> dict[Sig, Rule]:
     """Return ``(head, body set) -> rule`` over every rule shown in ``rendered``."""
-    out: dict[Sig, Rule] = {}
-    for key in rendered.ids.values():
-        r = theory.rules[key]
-        out[(r.head, frozenset(r.body))] = r
-    for r in extra_rules(rendered):
-        out[(r.head, frozenset(r.body))] = r
-    return out
+    rules = [theory.rules[k] for k in rendered.ids.values()] + extra_rules(rendered)
+    return {(r.head, frozenset(r.body)): r for r in rules}
 
 
 def verify(  # pylint: disable=too-many-locals
@@ -137,7 +128,7 @@ def verify(  # pylint: disable=too-many-locals
             if rule is None:
                 raise ValueError(f"no library rule {' ∧ '.join(sorted(body))} → {head}")
             kinds.append(rule.kind)
-            if missing := sorted(_atom(p, c) for p in body - known):
+            if missing := sorted(f"{p}({c})" for p in body - known):
                 raise ValueError(f"premise not derived: {missing}")
         except ValueError as err:
             route = route_of(kinds) if kinds else ""
@@ -195,9 +186,8 @@ def designed_proof(theory: Theory, route: str = "short") -> list[str]:
         rules = [theory.rules[Theory.lemma_key(i)]] if route == "short" else theory.tree(i)
         rules.sort(key=lambda r: (-r.depth, r.key))
         for r in rules:
-            out.append(
-                f"derive {_atom(r.head, c)} from {', '.join(_atom(b, c) for b in r.body)}"
-            )
+            body = ", ".join(f"{b}({c})" for b in r.body)
+            out.append(f"derive {r.head}({c}) from {body}")
     return out
 
 
@@ -216,7 +206,7 @@ class Certificate:
     reasons: list[str] = field(default_factory=list)
 
 
-def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disable=too-many-locals,too-many-branches
+def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disable=too-many-locals
     """Check that ``rendered`` is a sound instance of its arm.
 
     Every arm: rule content is unique; the goal is derivable; every library
@@ -229,55 +219,49 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disab
     goal; the tree route is invalid. ``both`` and ``marked-lemma``: the tree route
     verifies as a ``long`` route.
     """
-    arm_keys(theory, rendered.arm)  # validates the arm
+    arm_keys(theory, rendered.arm)  # validates the arm; a missing rule is a KeyError
     rules = [theory.rules[k] for k in rendered.ids.values()]
     extra = extra_rules(rendered)
     facts = set(theory.facts)
     reasons: list[str] = []
+
+    def expect(ok: bool, reason: str) -> None:
+        if not ok:
+            reasons.append(reason)
+
     seen: dict[Sig, str] = {}
     for r in rules + extra:
         sig: Sig = (r.head, frozenset(r.body))
-        if sig in seen:
-            reasons.append(f"duplicate rule content: {r.key} = {seen[sig]}")
+        expect(sig not in seen, f"duplicate rule content: {r.key} = {seen.get(sig)}")
         seen[sig] = r.key
     full = closure(rules, facts)
-    if theory.goal not in full:
-        reasons.append("goal not derivable")
+    expect(theory.goal in full, "goal not derivable")
     # Predicates on some path to the goal: close the goal under "head -> each premise".
     back = [Rule("", b, (lm.head,), "") for lm in reversed(theory.library) for b in lm.body]
     anc = closure(back, {theory.goal})
     off = [lm.index for lm in theory.library if lm.head not in anc]
-    if off:
-        reasons.append(f"{len(off)} library lemmas are not on a path to the goal: {off[:5]}")
+    expect(not off, f"{len(off)} library lemmas are not on a path to the goal: {off[:5]}")
     lib_closure = closure(theory.lemmas(), facts)
     dead = [lm.index for lm in theory.library if not all(b in lib_closure for b in lm.body)]
-    if dead:
-        reasons.append(f"{len(dead)} library lemmas do not fire for the constant: {dead[:5]}")
+    expect(not dead, f"{len(dead)} library lemmas do not fire for the constant: {dead[:5]}")
     idle = facts - {b for lm in theory.links for b in lm.body}
-    if idle:
-        reasons.append(f"given facts no chain lemma uses: {sorted(idle)[:5]}")
+    expect(not idle, f"given facts no chain lemma uses: {sorted(idle)[:5]}")
     heads = [lk.head for lk in theory.links]
-    if len(set(heads)) != len(heads):
-        reasons.append("chain heads not distinct")
-    if extra and rendered.arm == "fwd":
-        full_all = closure(rules + extra, facts)
-        added = full_all - full
-        roots = [r for r in extra if r.depth == 0]
-        if not all(r.head in added for r in roots):
-            reasons.append("a fwd root rule does not fire for the constant")
-        used = {b for r in rules for b in r.body} | {theory.goal}
-        if added & used:
-            reasons.append(f"fwd rules derive atoms other rules use: {sorted(added & used)[:5]}")
+    expect(len(set(heads)) == len(heads), "chain heads not distinct")
+    full_all = closure(rules + extra, facts)
+    added = full_all - full
+    if rendered.arm == "fwd":
+        roots = {r.head for r in extra if r.depth == 0}
+        expect(roots <= added, "a fwd root rule does not fire for the constant")
+        used = added & ({b for r in rules for b in r.body} | {theory.goal})
+        expect(not used, f"fwd rules derive atoms other rules use: {sorted(used)[:5]}")
         own_body = {b for r in extra for b in r.body}
-        if {r.head for r in roots} & own_body:
-            reasons.append("a fwd root head is a premise of another fwd rule")
-    elif extra:
-        full_all = closure(rules + extra, facts)
+        expect(not roots & own_body, "a fwd root head is a premise of another fwd rule")
+    else:
         for r in extra:
-            if all(b in full_all for b in r.body):
-                reasons.append(f"extra rule {r.key} fires for the constant")
-        if full_all - full:
-            reasons.append("extra rules derive new atoms")
+            fires = all(b in full_all for b in r.body)
+            expect(not fires, f"extra rule {r.key} fires for the constant")
+        expect(not added, "extra rules derive new atoms")
     short = verify(theory, rendered, "\n".join(designed_proof(theory, "short")))
     if short.verdict != "success":
         reasons.append(f"lemma route fails: {short.reason}")

@@ -9,6 +9,7 @@ Rejection boundary: p-value tests reject at ``p <= alpha`` (`study_design.apply_
 on a chi-square statistic use ``stat > crit``, equivalent for a continuous statistic.
 """
 
+import functools
 import json
 import os
 import sys
@@ -50,9 +51,13 @@ from study_design import (
     labeled_rows,
     load_marks,
     mcnemar_exact_p,
+    reject_rate,
 )
 
 from smolbench.io.results_store import LocalResultsStore
+
+#: Flushed so that a redirected log shows each row as it is computed.
+_log = functools.partial(print, flush=True)
 
 #: Depths the eq_R search may advance to; the last is its ceiling.
 _EQ_R_DEPTHS = (
@@ -108,12 +113,7 @@ def dump(out: dict, path: Path, tag: str) -> None:
         os.replace(tmp_name, path)
     finally:
         Path(tmp_name).unlink(missing_ok=True)
-    print(f"[checkpoint written after {tag}]", flush=True)
-
-
-def _reject_rate(stat: np.ndarray, alpha: float, df: int) -> float:
-    """Fraction of simulations rejecting at `alpha` on a chi-square statistic."""
-    return float((stat > chi2.isf(alpha, df)).mean())
+    _log(f"[checkpoint written after {tag}]")
 
 
 def trend_stat(succ: np.ndarray, n: int) -> np.ndarray:
@@ -204,9 +204,8 @@ def part1(rng: np.random.Generator, n_sims: int = 20000, step: float = 0.0025) -
     Returns:
         Simulation count, grid step, and minimum-detectable-difference rows.
     """
-    print(
-        f"\n=== PART 1: minimum detectable difference ({POWER_TARGETS[0]:.0%} power) ===",
-        flush=True,
+    _log(
+        f"\n=== PART 1: minimum detectable difference ({POWER_TARGETS[0]:.0%} power) ==="
     )
     rows = []
     for p_a in (0.99, 0.97, 0.95, 0.90, 0.70, 0.50):
@@ -219,7 +218,7 @@ def part1(rng: np.random.Generator, n_sims: int = 20000, step: float = 0.0025) -
             st = cmh_stat(sa, sb, N_REPLICATES)
             for a_lab, a in _MDD_ALPHAS:
                 if a_lab not in found:
-                    pw = _reject_rate(st, a, 1)
+                    pw = reject_rate(st, a, 1)
                     if pw >= POWER_TARGETS[0]:
                         found[a_lab] = (round(d, 4), pw)
             d += step
@@ -229,10 +228,9 @@ def part1(rng: np.random.Generator, n_sims: int = 20000, step: float = 0.0025) -
         mdd_bonf, mdd_naive = row["mdd_bonf"], row["mdd_naive"]
         row["ratio"] = mdd_bonf / mdd_naive if mdd_bonf and mdd_naive else None
         rows.append(row)
-        print(
+        _log(
             f"  p_A={p_a:.2f}  MDD(alpha={ALPHA_PRIMARY:.2e})={row['mdd_bonf']}  "
-            f"MDD(alpha={ALPHA})={row['mdd_naive']}  ratio={row['ratio']}",
-            flush=True,
+            f"MDD(alpha={ALPHA})={row['mdd_naive']}  ratio={row['ratio']}"
         )
     return {"n_sims": n_sims, "grid_step": step, "rows": rows}
 
@@ -246,10 +244,7 @@ def part3(rng: np.random.Generator, n_sims: int = 200000, chunk: int = 20000) ->
     Returns:
         Type-I error and binary-correlation rows.
     """
-    print(
-        "\n=== PART 3: within-replicate clustering -> actual Type I error ===",
-        flush=True,
-    )
+    _log("\n=== PART 3: within-replicate clustering -> actual Type I error ===")
     crit05 = chi2.isf(ALPHA, df=1)
     critb = chi2.isf(ALPHA_PRIMARY, df=1)
     rows = []
@@ -301,12 +296,11 @@ def part3(rng: np.random.Generator, n_sims: int = 200000, chunk: int = 20000) ->
             "n_sims": n_sims,
         }
         rows.append(row)
-        print(
+        _log(
             f"  p={p} icc={icc} {variant:11s} phi_bin={row['phi_binary']:.3f} "
             f"T1@{ALPHA}={row['t1_alpha05']:.4f} ({row['infl05']:.2f}x)  "
             f"T1@{ALPHA_PRIMARY:.2e}={row['t1_alpha_bonf']:.6f} "
-            f"({row['inflb']:.2f}x)",
-            flush=True,
+            f"({row['inflb']:.2f}x)"
         )
     return {"rows": rows}
 
@@ -323,7 +317,7 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
     Returns:
         Rejection-rate rows, simulation count, and correction thresholds.
     """
-    print("\n=== PART 5: 1-df trend vs 2-df omnibus vs 3 pairwise ===", flush=True)
+    _log("\n=== PART 5: 1-df trend vs 2-df omnibus vs 3 pairwise ===")
     # The same N_LADDERS trend tests as PART 4's reduced family.
     alpha_trend_studywide = ALPHA / N_REDUCED
     # Sensitivity only: correcting the trend tests among themselves.
@@ -353,18 +347,18 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
         res = {
             "label": label,
             "rates": rates,
-            "trend_studywide": _reject_rate(tr, alpha_trend_studywide, 1),
+            "trend_studywide": reject_rate(tr, alpha_trend_studywide, 1),
             # Same statistic at the narrower, not pre-registered, trend-only alpha.
-            "trend_trend_only_family": _reject_rate(tr, alpha_trend_only, 1),
-            "gcmh_studywide": _reject_rate(gc, ALPHA_OMNIBUS, N_RUNGS - 1),
-            "pairwise_any_studywide": _reject_rate(pair_max, ALPHA_PRIMARY, 1),
+            "trend_trend_only_family": reject_rate(tr, alpha_trend_only, 1),
+            "gcmh_studywide": reject_rate(gc, ALPHA_OMNIBUS, N_RUNGS - 1),
+            "pairwise_any_studywide": reject_rate(pair_max, ALPHA_PRIMARY, 1),
             # Family-local alphas: Bonferroni over the pairwise tests only.
-            "trend_local05": _reject_rate(tr, ALPHA, 1),
-            "gcmh_local05": _reject_rate(gc, ALPHA, N_RUNGS - 1),
-            "pairwise_any_local": _reject_rate(pair_max, ALPHA / len(pair_stats), 1),
+            "trend_local05": reject_rate(tr, ALPHA, 1),
+            "gcmh_local05": reject_rate(gc, ALPHA, N_RUNGS - 1),
+            "pairwise_any_local": reject_rate(pair_max, ALPHA / len(pair_stats), 1),
         }
         rows.append(res)
-        print(
+        _log(
             f"  {label}\n"
             f"    study-wide: trend[a={ALPHA}/{N_REDUCED}]="
             f"{res['trend_studywide']:.4f} "
@@ -374,8 +368,7 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
             f"    sensitivity: trend[a={ALPHA}/{N_LADDERS}, trend-only family, "
             f"not pre-registered]={res['trend_trend_only_family']:.4f}\n"
             f"    local a={ALPHA}: trend={res['trend_local05']:.4f} "
-            f"gcmh={res['gcmh_local05']:.4f} any-pairwise={res['pairwise_any_local']:.4f}",
-            flush=True,
+            f"gcmh={res['gcmh_local05']:.4f} any-pairwise={res['pairwise_any_local']:.4f}"
         )
     return {
         "rows": rows,
@@ -414,7 +407,7 @@ def _paired_powers(
         ``(power_unpaired, power_paired, phi_binary, agreement)``.
     """
     ma, mb = paired_marks(p_a, p_a - delta, rho, n_sims, reps, rng, icc=icc)
-    unp = _reject_rate(cmh_stat(ma.sum(axis=1), mb.sum(axis=1), reps), ALPHA_PRIMARY, 1)
+    unp = reject_rate(cmh_stat(ma.sum(axis=1), mb.sum(axis=1), reps), ALPHA_PRIMARY, 1)
     b = (ma & ~mb).sum(axis=(1, 2))
     c = (~ma & mb).sum(axis=(1, 2))
     pv = mcnemar_exact_p(b, c)
@@ -508,12 +501,11 @@ def _pairing_gain_rows(
             }
         )
         suffix = f" (gap <= {EQ_R_TOL}, unsearched)" if within_tol else ""
-        print(
+        _log(
             f"  icc={icc} p_A={p_a} d={delta} rho={rho}: "
             f"phi_bin={phi:.3f} agree={agree:.3f} "
             f"unpaired={unp:.4f} paired(item-McNemar)={pair:.4f} "
-            f"eqR={eq_r}{suffix}",
-            flush=True,
+            f"eqR={eq_r}{suffix}"
         )
     return rows
 
@@ -538,10 +530,7 @@ def _null_calibration(
             0.90, 0.0, rho, N_REPLICATES, null_sims, rng, stats=False, icc=icc
         )[:2]
         nulls[rho] = {"unpaired_t1": u, "mcnemar_t1": p}
-        print(
-            f"  icc={icc} NULL rho={rho}: unpaired T1={u:.6f} mcnemar T1={p:.6f}",
-            flush=True,
-        )
+        _log(f"  icc={icc} NULL rho={rho}: unpaired T1={u:.6f} mcnemar T1={p:.6f}")
     return nulls
 
 
@@ -568,14 +557,13 @@ def _simulated_design_effect(
     measurable = [d for d in deffs if d is not None]
     # An unmeasurable block must not report a placeholder number.
     deff_sim = float(np.median(measurable)) if measurable else None
-    print(
+    _log(
         f"  icc={icc} design_effect_simulated: "
         + (
             f"{deff_sim:.3f} (median of {len(measurable)}/{n_sims} measurable)"
             if measurable
             else f"no measurable ratio in {n_sims} simulations"
-        ),
-        flush=True,
+        )
     )
     return deff_sim
 
@@ -608,7 +596,7 @@ def part2(
         if measured is not None
         else f"unknown (no results tree at {results_dir})"
     )
-    print(
+    _log(
         "\n=== PART 2: pairing gain (matched items) ===\n"
         "  paired = item-level exact McNemar, anticonservative at icc>0 (see "
         "PART 3); it is not the seed-level sign-flip primary test\n"
@@ -616,12 +604,11 @@ def part2(
         f"against each icc block's design_effect_simulated below\n"
         f"  eq_R: smallest grid R whose unpaired power reaches paired power "
         f"(within {EQ_R_TOL}); gaps <= {EQ_R_TOL} are within Monte-Carlo error "
-        f"and reported unsearched at R={N_REPLICATES}",
-        flush=True,
+        f"and reported unsearched at R={N_REPLICATES}"
     )
     icc_blocks = {}
     for icc in ICC_GRID:
-        print(f"\n--- PART 2 table, icc={icc} ---", flush=True)
+        _log(f"\n--- PART 2 table, icc={icc} ---")
         # Rows, nulls, then the design effect: the RNG draw order main() checkpoints.
         rows = _pairing_gain_rows(rng, icc, n_sims, search_sims)
         nulls = _null_calibration(rng, icc, null_sims)
@@ -687,7 +674,7 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     Raises:
         RuntimeError: If contrast counts disagree with the study correction denominators.
     """
-    print("\n=== PART 4: correction cost ===", flush=True)
+    _log("\n=== PART 4: correction cost ===")
     # Family 0 is a ceiling ladder at every info (12 ladder effects). Ladders (1, info 1)
     # and (2, info 1) plant mid-range effects (6 ladder effects), and because only
     # info 1 moves there, the info-arm contrasts of rungs 1 and 2 that touch info 1
@@ -698,15 +685,9 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     rates[0] = np.array([0.99, 0.96, 0.925])[:, None]
     rates[1, :, 1] = [0.97, 0.91, 0.83]
     rates[2, :, 1] = [0.95, 0.86, 0.74]
-    contrasts = [
-        ((f, a, i), (f, b, i))
-        for f, i in np.ndindex(N_FAMILIES, N_INFOS)
-        for a, b in combinations(range(N_RUNGS), 2)
-    ] + [
-        ((f, r, a), (f, r, b))
-        for f, r in np.ndindex(N_FAMILIES, N_RUNGS)
-        for a, b in combinations(range(N_INFOS), 2)
-    ]
+    # MODELS is family-major, so the cells enumerate in the index order of `rates`.
+    index = dict(zip(product(MODELS, INFOS), np.ndindex(rates.shape), strict=True))
+    contrasts = [(index[a], index[b]) for _, a, b in build_primary_contrasts()]
     # Raise survives ``-O``; this family sets every correction denominator.
     if len(contrasts) != N_PRIMARY:
         raise RuntimeError(
@@ -719,12 +700,11 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     n_true_ladder = int((~is_null[:N_LADDER_CONTRASTS]).sum())
     ladder_rates = rates.transpose(0, 2, 1).reshape(N_LADDERS, N_RUNGS)
     ladder_nonflat = ~np.all(ladder_rates == ladder_rates[:, :1], axis=1)
-    print(
+    _log(
         f"  config: {n_true} true effects ({n_true_ladder} ladder, "
         f"{n_true - n_true_ladder} info-arm) / {int(is_null.sum())} true nulls; "
         f"non-flat ladders = {int(ladder_nonflat.sum())}/{N_LADDERS}\n"
-        f"  true-effect deltas: {np.sort(true_diff[~is_null])}",
-        flush=True,
+        f"  true-effect deltas: {np.sort(true_diff[~is_null])}"
     )
 
     succ = np.empty((n_sims, N_FAMILIES, N_RUNGS, N_INFOS, N_HARMONICS), dtype=np.int32)
@@ -765,11 +745,10 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
         res = {}
         for proc, rej in rejmap.items():
             res[proc] = _correction_summary(rej, nullmask, ladder_nonflat)
-            print(
+            _log(
                 f"  [{name}] {proc:12s} trueRej={res[proc]['true_rej']:.2f} "
                 f"FWER={res[proc]['fwer']:.4f} FDR={res[proc]['fdr']:.4f} "
-                f"ladders={res[proc]['ladders_flagged']:.2f}",
-                flush=True,
+                f"ladders={res[proc]['ladders_flagged']:.2f}"
             )
         summaries[key] = res
     return {
@@ -798,7 +777,7 @@ def main(results_dir: Path = RESULTS_DIR) -> None:
     for i, part in enumerate(parts, 1):
         out[f"part{i}"] = part(np.random.default_rng(SEED + i))
         dump(out, results_dir / OUT_NAME, f"part{i}")
-    print(f"\nTOTAL {time.time() - t0:.1f}s", flush=True)
+    _log(f"\nTOTAL {time.time() - t0:.1f}s")
 
 
 if __name__ == "__main__":

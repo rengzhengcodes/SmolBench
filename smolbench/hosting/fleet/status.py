@@ -16,14 +16,8 @@ from smolbench.common.study_config import load_study_config
 FLEET = load_study_config().fleet
 
 
-def _default_client_factory(region: str) -> Any:
-    """Build an EC2 client lazily for `region`."""
-    return _aws.ec2_client(region)
-
-
 def fleet_rows(
     regions: Sequence[str] = FLEET.regions,
-    tag_prefix: str = FLEET.tag_prefix,
     client_factory: Optional[Callable[[str], Any]] = None,
 ) -> list[dict]:
     """List every running or pending EC2 instance tagged for this fleet.
@@ -41,7 +35,8 @@ def fleet_rows(
     """
     rows: list[dict] = []
     now = datetime.now(timezone.utc)
-    factory = client_factory or _default_client_factory
+    tag_prefix = FLEET.tag_prefix
+    factory = client_factory or _aws.ec2_client
 
     for region in regions:
         try:

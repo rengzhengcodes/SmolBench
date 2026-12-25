@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from smolbench.hosting import aws as _aws
 from smolbench.hosting.fleet import status
 
 
@@ -25,7 +26,7 @@ def terminate_fleet(
     Returns:
         Terminated row dicts.
     """
-    factory = client_factory or status._default_client_factory
+    factory = client_factory or _aws.ec2_client
     terminated: list[dict] = []
     for row in rows:
         tag = row.get("experiment_tag", "")

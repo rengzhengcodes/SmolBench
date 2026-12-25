@@ -265,10 +265,7 @@ def _fetch_agent_fingerprint(
     Best-effort probes use no retries; backend logs come from a moving
     ``log_tail`` window. Each element is None if unavailable.
     """
-    timeout = _SERVER_CONFIG_PROBE_TIMEOUT_S
-    status = _best_effort(
-        lambda: _agent(state, "GET", "/status", timeout=timeout, connect_retries=0)
-    )
+    status = _best_effort(lambda: _probe_status(state, _SERVER_CONFIG_PROBE_TIMEOUT_S))
     if status is None:
         return None, None
     backend_lines = _best_effort(
@@ -788,13 +785,8 @@ def _try_launch(region: str, kwargs: Dict[str, Any]) -> str:
     return response["Instances"][0]["InstanceId"]
 
 
-def _wait_public_ip(
-    region: str, instance_id: str, timeout_s: int = _WAIT_IP_TIMEOUT_S
-) -> str:
+def _wait_public_ip(region: str, instance_id: str) -> str:
     """Poll DescribeInstances (via ``_aws.poll_until``) for a public IPv4.
-
-    Args:
-        timeout_s: Polling timeout in seconds.
 
     Returns:
         Public IPv4 address.
@@ -803,7 +795,7 @@ def _wait_public_ip(
         RuntimeError: The instance went ``shutting-down``, ``terminated``, or
             stayed ``absent`` for ``_ABSENT_STREAK_LIMIT`` consecutive polls
             before getting an IP.
-        TimeoutError: No public IP within ``timeout_s``.
+        TimeoutError: No public IP within ``_WAIT_IP_TIMEOUT_S``.
     """
 
     absent_streak = 0
@@ -828,11 +820,13 @@ def _wait_public_ip(
         ip = (instance or {}).get("PublicIpAddress")
         return ip or None
 
-    def on_timeout() -> TimeoutError:
-        return TimeoutError(f"instance {instance_id} got no public IP in {timeout_s}s")
-
     return _aws.poll_until(
-        check, timeout_s=timeout_s, interval_s=_WAIT_IP_POLL_S, on_timeout=on_timeout
+        check,
+        timeout_s=_WAIT_IP_TIMEOUT_S,
+        interval_s=_WAIT_IP_POLL_S,
+        on_timeout=lambda: TimeoutError(
+            f"instance {instance_id} got no public IP in {_WAIT_IP_TIMEOUT_S}s"
+        ),
     )
 
 
@@ -844,7 +838,9 @@ def _agent(
     timeout: int = 120,
     connect_retries: int = 40,
 ) -> Dict[str, Any]:
-    """Make one authenticated control-agent call; raise with the body on failure.
+    """Make one authenticated control-agent call.
+
+    Every call, a ``/status`` poll included, feeds the box's idle watchdog.
 
     Args:
         state: Needs ``public_ip`` and ``control_token``.
@@ -855,6 +851,11 @@ def _agent(
 
     Returns:
         Parsed JSON response body.
+
+    Raises:
+        RuntimeError: The agent answered non-2xx; the message holds the body.
+        requests.exceptions.RequestException: The box stayed unreachable
+            through the retries, or the request failed after connecting.
     """
     for attempt in range(connect_retries + 1):
         try:
@@ -877,9 +878,12 @@ def _agent(
     return response.json()
 
 
-def _wait_agent(
-    state: Dict[str, Any], timeout_min: int = EC2_PROVISION_TIMEOUT_MIN
-) -> None:
+def _probe_status(state: Dict[str, Any], timeout: int) -> Dict[str, Any]:
+    """Ask for ``/status`` once: retries would block ~10 min on a dead box."""
+    return _agent(state, "GET", "/status", timeout=timeout, connect_retries=0)
+
+
+def _wait_agent(state: Dict[str, Any]) -> None:
     """Wait for the control agent to answer after boot or reattach.
 
     Polls ``GET /status`` every ``_AGENT_POLL_S`` seconds; every
@@ -890,12 +894,11 @@ def _wait_agent(
     Args:
         state: Needs ``public_ip``, ``control_token``, ``region``, and
             ``instance_id``.
-        timeout_min: Agent readiness deadline in minutes.
 
     Raises:
         RuntimeError: The liveness check found the instance no longer
             ``pending`` or ``running``.
-        TimeoutError: The agent never answered within ``timeout_min``.
+        TimeoutError: No answer within ``EC2_PROVISION_TIMEOUT_MIN``.
     """
     from botocore.exceptions import ClientError
 
@@ -904,7 +907,7 @@ def _wait_agent(
     def check() -> Optional[bool]:
         nonlocal polls
         try:
-            _agent(state, "GET", "/status", timeout=5, connect_retries=0)
+            _probe_status(state, timeout=5)
             logging.info(f"control agent up at {state['public_ip']}:{EC2_AGENT_PORT}")
             return True
         except (requests.exceptions.RequestException, RuntimeError):
@@ -932,14 +935,14 @@ def _wait_agent(
     def on_timeout() -> TimeoutError:
         return TimeoutError(
             f"control agent at {state['public_ip']}:{EC2_AGENT_PORT} not answering after "
-            f"{timeout_min} min. Debug via the EC2 serial console / instance "
-            "screenshot, or relaunch with EC2_KEY_NAME set for SSH; bootstrap "
+            f"{EC2_PROVISION_TIMEOUT_MIN} min. Debug via the EC2 serial console / "
+            "instance screenshot, or relaunch with EC2_KEY_NAME set for SSH; bootstrap "
             "logs to /var/log/smolbench-bootstrap.log on the instance."
         )
 
     _aws.poll_until(
         check,
-        timeout_s=timeout_min * 60,
+        timeout_s=EC2_PROVISION_TIMEOUT_MIN * 60,
         interval_s=_AGENT_POLL_S,
         on_timeout=on_timeout,
     )
@@ -1334,18 +1337,15 @@ def _launch_fresh(
         )
 
     # Price the whole hunt space up front (one best-effort call per region; {}
-    # on failure = price-blind). Each type's cap = EC2_SPOT_BID_MULTIPLIER x
-    # the median of its observed AZ prices across ALL hunted regions.
-    spot_prices: Dict[str, Dict[Tuple[str, str], float]] = {
-        r: _spot_price_map(r, list(instance_types)) for r in regions
-    }
+    # on failure = price-blind); AZ names are unique across regions. Each type's
+    # cap = EC2_SPOT_BID_MULTIPLIER x the median of its observed AZ prices
+    # across ALL hunted regions.
+    by_region = {r: _spot_price_map(r, list(instance_types)) for r in regions}
+    prices = {key: usd for table in by_region.values() for key, usd in table.items()}
     type_caps: Dict[str, Optional[str]] = {}
     for _type in instance_types:
         observed = sorted(
-            price
-            for region_map in spot_prices.values()
-            for (obs_type, _az), price in region_map.items()
-            if obs_type == _type
+            price for (obs_type, _az), price in prices.items() if obs_type == _type
         )
         if observed and EC2_SPOT_BID_MULTIPLIER > 0:
             median = observed[len(observed) // 2]
@@ -1382,14 +1382,10 @@ def _launch_fresh(
                 continue
             # Cheapest AZ first; unpriced AZs keep their original order after
             # the priced ones (inf sorts last and the sort is stable).
-            region_prices = spot_prices.get(region, {})
-            subnets_by_price = sorted(
+            for subnet_id, az in sorted(
                 resources.subnets,
-                key=lambda pair, _rp=region_prices, _it=instance_type: _rp.get(
-                    (_it, pair[1]), float("inf")
-                ),
-            )
-            for subnet_id, az in subnets_by_price:
+                key=lambda pair, kind=instance_type: prices.get((kind, pair[1]), float("inf")),
+            ):
                 kwargs = request(
                     resources,
                     instance_type,
@@ -1498,7 +1494,7 @@ def _wait_model_ready(
         # the box being gone: 20 consecutive misses, i.e. at least 5 min at
         # the 15s poll (longer, since each miss also burns its own timeout).
         try:
-            status = _agent(state, "GET", "/status", timeout=30, connect_retries=0)
+            status = _probe_status(state, timeout=30)
         except (requests.exceptions.RequestException, RuntimeError) as exc:
             # RuntimeError too: _agent raises it for any non-2xx reply, and a
             # transient 500/503 must count as a miss like a dropped
@@ -1826,17 +1822,17 @@ def serve_model(
             f"No EC2_DEPLOY_SPECS entry for model {model!r}; "
             "add one with hf_model_id / tp / max_model_len."
         )
+    spec_max_model_len = spec.get("max_model_len", EC2_CONTEXT_LENGTH)
     # Validated before any state or agent access, so a bad override costs nothing.
     if max_model_len is not None:
-        ceiling = spec.get("max_model_len", EC2_CONTEXT_LENGTH)
         if (
             isinstance(max_model_len, bool)
             or not isinstance(max_model_len, int)
-            or not 0 < max_model_len <= ceiling
+            or not 0 < max_model_len <= spec_max_model_len
         ):
             raise ValueError(
                 f"{model!r}: max_model_len must be an int with 0 < max_model_len <= "
-                f"{ceiling}, got {max_model_len!r}"
+                f"{spec_max_model_len}, got {max_model_len!r}"
             )
     given = {
         "execute_model_timeout_s": execute_model_timeout_s,
@@ -1863,14 +1859,11 @@ def serve_model(
         # Derived from the box that actually landed, not pinned per spec:
         # the hunt list can hand one lane boxes with different GPU counts.
         "tp": derive_tp(model, state.get("instance_type", ""), spec, heads),
-        "max_model_len": spec.get("max_model_len", EC2_CONTEXT_LENGTH),
+        "max_model_len": spec_max_model_len if max_model_len is None else max_model_len,
         # HF_TOKEN is deliberately NOT in this payload: it was baked into
         # the instance at provision time, so it never crosses plain HTTP.
         "vllm_args": list(spec.get("vllm_args", [])),
     }
-    if max_model_len is not None:
-        # Per-call override on the payload copy; the global spec stays untouched.
-        serve_payload["max_model_len"] = max_model_len
     if spec.get("adapters"):
         # LoRA adapters staged from S3 on the box before launch (see
         # _serve).
@@ -1887,14 +1880,8 @@ def serve_model(
         # 128k one, so after a spec edit a re-run must swap, not skip. No
         # record (older state file, or another client served) means swap.
         try:
-            # connect_retries=0 like every other probe: a throw-away check
-            # must not block ~10 min (40 retries x 15s) on an unreachable box.
             already_serving = (
-                bool(
-                    _agent(state, "GET", "/status", timeout=15, connect_retries=0).get(
-                        "healthy"
-                    )
-                )
+                bool(_probe_status(state, timeout=15).get("healthy"))
                 and list_models() == [model]
                 and state.get("serving") == serve_payload
             )
@@ -1975,30 +1962,19 @@ def agent_status() -> Dict[str, Any]:
 def attn_start(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
     """Hand the box one batch of attention-capture jobs; return the agent's reply.
 
-    The 600 s timeout is long because the body carries a whole batch of
-    token-id sequences (tens of MB), so the upload alone can outlast a default
-    timeout on a slow uplink.
+    ``/attn`` answers as soon as the background trigger loop starts, so a reply
+    means "accepted", not "finished": poll ``attn_status`` for progress. The
+    600 s timeout is long because the body carries a whole batch of token-id
+    sequences (tens of MB), which can outlast the default on a slow uplink.
+    Raises as ``_agent`` does.
 
     Args:
-        state: Instance state (needs ``public_ip`` and ``control_token``).
-            Taken as an argument rather than resolved from the state file like
-            ``agent_status``, because the caller already holds the state of the
-            box it provisioned and served for capture; re-reading the file
-            could retarget a replacement instance mid-run.
+        state: State of the box the caller provisioned and served for capture.
+            The ``attn_*`` calls take it instead of reading the state file like
+            ``agent_status``, which could retarget a replacement box mid-run.
         payload: The ``/attn`` body: ``served_model_name``, ``tp``, and
             ``jobs``, each job carrying its prompt/completion token ids, the
             positions to capture, and its presigned PUT URLs. Sent verbatim.
-
-    Returns:
-        The parsed agent response. ``/attn`` answers as soon as the background
-        trigger loop starts, so a reply means "accepted", not "finished": poll
-        ``attn_status`` for progress.
-
-    Raises:
-        RuntimeError: The agent answered non-2xx (``_agent`` includes the
-            body).
-        requests.exceptions.RequestException: The box stayed unreachable
-            through ``_agent``'s connect retries.
     """
     return _agent(state, "POST", "/attn", payload, timeout=600)
 
@@ -2006,14 +1982,8 @@ def attn_start(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]
 def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
     """Return the ``attn`` block of the box's ``/status``, or ``{}`` when absent.
 
-    Every authenticated agent request touches the box's ``last_active``, so
-    polling this also feeds the idle watchdog. Keep the poll cadence well
-    inside the idle window during a long capture, or the box halts under its
-    own run.
-
-    Args:
-        state: Instance state, passed explicitly for the same reason as in
-            ``attn_start``.
+    A long capture must poll well inside the idle window (see ``_agent``), or
+    the box halts under its own run.
 
     Returns:
         The agent's capture progress (``running``, ``total``, ``done``,
@@ -2021,12 +1991,6 @@ def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
         such block (an older agent, or one never given a capture batch). A
         missing block is normal, so callers can poll before, during, and after
         a run alike.
-
-    Raises:
-        RuntimeError: The agent answered non-2xx (``_agent`` includes the
-            body).
-        requests.exceptions.RequestException: The box stayed unreachable
-            through ``_agent``'s connect retries.
     """
     # ``or {}`` rather than ``.get("attn", {})``: an agent that reports an
     # explicit null must read the same as one that omits the key.
@@ -2036,27 +2000,9 @@ def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
 def attn_full_status(state: Dict[str, Any]) -> Dict[str, Any]:
     """Return the agent's complete ``/status`` reply, not only its ``attn`` block.
 
-    Every authenticated agent request touches the box's ``last_active``, so
-    this call also feeds the idle watchdog, like ``attn_status``. It does not
-    call ``_require_state``.
-
-    Args:
-        state: Instance state, passed explicitly for the same reason as in
-            ``attn_start``: the caller holds the state of the box it
-            provisioned, and re-reading the state file could retarget a
-            replacement instance.
-
-    Returns:
-        The reply unchanged: ``healthy``, ``container``, ``attn``,
-        ``log_tail``, and ``serve_log_tail``. After a capture batch the caller
-        reads ``healthy`` and ``container`` to confirm that the engine died,
-        and saves ``log_tail`` as the evidence.
-
-    Raises:
-        RuntimeError: The agent answered non-2xx (``_agent`` includes the
-            body).
-        requests.exceptions.RequestException: The box stayed unreachable
-            through ``_agent``'s connect retries.
+    After a capture batch the caller reads ``healthy`` and ``container`` to
+    confirm that the engine died, and saves ``log_tail`` as the evidence.
+    Raises as ``_agent`` does.
     """
     return _agent(state, "GET", "/status", timeout=60, connect_retries=4)
 
@@ -2082,7 +2028,7 @@ def shutdown_instance(wait: bool = True) -> None:
         region, instance_id = state["region"], state["instance_id"]
         if state.get("s3_cache"):
             try:  # warn when a cache upload would be cut short by the halt
-                status = _agent(state, "GET", "/status", timeout=10, connect_retries=0)
+                status = _probe_status(state, timeout=10)
                 if status.get("sync_started") and status.get("sync_rc") is None:
                     logging.warning(
                         "shutdown_instance: an S3 cache upload is still in flight and "

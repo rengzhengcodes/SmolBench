@@ -12,12 +12,19 @@ import collections
 import itertools
 import json
 import random
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from .render import ARMS
 
 #: ``(model, rung) -> arm -> seed -> [pass per replicate]``.
 Cells = dict[tuple[str, str], dict[str, dict[int, list[bool]]]]
+
+#: (a, b) -> contrast "a-b", all relative to the low-density arm.
+DELTAS = (("lem", "both"), ("pad", "both"), ("disc", "both"))
+
+#: Resume key of a row: the model, then ``Cell.key`` of the sweep script; the order matters.
+KEY_FIELDS = ("model", "rung", "arm", "seed", "rep")
 
 N_BOOT = 5000
 N_SIGN_FLIP = 20000
@@ -26,6 +33,24 @@ N_SIGN_FLIP = 20000
 def model_key(row: dict) -> str:
     """Return the roster key when present in row, otherwise the served model name."""
     return row.get("spec_key") or row["model"]
+
+
+def row_key(row: dict) -> tuple:
+    """Return the values of `KEY_FIELDS` in `row`, None for a field it lacks."""
+    return tuple(row.get(f) for f in KEY_FIELDS)
+
+
+def parse_rows(
+    lines: Iterable[str], dropped: collections.Counter | None = None
+) -> Iterator[dict]:
+    """Yield the rows in `lines`, leaving out blank and torn ones; count torn ones."""
+    for line in lines:
+        if line.strip():
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                if dropped is not None:
+                    dropped["unparsable"] += 1
 
 
 def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
@@ -43,17 +68,12 @@ def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
         lambda: collections.defaultdict(lambda: collections.defaultdict(list))
     )
     for path in paths:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                r = json.loads(line)
-            except json.JSONDecodeError:
-                dropped["unparsable"] += 1
-                continue
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        for r in parse_rows(lines, dropped):
             if r.get("verdict") == "exception":
                 dropped["exception"] += 1
                 continue
+            # Not ``row_key``: merges a model's ids by spec_key and requires integer seeds.
             key = (model_key(r), r["rung"], r["arm"], int(r["seed"]), int(r["rep"]))
             if key in seen:
                 dropped["duplicate"] += 1

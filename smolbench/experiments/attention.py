@@ -53,40 +53,12 @@ import io
 import json
 import logging
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from smolbench.io import objects
 from smolbench.serving import capture
-
-__all__ = [
-    "CAPTURE_MARKER",
-    "CAPTURE_MODES",
-    "CAPTURE_VERSIONS",
-    "CaptureResult",
-    "DEFAULT_BATCH_SIZE",
-    "DEFAULT_BATCH_TIMEOUT_S",
-    "DEFAULT_POLL_S",
-    "DEFAULT_URL_TTL_S",
-    "Job",
-    "MASS_GATE_FRACTIONS",
-    "MIN_PAD_RUN_CHARS",
-    "N_TOKEN_CLASSES",
-    "ANSWER_CLASS",
-    "N_PROMPT_CLASSES",
-    "SUMMARY_ANSWER_ARRAYS",
-    "SUMMARY_ARRAYS",
-    "SUMMARY_BY_CLASS_ARRAY",
-    "SUMMARY_V4_ARRAYS",
-    "fill_refusal",
-    "job_keys_present",
-    "mass_gate_positions",
-    "mass_job",
-    "rank_keys",
-    "run_capture_batches",
-    "token_classes",
-    "verify_capture_uploads",
-]
 
 #: Per-batch ceiling; a batch's presigned URLs must outlive it.
 DEFAULT_BATCH_TIMEOUT_S: int = 6 * 3600
@@ -106,25 +78,26 @@ DEFAULT_POLL_S: int = 30
 #: The only capture modes the plugin knows (its ``_read_job`` raises on any
 #: other value, and a mode absent from the job file means ``"rows"``).
 CAPTURE_MODES: Tuple[str, ...] = ("rows", "mass", "summary")
+#: The per-(layer, head) arrays every summary npz holds, whatever its version, with their trailing
+#: shape after ``[L, H_local]``. The ``sum_*`` arrays are sums of the mass-mode per-row statistics
+#: over the response rows and ``n_*`` count the rows where the statistic is defined.
+SUMMARY_V3_ARRAYS: Dict[str, Tuple[int, ...]] = {
+    "sum_entropy": (),
+    "sum_prompt_entropy": (),
+    "n_prompt_entropy": (),
+    "sum_mass": (4,),
+    "sum_sink": (),
+    "sum_pad_ratio": (),
+    "n_pad_ratio": (),
+    "sum_m_hp": (),
+    "sum_chain_hi": (),
+    "sum_chain_lo": (),
+}
 #: Every array a summary-mode ``.npz`` must hold beyond the geometry arrays it
 #: shares with mass mode (``classes``, ``query_start``, ``positions``,
 #: ``layers``, ``has_sink``, ``sliding_window``, ``kv_shared_from``). ``rows``
-#: is the 0-d response-row count ``P``; the ``sum_*`` arrays are sums of the
-#: mass-mode per-row statistics over those rows and ``n_*`` count the rows
-#: where the statistic is defined.
-SUMMARY_ARRAYS: Tuple[str, ...] = (
-    "rows",
-    "sum_entropy",
-    "sum_prompt_entropy",
-    "n_prompt_entropy",
-    "sum_mass",
-    "sum_sink",
-    "sum_pad_ratio",
-    "n_pad_ratio",
-    "sum_m_hp",
-    "sum_chain_hi",
-    "sum_chain_lo",
-)
+#: is the 0-d response-row count ``P``.
+SUMMARY_ARRAYS: Tuple[str, ...] = ("rows", *SUMMARY_V3_ARRAYS)
 #: The summary array a version-4 capture adds: per layer and local head, the sum
 #: over the rows of the prompt entropy's contribution from each prompt key class
 #: (0, 1, 2), ``[L, H_local, N_PROMPT_CLASSES]`` float64. Kept out of
@@ -254,28 +227,6 @@ class Job:
         }
 
 
-def _longest_whitespace_run(text: str) -> Tuple[int, int]:
-    """Return `(start, length)` of the longest whitespace run in `text`.
-
-    Ties break to the leftmost run (strict `>`) so pad labels stay deterministic across
-    tokenizers. Returns `(0, 0)` when `text` contains no whitespace. Time O(len(text)),
-    space O(1).
-    """
-    best_start, best_len = 0, 0
-    i, n = 0, len(text)
-    while i < n:
-        if not text[i].isspace():
-            i += 1
-            continue
-        j = i
-        while j + 1 < n and text[j + 1].isspace():
-            j += 1
-        if j - i + 1 > best_len:  # strict: the leftmost of equal runs is kept
-            best_start, best_len = i, j - i + 1
-        i = j + 1
-    return best_start, best_len
-
-
 def token_classes(
     prompt_token_ids: Sequence[int],
     completion_token_ids: Sequence[int],
@@ -379,8 +330,9 @@ def token_classes(
     elif pad_spans is not None:
         union = union_of_spans(pad_spans, len(text))
     else:
-        run_start, run_len = _longest_whitespace_run(text)
-        union = [(run_start, run_start + run_len)] if run_len >= MIN_PAD_RUN_CHARS else []
+        # ``max`` keeps the leftmost of equal runs, so the labels do not depend on the tokenizer.
+        run = max(re.finditer(r"\s+", text), key=lambda m: len(m[0]), default=None)
+        union = [run.span()] if run is not None and len(run[0]) >= MIN_PAD_RUN_CHARS else []
 
     # Phase 3: classify the prompt, then append the completion wholesale. By rule
     # only whitespace-only pieces may be pad; by construction the span decides.
@@ -388,7 +340,8 @@ def token_classes(
     classes: List[int] = []
     for piece, (start, end) in zip(pieces, spans):
         whitespace_only = bool(piece) and all(ch.isspace() for ch in piece)
-        in_span = _inside_union(union, start, end)
+        at = bisect_right(union, start, key=lambda span: span[0])  # union[at - 1] may hold the token
+        in_span = at > 0 and end <= union[at - 1][1]
         if piece and in_span and (whitespace_only or by_construction):
             classes.append(1)
         elif whitespace_only or not piece:
@@ -429,18 +382,6 @@ def union_of_spans(pad_spans: Sequence[Tuple[int, int]], text_len: int) -> List[
         else:
             union.append((start, end))
     return union
-
-
-def _inside_union(union: Sequence[Tuple[int, int]], start: int, end: int) -> bool:
-    """Return whether `[start, end)` lies inside one range of the sorted, disjoint `union`."""
-    lo, hi = 0, len(union)
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if union[mid][0] <= start:
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo > 0 and end <= union[lo - 1][1]
 
 
 def mass_gate_positions(query_start: int, n_completion: int) -> Tuple[int, ...]:
@@ -651,11 +592,10 @@ def _check_summary_arrays(arrays: Any, job: Job) -> None:
     """Raise unless a sampled summary-mode `.npz` matches `job`.
 
     Checks `rows == n_tokens - query_start`, `sum_entropy` has shape `[L, H_local]`, every
-    other per-(layer, head) entry of `SUMMARY_ARRAYS` matches it (`sum_mass` adds a trailing
-    `N_TOKEN_CLASSES` axis), and `classes` covers every token. When 0-d `capture_version` is
-    `>= 4` (absent defaults to `3`), every `SUMMARY_V4_ARRAYS` entry must be present with
-    shape `[L, H_local] + tail` alongside a 0-d `rows_answer` in `0..rows`; older files are
-    checked for those keys only if present. `positions` is not checked.
+    `SUMMARY_V3_ARRAYS` entry has shape `[L, H_local] + tail`, and `classes` covers every
+    token. When 0-d `capture_version` is `>= 4` (absent defaults to `3`), every
+    `SUMMARY_V4_ARRAYS` entry must be present in that form, with a 0-d `rows_answer` in
+    `0..rows`; older files are checked for those keys only if present. `positions` is not checked.
 
     Args:
         arrays: Loaded `NpzFile` mapping.
@@ -679,13 +619,10 @@ def _check_summary_arrays(arrays: Any, job: Job) -> None:
     shape = arrays["sum_entropy"].shape
     if len(shape) != 2:
         raise ValueError(f"sum_entropy.ndim {len(shape)} != 2 (expected [L, H_local])")
-    for name in SUMMARY_ARRAYS:
-        if name in ("rows", "sum_entropy"):
-            continue
+    for name, tail in SUMMARY_V3_ARRAYS.items():
         got = arrays[name].shape
-        want = shape + (N_TOKEN_CLASSES,) if name == "sum_mass" else shape
-        if got != want:
-            raise ValueError(f"{name} shape {got} != {want}")
+        if got != shape + tail:
+            raise ValueError(f"{name} shape {got} != {shape + tail}")
     files = set(getattr(arrays, "files", None) or arrays)
     version = int(arrays["capture_version"]) if "capture_version" in files else 3
     for name, tail in SUMMARY_V4_ARRAYS.items():
@@ -748,6 +685,7 @@ def verify_capture_uploads(
     import numpy as np
 
     _check_mode(mode)
+    check = {"rows": _check_rows_arrays, "mass": _check_mass_arrays, "summary": _check_summary_arrays}[mode]
     ok: List[str] = []
     bad: List[str] = []
     for n, job in enumerate(jobs):
@@ -776,13 +714,7 @@ def verify_capture_uploads(
             if n < sample:
                 npz_key, _ = rank_keys(job.key, 0)
                 body = client.get_object(Bucket=bucket, Key=npz_key)["Body"].read()
-                arrays = np.load(io.BytesIO(body))
-                if mode == "mass":
-                    _check_mass_arrays(arrays, job)
-                elif mode == "summary":
-                    _check_summary_arrays(arrays, job)
-                else:
-                    _check_rows_arrays(arrays, job)
+                check(np.load(io.BytesIO(body)), job)
             ok.append(job.job_id)
         except Exception as exc:  # noqa: BLE001 -- every failure is reported, none hidden
             logging.warning(f"attention: {job.key} failed capture verification: {exc!r}")
@@ -806,6 +738,11 @@ def job_keys_present(client: Any, bucket: str, job: Job) -> List[str]:
         Existing keys in listing order, or `[]` if none exist.
     """
     return objects.list_keys(client, bucket, job.key[: -len(".npz")] + ".")
+
+
+def missing_keys(job: Job, tp: int, present: Sequence[str]) -> List[str]:
+    """Return the `rank_keys` of ranks `0 .. tp - 1` absent from `present`, in rank order."""
+    return [key for rank in range(tp) for key in rank_keys(job.key, rank) if key not in present]
 
 
 def fill_refusal(
@@ -849,18 +786,14 @@ def fill_refusal(
     _check_mode(mode)
     # Design: the expected set is built from rank_keys, the one place that
     # knows the object names, so this check cannot drift from the uploader.
-    expected = {rank: rank_keys(job.key, rank) for rank in range(tp)}
-    expected_keys = {key for pair in expected.values() for key in pair}
-    unexpected = sorted(k for k in present if k not in expected_keys)
+    expected = [rank_keys(job.key, rank) for rank in range(tp)]
+    unexpected = sorted(k for k in present if not any(k in pair for pair in expected))
     if unexpected:
         return (
             f"fill refused: unexpected key(s) {unexpected} outside ranks 0..{tp - 1} "
             "(a capture with another tensor-parallel degree)"
         )
-    present_set = set(present)
-    meta_key = next(
-        (expected[rank][1] for rank in range(tp) if expected[rank][1] in present_set), None
-    )
+    meta_key = next((key for _npz_key, key in expected if key in present), None)
     if meta_key is None:
         return "fill refused: no meta (.json) among the existing objects, so the capture mode cannot be read"
     try:
@@ -1023,13 +956,12 @@ def run_capture_batches(
                     logging.warning(f"attention: {job.job_id} not sent: {refusal}")
                     result.failed[job.job_id] = refusal
                     continue
-                expected_keys = {k for rank in range(tp) for k in rank_keys(job.key, rank)}
-                if expected_keys.issubset(present):
+                if not missing_keys(job, tp, present):
                     logging.warning(f"attention: {job.job_id} not sent, all {len(present)} object(s) already exist")
                     result.skipped_existing[job.job_id] = present
                     continue
                 logging.warning(
-                    f"attention: {job.job_id} has {len(present)} of {len(expected_keys)} "
+                    f"attention: {job.job_id} has {len(present)} of {2 * tp} "
                     "object(s); sending it to complete the stem"
                 )
             elif present:

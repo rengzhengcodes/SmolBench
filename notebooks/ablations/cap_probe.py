@@ -32,20 +32,15 @@ import bedrock_trio as bt  # noqa: E402  pylint: disable=wrong-import-position
 
 # pylint: disable=wrong-import-position
 from smolbench.io.results_store import format_run_ts, utcnow  # noqa: E402
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
-from smolbench.deduction.horn.cli import Seeds  # noqa: E402
+from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv  # noqa: E402
+from smolbench.deduction.horn import repro
 
 PROBE_DIR = bt.RESULTS_DIR / "cap_probe"
 # Rungs of the probe are kept apart from the rungs of the study runs.
 PROBE_RUNGS = bt.RUNGS_DIR / "cap_probe"
 REASONING = {"reasoning_effort": "high"}
-# Output caps listed on the Bedrock model cards.
+# Output caps listed on the Bedrock model cards, for the models a probe may name.
 CARD_CAPS = {"deepseek-v3.1": 8192, "nemotron-3-super-120b-a12b": 32768}
-# Ids on the Converse API (bedrock-runtime), from the published cells.
-CONVERSE_IDS = {
-    "deepseek-v3.1": "deepseek.v3-v1:0",
-    "nemotron-3-super-120b-a12b": "nvidia.nemotron-super-3-120b",
-}
 
 
 class ProbeRun(RunModel):
@@ -53,7 +48,7 @@ class ProbeRun(RunModel):
 
     transport: Literal["mantle", "converse"]
     region: str
-    model: Literal[tuple(sorted(CONVERSE_IDS))]
+    model: Literal[tuple(CARD_CAPS)]
     arm: str
     #: Output cap to probe.
     max_tokens: int
@@ -90,10 +85,11 @@ def run_probe(a: ProbeRun) -> list[dict]:
     else:
         path = bt.REPO_ROOT / "scripts" / "deduction" / "horn" / "bedrock_sweep.py"
         bedrock_sweep = bt._load_script("smolbench_horn_bedrock_sweep", path)
+        # The id of the published Converse cells, which can differ from the bedrock-mantle id in ``bt.TRIO``.
         bedrock_sweep.run(bedrock_sweep.BedrockRun(
-            model=CONVERSE_IDS[a.model], spec_key=a.model, region=a.region, rung_dir=str(rung), arms=[a.arm],
-            seeds=a.seeds, replicates=1, max_tokens=a.max_tokens, context_length=bt.HORN_CONTEXT_LENGTH,
-            extra_fields=REASONING, out=str(out),
+            model=repro.model_entry(a.model)["bedrock_model_id"], spec_key=a.model, region=a.region,
+            rung_dir=str(rung), arms=[a.arm], seeds=a.seeds, replicates=1, max_tokens=a.max_tokens,
+            context_length=bt.HORN_CONTEXT_LENGTH, extra_fields=REASONING, out=str(out),
         ))  # fmt: skip
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
     if a.push and rows:

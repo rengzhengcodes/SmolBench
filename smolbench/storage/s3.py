@@ -2,8 +2,10 @@
 writes, presigned uploads and bucket setup.
 
 Call these through the module (``s3.fresh_client(...)``), so that a test which replaces a
-name here reaches every caller. ``boto3`` and ``botocore`` are imported inside the functions
-so that inference paths need neither credentials nor the SDK.
+name here reaches the caller. ``smolbench.io.objects`` looks up only ``fresh_client`` on each
+call; it binds the other names at import, so a test replaces those on ``smolbench.io.objects``.
+``boto3`` and ``botocore`` are imported inside the functions so that inference paths need
+neither credentials nor the SDK.
 """
 
 import json
@@ -11,7 +13,7 @@ import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -272,15 +274,20 @@ _ACCESS_DENIED_CODES = frozenset(
 )
 
 
-def policy_document(bucket: str) -> dict:
-    """Build the IAM policy document granting read/write access on ``bucket``.
+def policy_document(
+    bucket: str,
+    *,
+    object_actions: Sequence[str] = ("s3:GetObject", "s3:PutObject", "s3:DeleteObject"),
+) -> dict:
+    """Build the IAM policy document granting list and object access on ``bucket``.
 
     ``ListBucket`` requires the bucket ARN, while object actions require ``/*``. Key
     order is pinned because reviewers diff the rendered ``json.dumps`` against this
     shape.
 
-    Returns:
-        Read/write IAM policy document.
+    Args:
+        object_actions: Actions allowed on every object, in the order they are rendered.
+            The default lets the grantee delete objects.
     """
     return {
         "Version": "2012-10-17",
@@ -292,7 +299,7 @@ def policy_document(bucket: str) -> dict:
             },
             {
                 "Effect": "Allow",
-                "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+                "Action": list(object_actions),
                 "Resource": f"arn:aws:s3:::{bucket}/*",
             },
         ],

@@ -86,14 +86,9 @@ class Experiment:
                 raise ValueError(
                     f"shard {self.shard!r}: need count >= 1 and 0 <= index < count."
                 )
-        tag = (
-            self.experiment_tag
-            if self.experiment_tag is not None
-            else (
-                os.environ.get("EC2_EXPERIMENT_TAG")
-                or study_config.load_study_config().fleet.standalone_tag
-            )
-        )
+        tag = self.experiment_tag
+        if tag is None:
+            tag = default_tag()
         if self.shard is not None:
             index, count = self.shard
             suffix = f"-s{index}of{count}"
@@ -262,6 +257,12 @@ class Experiment:
         """
         self._apply_env()
         provider.shutdown_instance()
+
+
+def default_tag() -> str:
+    """Return ``EC2_EXPERIMENT_TAG`` if set, else the study's ``standalone_tag``."""
+    tag = os.environ.get("EC2_EXPERIMENT_TAG")
+    return tag or study_config.load_study_config().fleet.standalone_tag
 
 
 def validate_experiment_tag(tag: str, lane: Optional[str]) -> None:

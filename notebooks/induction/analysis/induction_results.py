@@ -31,37 +31,22 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Annotated
-
-from pydantic import Field
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
 # pylint: disable=wrong-import-position
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
-from smolbench.io.tables import accuracy_table  # noqa: E402
+from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv  # noqa: E402
+from smolbench.io.tables import accuracy_table, write_texts  # noqa: E402
 from smolbench.induction.repro import (  # noqa: E402
     DELTAS,
-    cell_stats,
+    FAMILIES,
     check_data,
-    delta,
     load_cells,
     load_protocol,
+    model_stats,
 )
 
-#: Family -> models, small to large, in the paper's family order.
-FAMILIES = (
-    ("Gemma 4", ("gemma-4-e2b", "gemma-4-12b", "gemma-4-31b")),
-    (
-        "Nemotron 3",
-        ("nemotron-3-nano-4b", "nemotron-3-nano-30b-a3b", "nemotron-3-super-120b-a12b"),
-    ),
-    ("Qwen3.5", ("qwen3.5-27b", "qwen3.5-122b-a10b", "qwen3.5-397b-a17b")),
-    ("DeepSeek", ("deepseek-v4-flash", "deepseek-v3.1")),
-    ("GLM", ("glm-4.7-flash", "glm-4.7")),
-    ("Ministral 3", ("ministral-3-3b", "ministral-3-8b", "ministral-3-14b")),
-)
 ARMS = ("intens", "noise_intens", "extens")
 #: Spread key -> (heading, what ± means in the caption, table label), in output order.
 SPREADS = {
@@ -133,15 +118,8 @@ def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]
     """
     names = {key: e["name"] for key, e in load_protocol()["models"].items()}
     family = {m: f for f, ms in FAMILIES for m in ms}
-    found = {m for m, _ in cells}
-    order = [m for _, ms in FAMILIES for m in ms if m in found] + sorted(
-        found - set(family)
-    )
     summary = {}
-    for model in order:
-        stats = {
-            arm: cell_stats(cells[model, arm]) for arm in ARMS if (model, arm) in cells
-        }
+    for model, stats, deltas in model_stats(cells, ARMS, DELTAS):
         n = min(len(cells[model, arm]) for arm in stats)
         summary[model] = {
             "name": names.get(model, model),
@@ -151,45 +129,27 @@ def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]
                 arm: {"mean": m, **{k: spread_of(sd, n, k) for k in SPREADS}}
                 for arm, (m, sd) in stats.items()
             },
-            "deltas": {
-                f"{a}-{b}": delta(stats[a][0], stats[b][0])
-                for a, b in DELTAS
-                if a in stats and b in stats
-            },
+            "deltas": deltas,
         }
     return summary
-
-
-def latex_table(summary: dict[str, dict], spread: str = "sd") -> str:
-    """Render the paper table in LaTeX for one kind of ``±`` spread.
-
-    Args:
-        summary: Output of ``summarise``; every model needs all three arms.
-        spread: A ``SPREADS`` key.
-
-    Returns:
-        The LaTeX ``table`` environment.
-    """
-    seeds = sorted({s["n"] for s in summary.values()})
-    _, text, label = SPREADS[spread]
-    caption = CAPTION.format(n="/".join(map(str, seeds)), spread=text)
-    return accuracy_table(summary.values(), ARMS, [f"{a}-{b}" for a, b in DELTAS], spread, caption, label)
 
 
 def latex_tables(summary: dict[str, dict]) -> str:
     """Render ``CAPTION_NOTE`` as a comment, then the LaTeX table for each ``SPREADS`` key.
 
     Args:
-        summary: Output of ``summarise``.
+        summary: Output of ``summarise``; every model needs all three arms.
 
     Returns:
         Contents of ``induction_table.tex``.
     """
+    seeds = "/".join(map(str, sorted({s["n"] for s in summary.values()})))
+    deltas = [f"{a}-{b}" for a, b in DELTAS]
     parts = [f"% {CAPTION_NOTE}\n"]
-    parts += [
-        f"% ---- ± = {heading} ----\n" + latex_table(summary, k)
-        for k, (heading, _, _) in SPREADS.items()
-    ]
+    for key, (heading, text, label) in SPREADS.items():
+        caption = CAPTION.format(n=seeds, spread=text)
+        table = accuracy_table(summary.values(), ARMS, deltas, key, caption, label)
+        parts.append(f"% ---- ± = {heading} ----\n{table}")
     return "\n".join(parts)
 
 
@@ -262,41 +222,12 @@ def published_mismatches(summary: dict[str, dict]) -> tuple[int, list[str]]:
     return compared, diffs
 
 
-def write_outputs(summary: dict[str, dict], out: Path) -> list[Path]:
-    """Write the LaTeX table, markdown table, and JSON summary under ``out``.
-
-    Args:
-        summary: Output of ``summarise``.
-        out: Output directory, created if missing.
-
-    Returns:
-        The paths of the files written.
-    """
-    out.mkdir(parents=True, exist_ok=True)
-    written = [
-        out / "induction_table.tex",
-        out / "induction_table.md",
-        out / "induction_summary.json",
-    ]
-    written[0].write_text(latex_tables(summary), encoding="utf-8")
-    written[1].write_text(markdown_tables(summary), encoding="utf-8")
-    record = {
-        "note": CAPTION_NOTE,
-        "spreads": {k: v[0] for k, v in SPREADS.items()},
-        "models": summary,
-    }
-    written[2].write_text(
-        json.dumps(record, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    return written
-
-
 class TableRun(RunModel):
     """The keys of this script."""
 
     #: The results folder.
-    data: Annotated[Path, Field(strict=False)]
-    out: Annotated[Path, Field(strict=False)]
+    data: FilePath
+    out: FilePath
     #: Do not check the data against the published runs.
     skip_check: bool = False
 
@@ -320,8 +251,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"data: {a.data} matches the published runs")
     summary = summarise(load_cells(a.data))
-    written = write_outputs(summary, a.out)
-    print(markdown_tables(summary))
+    a.out.mkdir(parents=True, exist_ok=True)
+    record = {"note": CAPTION_NOTE, "spreads": {k: v[0] for k, v in SPREADS.items()}, "models": summary}
+    texts = {
+        "induction_table.tex": latex_tables(summary),
+        "induction_table.md": markdown_tables(summary),
+        "induction_summary.json": json.dumps(record, indent=1, ensure_ascii=False) + "\n",
+    }
+    written = write_texts(a.out, texts)
+    print(texts["induction_table.md"])
     compared, diffs = published_mismatches(summary)
     for line in diffs:
         print(f"- {line}")

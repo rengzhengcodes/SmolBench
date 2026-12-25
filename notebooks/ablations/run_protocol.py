@@ -46,12 +46,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Optional, Sequence, Union
 
-from pydantic import (
-    AfterValidator, AwareDatetime, BeforeValidator, Field, NonNegativeInt, PositiveInt, model_validator,
-)
+from pydantic import AwareDatetime, BeforeValidator, Field, NonNegativeInt, PositiveInt, model_validator
 
-from smolbench.experiments.run_config import RunModel, run_from_argv
-from smolbench.deduction.horn.cli import Seeds
+from smolbench.experiments.run_config import Indices, RunModel, Seeds, run_from_argv
 
 # ``bedrock_trio.py`` is not a package: its folder goes on ``sys.path``, as in the notebook
 # (running this file does that already; an import of this module from elsewhere does not).
@@ -67,8 +64,6 @@ LOG = logging.getLogger("run_protocol")
 EXIT_OK, EXIT_ERROR, EXIT_STOPPED = 0, 1, 2
 
 
-#: One or more non-negative integers, repeats dropped.
-Indices = Annotated[list[NonNegativeInt], Field(min_length=1), AfterValidator(lambda v: list(dict.fromkeys(v)))]
 #: An instant with a UTC offset (a naive one is refused, as the host timezone may differ from the
 #: operator's). YAML reads an unquoted timestamp as a ``datetime`` and a quoted one as text.
 Deadline = Annotated[AwareDatetime, BeforeValidator(lambda v: datetime.fromisoformat(v) if isinstance(v, str) else v)]

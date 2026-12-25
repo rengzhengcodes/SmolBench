@@ -136,6 +136,7 @@ class LaneFleet(Supervisor):
         self.first_tiers = first_tiers
         self.gated_tiers = gated_tiers
         self.gate_keys = gate_keys
+        self.gate_runs = [self.runs[key] for key in gate_keys if key in self.runs]
         self.check = check
         self.state_path = log_dir / FLEET_STATE_FILENAME
         #: Lanes in the last successful sweep. None until a sweep has found any:
@@ -282,12 +283,11 @@ class LaneFleet(Supervisor):
             serving (its work was already done), shows nothing about the image,
             so it keeps the gate closed. All of them halting also closes it.
         """
-        gate = [self.runs[key] for key in self.gate_keys if key in self.runs]
-        while not all(run.serve_healthy() or run.terminal for run in gate):
+        while not all(run.serve_healthy() or run.terminal for run in self.gate_runs):
             self.tick()
-            if all(run.halted for run in gate):
+            if all(run.halted for run in self.gate_runs):
                 return False
-        return all(run.gate_passed for run in gate)
+        return all(run.gate_passed for run in self.gate_runs)
 
     def run(self, *, gate: bool) -> dict[str, str]:
         """Launch and supervise the lanes to completion or halt.
@@ -318,12 +318,7 @@ class LaneFleet(Supervisor):
             )
             self.launch(gated)
         else:
-            closed = [
-                key
-                for key in self.gate_keys
-                if key in self.runs
-                and (self.runs[key].halted or not self.runs[key].gate_passed)
-            ]
+            closed = [r.key for r in self.gate_runs if r.halted or not r.gate_passed]
             logging.error(
                 f"{self.name}: FAMILY GATE FAILED -- {closed} halted or never served; NOT "
                 f"launching tiers {'/'.join(self.gated_tiers)}. Investigate FLEET_IMAGE "

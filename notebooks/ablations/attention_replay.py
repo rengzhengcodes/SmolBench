@@ -47,59 +47,8 @@ Capture modes and versions:
 
 Approximations in the rebuilt sequence:
     Stored marks hold text, not token ids, and capture runs a different copy of the model than
-    the one that generated the text. ``APPROXIMATIONS`` holds this list (one line each), and every
-    plan and manifest carries it:
-
-    1. Token ids are re-encoded from stored text; the hosted service never returned ids, so the
-       sampler's token split can differ from the tokenizer's while the text is identical.
-    2. Prompts come from the chat template pinned at the deploy spec's revision, rendered in this
-       module's re-implementation of the Hugging Face sandboxed Jinja environment
-       (``raise_exception``, ``strftime_now``, and ``tojson``). The hosted service may use another
-       template, system prompt, or date. Anything beyond this environment fails loudly.
-       ``strftime_now`` returns the replay date, not the collection date.
-    3. Thinking delimiters (``REASONING_FORMATS``) are the only hand-written part; they are
-       checked for existence in the vocabulary and rendered prompt, not against what the hosted
-       service emitted. No whitespace is inserted around them, so trimmed or added newlines are
-       not restored.
-    4. Stored reasoning and response were split by the hosted service. Missing reasoning is
-       rebuilt with an empty block. A generation cut at the output cap gets a closing end-of-turn
-       token it never emitted. With ``label_answer_tokens=True``, answer tokens (class 4) are the
-       stored response and that end-of-turn token; a token straddling the boundary is class 3, and
-       a mark without reasoning is all answer.
-    5. Conversations match the collection harness: induction uses one user turn and no system
-       message; deduction uses one system turn (``system.md``) and one user turn (``prompt.md``).
-       Server-side defaults not sent by the harness are not represented.
-    6. Capture runs the pinned open-weights checkpoint on EC2, teacher-forced on the stored
-       completion. It measures that checkpoint's attention on the hosted model's text, not the
-       hosted service's internal computation.
-    7. The pad class is found by rule for ``noise_intens`` (longest whitespace run of at least
-       ``attention.MIN_PAD_RUN_CHARS`` characters in the query; another long run causes
-       mislabeling) and by construction for ``related_intens`` (added rule lines and trailing
-       whitespace, located from the ``intens`` query of the same seed and question via
-       ``_related_pad_span``; missing or mismatched ``intens`` queries are not planned). A mark
-       without a pad has an undefined ratio (nan). With ``label_added_lines=True``, the
-       ``extens`` listing (every position line with its newline, up to the newline opening the
-       question) is class 1 via ``_extens_listing_span`` (which also checks question equality);
-       marks that cannot be located or yield no class-1 token are not planned. ``intens``,
-       ``noise_intens``, and ``related_intens`` keep their classes either way; without the flag,
-       ``extens`` is labeled by rule.
-    8. Tokens straddling the query edge take their full token text as their piece. Adjacent
-       template tokens are class 2, never class 0.
-    9. Induction replays only the earliest stored run per seed and arm (lexicographic minimum
-       stamp). Deduction replays only the earliest non-exception row per cell (rung, arm, seed,
-       replicate) by ``(ts, line index)``.
-    10. Induction sets ``bedrock_token_counts`` to ``None`` (marks carry no usage field).
-        Deduction populates it from each row's ``prompt_tokens`` and ``completion_tokens``.
-    11. Deduction renders ``system.md`` as a system turn before the user turn; its tokens are
-        class 2. The template may trim or move it (Gemma-4 places it after the thinking marker in
-        its system turn), so the rebuild only checks that it or its stripped form appears in the
-        rendered prompt. By default (``label_added_lines=False``), no deduction token is class 1
-        and pad ratios are undefined. With ``label_added_lines=True``, added lines of padded arms
-        (derivation-tree slots: filler in ``pad``, renamed tree rules in ``tjunk``, ``disc``, and
-        ``fwd``, lemma copies in ``rep``, real tree rules in ``both`` and ``marked-lemma``) are
-        class 1, located from ``theory.json`` (``_horn_added_line_spans``) and checked against
-        ``lem`` (which has none). Each line includes its terminating newline; straddling tokens
-        keep class 0 or 2.
+    the one that generated the text. ``APPROXIMATIONS`` lists the differences, and every plan and
+    manifest carries it.
 
 S3 layout, append-only rule, and approval gate:
     Objects live under ``s3://smolbench-rebuttals-<account>/bedrock-trio/attention-v2``::
@@ -144,14 +93,8 @@ The deduction (Horn) replay:
     ``bt.RUNGS_DIR``). ``results_root`` is ignored. Each row holds ``content``, ``reasoning``,
     token counts, and ``ts``.
 
-    Selection rule: An unterminated, unparseable last line is reported as torn and any other bad
-    line is reported with its line number without stopping the plan. ``arms``, ``seeds``, and
-    ``reps`` filters apply first. Rows are grouped by ``(rung, arm, seed, rep)``. Rows with
-    ``verdict == "exception"`` are excluded and counted per arm (``exception_rows``). The earliest
-    remaining row by ``(ts, line index)`` is replayed. Cells fail planning if ``spec_key`` is
-    another model's, a provider system prompt was added, ``prompt.md`` or ``system.md`` is
-    missing, ``prompt.md``'s digest differs from ``prompt_sha256``, text is mis-decoded, or the
-    rebuild fails.
+    ``_horn_select`` picks one generation row per cell, and ``_horn_cell_inputs`` checks that row
+    against its rendered cell.
 
     Layout and keys::
 
@@ -162,12 +105,6 @@ The deduction (Horn) replay:
     The job id is ``horn.<rung>.<arm>.s<seed>.rep<rep>``. One manifest per ``<rung>/<arm>`` folder
     per run records seed, replicate, ``prompt_sha256``, and ``row_index``. The listing prefix
     ``s<seed>.rep<rep>.`` never collides with other cells or induction keys.
-
-    Mode: Because deduction responses reach 131072 tokens, jobs default to ``"summary"``.
-    ``plan_replay`` supports either mode. ``replay_model(study="horn", mode="mass")`` raises
-    ``ValueError`` unless ``allow_horn_mass=True``, stating the mass estimate. The instance tag is
-    ``EC2_TAG-horn-<model>[-label]`` (``run_tag``), separating deduction and induction boxes and
-    state files.
 
 The deepseek-v3.1 serving refusal:
     The plugin wraps vLLM's ``Attention.forward`` and multi-head latent attention (MLA) path, so
@@ -185,8 +122,10 @@ from __future__ import annotations
 import functools
 import hashlib
 import io
+import itertools
 import json
 import logging
+import math
 import numbers
 import re
 import signal
@@ -196,7 +135,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -216,10 +155,10 @@ import bedrock_trio as bt  # noqa: E402  # pylint: disable=wrong-import-position
 
 #: Private results bucket of the ablations (its name predates the term and stays, because stored objects are keyed on it).
 BUCKET: str = "smolbench-rebuttals-414266451290"
-#: Region of ``BUCKET``.
-REGION: str = "us-west-2"
+#: Folder of the captures, below a results prefix in the bucket and below a local results folder.
+CAPTURE_FOLDER: str = "attention-v2"
 #: Default destination of the captures: bucket plus key prefix.
-DEFAULT_S3_URI: str = f"s3://{BUCKET}/bedrock-trio/attention-v2"
+DEFAULT_S3_URI: str = f"s3://{BUCKET}/bedrock-trio/{CAPTURE_FOLDER}"
 #: The induction arms replayed; the same arms the collection ran.
 ARMS: Tuple[str, ...] = tuple(bt.INDUCTION_ARMS)
 #: Folder that holds ``induction/<model>/seed=<s>/<arm>--<stamp>.yaml``; this is
@@ -297,7 +236,10 @@ def capture_max_model_len(model: str, spec: Mapping[str, Any], override: Optiona
     return int(override)
 
 
-#: One line per approximation item of the module docstring, same order.
+#: How a rebuilt capture can differ from the hosted generation. Plans and manifests carry this
+#: text, so it is frozen; the functions that apply an item state its details. One effect of item 7
+#: that it leaves out: the rule takes the longest run, so a longer whitespace run elsewhere in the
+#: query is labelled instead of the pad.
 APPROXIMATIONS: Tuple[str, ...] = (
     "1. token ids are re-encoded from stored text; the sampler's own token split is unknown",
     "2. prompt rendered from the pinned repository template by a re-implementation of the HF "
@@ -399,14 +341,11 @@ PLUGIN_DEFAULT_GATE_TOL: float = 0.03
 #: Capture modes of the induction replay, ``mass`` first (the default). A subset of
 #: ``attention.CAPTURE_MODES``: ``rows`` has no key classes, so this replay never uses it.
 MODES: Tuple[str, ...] = ("mass", "summary")
-#: Number of eight-byte values a summary npz holds per (layer, head): ``sum_entropy``,
-#: ``sum_prompt_entropy``, ``n_prompt_entropy``, ``sum_mass`` (4 classes), ``sum_sink``,
-#: ``sum_pad_ratio``, ``n_pad_ratio``, ``sum_m_hp``, ``sum_chain_hi``, ``sum_chain_lo`` and
-#: version 4 (what the plugin writes): ``sum_prompt_entropy_by_class`` (3 classes) and the answer
-#: sums ``sum_prompt_entropy_answer``, ``n_prompt_entropy_answer``,
-#: ``sum_prompt_entropy_by_class_answer`` (3), ``sum_entropy_answer`` and ``sum_mass_answer`` (4).
-#: 13 + 3 + 10 = 26. All are float64 or int64.
-_SUMMARY_VALUES_PER_HEAD: int = 26
+#: Number of eight-byte values (float64 or int64) a version-4 summary npz, what the plugin
+#: writes, holds per (layer, head): 26, as the ``est_basis`` text of ``_estimate_bytes`` says.
+_SUMMARY_VALUES_PER_HEAD: int = sum(
+    math.prod(tail) for tail in (*attention.SUMMARY_V3_ARRAYS.values(), *attention.SUMMARY_V4_ARRAYS.values())
+)
 #: Relative part of the tolerance of the version-4 identity
 #: ``sum_prompt_entropy_by_class.sum(-1) == sum_prompt_entropy``. Both sides are float64 sums
 #: of float32 values the box derived from the SAME float32 ``p ln p`` terms of each row,
@@ -639,6 +578,7 @@ class ChatTemplate:
             raise jinja2.exceptions.TemplateError(message)
 
         def strftime_now(fmt: str) -> str:
+            # The replay date, not the collection date.
             return datetime.now().strftime(fmt)
 
         def tojson(
@@ -1896,7 +1836,8 @@ def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Ite
     """Yield every mark of `runs`.
 
     A ``related_intens`` run looks up its ``intens`` run of the SAME seed among `runs` (the one
-    run per seed and arm that ``find_runs`` chose), so the pairing survives a seed filter.
+    run per seed and arm that ``find_runs`` chose), so the pairing survives a seed filter. A mark
+    whose ``intens`` query is missing or does not match is a plan error and is not planned.
 
     With ``sel.label_added_lines`` an ``extens`` mark's position listing is class 1, located
     by construction from the ``intens`` query of the same seed and question
@@ -2040,31 +1981,25 @@ def _horn_cell_inputs(cell: _HornCell, sel: ReplaySelection, theories: Dict[Tupl
     )
 
 
-#: The heading line that opens the rule list of a rendered deduction prompt.
-_HORN_LIBRARY_HEADING = "## Library"
-
-
 def _library_lines(text: str, where: Path) -> Tuple[int, List[Tuple[int, str]]]:
     """Return the library heading's line index and ``(offset, line)`` for each line of `text`.
 
     Splits on ``\\n`` only (``str.splitlines`` also splits on U+2028).
 
     Raises:
-        _HornRowError: When ``_HORN_LIBRARY_HEADING`` occurs zero or more than one time (`where`
+        _HornRowError: When ``LIBRARY_HEADING`` occurs zero or more than one time (`where`
             names the file in the message).
     """
-    lines: List[Tuple[int, str]] = []
-    offset = 0
-    for line in text.split("\n"):
-        lines.append((offset, line))
-        offset += len(line) + 1
-    heads = [i for i, (_o, line) in enumerate(lines) if line == _HORN_LIBRARY_HEADING]
-    if len(heads) != 1:
+    from smolbench.deduction.horn.render import LIBRARY_HEADING
+
+    lines = text.split("\n")
+    if lines.count(LIBRARY_HEADING) != 1:
         raise _HornRowError(
-            f"{where}: {len(heads)} '{_HORN_LIBRARY_HEADING}' lines, expected exactly one; "
+            f"{where}: {lines.count(LIBRARY_HEADING)} '{LIBRARY_HEADING}' lines, expected exactly one; "
             "the added lines cannot be located"
         )
-    return heads[0], lines
+    offsets = itertools.accumulate((len(line) + 1 for line in lines), initial=0)
+    return lines.index(LIBRARY_HEADING), list(zip(offsets, lines))
 
 
 def _horn_added_line_spans(
@@ -2074,12 +2009,12 @@ def _horn_added_line_spans(
 
     Added lines are determined from the theory rather than by diffing against ``lem``, because
     ``rep`` copies lemma lines into tree slots: ``arm_keys`` lists shown rule keys in order, and
-    a line is added when its key is not a lemma key (a derivation-tree slot). The prompt text
-    verifies the mapping: (1) the library heading occurs once, followed by ``len(shown)`` lines,
-    a blank line, and a ``## `` heading; (2) the arm's lemma lines (stripping
-    ``horn_render.LEMMA_TAG`` for ``marked-lemma``) match the ``lem`` arm's lines position by
-    position; (3) the added-line count equals ``len(theory.tree_keys())`` for every arm except
-    ``lem``.
+    a line is added when its key is not a lemma key (a derivation-tree slot; the docstring of the
+    ``horn.render`` module says what each arm puts there). The prompt text verifies the mapping:
+    (1) the library heading occurs once, followed by ``len(shown)`` lines, a blank line, and a
+    ``## `` heading; (2) the arm's lemma lines (stripping ``horn_render.LEMMA_TAG`` for
+    ``marked-lemma``) match the ``lem`` arm's lines position by position; (3) the added-line
+    count equals ``len(theory.tree_keys())`` for every arm except ``lem``.
 
     Each range is ``[line start, line end + 1)``, including the trailing newline, so consecutive
     added lines form one contiguous range.
@@ -2139,8 +2074,8 @@ def _horn_added_line_spans(
         )
     tag = horn_render.LEMMA_TAG if arm == "marked-lemma" else ""
     kept = [line for (_o, line), k in zip(lines[first:after], shown) if k in lemma_keys]
-    stripped = [line[len(tag):] if tag and line.startswith(tag) else line for line in kept]
-    if len(stripped) != len(lem_lines) or stripped != lem_lines:
+    stripped = [line.removeprefix(tag) for line in kept]
+    if stripped != lem_lines:
         mismatch = next(
             (i for i, (a, b) in enumerate(zip(stripped, lem_lines)) if a != b), min(len(stripped), len(lem_lines))
         )
@@ -2369,12 +2304,13 @@ class ReplayPlan:
 
 def _estimate_bytes(
     planned: Sequence[PlannedJob],
+    max_len: int,
     config: Optional[Mapping[str, Any]],
     tp: Optional[int],
     source: str,
-    mode: str = "mass",
+    mode: str,
 ) -> Tuple[Optional[int], str]:
-    """Return ``(estimated capture bytes, est_basis)`` for the capturable `planned` jobs.
+    """Return ``(estimated capture bytes, est_basis)`` for the `planned` jobs up to `max_len` tokens.
 
     Mass mode: per job, summed over ranks, ``layers x P x heads x 7 x 2`` bytes plus
     ``tp x n_tokens`` (``P = n_tokens - query_start``). Summary mode: ``layers x heads x
@@ -2408,20 +2344,14 @@ def _estimate_bytes(
         layers, heads = attention_shape(config)
     except ValueError as exc:
         return None, f"{formula}; not computed: {exc} (config from {source})"
-    total = sum(_job_capture_bytes(item.job, layers, heads, tp, mode) for item in planned)
-    return total, f"{formula}; layers={layers}, heads={heads}, tp={tp}; config: {source}"
-
-
-def _job_capture_bytes(job: attention.Job, layers: int, heads: int, tp: int, mode: str) -> int:
-    """Return the estimated captured bytes of one job (the term ``_estimate_bytes`` sums).
-
-    Kept apart so that the per-arm estimates of a deduction plan are sums of the same terms
-    and add up to the plan's total exactly.
-    """
+    jobs = [item.job for item in planned if item.job.n_tokens <= max_len]
     if mode == "summary":
-        return layers * heads * _SUMMARY_VALUES_PER_HEAD * 8 + tp * job.n_tokens
-    queries = job.n_tokens - int(job.query_start)  # type: ignore[arg-type]
-    return layers * queries * heads * (4 + 1 + 1 + 1) * 2 + tp * job.n_tokens
+        per_head = len(jobs) * _SUMMARY_VALUES_PER_HEAD * 8
+    else:
+        queries = sum(job.n_tokens - int(job.query_start) for job in jobs)  # type: ignore[arg-type]
+        per_head = queries * (4 + 1 + 1 + 1) * 2
+    total = layers * heads * per_head + tp * sum(job.n_tokens for job in jobs)
+    return total, f"{formula}; layers={layers}, heads={heads}, tp={tp}; config: {source}"
 
 
 def _job_id_set(job_ids: Optional[Sequence[str]]) -> Optional[FrozenSet[str]]:
@@ -2582,7 +2512,18 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
             for p in all_planned
         ]
 
-    capturable = [p for p in all_planned if p.job.n_tokens <= max_len]
+    instance_types = tuple(INSTANCE_TYPES.get(model, ()))
+    tp = specs.derive_tp(model, instance_types[0], spec) if instance_types else None
+    config: Optional[Mapping[str, Any]]
+    try:
+        config, source_text = sel.config(model)
+    except (TemplateUnavailable, OSError, ValueError) as exc:
+        config, source_text = None, f"config unavailable: {exc}"
+    estimate = functools.partial(
+        _estimate_bytes, max_len=max_len, config=config, tp=tp, source=source_text, mode=sel.mode
+    )
+    est_bytes, est_basis = estimate(all_planned)
+
     per_arm: Dict[str, Dict[str, Any]] = {}
     for arm in built.arm_order:
         jobs_of_arm = [p for p in all_planned if p.run.arm == arm]
@@ -2598,7 +2539,7 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
                 "prompt_tokens": sum(int(p.job.query_start) for p in jobs_of_arm),  # type: ignore[arg-type]
                 "bedrock_prompt_tokens": _usage_total(jobs_of_arm, "prompt_tokens"),
                 "bedrock_completion_tokens": _usage_total(jobs_of_arm, "completion_tokens"),
-                "est_capture_bytes": None,  # filled below once the total is known
+                "est_capture_bytes": estimate(jobs_of_arm)[0],  # the arm values add up to the total exactly
             })
         # Only with the labels (both studies): the per-arm dict of a default plan keeps its keys.
         for labelled, class_id in ((sel.label_added_lines, 1), (sel.label_answer_tokens, attention.ANSWER_CLASS)):
@@ -2606,22 +2547,6 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
                 counts = [(p.job.classes or ()).count(class_id) for p in jobs_of_arm]
                 stats[f"class{class_id}_tokens"] = sum(counts)
                 stats[f"class{class_id}_tokens_mean"] = sum(counts) / len(counts) if counts else 0.0
-
-    instance_types = tuple(INSTANCE_TYPES.get(model, ()))
-    tp = specs.derive_tp(model, instance_types[0], spec) if instance_types else None
-    config: Optional[Mapping[str, Any]]
-    try:
-        config, source_text = sel.config(model)
-    except (TemplateUnavailable, OSError, ValueError) as exc:
-        config, source_text = None, f"config unavailable: {exc}"
-    est_bytes, est_basis = _estimate_bytes(capturable, config, tp, source_text, sel.mode)
-    if horn and est_bytes is not None and config is not None and tp is not None:
-        # Per arm, the same terms the total sums: the arm values add up to the total exactly.
-        layers, heads = attention_shape(config)  # succeeded inside _estimate_bytes
-        for arm, stats in per_arm.items():
-            stats["est_capture_bytes"] = sum(
-                _job_capture_bytes(p.job, layers, heads, tp, sel.mode) for p in capturable if p.run.arm == arm
-            )
 
     sizes_all = [p.job.n_tokens for p in all_planned]
     plan = ReplayPlan(
@@ -2634,7 +2559,7 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
         per_arm=per_arm,
         total_tokens=sum(sizes_all),
         max_tokens=max(sizes_all, default=0),
-        over_context=len(all_planned) - len(capturable),
+        over_context=sum(1 for size in sizes_all if size > max_len),
         instance_types=instance_types,
         tp_estimate=tp,
         serve_verified=model not in SERVE_UNVERIFIED,
@@ -2737,7 +2662,8 @@ def _prompt_entropy_checks(
     """Yield the content checks of the ``prompt_entropy`` array of a version-2 rank.
 
     Runs only after every version-1 check passed, so `entropy` and `mass` have the
-    shapes ``_mass_checks`` verified. See ``audit_captures`` for the rules.
+    shapes ``_mass_checks`` verified. ``sliding_window`` holds one entry per layer, 0 on a
+    global one.
     """
     if "prompt_entropy" not in arrays:
         yield "capture_version 2 npz has no prompt_entropy"
@@ -2811,12 +2737,13 @@ def _prompt_entropy_checks(
     # s). With G = -(m ln m + r ln r + s ln s) the entropy of the three-group split,
     #     H = G + m * Hp + r * Hr,  0 <= Hr <= ln(attendable response keys) <= ln(i + 1),
     # where Hr is the (unstored) entropy of the renormalised response part and the sink
-    # group is a single key. Solving for m * Hp gives an interval, checked on every cell
-    # where Hp is finite. Design: an interval (not an equality) because Hr is not stored;
-    # it still refuses halved, shuffled and constant arrays. It cannot catch a wrong Hp on
-    # rows where the interval is wide: late rows with a large response mass r, where
-    # r * ln(i + 1) is large. The whole-row entropy copied in as Hp is caught only when
-    # r is large: with a small r, H is close to Hp and the copy stays inside the tolerance.
+    # group is a single key. Solving for m * Hp gives H - G - r ln(i + 1) <= m * Hp <= H - G,
+    # checked with the slack _PE_CHAIN_ABS_TOL + _PE_CHAIN_REL_TOL * (1 + H) on every cell where
+    # Hp is finite. Design: an interval (not an equality) because Hr is not stored; it still
+    # refuses halved, shuffled and constant arrays. It cannot catch a wrong Hp on rows where the
+    # interval is wide: late rows with a large response mass r, where r * ln(i + 1) is large. The
+    # whole-row entropy copied in as Hp is caught only when r is large: with a small r, H is close
+    # to Hp and the copy stays inside the tolerance.
     yield from _prompt_entropy_chain_checks(pe, np.asarray(mass), np.asarray(arrays["sink"]), entropy)
 
 
@@ -2869,11 +2796,9 @@ def _mass_checks(
     job: attention.Job,
     n_layers: int,
     heads_local: int,
-    capture_version: int = 1,
+    capture_version: int,
 ) -> Iterator[_Check]:
     """Yield the content checks of one mass rank's arrays.
-
-    The entropy ceiling is derived in ``audit_captures``.
 
     Args:
         n_layers: Attention layer count from the model config.
@@ -2943,14 +2868,6 @@ def _mass_checks(
         yield from _prompt_entropy_checks(arrays, job, entropy, mass, n_layers)
 
 
-#: Names of the ``[L, H_local]`` arrays of a summary npz (everything in
-#: ``attention.SUMMARY_ARRAYS`` except the scalar ``rows`` and the class-axis ``sum_mass``),
-#: in the order the audit checks them.
-_SUMMARY_HEAD_ARRAYS: Tuple[str, ...] = tuple(
-    name for name in attention.SUMMARY_ARRAYS if name not in ("rows", "sum_mass")
-)
-
-
 def _first_cell(mask: np.ndarray) -> Tuple[int, ...]:
     """Return the index (C order) of the first True entry of a non-empty `mask`."""
     return tuple(int(i) for i in np.argwhere(mask)[0])
@@ -2984,14 +2901,14 @@ def _zero_checks(
 
 
 def _summary_checks(
-    arrays: Any, job: attention.Job, n_layers: int, heads_local: int, capture_version: int = 3
+    arrays: Any, job: attention.Job, n_layers: int, heads_local: int, capture_version: int
 ) -> Iterator[_Check]:
     """Yield the content checks of one rank's summary npz against the job and config.
 
-    Compares sums and counts over the ``P = n_tokens - query_start`` response rows against the
-    job's geometry (see ``audit_captures`` for the full rule list). Checks run in a fixed order;
-    each failure names the offending array and, where applicable, the first offending cell in C
-    order. Pure; memory is a few float64 copies of ``[L, H_local]`` arrays (no row axis).
+    Applies the mass audit's rules to the sums and counts over the ``P = n_tokens - query_start``
+    response rows; each phase states its rule. Checks run in a fixed order; each failure names the
+    offending array and, where applicable, the first offending cell in C order. Pure; memory is a
+    few float64 copies of ``[L, H_local]`` arrays (no row axis).
 
     Args:
         arrays: Loaded npz (``np.load`` result or mapping of arrays).
@@ -3029,12 +2946,13 @@ def _summary_checks(
 
     # Phase 2: shapes, then finiteness. Later phases index these arrays together, so a
     # wrong shape or a NaN must stop the audit here with its own name.
-    head_shape = (n_layers, heads_local)
-    expected_shapes: Dict[str, Tuple[int, ...]] = {name: head_shape for name in _SUMMARY_HEAD_ARRAYS}
-    expected_shapes["sum_mass"] = head_shape + (attention.N_TOKEN_CLASSES,)
+    tails = dict(attention.SUMMARY_V3_ARRAYS)
+    # sum_mass is checked after the other version-3 arrays: the first failure is the reported one.
+    tails["sum_mass"] = tails.pop("sum_mass")
     if v4:
-        for name, tail in attention.SUMMARY_V4_ARRAYS.items():
-            expected_shapes[name] = head_shape + tail
+        tails.update(attention.SUMMARY_V4_ARRAYS)
+    expected_shapes = {name: (n_layers, heads_local) + tail for name, tail in tails.items()}
+    if v4:
         expected_shapes["rows_answer"] = ()
     expected_shapes["sliding_window"] = (n_layers,)
     expected_shapes["has_sink"] = (n_layers,)
@@ -3045,9 +2963,8 @@ def _summary_checks(
         layers_ids = np.asarray(arrays["layers"])
         if layers_ids.ndim != 1 or len(layers_ids) != n_layers:
             yield f"layers has shape {layers_ids.shape}, expected ({n_layers},)"
-    value_names = (*_SUMMARY_HEAD_ARRAYS, "sum_mass") + (tuple(attention.SUMMARY_V4_ARRAYS) if v4 else ())
-    values = {name: stored[name].astype(np.float64) for name in value_names}
-    for name in value_names:
+    values = {name: stored[name].astype(np.float64) for name in tails}
+    for name in tails:
         yield ~np.isfinite(values[name]), lambda cell: f"{name} holds a non-finite value at {_cell_text(cell)}"
 
     window = stored["sliding_window"].astype(np.int64)
@@ -3228,7 +3145,7 @@ def _answer_checks(
     p: int,
     expected_pe: np.ndarray,
 ) -> Iterator[_Check]:
-    """Yield checks of version-4 sums over answer rows (phase 5c of ``_summary_checks``).
+    """Yield checks of version-4 sums over answer rows (after phase 5b of ``_summary_checks``).
 
     Answer rows are response rows whose own token is class 4. Checks run in order:
     ``rows_answer`` equals their count in ``classes``; ``n_prompt_entropy_answer`` is exact
@@ -3289,8 +3206,8 @@ def _audit_job(
     model: str,
     n_layers: int,
     n_heads: int,
-    capture_version: Optional[int] = None,
-    mode: Optional[str] = None,
+    capture_version: Optional[int],
+    mode: Optional[str],
 ) -> Optional[str]:
     """Audit every rank of one job and return the first failure reason, or ``None``.
 
@@ -3326,16 +3243,14 @@ def _audit_job(
         if int(meta["n_tokens"]) != job.n_tokens:
             return f"rank {rank}: meta n_tokens {meta['n_tokens']} != job's {job.n_tokens}"
         rank_mode = meta.get("mode")
-        if mode is not None:
-            if rank_mode != mode:
-                return f"rank {rank}: meta mode {rank_mode!r} is not {mode!r}"
-        elif rank_mode not in MODES:
+        if mode is not None and rank_mode != mode:
+            return f"rank {rank}: meta mode {rank_mode!r} is not {mode!r}"
+        if rank_mode not in MODES:
             return f"rank {rank}: meta mode {rank_mode!r} is not one of {MODES}"
         # NOTE: a job whose ranks mix modes cannot be read back (the reader refuses it), so
         # it is refused here instead of being certified rank by rank.
-        if job_mode is None:
-            job_mode = rank_mode
-        elif rank_mode != job_mode:
+        job_mode = job_mode or rank_mode
+        if rank_mode != job_mode:
             return f"rank {rank}: meta mode {rank_mode!r} differs from rank 0's {job_mode!r}"
         # A meta without the field is a version-1 capture (written before the field existed).
         rank_version = int(meta.get("capture_version", 1))
@@ -3439,86 +3354,19 @@ def audit_captures(
 ) -> Dict[str, Optional[str]]:
     """Audit captured objects by content; file counts prove nothing.
 
-    Supports ``"mass"`` (per-row arrays, capture version 1 or 2) and ``"summary"`` (row sums,
-    version 3, or 4 with the prompt-entropy class split). Read-only. Per job and rank, reads
-    the meta JSON and checks object size; downloaded jobs also read the full npz body (up to a
-    few GB and float32 copies per worker, so peak memory scales with `workers`).
+    Read-only. Every job fails when the head count is not divisible by `tp`. Otherwise
+    ``_audit_job`` goes through a job rank by rank. It checks the meta JSON in this
+    order, and the first failure ends the job's audit: ``job_id``, ``rank``, ``tp``, ``model``,
+    ``n_tokens``, ``mode``, ``capture_version`` (against the mode, then against
+    `capture_version`), ``query_start``, the layer count, ``num_heads_local``, ``rows_shape``, the
+    self-consistency gate, ``gate_tol`` against ``MAX_GATE_TOL``, and the npz size.
 
-    With ``L, H = attention_shape(config)`` and ``H_local = H // tp``, if ``H % tp != 0``
-    every job fails with a reason saying so. Otherwise, for every job and rank the meta JSON is
-    checked in this order (first failure returned, prefixed ``rank <r>: ``): ``job_id``;
-    ``rank``; ``tp``; ``model``; ``n_tokens``; ``mode`` (matches `mode`, or is in ``MODES``
-    when `mode` is ``None``, and all ranks of a job agree); mode/version agreement (summary
-    requires 3 or 4, mass requires 1 or 2; failure names ``capture_version``);
-    ``capture_version`` (defaults to 1 if absent) matches `capture_version` when set;
-    ``query_start``; ``len(layers) == L``; ``num_heads_local == H_local``;
-    ``rows_shape == [L, P, H_local, 4]`` with ``P = n_tokens - query_start`` (in both modes);
-    ``gate_max_rel <= gate_tol``; ``gate_tol <= MAX_GATE_TOL`` (each rank is judged on its own
-    meta; failure names ``gate_tol`` and the cap); and ``bytes`` equals the npz size from
-    ``head_object`` (skipped only when ``"npz_put": "existing"``, from a fill run whose blob
-    size may differ from the earlier stored npz; the object must still exist). Missing
-    ``n_tokens``, ``query_start``, or (unless ``npz_put`` is ``"existing"``) ``bytes`` becomes
-    ``audit raised KeyError: ...``; other missing meta keys fail against ``None`` (or default
-    to 1 for ``capture_version``).
-
-    Arrays are downloaded for ``"sample"`` (first job per run prefix) or ``"all"``. A meta
-    failure ends a job's audit immediately; an array failure is held until every rank's arrays
-    are read, reporting the first by rank order. Ranks must agree on ``(L, P)``, and no two
-    ranks of a job may hold byte-identical ``mass`` (or ``sum_mass``) unless all-zero (failure
-    reads ``rank r duplicates rank s``).
-
-    Mass audit (version 1 or 2): ``classes`` equals the job's exactly; ``mass`` has shape
-    ``(L, P, H_local, 4)``; ``entropy`` and ``sink`` share ``mass.shape[:3]``; all values are
-    finite; ``mass`` and ``sink`` are at least ``-1e-3``; ``mass.sum(-1) + sink`` is within
-    ``2e-2`` of 1; ``entropy`` is at least ``-1e-3`` and at most
-    ``ln(query_start + i + 1 + s_l) + 1e-2`` for row ``i`` on layer ``l`` (``s_l`` is 1 when
-    ``has_sink[l]`` is true or the array is absent, else 0; sliding windows only shrink the
-    support so ignoring them keeps the bound valid; ``1e-2`` covers float16 storage).
-
-    Mass version >= 2 adds ``prompt_entropy`` checks (entropy over prompt keys
-    ``[0, query_start)``, renormalised, sink excluded) after all version-1 checks pass. The npz
-    must hold ``prompt_entropy`` matching ``entropy.shape`` and ``sliding_window`` of shape
-    ``(L,)`` (0 marks a global layer). Rules in order (failure names first offending
-    ``(layer, row, head)``): no ``+-inf``; finite values at least ``-1e-3``; finite values at
-    most ``ln(n) + 1e-2`` where ``n`` is attendable prompt keys (``query_start`` global,
-    ``min(query_start, w - 1 - i)`` for window ``w`` and row ``i < w - 1``; with
-    ``query_start == 0`` there is no ceiling and finite values fail the next rule). A row
-    ``i`` (absolute position ``query_start + i``) can attend a prompt key unless
-    ``query_start == 0`` or ``w > 0`` and ``i >= w - 1``. Finite values where no prompt key is
-    attendable fail. NaN passes only where no prompt key is attendable AND stored prompt mass
-    (``mass[..., :3].sum(-1)``) is exactly 0; a finite value with zero stored prompt mass
-    passes because tiny prompt mass can underflow float16.
-
-    Last, on finite ``prompt_entropy`` cells, the grouping-rule chain check requires
-    ``H - G - r ln(i + 1) - tol <= m * Hp <= H - G + tol``, where ``m = mass[..., :3].sum(-1)``,
-    ``r = mass[..., 3]``, ``s = sink``, ``H = entropy``, ``Hp = prompt_entropy``,
-    ``G = -(m ln m + r ln r + s ln s)`` (0 log 0 = 0), and ``tol = 0.05 + 2e-3 * (1 + H)``
-    (see ``_PE_CHAIN_ABS_TOL``). Failure names the cell, side, and values. This catches
-    halved, shuffled, and constant arrays, and whole-row entropy copied into ``Hp`` when ``r``
-    is large, but cannot catch errors where unstored response entropy leaves wide room
-    (``r ln(i + 1)`` on late rows).
-
-    Summary audit (version 3 or 4) applies the same rules summed over the ``P`` rows, naming
-    the offending array and first cell: ``classes`` equals the job's; every array in
-    ``attention.SUMMARY_ARRAYS``, ``sliding_window``, and ``has_sink`` is present;
-    ``rows == P``; shapes are ``[L, H_local]`` per head, ``[L, H_local, 4]`` for ``sum_mass``,
-    and ``(L,)`` for ``sliding_window``, ``has_sink``, and (if present) ``layers``; all values
-    are finite; ``n_prompt_entropy`` is exact (0 when ``query_start == 0``, ``P`` global,
-    ``min(P, w - 1)`` for window ``w``); ``n_pad_ratio`` is the count of rows whose causal
-    prefix contains class 1; floors are ``-1e-3 * P`` for ``sum_mass``, ``sum_sink``, and
-    ``sum_entropy``, and ``-1e-3 * n_prompt_entropy`` for ``sum_prompt_entropy``; where
-    ``n_prompt_entropy == 0``, ``sum_prompt_entropy``, ``sum_m_hp``, ``sum_chain_hi``, and
-    ``sum_chain_lo`` are 0; ``sum_mass.sum(-1) + sum_sink`` is within ``2e-2 * P`` of ``P``;
-    ``sum_entropy / P`` is at most the mean of ``ln(query_start + i + 1 + s_l) + 1e-2``;
-    ``sum_prompt_entropy / n`` is at most the mean of ``ln(count_i) + 1e-2`` over the ``n``
-    defined rows; and ``sum_chain_lo - tol <= sum_m_hp <= sum_chain_hi + tol`` with
-    ``tol = n * (0.05 + 2e-3) + 2e-3 * max(sum_entropy, 0)``.
-
-    Summary version >= 4 also requires ``attention.SUMMARY_V4_ARRAYS`` and ``rows_answer``:
-    ``sum_prompt_entropy_by_class`` must have shape ``[L, H_local, 3]``, be finite and
-    non-negative, be 0 where ``n_prompt_entropy == 0``, and sum over classes to
-    ``sum_prompt_entropy`` within ``1e-3 * |sum_prompt_entropy| + 1e-6 * n_prompt_entropy``
-    (``_BY_CLASS_IDENTITY_RTOL``). Answer-row sums are verified by ``_answer_checks``.
+    For the jobs `arrays` selects it then downloads the rank's npz (up to a few GB and float32
+    copies per worker, so peak memory scales with `workers`). ``_mass_checks`` (per-row arrays,
+    version 1 or 2) or ``_summary_checks`` (row sums, version 3 or 4) checks it and states each
+    rule beside its check. An array failure is held until every rank's arrays are read, and the
+    first by rank order is reported. No two ranks of a job may hold byte-identical ``mass`` (or
+    ``sum_mass``) unless all-zero.
 
     Args:
         client_factory: Factory returning a NEW S3 client per call; each worker thread keeps
@@ -3536,7 +3384,7 @@ def audit_captures(
 
     Returns:
         Mapping of job id to failure reason (or ``None`` if passed), in the order of `jobs`.
-        Non-access failures are recorded as strings, never raised.
+        Non-access failures are recorded as strings (``audit raised <type>: ...``), never raised.
 
     Raises:
         ValueError: When `arrays`, `mode`, or `workers` is invalid, or `config` has no
@@ -3683,6 +3531,14 @@ class ReplayReport:
             return "skipped_existing"
         return "excluded_over_context" if job_id in self.over_context else "not_sent"
 
+    def record_audit(self, outcome: Iterable[Tuple[str, Optional[str]]]) -> None:
+        """File each ``(job id, failure reason or None)``, in order, as audit failure or verified."""
+        for job_id, reason in outcome:
+            if reason is None:
+                self.verified.append(job_id)
+            else:
+                self.audit_failures[job_id] = reason
+
 
 def run_tag(model_key: str, run_label: Optional[str] = None, study: str = "induction") -> str:
     """Return the EC2 experiment tag of one replay run.
@@ -3728,12 +3584,6 @@ def _launch_summary(plan: ReplayPlan, instance_types: Sequence[str], regions: Se
         f"  tokens: total {plan.total_tokens}, longest {plan.max_tokens}",
         plan.summary(),
     ])
-
-
-def _missing_keys(job: attention.Job, tp: int, present: Sequence[str]) -> List[str]:
-    """Return expected rank ``0..tp-1`` keys of `job` that are absent from `present`."""
-    stored = set(present)
-    return [key for rank in range(tp) for key in attention.rank_keys(job.key, rank) if key not in stored]
 
 
 def _record_partial(
@@ -3877,11 +3727,14 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     # an injected ``ec2``. A KeyError for an unknown model surfaces here exactly as it does when
     # the plan is built.
     spec = specs.EC2_DEPLOY_SPECS[model_key]
+    serve_options: Dict[str, Any] = {
+        "fill": fill, "gate_tol": gate_tol, "execute_model_timeout_s": execute_model_timeout_s,
+        "gpu_memory_utilization": gpu_memory_utilization,
+    }
     serve = serve_settings(
         spec=spec,
         capture_max_model_len=capture_max_model_len(model_key, spec, sel.capture_max_model_len),
-        fill=fill, gate_tol=gate_tol, execute_model_timeout_s=execute_model_timeout_s,
-        gpu_memory_utilization=gpu_memory_utilization,
+        **serve_options,
     )
 
     # Phase 1: offline plan and the launch summary, shown before the gate.
@@ -3948,7 +3801,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             "Python starts, as the notebook's first cell does."
         )
     make_s3 = s3_client_factory or _default_s3_factory
-    max_len = capture_max_model_len(model_key, spec, sel.capture_max_model_len)
+    max_len = plan.capture_max_model_len
     report = ReplayReport(model_key, plan=plan, serve_settings=serve)
     report.over_context = [p.job.job_id for p in planned if p.job.n_tokens > max_len]
     candidates = [p.job for p in planned if p.job.n_tokens <= max_len]
@@ -3979,7 +3832,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         if not present:
             remaining.append(job)
             continue
-        missing = _missing_keys(job, expected_tp or 1, present)
+        missing = attention.missing_keys(job, expected_tp or 1, present)
         if fill and missing:
             reason = attention.fill_refusal(
                 client, bucket, job, expected_tp, sel.mode, present  # type: ignore[arg-type]
@@ -4018,16 +3871,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     # ``serve_settings`` already worked out the effective value for the record). Design: omit
     # instead of passing ``None`` so a provider or fake that predates a setting is not handed a
     # keyword it does not know when the run does not use it.
-    serve_kwargs: Dict[str, Any] = {
-        name: value
-        for name, value in (
-            ("execute_model_timeout_s", execute_model_timeout_s), ("gate_tol", gate_tol),
-            ("gpu_memory_utilization", gpu_memory_utilization),
-        )
-        if value is not None
-    }
-    if fill:
-        serve_kwargs["fill"] = True
+    serve_kwargs = {name: value for name, value in serve_options.items() if value not in (None, False)}
 
     def save_engine_log(status: Mapping[str, Any]) -> None:
         """Write the box's log tail to a new file while the box is still up."""
@@ -4123,11 +3967,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             capture_version=SUMMARY_CAPTURE_VERSION if sel.mode == "summary" else CAPTURE_VERSION,
             workers=audit_workers,
         )
-        for job_id, reason in audit.items():
-            if reason is None:
-                report.verified.append(job_id)
-            else:
-                report.audit_failures[job_id] = reason
+        report.record_audit(audit.items())
         # A manifest failure must not discard the capture results: they are
         # the only record of what the box just did. It is recorded on the
         # report (the manifests written so far are already on it) and is not
@@ -4206,12 +4046,12 @@ def _retry_shutdown_after_interrupt(ec2: Any) -> None:
 
 
 def _default_s3_factory() -> Any:
-    """Return a fresh boto3 S3 client in ``REGION`` using Signature V4.
+    """Return a fresh boto3 S3 client in ``bt.RESULTS_S3_REGION`` using Signature V4.
 
     Signature V4 because V2 presigned URLs silently drop ``IfNoneMatch``. Builds a new
     ``Session`` on every call so rotated credentials are picked up.
     """
-    return objects.signing_client(REGION)
+    return objects.signing_client(bt.RESULTS_S3_REGION)
 
 
 def _group_by_run(planned: Sequence[PlannedJob]) -> Dict[Union[Run, HornRun], List[PlannedJob]]:
@@ -4466,7 +4306,7 @@ def audit_existing(
                 if plan.tp_estimate not in (None, found[0]):
                     tps_seen.add(found[0])
             expected_tp = found[0] if found else plan.tp_estimate or 1
-            missing = _missing_keys(job, expected_tp, present)
+            missing = attention.missing_keys(job, expected_tp, present)
             if missing:
                 _record_partial(report, job, present, missing, expected_tp)
                 continue
@@ -4501,12 +4341,7 @@ def audit_existing(
                 make_s3, bucket, jobs, tp, model=model_key, config=config, arrays=arrays,
                 mode=group_mode, capture_version=version, workers=workers,
             ))
-        for item in candidates:
-            reason = outcome[item.job.job_id]
-            if reason is None:
-                report.verified.append(item.job.job_id)
-            else:
-                report.audit_failures[item.job.job_id] = reason
+        report.record_audit((item.job.job_id, outcome[item.job.job_id]) for item in candidates)
         # The manifest's mode is the mode of the audited jobs when they share one. NOTE: a run
         # directory with no readable meta at all has no known mode (every job there was audited
         # as failed), so it is written as "mixed" like a directory that holds both modes; the
@@ -4706,9 +4541,7 @@ def _nanmean_columns(rows: Sequence[np.ndarray]) -> np.ndarray:
 
     Columns with no non-NaN value become NaN without emitting a divide warning.
     """
-    stacked = np.vstack(rows)
-    defined = ~np.isnan(stacked)
-    return attention_analysis.safe_divide(np.where(defined, stacked, 0.0).sum(axis=0), defined.sum(axis=0))
+    return attention_analysis.safe_divide(*attention_analysis.nan_sums(np.vstack(rows), axis=0))
 
 
 def _job_stats(job: Mapping[str, Any], job_sums: np.ndarray, job_counts: np.ndarray) -> Dict[str, Any]:
@@ -5004,20 +4837,17 @@ def _earliest_run_dirs(base: Path, arm: str) -> Iterator[Path]:
     the lexicographically smallest stamp is yielded and later ones are logged at INFO. Mirror
     trees lack ``.superseded`` markers, so that rule from ``find_runs`` does not apply.
     """
-    stamp_prefix = f"{arm}--"
-    by_seed: Dict[Path, List[Path]] = {}
-    for candidate in base.glob(f"seed=*/{stamp_prefix}*"):
-        if candidate.is_dir():
-            by_seed.setdefault(candidate.parent, []).append(candidate)
-    for seed_dir in sorted(by_seed):
-        ordered = sorted(by_seed[seed_dir], key=lambda d: d.name[len(stamp_prefix):])
-        run_dir = ordered[0]
-        for later in ordered[1:]:
+    prefix = f"{arm}--"
+    found = (d for d in base.glob(f"seed=*/{prefix}*") if d.is_dir())
+    run_dirs = sorted(found, key=lambda d: (d.parent, d.name[len(prefix):]))
+    for seed_dir, group in itertools.groupby(run_dirs, key=lambda d: d.parent):
+        earliest, *later_runs = group
+        for later in later_runs:
             logging.info(
                 f"attention_replay: ignoring {later}: an earlier {arm} run of "
-                f"{seed_dir.name} exists ({ordered[0].name})"
+                f"{seed_dir.name} exists ({earliest.name})"
             )
-        yield run_dir
+        yield earliest
 
 
 def _read_folder(

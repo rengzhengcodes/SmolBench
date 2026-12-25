@@ -54,6 +54,11 @@ def resolve_results_location() -> tuple[str, str]:
     return parse_s3_uri(uri)
 
 
+def results_region() -> Optional[str]:
+    """Return ``SMOLBENCH_RESULTS_S3_REGION``, else ``AWS_REGION``, else ``None``, at call time."""
+    return os.environ.get("SMOLBENCH_RESULTS_S3_REGION") or os.environ.get("AWS_REGION") or None
+
+
 def default_results_uri() -> str:
     """Return the committed project's canonical results URI."""
     results = load_study_config().results
@@ -471,32 +476,27 @@ def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
     # Use configured region only for the configured bucket.
     results_config = load_study_config().results
     config_region = results_config.region if bucket == results_config.bucket else None
-    region = (
-        os.environ.get("SMOLBENCH_RESULTS_S3_REGION")
-        or os.environ.get("AWS_REGION")
-        or config_region
-    )
-
+    region = results_region() or config_region
     return S3ResultsStore(
         bucket=bucket, base_prefix=base_prefix, experiment=experiment, region=region
     )
 
 
-def _resolve_download_path(resolved_dir: Path, rel: str, key: str) -> Path:
-    """Join an untrusted S3-derived path under ``resolved_dir``.
+def _resolve_download_path(local: LocalResultsStore, addr: ReplicateAddress, key: str) -> Path:
+    """Return the resolved path of ``addr``, an untrusted S3-derived address, in ``local``.
 
     Args:
-        rel: Destination path relative to ``resolved_dir``.
+        local: Destination store; its ``root`` is already resolved.
         key: S3 key being downloaded, named in errors.
 
     Raises:
-        ValueError: When the destination equals or lies outside ``resolved_dir``.
+        ValueError: When the destination equals or lies outside ``local.root``.
     """
-    candidate = (resolved_dir / rel).resolve()
-    if candidate == resolved_dir or not candidate.is_relative_to(resolved_dir):
+    candidate = local.path(addr).resolve()
+    if candidate == local.root or not candidate.is_relative_to(local.root):
         raise ValueError(
             f"sync_down: refusing S3 key {key!r}: resolves to {candidate}, "
-            f"outside results_dir {resolved_dir}"
+            f"outside results_dir {local.root}"
         )
     return candidate
 
@@ -535,7 +535,7 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
             f"(SMOLBENCH_RESULTS_S3={uri!r})."
         )
 
-    resolved_dir = results_dir.resolve()
+    local = LocalResultsStore(results_dir.resolve(), prefix)
     log = store._log
     client = log.client()
     downloaded = 0
@@ -547,9 +547,7 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
             stamps = survivors((runs, markers))
             key, etag = runs[stamps[0] if stamps else min(runs)]
             # Validate before filesystem changes.
-            local_path = _resolve_download_path(
-                resolved_dir, f"{prefix}{tag}_{info}/rep_{seed}.yaml", key
-            )
+            local_path = _resolve_download_path(local, ReplicateAddress(tag, info, seed), key)
             if not stamps:
                 # Remove the local copy of a run the log no longer serves.
                 local_path.unlink(missing_ok=True)

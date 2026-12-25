@@ -23,12 +23,10 @@ import csv
 import random
 from collections import defaultdict
 from pathlib import Path
-from typing import Annotated
 
-from pydantic import Field
-
-from smolbench.experiments.run_config import RunModel, run_from_argv
+from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv
 from smolbench.deduction.horn.stats import contrast, format_p, pass_rate
+from smolbench.io.tables import md_table
 
 ABLATIONS = Path(__file__).resolve().parents[1] / "ablations"
 BEDROCK_ARMS = ("lem", "pad", "disc", "both", "rep", "tjunk")
@@ -37,8 +35,8 @@ CONTRASTS = (("rep", "lem"), ("rep", "pad"), ("tjunk", "pad"), ("both", "tjunk")
 BELOW_FLOOR = {"ministral-3-8b", "ministral-3-3b"}
 
 
-def bedrock_table(path: Path, rng: random.Random) -> list[str]:
-    """Return Markdown table rows for the Bedrock models, in file order."""
+def bedrock_table(path: Path, rng: random.Random) -> str:
+    """Return the Markdown table of the Bedrock models, in file order."""
     cells: dict[str, dict[str, dict[int, list[bool]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list))
     )
@@ -47,10 +45,8 @@ def bedrock_table(path: Path, rng: random.Random) -> list[str]:
         for r in csv.DictReader(fh):
             cells[r["model"]][r["arm"]][int(r["seed"])].append(r["verdict"] == "success")
             m_of[r["model"]] = int(r["m"])
-    head = "| model | m | " + " | ".join(BEDROCK_ARMS) + " | " + " | ".join(
-        f"{a} − {b}" for a, b in CONTRASTS
-    ) + " |"
-    out = [head, "|" + "---|" * (2 + len(BEDROCK_ARMS) + len(CONTRASTS))]
+    heads = ["model", "m", *BEDROCK_ARMS, *(f"{a} − {b}" for a, b in CONTRASTS)]
+    rows = []
     for model, arms in cells.items():
         flag = " †" if model in BELOW_FLOOR else ""
         rates = [f"{pass_rate(arms[a]):.1f}" for a in BEDROCK_ARMS]
@@ -58,47 +54,48 @@ def bedrock_table(path: Path, rng: random.Random) -> list[str]:
         for a, b in CONTRASTS:
             mean, lo, hi, p, n = contrast(arms[a], arms[b], rng)
             deltas.append(f"{mean:+.1f} [{lo:+.1f}, {hi:+.1f}] {format_p(p, n)}")
-        out.append(f"| {model}{flag} | {m_of[model]} | " + " | ".join(rates + deltas) + " |")
-    return out
+        rows.append([model + flag, str(m_of[model]), *rates, *deltas])
+    # Joined by hand: md_table writes an empty cell as one space, here two.
+    return md_table(heads, []) + "".join(f"| {' | '.join(r)} |\n" for r in rows)
 
 
-def haiku_tables(cells_path: Path, calib_path: Path) -> list[str]:
+def haiku_tables(cells_path: Path, calib_path: Path) -> str:
     """Return Markdown tables for the Haiku m = 160 arms and lem calibration ladder."""
     by_arm: dict[str, list[bool]] = defaultdict(list)
     with cells_path.open(newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh):
             by_arm[r["arm"]].append(r["verdict"] == "success")
-    out = ["| arm | pass | n |", "|---|---|---|"]
+    arms = []
     for a in HAIKU_ARMS:
         v = by_arm.get(a, [])
-        out.append(f"| {a} | {100 * sum(v) / max(1, len(v)):.1f} | {len(v)} |")
+        arms.append([a, f"{100 * sum(v) / max(1, len(v)):.1f}", str(len(v))])
     ladder: dict[int, list[bool]] = defaultdict(list)
     with calib_path.open(newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh):
             ladder[int(r["m"])].append(r["verdict"] == "success")
-    out += ["", "| m | lem pass |", "|---|---|"]
-    out += [f"| {m} | {sum(v)}/{len(v)} |" for m, v in sorted(ladder.items())]
-    return out
+    steps = [[str(m), f"{sum(v)}/{len(v)}"] for m, v in sorted(ladder.items())]
+    return md_table(["arm", "pass", "n"], arms) + "\n" + md_table(["m", "lem pass"], steps)
 
 
 class AblationRun(RunModel):
     """The keys of this script."""
 
     #: The folder of cell files, where the table is written.
-    ablations: Annotated[Path, Field(strict=False)] = ABLATIONS
+    ablations: FilePath = ABLATIONS
 
 
 def main(argv: list[str] | None = None) -> None:
     """Write ablation_table.md next to the cell files and print it."""
     a = run_from_argv(AblationRun, argv)
-    rng = random.Random(0)
-    lines = ["# Ablation arms", "", "## Bedrock (300 cells per arm, 100 seeds × 3 replicates)", ""]
-    lines += bedrock_table(a.ablations / "bedrock_cells.csv", rng)
-    lines += ["", "† below the calibration floor (lem < 60% at m = 1).", ""]
-    lines += ["## Haiku 4.5, m = 160 (completed cells, 1 replicate)", ""]
-    lines += haiku_tables(a.ablations / "haiku_m160_cells.csv", a.ablations / "haiku_calibration.csv")
-    (a.ablations / "ablation_table.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print("\n".join(lines))
+    text = (
+        "# Ablation arms\n\n## Bedrock (300 cells per arm, 100 seeds × 3 replicates)\n\n"
+        + bedrock_table(a.ablations / "bedrock_cells.csv", random.Random(0))
+        + "\n† below the calibration floor (lem < 60% at m = 1).\n\n"
+        + "## Haiku 4.5, m = 160 (completed cells, 1 replicate)\n\n"
+        + haiku_tables(a.ablations / "haiku_m160_cells.csv", a.ablations / "haiku_calibration.csv")
+    )
+    (a.ablations / "ablation_table.md").write_text(text, encoding="utf-8")
+    print(text, end="")
 
 
 if __name__ == "__main__":

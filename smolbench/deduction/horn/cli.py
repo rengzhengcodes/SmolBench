@@ -22,9 +22,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Literal, Union
 
-from pydantic import AfterValidator, BeforeValidator, Field, NonNegativeInt
+from pydantic import Field
 
-from smolbench.experiments.run_config import RunModel, run_from_argv
+from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv
 
 from .checker import certify, designed_proof, verify
 from .render import ARMS, Rendered, Tokenizer, check_arm, render
@@ -32,38 +32,6 @@ from .theory import Theory, generate
 
 DEFAULT_ALT_PER_LEMMA = 5
 DEFAULT_HEIGHT = 2
-
-
-def parse_seeds(spec: str) -> list[int]:
-    """Parse seeds from a comma list of numbers and inclusive a-b ranges.
-
-    Duplicates are removed while preserving first occurrence.
-
-    Raises:
-        ValueError: If spec is malformed or a range is inverted.
-    """
-    out: list[int] = []
-    for part in spec.split(","):
-        lo, sep, hi = part.partition("-")
-        try:
-            first, last = int(lo), int(hi if sep else lo)
-        except ValueError:
-            first, last = 0, -1
-        if last < first:
-            raise ValueError(
-                f"bad seed list {spec!r}: {part!r} is neither a seed nor a range such as 100-129"
-            )
-        out += range(first, last + 1)
-    return list(dict.fromkeys(out))
-
-
-#: Seeds in a run file: a list, or text such as ``100-129``; repeats are dropped.
-Seeds = Annotated[
-    list[NonNegativeInt],
-    Field(min_length=1),
-    AfterValidator(lambda v: list(dict.fromkeys(v))),
-    BeforeValidator(lambda v: parse_seeds(v) if isinstance(v, str) else v),
-]
 
 
 class RenderRun(RunModel):
