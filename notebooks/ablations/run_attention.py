@@ -14,50 +14,16 @@ runs, and leaving out the run name lists the runs::
       horn-audit: {study: horn, audit_only: true}
       refill: {job_ids: [<id>, <id>], fill: true, execute_model_timeout_s: 3600}
 
-Without ``--approved`` this prints the plan from ``attention_replay.plan_replay`` (sizes, errors,
-storage estimate), builds no AWS client, and exits 0. With ``--approved`` it calls
-``attention_replay.replay_model``, which provisions ONE billed spot GPU box, captures the stored
-induction transcripts, shuts the box down, and then audits and records what landed. ``--approved``
-is a word of the command line and never a key, so a copied run file cannot launch a box. One model
-runs per process so a failure or an expired 4-hour AWS session stops only that model; ``seeds``
-splits one model across several runs.
+Without ``--approved`` this prints the plan of ``attention_replay.plan_replay``,
+builds no AWS client, and exits 0. With it, ``attention_replay.replay_model``
+runs the plan on ONE billed spot GPU box. ``--approved`` is a word of the
+command line and never a key, so a copied run file cannot launch a box. One
+model runs per process so a failure or an expired 4-hour AWS session stops only
+that model; ``seeds`` splits one model across several runs.
 
-With ``audit_only`` it calls ``attention_replay.audit_existing`` to audit and manifest captures
-already in the bucket that no manifest records yet. It reads and writes S3 only, launches nothing,
-and ignores ``--approved``. Reruns resume by skipping already recorded run folders.
-``audit_workers`` sets concurrent audits in both modes (each worker holds one multi-GB array in
-memory).
-
-``study: horn`` replays the deduction (Horn) study using the model's rows file (``horn_rows``,
-default ``<results folder>/horn/<model>.jsonl``) and stored rung prompts (``rungs_dir``, default
-``bedrock_trio.RUNGS_DIR``). ``arms`` and ``reps`` (same syntax as ``seeds``) narrow jobs
-and ``seeds`` selects instance seeds; ``arms``, ``reps``, ``horn_rows``, and ``rungs_dir`` are
-errors with ``study: induction``. ``mode`` (``mass`` or ``summary``) picks the capture mode
-(default: mass for induction, summary for horn) and ``capture_max_model_len`` overrides the capture
-context length in both studies. All work with ``audit_only`` (``mode`` is unneeded there because
-stored objects record their mode).
-
-``label_added_lines`` labels added lines as class 1 in both studies: padded-arm added lines for
-horn (defining the pad ratio for deduction) and the ``extens`` listing for induction (other arms
-keep their classes). ``label_answer_tokens`` labels answer tokens (the completion after the
-reasoning block) as class 4 so summary captures also sum answer rows separately. Both are counted
-per arm in the plan and recorded in every manifest. Without ``label_added_lines``, no deduction
-token is class 1 and ``extens`` is labelled by rule. Stored jobs are skipped regardless of classes,
-so labelled runs need their own ``s3_uri``.
-
-Recapture keys: ``job_ids`` narrows the plan, run, or audit to those ids (unknown ids are
-rejected). An ``"@file"`` item lists one id per line (blank lines skipped); an unreadable file
-or empty selection is an error in the run file, whichever of its runs is started. ``fill``
-completes stems holding some but not all objects and requires ``job_ids`` so it cannot re-send a
-whole seed range.
-``execute_model_timeout_s`` (vLLM step timeout), ``gate_tol``, and ``gpu_memory_utilization``
-override serve settings; bad values exit 1 before launch. With ``audit_only``, ``fill`` and those
-three serve keys are errors (``job_ids`` is allowed). The plan prints the selected jobs and a
-``serve settings`` block showing what ``--approved`` would launch with.
-
-Default locations follow the notebook: the results root is ``bedrock_trio.RESULTS_DIR / "induction"``
-(or under the smoke folder with ``smoke``) and the destination is
-``<RESULTS_S3>[/<smoke prefix>]/attention-v2``.
+``audit_only`` calls ``attention_replay.audit_existing`` instead, for captures
+already in the bucket that no manifest records yet. It reads and writes S3 only
+and ignores ``--approved``.
 
 Exit codes: 0 when all sent jobs pass capture and audit; 1 on an exception (including refusing an
 unverified serve), a bad command line, or anything wrong in the run file; 3 when any job fails
@@ -117,7 +83,7 @@ _LIST_LIMIT: int = 10
 
 
 def default_locations(smoke: bool) -> Tuple[Path, str]:
-    """Return the default (results root, S3 destination).
+    """Return the default (results root, S3 destination), as the notebook does.
 
     Args:
         smoke: Use the smoke folder and prefix so a smoke run stays separate from the
@@ -163,7 +129,7 @@ _SERVE_KEYS = ("fill", "gate_tol", "execute_model_timeout_s", "gpu_memory_utiliz
 
 
 class AttentionRun(RunModel):
-    """The keys of one replay; see the module docstring."""
+    """The keys of one replay."""
 
     #: Roster key, e.g. ``gemma-4-31b``.
     model: str
@@ -194,13 +160,16 @@ class AttentionRun(RunModel):
     #: Horn only: folder of the stored rung prompts (default: ``bedrock_trio.RUNGS_DIR``).
     rungs_dir: Optional[FilePath] = None
 
-    #: Capture mode (default: mass for induction and summary for horn).
+    #: Capture mode (default: mass for induction and summary for horn); an audit
+    #: takes the mode each stored object records.
     mode: Optional[Literal[ar.MODES]] = None
     #: Capture context length in tokens, overriding the driver's default.
     capture_max_model_len: Optional[PositiveInt] = None
-    #: Label the added lines as class 1, the pad class; use a new ``s3_uri``, stored jobs are skipped.
+    #: Label the added lines as class 1, the pad class, which defines the pad
+    #: ratio of those arms; use a new ``s3_uri``, stored jobs are skipped.
     label_added_lines: bool = False
-    #: Label the answer tokens as class 4; use a new ``s3_uri``, stored jobs are skipped.
+    #: Label the answer tokens as class 4, so that summary captures also sum the
+    #: answer rows apart; use a new ``s3_uri``, stored jobs are skipped.
     label_answer_tokens: bool = False
 
     #: Label of this run in the instance tag; needed when two runs of one model are live at
@@ -225,7 +194,7 @@ class AttentionRun(RunModel):
 
     #: Download every array for the audit, or one job per run.
     audit_arrays: Literal["all", "sample"] = "all"
-    #: Jobs audited at once; each holds one array in memory.
+    #: Jobs audited at once; each holds one array (up to a few GB) in memory.
     audit_workers: PositiveInt = 8
 
     @model_validator(mode="after")
@@ -324,12 +293,10 @@ def _write_report(report: "ar.ReplayReport", report_dir: Path, kind: str) -> Non
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Run the replay that the command line names and return the process exit code.
+    """Run the replay that the command line names and return the exit code.
 
-    ``--approved`` is the only path that spends money: ``replay_model`` receives the literal
-    ``True`` and still refuses anything else. ``audit_only`` is checked first and never
-    reaches ``replay_model``. Interrupts are not caught because the driver has already shut
-    down the box (and ``audit_only`` launches none).
+    Interrupts are not caught because the driver has already shut down the box
+    (and ``audit_only`` launches none).
 
     Args:
         argv: ``<config.yaml> <run-name> [--approved]``; defaults to ``sys.argv[1:]``.

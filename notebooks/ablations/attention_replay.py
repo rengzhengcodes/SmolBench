@@ -1,4 +1,4 @@
-"""Replay the Bedrock ablation's stored transcripts through an open-weights attention capture.
+"""Replay stored ablation transcripts through an open-weights attention capture.
 
 The Bedrock ablation collected the induction arms (``intens``, ``noise_intens``, ``extens``,
 ``related_intens``) and the deduction (Horn) arms from three hosted models and stored only text:
@@ -17,34 +17,18 @@ Pipeline:
     1. ``plan_replay``: Read stored runs, rebuild each mark's prompt and completion token ids,
        label every token with its key class (``attention.token_classes``), and size the job. No
        AWS access or network beyond cached tokenizer/template files.
-    2. ``replay_model``: Print the launch summary, refuse unless ``approved=True``, skip jobs that
-       already have an object in the bucket, provision one spot box, serve the checkpoint in
-       capture mode, run jobs in batches, always terminate the box when the batches return, and
-       only then audit what landed and write a manifest per run (auditing downloads every array
-       locally, so the box must not bill while it runs).
+    2. ``replay_model``: Capture the jobs on one billed spot box, shut it down,
+       then audit what landed and write a manifest per run.
     3. ``audit_existing``: Audit and manifest captures already in the bucket (for example, when an
        audit outlived the AWS session); S3 only, no box.
     4. ``read_captures``: Read a local mirror of the S3 tree (made by ``pull_captures``) offline;
        ``read_entropy_table`` returns both studies' entropies in one table.
 
-Capture modes and versions:
-    The plugin stores a job in one of two modes, chosen per run via ``mode`` in ``plan_replay``
-    and ``replay_model`` (default ``"mass"`` for induction and ``"summary"`` for deduction;
-    ``MODES`` lists both):
-
-    * ``"mass"``: Per-row arrays ``[L, P, H_local, ...]`` (``mass``, ``entropy``, ``sink``, and
-      from version 2 ``prompt_entropy``). Size grows with the number of response rows ``P``.
-    * ``"summary"``: Sums of those per-row statistics over the rows, per layer and local head
-      (``attention.SUMMARY_ARRAYS``). Size does not depend on ``P``, making long responses
-      storable.
-
-    A rank's meta JSON ``capture_version`` distinguishes the formats: 1 is mass without
-    ``prompt_entropy`` (field omitted), 2 is mass with it (required for mass
-    runs), 3 is summary, and 4 is summary with ``sum_prompt_entropy_by_class``
-    (required for summary runs; stored version-3 captures remain valid): see
-    ``ACCEPTED_VERSIONS`` and ``attention.CAPTURE_VERSIONS``. The audit refuses
-    a meta whose mode and version disagree. The reader accepts both
-    kinds, even mixed within one arm, and computes the same statistics from either.
+Capture modes:
+    ``mass`` stores per-row arrays, ``summary`` their sums over the response
+    rows (``ReplaySelection.mode``); ``ACCEPTED_VERSIONS`` explains the format
+    versions. The reader accepts both kinds, even mixed within one arm, and
+    computes the same statistics from either.
 
 Approximations in the rebuilt sequence:
     Stored marks hold text, not token ids, and capture runs a different copy of the model than
@@ -61,31 +45,11 @@ S3 layout, append-only rule, and approval gate:
     The directory name repeats the stored result file's ``<arm>--<stamp>``. ``rank`` runs over the
     tensor-parallel ranks.
 
-    The bucket is append-only: presigned PUT URLs sign ``If-None-Match: *``, so S3 rejects
-    overwrites with 412. Before provisioning, this module lists every job's keys and skips any job
-    with any existing key (``skipped_existing``). A stored job is complete only when both npz and
-    json exist for every rank ``0..tp-1``; incomplete jobs are logged as ``partial`` with every
-    missing key. When ``tp`` is unknown, only rank-0 objects are checked. Manifests are written
-    once under a microsecond stamp after confirming the key is absent. Nothing deletes or
-    overwrites objects.
-
-    Recapture uses ``job_ids`` (an allow-list on ``plan_replay``, ``replay_model``, and
-    ``audit_existing``; unknown names raise an error) under the same keys.
-    ``replay_model(fill=True, job_ids=[...])`` completes a partial job after
-    ``attention.fill_refusal`` confirms stored objects match in mode, capture version, and tp. A
-    rank whose npz already existed writes ``"npz_put": "existing"`` in its meta, and the audit
-    skips only the npz size comparison. The audit refuses any rank whose meta declares
-    ``gate_tol`` above ``MAX_GATE_TOL``. Effective serve settings (``serve_settings``) are
-    recorded in every manifest under ``"serve"``. The reader takes the union of verified entries
-    across manifests in a folder.
-
-    If the serving engine dies mid-run, ``replay_model`` stops sending, saves the box's log tail
-    to a new file before shutdown, shuts the box down, audits and manifests verified jobs, and
-    reports the rest as ``not_sent`` without raising.
-
-    ``replay_model`` raises ``ApprovalRequired`` unless ``approved is True`` (the singleton; ``1``
-    and ``"yes"`` are refused) before creating any EC2 or S3 client. Provider spend guards remain
-    active: idle watchdog, lifetime backstop, and termination in a ``finally`` block.
+    The bucket is append-only: nothing here deletes or overwrites an object.
+    ``replay_model`` states the rules for skipping stored jobs, completing
+    partial ones (``fill``) and approving a launch. The provider's spend guards
+    stay active: idle watchdog, lifetime backstop, and termination in a
+    ``finally`` block.
 
 The deduction (Horn) replay:
     ``study="horn"`` reads the model's JSONL rows file (``horn_rows=``, default
@@ -103,19 +67,9 @@ The deduction (Horn) replay:
         <prefix>/deduction/horn/<model>/<rung>/<arm>/s<seed>.rep<rep>.r<rank>.json
         <prefix>/deduction/horn/<model>/<rung>/<arm>/manifest--<utc>.json
 
-    The job id is ``horn.<rung>.<arm>.s<seed>.rep<rep>``. One manifest per ``<rung>/<arm>`` folder
-    per run records seed, replicate, ``prompt_sha256``, and ``row_index``. The listing prefix
-    ``s<seed>.rep<rep>.`` never collides with other cells or induction keys.
-
-The deepseek-v3.1 serving refusal:
-    The plugin wraps vLLM's ``Attention.forward`` and multi-head latent attention (MLA) path, so
-    ``deepseek-v3.1`` is capture-supported, though MLA has never run live. Serving on the pinned
-    vLLM image failed at engine start on 2026-09-19. ``replay_model`` therefore raises
-    ``ServeUnverified`` unless ``allow_unverified_serve=True`` (see ``SERVE_UNVERIFIED``).
-    Planning still works. Capture serves it with a 49152-token context
-    (``CAPTURE_MAX_MODEL_LEN``); longer jobs are excluded as over-context. The
-    ``capture_max_model_len`` keyword of ``plan_replay``, ``replay_model``, and ``audit_existing``
-    overrides that context for one run (an integer up to the spec's ``max_model_len``).
+    A manifest entry also records the seed, the replicate, ``prompt_sha256`` and
+    ``row_index``. The listing prefix ``s<seed>.rep<rep>.`` never collides with
+    other cells or induction keys.
 """
 
 from __future__ import annotations
@@ -188,6 +142,8 @@ INSTANCE_TYPES: Dict[str, Tuple[str, ...]] = {
 
 #: Models whose serving on the pinned vLLM image is not verified, with the reason.
 #: ``replay_model`` refuses them (``ServeUnverified``) unless told otherwise.
+#: They can still be planned, and they are capture-supported: the plugin wraps
+#: vLLM's ``Attention.forward`` and its multi-head latent attention (MLA) path.
 SERVE_UNVERIFIED: Dict[str, str] = {
     "deepseek-v3.1": (
         "on 2026-09-19, on the vLLM image pinned as EC2_VLLM_IMAGE in the EC2 provider "
@@ -1578,12 +1534,12 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
     #: per-arm number and the storage estimate then cover only them. ``None`` (default) is every
     #: seed; an empty sequence selects nothing.
     seeds: Optional[Sequence[int]] = None
-    #: Allow-list of job ids (both studies); ``None`` (default) keeps every job. Only the
-    #: listed jobs are planned, sent, audited and manifested: every count, token total, per-arm
-    #: number and the storage estimate cover them, and ``ReplayPlan.selected`` lists them.
-    #: Duplicates collapse. An id that is not among the model's built jobs is an error.
-    #: Ids: ``s<seed>.<arm>.<stamp, each ":" as "-">.q<mark>`` in induction and
-    #: ``horn.<rung>.<arm>.s<seed>.rep<rep>`` in deduction.
+    #: Allow-list of job ids (both studies); ``None`` (default) keeps every job.
+    #: Only these are planned, sent, audited and manifested
+    #: (``ReplayPlan.selected``). Duplicates collapse. An id not among the
+    #: model's built jobs is an error.
+    #: Formats: induction ``s<seed>.<arm>.<stamp, ":" as "-">.q<i>``, deduction
+    #: ``horn.<rung>.<arm>.s<seed>.rep<rep>``.
     job_ids: Optional[Sequence[str]] = None
     #: Capture mode, ``"mass"`` or ``"summary"``; ``None`` (default) means ``"mass"`` for
     #: induction and ``"summary"`` for deduction. It is set on every job and picks the storage
@@ -1594,26 +1550,18 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
     #: Capture context of this call (both studies), replacing ``capture_max_model_len(model,
     #: spec)``: an integer with ``0 < value <= spec["max_model_len"]``. Longer jobs are over-context.
     capture_max_model_len: Optional[int] = None
-    #: Both studies. ``False`` (default): the classes the stored captures were made with (no
-    #: deduction token is class 1; induction ``extens`` labelled by rule). ``True``, deduction:
-    #: the added lines of every padded arm (each derivation-tree slot of the rendered library,
-    #: whatever the arm fills it with) are class 1, located from the rung's ``theory.json``
-    #: and checked against the ``lem`` arm (``_horn_added_line_spans``); ``lem`` has no
-    #: class-1 token. ``True``, induction: the ``extens`` listing is class 1, located from the
-    #: ``intens`` query of the same seed and question (``_extens_listing_span``); the other
-    #: arms keep their classes. A cell or mark whose added lines cannot be located, or a
-    #: labelled one with no class-1 token after the rebuild, is a plan error. The plan and every
-    #: manifest record the flag, and the plan counts the class-1 tokens per arm. The
-    #: job keys do not depend on the flag: capture under a new ``s3_uri`` prefix, since a
-    #: stored job is never re-sent.
+    #: Both studies: label the lines a condition adds as class 1. Deduction:
+    #: every derivation-tree slot of a padded arm (``_horn_added_line_spans``);
+    #: ``lem`` has none. Induction: the ``extens`` listing
+    #: (``_extens_listing_span``). ``False`` keeps the classes the stored
+    #: captures were made with (no class 1 in deduction; ``extens`` by rule).
+    #: A cell or mark whose added lines cannot be located, or get no class-1
+    #: token, is a plan error. The job keys do not depend on the flag: capture
+    #: under a new ``s3_uri`` prefix, since a stored job is never re-sent.
     label_added_lines: bool = False
-    #: Both studies. ``False`` (default): every completion token is class 3. ``True``: the
-    #: completion tokens that come from the stored response or content (after the reasoning
-    #: block and its closing delimiter, as ``rebuild_sequence`` assembles the completion; the
-    #: appended end-of-turn token included) are class 4, the answer class; reasoning tokens and
-    #: the thinking delimiters stay class 3, and a mark or cell with no stored reasoning has
-    #: every completion token class 4. A job with no class-4 token is a plan error. Recorded
-    #: and counted like `label_added_lines`, and the job keys do not depend on it either.
+    #: Both studies: label the answer tokens as class 4 instead of 3
+    #: (`label_answer` of ``rebuild_sequence``). A job with none is a plan
+    #: error. The job keys do not depend on this flag either.
     label_answer_tokens: bool = False
     #: ``model -> object`` overrides of the pinned tokenizer, chat template and
     #: ``config.json`` (tests and offline use).
@@ -1726,15 +1674,10 @@ def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Ite
     """Yield every mark of `runs`.
 
     A ``related_intens`` run looks up its ``intens`` run of the SAME seed among `runs` (the one
-    run per seed and arm that ``find_runs`` chose), so the pairing survives a seed filter. A mark
-    whose ``intens`` query is missing or does not match is a plan error and is not planned.
-
-    With ``sel.label_added_lines`` an ``extens`` mark's position listing is class 1, located
-    by construction from the ``intens`` query of the same seed and question
-    (``_extens_listing_span``), as a ``related_intens`` pad is. A mark whose listing
-    cannot be located, or whose rebuild then has no class-1 token, is a plan error and
-    is not planned unlabelled. Every other arm keeps its classes, and without the flag
-    the rebuild is the one of before the flag existed.
+    run per seed and arm that ``find_runs`` chose), so the pairing survives a
+    seed filter. With the flag ``sel.label_added_lines`` an ``extens`` run does
+    the same. A ``related_intens`` mark whose ``intens`` query is missing or
+    does not match is a plan error and is not planned, with or without the flag.
     """
     run_of = {(r.seed, r.arm): r for r in runs}
 
@@ -2188,14 +2131,10 @@ def _estimate_bytes(
     source: str,
     mode: str,
 ) -> Tuple[Optional[int], str]:
-    """Return ``(estimated capture bytes, est_basis)`` for the `planned` jobs up to `max_len` tokens.
+    """Return the estimated capture bytes, or ``None``, and the ``est_basis``.
 
-    Mass mode: per job, summed over ranks, ``layers x P x heads x 7 x 2`` bytes plus
-    ``tp x n_tokens`` (``P = n_tokens - query_start``). Summary mode: ``layers x heads x
-    26 x 8`` bytes plus ``tp x n_tokens``; it has no ``P`` term, which is the point of
-    the mode. The ``7 = 4 + 1 + 1 + 1`` and ``26`` count the stored values per
-    (layer, head) (see ``_SUMMARY_VALUES_PER_HEAD``). The estimate ignores the small
-    geometry arrays, the meta json and S3 overhead.
+    ``est_basis`` states the formula of the mode. Jobs over `max_len` tokens are
+    left out, and the small geometry arrays are ignored.
     """
     if mode == "summary":
         formula = (
@@ -2340,11 +2279,6 @@ def serve_settings(
 
 def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayPlan, List[PlannedJob]]:
     """Build one model's plan and its planned jobs without AWS access.
-
-    The ``job_ids`` allow-list applies after building: only listed jobs are kept, so ``jobs``,
-    ``per_arm``, token totals, ``over_context``, and the storage estimate cover only the
-    selection, and ``ReplayPlan.selected`` lists it. ``runs``, ``marks``, and ``errors`` stay as
-    built.
 
     Raises:
         ValueError: When ``capture_max_model_len`` is invalid for the model's
@@ -3327,9 +3261,7 @@ class ReplayReport:
     failed: Dict[str, str] = field(default_factory=dict)
     #: job id -> keys already in the bucket; such a job was not sent.
     skipped_existing: Dict[str, List[str]] = field(default_factory=dict)
-    #: Skipped jobs that have some but not all expected rank objects (both objects of
-    #: every rank ``0..tp-1``; only rank 0 when the plan's tp is unknown). A re-send
-    #: could not complete them, so inspect them by hand.
+    #: Skipped jobs that lack some of their rank objects; inspect them by hand.
     partial: List[str] = field(default_factory=list)
     #: job id -> reason, for jobs the box reported as captured but the audit rejected.
     audit_failures: Dict[str, str] = field(default_factory=dict)
@@ -3338,8 +3270,7 @@ class ReplayReport:
     #: Planned jobs with no object in the bucket; counted by ``audit_existing`` only
     #: (``replay_model`` sends such jobs instead).
     not_captured: int = 0
-    #: Manifest keys written (each key is added as soon as it is written, so the
-    #: keys written before a manifest failure are kept).
+    #: Manifest keys written, those before a manifest failure included.
     manifests: List[str] = field(default_factory=list)
     #: ``"<ExceptionType>: <message>"`` when writing the manifests failed; the capture
     #: results above are still valid, and the report is returned instead of lost.
@@ -3349,15 +3280,12 @@ class ReplayReport:
     #: only); they hold no object and can be sent again as they are.
     not_sent: List[str] = field(default_factory=list)
     #: ``"<job id>: <error>"`` of the job in flight when the serving engine died, else ``None``.
-    #: Not an exception: the box is still shut down and the verified jobs are audited.
     engine_died: Optional[str] = None
     #: Path of the file holding the box's log tail, written when the engine died; else ``None``.
     engine_log: Optional[str] = None
-    #: Fill mode only: the jobs that held some but not all expected objects and were sent
-    #: to be completed. A job that was complete is in ``skipped_existing`` instead.
+    #: Fill mode only: the partial jobs this run set out to complete.
     refilled: List[str] = field(default_factory=list)
-    #: The effective serve settings of the run (``serve_settings``), set by ``replay_model``;
-    #: ``None`` for ``audit_existing``. The same dict is written to every manifest as ``"serve"``.
+    #: The run's ``serve_settings``, as in its manifests; ``None`` for an audit.
     serve_settings: Optional[Dict[str, Any]] = None
 
     def status_of(self, job_id: str) -> str:
@@ -3470,31 +3398,27 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
 ) -> ReplayReport:
     """Capture one model's stored transcripts on one spot box (billed).
 
-    Order of events: (0) refuse fill mode without `job_ids` and validate ``serve_settings``;
-    (1) plan offline and print the launch summary; (2) refuse unless ``approved is True``, then
-    refuse deduction mass mode unless ``allow_horn_mass is True``; (3) refuse models in
-    ``SERVE_UNVERIFIED`` unless overridden; (4) skip jobs with any existing bucket key (in fill
-    mode, send compatible incomplete jobs instead) and return without provisioning if nothing
-    remains; (5) provision one box, serve in capture mode, and run batches (if the engine dies,
-    save its log tail before shutdown and record remaining jobs as ``not_sent``); (6) terminate
-    the box in a ``finally`` block however the capture ends; (7) after shutdown, and only when
-    batches returned, audit uploads by content (downloading arrays takes ~3.5 min/GB in a pilot,
-    so the box must not bill during auditing) and write one manifest per run with sent jobs;
-    (8) if shutdown failed on the success path, raise ``ShutdownFailed`` with the report.
+    Order of events: the refusals that need no plan; the offline plan and the
+    launch summary; the approval gate and the other refusals (see Raises); skip
+    jobs with any existing bucket key (in fill mode, send compatible incomplete
+    jobs instead) and return without provisioning if nothing remains; provision
+    one box and run the batches; terminate the box in a ``finally`` block
+    however the capture ends; and, only when the batches returned, audit the
+    uploads by content (downloading arrays takes ~3.5 min/GB in a pilot, so the
+    box must not bill during it) and write one manifest per run with sent jobs.
 
-    Termination errors while another exception propagates are logged at ERROR and the original
-    error propagates. On the success path, audit and manifests still run, and any audit or
-    manifest exception is logged without replacing ``ShutdownFailed``. An interrupt escaping
-    ``shutdown_instance`` triggers one retry with ``wait=False`` and SIGINT ignored (logged at
-    ERROR on failure) and re-raises without auditing. A capture that raised is never audited and
-    writes no manifest. A manifest write failure is recorded in ``report.manifest_error`` and
-    logged at ERROR while keeping manifests already written.
+    A failed termination is logged at ERROR and never replaces an error of the
+    capture. After a capture that returned, the audit and the manifests still
+    run and ``ShutdownFailed`` is raised last, also when they raised an
+    ``Exception`` (which is logged). An interrupt that escapes
+    ``shutdown_instance`` triggers one retry with ``wait=False`` and SIGINT
+    ignored, and is re-raised without auditing.
 
-    Engine death is not raised: the ``on_engine_death`` hook writes ``log_tail`` (and non-empty
-    ``serve_log_tail``) to a new ``attention_engine_log--<tag>--<utc stamp>.log`` in
-    `engine_log_dir` (default ``STATE_DIR``) while the box is up, sets ``report.engine_log``,
-    audits verified jobs, sets ``report.engine_died`` and ``report.not_sent``, and logs both at
-    WARNING.
+    Not raised: a manifest write failure (``report.manifest_error``) and the
+    death of the engine. When the engine dies, the box's log tail goes to a new
+    ``attention_engine_log--<tag>--<utc stamp>.log`` while the box is up
+    (``report.engine_log``), the verified jobs are audited, and the report says
+    what is left (``engine_died``, ``not_sent``).
 
     Args:
         model_key: Roster key; needs a deploy spec and ``INSTANCE_TYPES`` entry (or
@@ -3521,20 +3445,14 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         fill: Exact ``bool`` requiring `job_ids`. Reuses the same append-only keys so only
             missing rank objects are written. Complete jobs go to ``skipped_existing``; partial
             jobs pass ``attention.fill_refusal`` (same mode, capture version, and tp) and go
-            to ``refilled``. Any refusal raises before provisioning listing every refused job.
-            Passed to ``ec2.serve_model`` and ``attention.run_capture_batches``.
-        gate_tol: Plugin self-consistency tolerance in ``(0, MAX_GATE_TOL]``;
-            ``None`` keeps ``PLUGIN_DEFAULT_GATE_TOL``.
-        execute_model_timeout_s: Engine step timeout in seconds, at least
-            ``lifecycle.MIN_CAPTURE_EXECUTE_TIMEOUT_S``; ``None`` keeps the
-            serve's default.
-        gpu_memory_utilization: vLLM GPU memory fraction in ``(0, 1)``; ``None``
-            keeps the spec's value.
+            to ``refilled``.
+        gate_tol: Plugin self-consistency tolerance; ``serve_settings`` states
+            the accepted range and what ``None`` means.
+        execute_model_timeout_s: Engine step timeout in seconds; see `gate_tol`.
+        gpu_memory_utilization: vLLM's GPU memory fraction; see `gate_tol`.
         engine_log_dir: Folder for engine-death logs (created if absent); defaults to
             ``STATE_DIR``.
-        **select: Additional ``ReplaySelection`` fields. `job_ids` is required when `fill` is
-            ``True``; `mode` is also required of every rank's meta by the audit (with
-            its version in ``attention.CAPTURE_VERSIONS``).
+        **select: Additional ``ReplaySelection`` fields.
 
     Returns:
         Report with verified, failed, skipped, audit-failed, refilled, and unsent jobs,
@@ -3542,8 +3460,6 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
 
     Raises:
         ShutdownFailed: When batches returned but ``shutdown_instance`` raised an ``Exception``.
-            Raised after audit and manifests with the report on ``.report`` and the shutdown
-            error as ``__cause__``. A box may still be billing.
         ApprovalRequired: When ``approved is not True`` (before any AWS client or factory).
         ServeUnverified: When the model is in ``SERVE_UNVERIFIED`` and `allow_unverified_serve`
             is not ``True`` (before any AWS call).
@@ -3558,8 +3474,6 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     # Phase 0: a bad selection, fill mode without an allow-list and a bad serve setting
     # are refused before anything is read or built (and so before the gate and every client).
     sel = ReplaySelection(results_root=results_root, **select)
-    # Design: fill needs an explicit allow-list. Fill adds objects under existing keys, so it
-    # must never act on a whole seed range picked by omission.
     if fill is True and sel.job_ids is None:
         raise ValueError(
             "fill=True needs job_ids: fill mode completes the named jobs only and must never "
@@ -3596,10 +3510,9 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             f"replay of {model_key} was not approved: pass approved=True after reading the "
             "launch summary above (it provisions a billed spot GPU box)"
         )
-    # Design: the mass refusal sits directly after the gate, before every other check and
-    # before any client, so a refused run costs nothing and nothing was touched. A mass
-    # capture grows with the response length (deduction responses reach 131072 tokens), so it
-    # is allowed only on an explicit True, like the other overrides.
+    # Each override follows the gate's rule: only the True singleton lifts its
+    # refusal. The mass refusal sits directly after the gate, before any client,
+    # so a refused run costs nothing.
     if sel.study == "horn" and sel.mode == "mass" and allow_horn_mass is not True:
         size = (
             "unknown (the config or the tp is not available)" if plan.est_capture_bytes is None
@@ -3610,8 +3523,6 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             f"{size}, and it grows with the response length. Use mode='summary' (the default for "
             "study='horn'), or pass allow_horn_mass=True to capture the mass arrays anyway."
         )
-    # The overrides follow the approval gate's rule: only the True singleton lifts a
-    # refusal, so a truthy 1 or "yes" from a careless call keeps the refusal in place.
     if model_key in SERVE_UNVERIFIED and allow_unverified_serve is not True:
         raise ServeUnverified(f"{model_key}: {SERVE_UNVERIFIED[model_key]}")
     if not types:
@@ -3651,16 +3562,15 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     candidates = [p.job for p in planned if p.job.n_tokens <= max_len]
 
     # Phase 4: resume. Append-only: a job with any existing key is never sent.
-    # The presigned URLs sign ``If-None-Match: *``, so S3 would refuse a PUT onto
-    # an existing key with 412; skipping here matters because a re-sent job would
-    # only fail that way on a billed box, and a partial rank set cannot be
-    # completed by re-sending. Every rank uploads its own two objects, so the
-    # complete set is both keys of every rank 0..tp-1. The plan's tp is the one
-    # known before the box exists; when it is unknown only rank 0 can be checked.
-    # Fill mode (job_ids required, checked in Phase 0) is the one exception to "never send a
-    # job with a key": it sends a stem that is INCOMPLETE and compatible, and the plugin puts
-    # only the objects that are absent. Completeness needs the rank count, so an unknown tp is
-    # refused here, before any client exists, instead of guessing "rank 0 only".
+    # The presigned URLs sign ``If-None-Match: *``, so S3 would refuse a PUT
+    # onto an existing key with 412: a re-sent job would only fail that way on a
+    # billed box, and a partial rank set cannot be completed by re-sending. The
+    # complete set is both objects of every rank 0..tp-1. The plan's tp is the
+    # one known before the box exists; when it is unknown only rank 0 can be
+    # checked. Fill mode is the one exception: it sends a stem that is
+    # INCOMPLETE and compatible, and the plugin puts only the objects that are
+    # absent. Completeness needs the rank count, so an unknown tp is refused
+    # here, before any client exists, instead of guessing "rank 0 only".
     expected_tp = plan.tp_estimate
     if fill and not isinstance(expected_tp, int):
         raise ValueError(
@@ -4172,6 +4082,7 @@ def audit_existing(
                 make_s3, bucket, jobs, tp, model=model_key, config=config, arrays=arrays,
                 mode=group_mode, capture_version=version, workers=workers,
             ))
+        # ``candidates`` fixes the order of verified and audit_failures.
         report.record_audit((item.job.job_id, outcome[item.job.job_id]) for item in candidates)
         # The manifest's mode is the mode of the audited jobs when they share one. NOTE: a run
         # directory with no readable meta at all has no known mode (every job there was audited

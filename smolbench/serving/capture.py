@@ -45,15 +45,13 @@ def capture_rank_records(entry: Any) -> Dict[str, Mapping[str, Any]]:
 def capture_job_failure(entry: Any, tp: int) -> Optional[str]:
     """Return why a reported job failed, or `None` when every rank succeeded.
 
-    Analysis concatenates ranks along the head axis, so any missing or failing rank invalidates
-    the job.
+    Analysis concatenates ranks along the head axis, so any missing or failing
+    rank invalidates the job.
 
     Args:
-        entry: Job entry from `status["attn"]["results"]`, or `None` if unreported.
+        entry: Job entry from `status["attn"]["results"]`, or `None` if
+            unreported.
         tp: Tensor-parallel degree (ranks that must report).
-
-    Returns:
-        Human-readable failure reason, or `None` if all ranks succeeded.
     """
     if entry is None:
         return "the box never reported the job"
@@ -79,21 +77,18 @@ def poll_attn(
     timeout_s: int,
     label: str,
 ) -> Dict[str, Any]:
-    """Poll `/status["attn"]` until `running` is false and return the final status block.
+    """Return the `/status["attn"]` block once its `running` is false.
 
-    The agent sets `running` synchronously before replying to `attn_start`, so no startup
-    grace period is needed.
+    The agent sets `running` synchronously before replying to `attn_start`, so
+    no startup grace period is needed.
 
     Args:
         ec2: Provider object with `attn_status(state)`.
         state: Provisioned-instance state.
-        poll_s: Seconds between polls. Each poll updates the box's `last_active`, so keep this
-            well under the idle watchdog window.
+        poll_s: Seconds between polls. Each poll updates the box's
+            `last_active`, so keep this well under the idle watchdog window.
         timeout_s: Batch ceiling in seconds, measured on `time.monotonic()`.
         label: Batch description included in the timeout message.
-
-    Returns:
-        Final `attn` status block with `running` false.
 
     Raises:
         TimeoutError: If `timeout_s` elapses while the batch is still running.

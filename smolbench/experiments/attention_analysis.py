@@ -1,36 +1,13 @@
 """Offline reader for mass- and summary-mode attention captures.
 
-Reads finished uploads from the results bucket, concatenates per-rank head slices in rank order,
-and computes per-layer entropy means and pad-mass ratios. Never drives a box and never writes.
-``boto3`` is not imported here; the caller passes the read function.
+Reads finished uploads from the results bucket and computes per-layer entropy
+means and pad-mass ratios. Never drives a box and never writes. ``boto3`` is not
+imported here; the caller passes the read function.
 
-The capture plugin (``hosting/payloads/attention_capture_plugin.py.txt``, contract in
-``hosting/payloads/ATTENTION_CAPTURE_CONTRACT.md``) avoids storing the ``T x T`` attention matrix (~1.8 GB
-per layer-head at 40k tokens). In ``mode: "mass"``, each token carries a uint8 class label (``0``
-informative prompt, ``1`` appended whitespace pad, ``2`` other prompt whitespace or chat-template
-special, ``3`` completion) and the plugin stores, per layer and response query, attention mass per
-key class, row entropy, sink mass, and (from version 2) ``prompt_entropy`` (entropy of attention
-restricted to prompt keys and renormalized to 1; NaN when a row has no attendable prompt key).
-
-In ``mode: "summary"``, the plugin stores sums over the ``P`` response rows instead of per-row
-arrays, each ``[L, H_local]`` (``sum_mass`` is ``[L, H_local, 4]``), plus ``rows`` (``P``) and
-defined-row counts ``n_prompt_entropy`` and ``n_pad_ratio``. ``load_capture`` reads either kind
-and joins ranks along the head axis. ``entropy_by_layer`` and ``pad_ratio_sums`` accept both kinds
-and match mass mode for the same sequence; per-row ``whitespace_ratio`` requires a mass capture.
-
-Under tensor parallelism, rank ``r`` holds heads ``r * H_local .. (r + 1) * H_local - 1``.
-Concatenating ranks in rank order reproduces the model's head numbering; any other order silently
-relabels heads.
-
-``whitespace_ratio`` divides observed class-1 mass by the uniform-dispersion baseline
-``|pad| / d`` (the pad share of the causal context): ``1.0`` matches dispersion, ``< 1.0``
-indicates pad avoidance, and ``> 1.0`` indicates over-attention to padding.
-
-Example:
-    job = load_capture(read, prefix, "q0", tp=8)
-    ratio = whitespace_ratio(
-        job["mass"].astype(np.float32), job["classes"], job["query_start"]
-    )  # [L, P, H]; nanmean over P is one number per layer-head
+``hosting/payloads/ATTENTION_CAPTURE_CONTRACT.md`` defines the key classes and
+the stored arrays. ``load_capture`` reads either kind. ``entropy_by_layer`` and
+``pad_ratio_sums`` accept both kinds and match mass mode for the same sequence;
+per-row ``whitespace_ratio`` requires a mass capture.
 """
 
 from __future__ import annotations
@@ -94,40 +71,26 @@ def load_capture(
     """Download one job's rank captures and join them head-wise in rank order.
 
     Reads ``<prefix><job_id>.r<rank>.npz`` once per ``rank = 0 .. tp - 1``
-    (nothing written) and concatenates per-rank head slices along the head axis. A rank is a
-    summary rank iff its npz holds ``sum_entropy``; otherwise it is a mass rank. All ranks must
-    agree on capture kind, array names, ``classes``, ``query_start``, ``layers``,
-    ``sliding_window``, and (for summary) ``rows`` and ``rows_answer`` so separate sequences are
-    never mixed. Array dtypes are returned as stored (float16 in mass mode); cast to float32
-    before summing or averaging.
+    (nothing written). Rank ``r`` holds heads
+    ``r * H_local .. (r + 1) * H_local - 1``, so any order other than rank order
+    would silently relabel heads.
 
     Args:
         read: Returns the bytes of the object at a key.
-        prefix: Key prefix including its trailing ``"/"`` (e.g.
-            ``"<exp>/<model>/seed=0/attn/<info>--<run_ts>/"``).
+        prefix: Key prefix including its trailing ``"/"``.
         job_id: Job identifier and key stem (e.g. ``"q0"``).
         tp: Tensor-parallel degree (number of rank uploads). Must be at least 1.
 
     Returns:
-        Dictionary with ``kind`` (``"mass"`` or ``"summary"``), ``classes`` (``[T]`` uint8, rank
-        0's), ``query_start`` (int, rank 0's; queries span ``query_start .. query_start + P - 1``),
-        ``layers`` (``[L]`` int32, rank 0's, matching axis 0), and ``sliding_window`` (``[L]``
-        int32, rank 0's, 0 for global attention, or ``None`` if absent).
+        ``kind`` (``"mass"`` or ``"summary"``) and stored arrays by name, in the
+        contract's shapes with the heads of all ranks. Dtypes are as stored
+        (float16 in mass mode); cast to float32 before summing or averaging.
 
-        For a mass capture, also includes ``mass`` (``[L, P, H_total, 4]`` float16), ``entropy``
-        (``[L, P, H_total]`` float16, nats), ``sink`` (``[L, P, H_total]`` float16, zeros if no
-        sinks), and ``prompt_entropy`` (``[L, P, H_total]`` float16, nats, restricted to prompt
-        keys and renormalized to 1 with NaN where no prompt key is attendable; ``None`` for
-        version 1).
-
-        For a summary capture, also includes ``rows`` (int, ``P``), ``sum_mass``
-        (``[L, H_total, 4]``), and ``sum_entropy``, ``sum_prompt_entropy``, ``n_prompt_entropy``,
-        ``sum_sink``, ``sum_pad_ratio``, ``n_pad_ratio``, ``sum_m_hp``, ``sum_chain_hi``,
-        ``sum_chain_lo`` (each ``[L, H_total]``, dtype as stored). Version 4 adds
-        ``sum_prompt_entropy_by_class`` (``[L, H_total, 3]``, prompt-class contributions summing
-        to ``sum_prompt_entropy``), ``sum_prompt_entropy_answer``, ``n_prompt_entropy_answer``,
-        ``sum_entropy_answer``, ``sum_prompt_entropy_by_class_answer``, ``sum_mass_answer`` (same
-        shapes over class-4 answer rows), and ``rows_answer`` (int, 0 when none).
+        Both kinds hold ``classes``, ``query_start`` (int), ``layers`` and
+        ``sliding_window`` (``None`` if absent). A mass capture adds ``mass``,
+        ``entropy``, ``sink`` and ``prompt_entropy`` (``None`` for version 1). A
+        summary capture adds ``SUMMARY_ARRAYS`` (``rows`` as int) and, from
+        version 4, ``SUMMARY_V4_ARRAYS`` and ``rows_answer`` (int).
 
     Raises:
         ValueError: When ``tp < 1``, ranks have different kinds, a summary rank holds only part
@@ -215,35 +178,28 @@ def nan_sums(values: np.ndarray, axis: int | Tuple[int, ...]) -> Tuple[np.ndarra
 def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
     """Reduce row entropies of a joined job to one NaN-aware mean per layer.
 
-    Averages ``entropy`` and ``prompt_entropy`` over response positions and heads per layer and
-    returns defined-value counts so callers can pool layers exactly
-    (``sum(mean * count) / sum(count)``). Values are cast to float64 before summing and divided
-    with ``np.divide(..., where=count > 0)`` into a NaN-filled array to avoid RuntimeWarnings on
-    all-NaN layers.
+    Averages over response positions and heads. The defined-value counts let
+    callers pool layers exactly (``sum(mean * count) / sum(count)``).
 
     Args:
-        job: Joined job from ``load_capture``, not mutated. Mass mode reads ``entropy``
-            (``[L, P, H]``) and optional ``prompt_entropy`` (``[L, P, H]`` or ``None``; missing
-            counts as ``None``). Summary mode (``kind == "summary"``) reads ``rows``,
-            ``sum_entropy``, ``sum_prompt_entropy``, and ``n_prompt_entropy``, matching mass mode
-            for the same sequence.
+        job: Joined job from ``load_capture``, not mutated. A mass job may lack
+            ``prompt_entropy`` or hold ``None``.
 
     Returns:
-        Dictionary with ``prompt_entropy`` (``[L]`` float64, NaN where count is 0 or absent),
-        ``prompt_entropy_count`` (``[L]`` int64, zeros if absent), ``entropy`` (``[L]`` float64),
-        and ``entropy_count`` (``[L]`` int64).
+        The means ``prompt_entropy`` and ``entropy`` (``[L]`` float64, NaN where
+        the count is 0), each with its ``<name>_count`` (``[L]`` int64).
 
-        Version-4 summary jobs with ``sum_prompt_entropy_by_class`` add
-        ``prompt_entropy_by_class`` (``[L, 3]`` float64, divided by ``prompt_entropy_count``;
-        sums to ``prompt_entropy`` up to float32 summation order). Jobs that label answer rows
-        (class 4 in ``classes`` for mass, or non-zero ``rows_answer`` in version-4 summary) add
-        ``prompt_entropy_answer`` (``[L]`` float64) and ``prompt_entropy_answer_count``
-        (``[L]`` int64), plus ``prompt_entropy_by_class_answer`` (``[L, 3]`` float64) for
-        version-4 summary.
+        Version-4 summary jobs add ``prompt_entropy_by_class`` (``[L, 3]``
+        float64). Jobs that label answer rows add ``prompt_entropy_answer`` and
+        ``prompt_entropy_answer_count``, with the shapes and dtypes of
+        ``prompt_entropy`` and its count, plus
+        ``prompt_entropy_by_class_answer`` (``[L, 3]`` float64) for version-4
+        summary.
 
     Raises:
-        ValueError: When ``entropy`` is not 3-d, ``prompt_entropy`` differs in shape from
-            ``entropy``, or (in summary mode) ``sum_entropy`` is not 2-d.
+        ValueError: When ``entropy`` is not 3-d, ``prompt_entropy`` differs in
+            shape from ``entropy``, or (in summary mode) ``sum_entropy`` is not
+            2-d.
 
     Examples:
         >>> e = np.asarray([[[1.0, 3.0]], [[2.0, 2.0]]], np.float16)  # [L=2, P=1, H=2]
@@ -366,26 +322,26 @@ def pad_ratio_sums(job: Mapping[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
 def whitespace_ratio(mass: np.ndarray, classes: np.ndarray, query_start: int) -> np.ndarray:
     """Divide observed whitespace-PAD mass by the uniform-dispersion baseline.
 
-    Pure function using one cumulative sum over ``classes`` (``O(T + L * P * H)``). For query
-    ``p = query_start + i``, the baseline is ``n_pad(p) / (p + 1)``, where ``n_pad(p)`` counts
-    class-1 entries in ``classes[: p + 1]`` (inclusive of the query position, the causal context
-    length ``d``).
+    For query ``p = query_start + i``, the baseline is ``n_pad(p) / (p + 1)``,
+    the pad share of the causal context (inclusive of the query position). One
+    cumulative sum over ``classes`` serves all queries: ``O(T + L * P * H)``.
 
     Args:
-        mass: ``[L, P, H, C]`` per-class attention mass, not mutated. Cast to float32 first if
-            averaging downstream.
+        mass: ``[L, P, H, C]`` per-class attention mass, not mutated. Cast to
+            float32 first if averaging downstream.
         classes: ``[T]`` per-token class labels (array-like accepted). Must cover
             ``query_start + P`` positions.
-        query_start: Absolute index of the first query in ``mass`` (first completion index).
+        query_start: Absolute index of the first query in ``mass`` (first
+            completion index).
 
     Returns:
-        ``[L, P, H]`` array (float32, or float64 if ``mass`` is float64). ``1.0`` matches uniform
-        dispersion and ``< 1.0`` indicates pad avoidance. Entries with zero baseline are ``nan``
-        rather than ``inf`` so they do not poison downstream means.
+        ``[L, P, H]`` array (float32, or float64 if ``mass`` is float64).
+        ``1.0`` matches uniform dispersion, ``< 1.0`` indicates pad avoidance,
+        and ``> 1.0`` over-attention to padding. Entries with zero baseline are
+        ``nan`` rather than ``inf`` so they do not poison downstream means.
 
     Raises:
-        ValueError: When ``mass`` is not 4-d or ``classes`` is shorter than
-            ``query_start + mass.shape[1]``.
+        ValueError: When ``mass`` is not 4-d or ``classes`` is too short.
 
     Examples:
         >>> classes = np.asarray([0, 1, 1, 0, 3, 3], np.uint8)
