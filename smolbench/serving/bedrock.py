@@ -35,13 +35,8 @@ from typing import Any, Tuple
 
 from smolbench.serving.client import ChatClient, ChatResult, model_ids
 
-AWS_BEDROCK_RETRY_BACKOFF_SECONDS: int = 60
 #: Base URL of a bedrock-mantle path, such as ``/v1`` or ``/openai/v1``.
 MANTLE_URL: str = "https://bedrock-mantle.{region}.api.aws{path}"
-# Fallback context window (tokens) when ``AWS_BEDROCK_CONTEXT_LENGTH`` is
-# unset. Bedrock's OpenAI-compatible endpoints don't expose per-model context
-# windows, so this is a conservative soft default.
-AWS_BEDROCK_DEFAULT_CONTEXT_LENGTH: int = 200000
 
 
 def _region() -> str:
@@ -76,15 +71,15 @@ def _connection(model: str) -> Tuple[str, str]:
 def get_model_context_length(model: str) -> int:
     """Return the context window (tokens) used to guard ``usage.total_tokens``.
 
-    Reads ``AWS_BEDROCK_CONTEXT_LENGTH`` at call time, falling back to
-    ``AWS_BEDROCK_DEFAULT_CONTEXT_LENGTH``. One endpoint-wide value suffices
-    because callers use it only as a soft post-hoc guard, and AWS's
-    OpenAI-compatible endpoints do not expose per-model context windows.
+    Reads ``AWS_BEDROCK_CONTEXT_LENGTH`` at call time, falling back to a
+    conservative 200000. One endpoint-wide value suffices because callers use it
+    only as a soft post-hoc guard, and AWS's OpenAI-compatible endpoints do not
+    expose per-model context windows.
 
     Args:
         model: Unused; kept for parity with other providers' signatures.
     """
-    return int(os.getenv("AWS_BEDROCK_CONTEXT_LENGTH", str(AWS_BEDROCK_DEFAULT_CONTEXT_LENGTH)))
+    return int(os.getenv("AWS_BEDROCK_CONTEXT_LENGTH", "200000"))
 
 
 def list_models(model: str = "") -> list[str]:
@@ -105,7 +100,6 @@ _CLIENT = ChatClient(
     connection=_connection,
     context_length=get_model_context_length,
     body_model=lambda model: os.getenv("AWS_INFERENCE_BODY_MODEL", model),
-    retry_backoff_s=AWS_BEDROCK_RETRY_BACKOFF_SECONDS,
 )
 
 # The provider-facing API; see ChatClient.complete/evaluate.

@@ -7,13 +7,12 @@ fallback counts would break byte-for-byte regeneration.
 
 import functools
 import logging
-from typing import Any, Callable, Mapping, Optional, Protocol, Tuple, runtime_checkable
+from typing import Any, Callable, Mapping, Optional, Protocol, Tuple
 
 from smolbench.hosting.instances import parse_vllm_flags
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
 
-@runtime_checkable
 class Tokenizer(Protocol):
     """Structural interface so the offline suite can substitute a deterministic stub."""
 
@@ -153,10 +152,6 @@ class TiktokenTokenizer:
     def count(self, text: str) -> int:
         """Return `text`'s token count under this encoding."""
         return len(self._encoding.encode(text))
-
-    def decode_tokens(self, ids: "list[int]") -> "list[str]":
-        """Return the text of each token id in `ids`, one string per id."""
-        return [self._encoding.decode([int(i)]) for i in ids]
 
 
 def _pinned_revision(spec: Mapping[str, Any]) -> str | None:

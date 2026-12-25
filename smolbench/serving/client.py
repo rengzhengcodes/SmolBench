@@ -75,9 +75,6 @@ def collect_stream(response: requests.Response) -> Dict[str, Any]:
     finish_reason: Optional[str] = None
     usage: Dict[str, Any] = {}
     reported_model: Optional[str] = None
-    saw_reasoning = False
-    saw_content = False
-    saw_done = False
 
     # Lines are read as bytes and decoded here, for two reasons. SSE is UTF-8 by definition,
     # but ``requests`` reads a ``text/event-stream`` response that names no charset as
@@ -96,7 +93,6 @@ def collect_stream(response: requests.Response) -> Dict[str, Any]:
             continue  # SSE comment/keepalive line
         payload = line[len("data:") :].strip()
         if payload == "[DONE]":
-            saw_done = True
             break
         try:
             chunk = json.loads(payload)
@@ -107,31 +103,25 @@ def collect_stream(response: requests.Response) -> Dict[str, Any]:
             ) from err
         reported_model = chunk.get("model") or reported_model
         # Usage-only final chunks have no choices.
-        if chunk.get("usage"):
-            usage = chunk["usage"]
+        usage = chunk.get("usage") or usage
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
             if delta.get("content"):
                 content_parts.append(delta["content"])
-                saw_content = True
             reasoning_delta = delta.get("reasoning_content") or delta.get("reasoning")
             if reasoning_delta:
                 reasoning_parts.append(reasoning_delta)
-                saw_reasoning = True
-            if choice.get("finish_reason"):
-                finish_reason = choice["finish_reason"]
-
-    # A clean intermediary close must not grade a partial answer.
-    if not saw_done and finish_reason is None:
-        raise requests.exceptions.ChunkedEncodingError(
-            "SSE stream ended without [DONE] or a finish_reason; body is incomplete"
-        )
+            finish_reason = choice.get("finish_reason") or finish_reason
+    else:
+        # No [DONE]: a clean intermediary close must not grade a partial answer.
+        if finish_reason is None:
+            raise requests.exceptions.ChunkedEncodingError(
+                "SSE stream ended without [DONE] or a finish_reason; body is incomplete"
+            )
 
     # None matches vLLM's reasoning-only non-streamed response.
-    message: Dict[str, Any] = {
-        "content": "".join(content_parts) if saw_content else None
-    }
-    if saw_reasoning:
+    message: Dict[str, Any] = {"content": "".join(content_parts) or None}
+    if reasoning_parts:
         message["reasoning_content"] = "".join(reasoning_parts)
     return {
         "choices": [{"message": message, "finish_reason": finish_reason}],
@@ -160,6 +150,7 @@ def grade(
     Returns:
         Marks for the quiz responses.
     """
+    # Late, so that a teardown, which imports this module, never needs the parser.
     from smolbench.common.parsing import parse_for
 
     mark_list: List[Mark] = []
@@ -174,16 +165,13 @@ def grade(
             )
             compliance = "parser-error"
         else:
-            if parsed.value is None:
-                if log_invalid:
-                    logging.info(
-                        f"unparseable response ({parsed.violation}): {raw[:120]!r}"
-                    )
-                compliance = parsed.violation
-            else:
+            value, compliance = parsed.value, parsed.violation
+            if value is not None:
                 # Avoid treating a future falsy violation label as compliant.
-                compliance = COMPLIANT if parsed.violation is None else parsed.violation
-                score = int(q.score(parsed.value))
+                compliance = COMPLIANT if compliance is None else compliance
+                score = int(q.score(value))
+            elif log_invalid:
+                logging.info(f"unparseable response ({compliance}): {raw[:120]!r}")
         mark_list.append(
             Mark(
                 query=q.prompt,
@@ -338,8 +326,6 @@ class ChatClient:
 
         attempt: int = 0
         connection_failures: int = 0
-        # Keep retry and connection caps independent.
-        retry_failures: int = 0
         while True:
             attempt += 1
             # Re-resolve moving endpoints each attempt.
@@ -436,27 +422,22 @@ class ChatClient:
                     if status != 429 and not 500 <= status < 600:
                         raise
                 # ReadTimeouts may be slow generation, not endpoint loss.
-                connection_level = isinstance(err, requests.exceptions.ConnectionError)
-                if self.max_connection_failures is not None and connection_level:
-                    connection_failures += 1
-                    if connection_failures >= self.max_connection_failures:
-                        if self.on_unreachable is not None:
-                            self.on_unreachable(err)
+                cap = self.max_connection_failures
+                lost = cap is not None and isinstance(
+                    err, requests.exceptions.ConnectionError
+                )
+                connection_failures += lost
+                unreachable = lost and connection_failures >= cap
+                if unreachable or (max_retries is not None and attempt >= max_retries):
+                    # Diagnose first: the hook may raise a more exact error.
+                    if lost and self.on_unreachable is not None:
+                        self.on_unreachable(err)
+                    if unreachable:
                         raise RuntimeError(
                             f"{self.name} endpoint unreachable after "
                             f"{self.max_connection_failures} consecutive connection failures."
                         ) from err
-                if max_retries is not None:
-                    retry_failures += 1
-                    if retry_failures >= max_retries:
-                        # Diagnose exhausted connection failures first.
-                        if (
-                            self.on_unreachable is not None
-                            and connection_failures > 0
-                            and connection_level
-                        ):
-                            self.on_unreachable(err)
-                        raise
+                    raise
                 logging.info(
                     f"{self.name} request failed on attempt {attempt}: {err}. "
                     f"Retrying in {self.retry_backoff_s} seconds."
