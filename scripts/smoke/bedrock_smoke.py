@@ -10,8 +10,7 @@ import os
 # aws-bedrock-token-generator: declared in the project's `aws` extra.
 from aws_bedrock_token_generator import provide_token
 
-token = provide_token(region="us-east-1")
-os.environ["AWS_BEARER_TOKEN_BEDROCK"] = token
+os.environ["AWS_BEARER_TOKEN_BEDROCK"] = provide_token(region="us-east-1")
 os.environ["AWS_REGION"] = "us-east-1"
 os.environ["INFERENCE_PROVIDER"] = "aws"
 
@@ -35,9 +34,10 @@ preferred = [m for m in models if "qwen3-8b" in m or "mistral-small" in m.lower(
 model = preferred[0] if preferred else models[0]
 print(f"evaluate model: {model}")
 
-quiz = (
-    ToF(prompt="Is 7 a prime number? Answer with the single word True or False.", answer=True),
-    ToF(prompt="Is 8 a prime number? Answer with the single word True or False.", answer=False),
+how = "Answer with the single word True or False."
+quiz = tuple(
+    ToF(prompt=f"Is {n} a prime number? {how}", answer=prime)
+    for n, prime in ((7, True), (8, False))
 )
 marks = provider.evaluate(quiz, model, seed=1776, max_parallel=2, show_progress=False)
 print(f"evaluate: correct={marks.correct} incorrect={marks.incorrect} invalid={marks.invalid}")

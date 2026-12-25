@@ -33,20 +33,13 @@ _HYBRID_KINDS = {"*": "full", "M": "linear", "-": "none", "E": "none"}
 # HF ``layer_types`` entries that are not full attention.
 _LAYER_TYPES = {"sliding_attention": "sliding", "linear_attention": "linear"}
 
-# Kinds that allocate no ctx-proportional KV cache.
-_NO_KV = ("linear", "none")
-
 
 def _text_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Return the attention-relevant config block (multimodal wrappers nest it)."""
     config = raw["config"]
     inner = config.get("text_config")
-    if isinstance(inner, dict):
-        # The outer block still supplies fields the wrapper hoists.
-        merged = dict(config)
-        merged.update(inner)
-        return merged
-    return config
+    # The outer block still supplies fields the wrapper hoists.
+    return {**config, **inner} if isinstance(inner, dict) else config
 
 
 def _layer_mix(cfg: Dict[str, Any]) -> List[str]:
@@ -88,7 +81,8 @@ def _kv_layers(cfg: Dict[str, Any]) -> List[str]:
     """
     kinds = _layer_mix(cfg)
     owning = max(0, len(kinds) - (cfg.get("num_kv_shared_layers") or 0))
-    return [k for k in kinds[:owning] if k not in _NO_KV]
+    # These two kinds allocate no ctx-proportional cache.
+    return [k for k in kinds[:owning] if k not in ("linear", "none")]
 
 
 def _layer_kv_shape(

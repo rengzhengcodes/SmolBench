@@ -42,11 +42,10 @@ if STEP == "provision":
 elif STEP == "serve_eval":
     os.environ["INFERENCE_PROVIDER"] = "ec2"
     from smolbench.common import ToF
-    quiz = (
-        ToF(prompt="Is 7 a prime number? Answer True or False only.", answer=True),
-        ToF(prompt="Is 8 a prime number? Answer True or False only.", answer=False),
-        ToF(prompt="Is 11 a prime number? Answer True or False only.", answer=True),
-        ToF(prompt="Is 15 a prime number? Answer True or False only.", answer=False),
+    how = "Answer True or False only."
+    quiz = tuple(
+        ToF(prompt=f"Is {n} a prime number? {how}", answer=prime)
+        for n, prime in ((7, True), (8, False), (11, True), (15, False))
     )
     with provider.serve_model("qwen2.5-1.5b"):
         log("model healthy; running 4-question seeded evaluate")

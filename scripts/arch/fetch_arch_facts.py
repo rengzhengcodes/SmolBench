@@ -193,19 +193,17 @@ def _fetch(
         ``(payload, resolved_revision, error)``; absent files return
         ``"absent"`` as the error.
     """
+    path = payload = None
     try:
         path = hf_hub_download(repo_id=repo, filename=filename, revision=revision)
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    except EntryNotFoundError:
-        # Covers both hub 404s and local-cache misses.
-        return None, None, "absent"
-    except Exception as exc:  # noqa: BLE001 -- report, never abort the sweep
-        return None, None, f"{type(exc).__name__}: {exc}"
-
-    try:
         # Delay metadata lookup so import stays offline and 404s stay clear.
         resolved_revision = HfApi().repo_info(repo_id=repo, revision=revision).sha
     except Exception as exc:  # noqa: BLE001 -- report, never abort the sweep
+        # Covers both hub 404s and local-cache misses.
+        # Only a failed download counts: repo_info can raise the same class.
+        if path is None and isinstance(exc, EntryNotFoundError):
+            return None, None, "absent"
         # Keep payload so cross_check can report the missing revision.
         return payload, None, f"{type(exc).__name__}: {exc}"
 
@@ -235,11 +233,9 @@ def _hoist(config: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
         for key in ("vision_config", "audio_config", "video_config")
         if isinstance(config.get(key), dict)
     ]
-    for key, value in config.items():
-        if key in ("text_config",) or key in siblings:
-            continue
-        hoisted[key] = value
-    return hoisted, siblings
+    dropped = ("text_config", *siblings)
+    outer = {key: value for key, value in config.items() if key not in dropped}
+    return {**hoisted, **outer}, siblings
 
 
 def _classify(config: Dict[str, Any]) -> Dict[str, Any]:
