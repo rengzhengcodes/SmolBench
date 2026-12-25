@@ -204,6 +204,27 @@ def test_retry_cap_and_error_surface(stub_server, script, status):
     assert len(stub_server.requests) == len(script)
 
 
+@pytest.mark.parametrize("url,error", [
+    ("/chat/completions", requests.exceptions.MissingSchema),
+    ("localhost:8000/v1/chat/completions", requests.exceptions.InvalidSchema),
+    ("http:///v1/chat/completions", requests.exceptions.InvalidURL),
+])
+def test_a_malformed_url_raises_at_the_first_attempt(url, error):
+    attempts: list = []
+    client = dataclasses.replace(_client(url), connection=lambda m: attempts.append(m) or (url, "stub-key"))
+    with pytest.raises(error, match=url):
+        client.complete("p", "m", max_retries=3, **CALL)
+    assert attempts == ["m"]
+
+
+def test_a_zero_request_timeout_is_refused(stub_server):
+    """An explicit 0 is not read as "use the default"."""
+    client = _client(f"{stub_server.base_url}/chat/completions")
+    with pytest.raises(ValueError, match=r"Invalid timeout \(10\.0, 0\)"):
+        client.complete("p", "m", request_timeout=0, **CALL)
+    assert not stub_server.requests
+
+
 def test_a_read_timeout_is_not_an_unreachable_endpoint(monkeypatch):
     """A server that answered and then generated slowly never trips the connection cap."""
     monkeypatch.setattr(openai_compat.requests, "post", raiser(requests.exceptions.ReadTimeout("slow")))
@@ -239,6 +260,14 @@ def test_evaluate_restores_quiz_order_under_parallel_fan_out(stub_server):
     assert stub_server.requests[:-1] == prompts[:0:-1], "premise: the wire order was reversed"
     assert [m.query for m in marks.marks] == [m.response for m in marks.marks] == prompts
     assert marks.correct == ORDER_N
+
+
+@pytest.mark.parametrize("max_parallel", [0, -1])
+def test_evaluate_refuses_a_fan_out_below_one(stub_server, max_parallel):
+    client = _client(f"{stub_server.base_url}/chat/completions")
+    with pytest.raises(ValueError, match=f"max_parallel must be at least 1, got {max_parallel}"):
+        client.evaluate((Numeric(prompt="q", answer=42),), "m", seed=1, max_parallel=max_parallel, show_progress=False)
+    assert not stub_server.requests
 
 
 def test_metadata_get_auth_and_check_status(stub_server):

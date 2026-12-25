@@ -47,9 +47,23 @@ def metadata_get(url: str, api_key: str, *, check_status: bool, timeout_s: int =
 
 
 def model_ids(base_url: str, api_key: str, *, timeout_s: int = METADATA_TIMEOUT_S) -> List[str]:
-    """Return the ``data[].id`` values of ``GET {base_url}/models``; raises as ``metadata_get`` does."""
-    listing = metadata_get(f"{base_url}/models", api_key, check_status=True, timeout_s=timeout_s)
-    return [m["id"] for m in listing.get("data", [])]
+    """Return the ``data[].id`` values of ``GET {base_url}/models``.
+
+    Raises:
+        requests.exceptions.RequestException: As ``metadata_get`` does.
+        RuntimeError: When the reply has no ``data`` key, such as an error
+            object sent with status 200. An empty list means no models.
+    """
+    url = f"{base_url}/models"
+    listing = metadata_get(url, api_key, check_status=True, timeout_s=timeout_s)
+    models = listing.get("data")
+    # A null ``data`` stays a TypeError: ``serve_model`` swaps the model on a
+    # RuntimeError.
+    if "data" not in listing:
+        raise RuntimeError(
+            f"GET {url} returned no 'data' list: {str(listing)[:200]}"
+        )
+    return [m["id"] for m in models]
 
 
 def collect_stream(response: requests.Response) -> Dict[str, Any]:
@@ -143,12 +157,15 @@ def grade(
         responses: Content and reasoning pairs in quiz order.
         model: Model label stored on the returned ``Marks``.
         log_invalid: Log unparseable responses at INFO.
+
+    Raises:
+        ValueError: If ``quiz`` and ``responses`` differ in length.
     """
     # Late, so that a teardown, which imports this module, never needs the parser.
     from smolbench.common.parsing import parse_for
 
     mark_list: List[Mark] = []
-    for q, (raw, reasoning) in zip(quiz, responses):
+    for q, (raw, reasoning) in zip(quiz, responses, strict=True):
         score: Optional[int] = None
         try:
             parsed = parse_for(q, raw)
@@ -298,8 +315,9 @@ class ChatClient:
                 ``RequestException`` failures, including timeouts and connection errors).
 
         Raises:
-            requests.exceptions.RequestException: On a non-retryable HTTP error
-                (4xx other than 429), or when ``max_retries`` is exhausted.
+            requests.exceptions.RequestException: On a malformed URL, on a
+                non-retryable HTTP error (4xx other than 429), or when
+                ``max_retries`` is exhausted.
             RuntimeError: When ``max_connection_failures`` consecutive
                 ``ConnectionError`` failures occur.
         """
@@ -342,7 +360,7 @@ class ChatClient:
                     ),
                     timeout=(
                         self.connect_timeout_s,
-                        request_timeout or self.read_timeout_s,
+                        self.read_timeout_s if request_timeout is None else request_timeout,
                     ),
                     stream=stream,
                 ) as response:
@@ -406,6 +424,12 @@ class ChatClient:
                     finish_reason=choice.get("finish_reason"),
                 )
 
+            except (
+                requests.exceptions.MissingSchema,
+                requests.exceptions.InvalidSchema,
+                requests.exceptions.InvalidURL,
+            ):
+                raise  # No retry repairs a malformed URL.
             except requests.exceptions.RequestException as err:
                 # Retry 429, 5xx and non-HTTP failures; other HTTP errors are permanent.
                 if isinstance(err, requests.exceptions.HTTPError) and err.response is not None:
@@ -459,12 +483,17 @@ class ChatClient:
 
         Returns:
             Marks for every quiz question in quiz order.
+
+        Raises:
+            ValueError: If ``max_parallel`` is given and is below 1.
         """
         ctx_len: int = self.context_length(model)
         total: int = len(quiz)
-        max_workers: int = max(
-            1, min(total, max_parallel or self._default_max_parallel())
-        )
+        if max_parallel is None:
+            max_parallel = self._default_max_parallel()
+        elif max_parallel < 1:
+            raise ValueError(f"max_parallel must be at least 1, got {max_parallel}")
+        max_workers: int = max(1, min(total, max_parallel))
 
         def ask(index: int, prompt: str) -> Tuple[int, ChatResult]:
             return index, self.complete(

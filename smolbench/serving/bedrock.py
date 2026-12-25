@@ -31,7 +31,7 @@ Request errors reach the caller unchanged, as ``botocore`` or ``requests`` raise
 """
 
 import os
-from typing import Any, Tuple
+from typing import Any, Optional, Tuple
 
 from smolbench.serving.client import ChatClient, ChatResult, model_ids
 
@@ -57,10 +57,12 @@ def _base_url() -> str:
 def _api_key() -> str:
     """Return the bearer token, preferring ``AWS_INFERENCE_API_KEY``.
 
-    Falls back to ``AWS_BEARER_TOKEN_BEDROCK``, then ``""``. Resolved at call
-    time.
+    Falls back to ``AWS_BEARER_TOKEN_BEDROCK``. Resolved at call time.
+
+    Raises:
+        KeyError: If neither variable is set.
     """
-    return os.getenv("AWS_INFERENCE_API_KEY") or os.getenv("AWS_BEARER_TOKEN_BEDROCK", "")
+    return os.getenv("AWS_INFERENCE_API_KEY") or os.environ["AWS_BEARER_TOKEN_BEDROCK"]
 
 
 def _connection(model: str) -> Tuple[str, str]:
@@ -162,16 +164,27 @@ class BedrockClient:
         self.region = region
 
     def complete(
-        self, prompt: str, model: str, seed: int, *, system: str, extra_args: dict, **_unused: Any
+        self,
+        prompt: str,
+        model: str,
+        seed: int,
+        *,
+        system: str,
+        extra_args: dict,
+        context_length: Optional[int] = None,
+        request_timeout: Optional[int] = None,
+        max_retries: Optional[int] = None,
     ) -> ChatResult:
         """Run one streamed Converse call and collect it into a `ChatResult`.
 
-        Converse ignores `seed`.
+        Converse ignores `seed`. The last three arguments are accepted for
+        parity with `ChatClient.complete` and not used: `client` has its own
+        timeouts and retries.
 
         Args:
             extra_args: Dict with `max_tokens`, `temperature`, and `extra_fields` (or None).
         """
-        del seed
+        del seed, context_length, request_timeout, max_retries
         kw = {
             "modelId": model,
             "system": [{"text": system}],

@@ -107,6 +107,13 @@ def test_grade_records_scores_and_compliance() -> None:
     assert (marks.correct, marks.incorrect, marks.invalid, marks.noncompliant) == (3, 1, 1, 4)
 
 
+@pytest.mark.parametrize("n_responses", [1, 3])
+def test_grade_refuses_a_response_count_that_differs_from_the_quiz(n_responses: int) -> None:
+    quiz = (ToF(prompt="q", answer=True), ToF(prompt="q", answer=False))
+    with pytest.raises(ValueError, match="argument 2 is (shorter|longer) than argument 1"):
+        openai_compat.grade(quiz, [("True", None)] * n_responses, "stub-model")
+
+
 def test_grade_survives_a_parser_exception(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parsing, "parse_for", raiser(RuntimeError("simulated parser bug")))
     marks = openai_compat.grade((ToF(prompt="q", answer=True),), [("True", None)], "stub-model")
