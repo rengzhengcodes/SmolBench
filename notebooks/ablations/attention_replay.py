@@ -131,10 +131,12 @@ import re
 import signal
 import sys
 import threading
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -286,11 +288,9 @@ _ARCH_CONFIGS_PATH: Path = _HERE.parents[1] / "scripts" / "arch" / "arch_configs
 _SPECIAL_TOKEN_RE = re.compile(r"<[^<>\s]*>")
 #: Allowed deviation of ``mass.sum(-1) + sink`` from 1 in the content audit.
 _ROW_SUM_TOL: float = 2e-2
-#: Allowed negative excess of an entropy value (float16 rounding of a zero).
-_ENTROPY_FLOOR: float = -1e-3
-#: Smallest mass or sink entry the audit accepts: float16 rounding only, so a row with a
-#: negative entry that compensates a large positive one (sum still 1) is refused.
-_MASS_FLOOR: float = -1e-3
+#: Smallest entropy, mass or sink value the audit accepts: float16 rounding of a zero only, so a
+#: row with a negative mass that compensates a large positive one (sum still 1) is refused.
+_ROUNDING_FLOOR: float = -1e-3
 #: Slack added to the entropy ceiling ``ln(attended keys)``: the box stores entropy
 #: as float16, whose spacing near the largest values (~12 nats) is about 8e-3.
 _ENTROPY_CEIL_TOL: float = 1e-2
@@ -475,14 +475,12 @@ REASONING_FORMATS: Dict[str, ReasoningFormat] = {
         think_open="<think>",
         think_close="</think>",
         end_of_turn="<｜end▁of▁sentence｜>",
-        prompt_markers=(),
     ),
     "nemotron-3-super-120b-a12b": ReasoningFormat(
         template_kwargs={"enable_thinking": True},
         think_open="<think>",
         think_close="</think>",
         end_of_turn="<|im_end|>",
-        prompt_markers=(),
     ),
     "gemma-4-31b": ReasoningFormat(
         template_kwargs={"enable_thinking": True},
@@ -504,10 +502,9 @@ def _reasoning_format(model: str) -> ReasoningFormat:
 def check_reasoning_format(model: str, tokenizer: Any, prompt_text: str) -> None:
     """Validate a model's thinking delimiters against its tokenizer and a rendered prompt.
 
-    Checks that: (a) every special-token delimiter is a single vocabulary entry
-    (``tokenizer.token_to_id`` is not ``None``) — specifically the leading ``<...>`` token of
-    ``think_open`` (so ``"<|channel>thought\\n"`` checks ``"<|channel>"``), and ``think_close``
-    and ``end_of_turn`` as a whole; plain-text delimiters are skipped — and (b) every string in
+    Checks that: (a) the leading ``<...>`` token of every delimiter is a single vocabulary entry
+    (``tokenizer.token_to_id`` is not ``None``), so ``"<|channel>thought\\n"`` checks
+    ``"<|channel>"`` and a plain-text delimiter is skipped; and (b) every string in
     ``prompt_markers`` appears in `prompt_text`.
 
     Args:
@@ -522,17 +519,10 @@ def check_reasoning_format(model: str, tokenizer: Any, prompt_text: str) -> None
     failures: List[str] = []
 
     # Phase 1: special-token delimiters must be single vocabulary entries.
-    candidates: List[Tuple[str, str]] = []
-    opener = _SPECIAL_TOKEN_RE.match(fmt.think_open.strip())
-    if opener:
-        candidates.append(("think_open", opener.group(0)))
-    if _SPECIAL_TOKEN_RE.fullmatch(fmt.think_close):
-        candidates.append(("think_close", fmt.think_close))
-    if _SPECIAL_TOKEN_RE.fullmatch(fmt.end_of_turn):
-        candidates.append(("end_of_turn", fmt.end_of_turn))
-    for field_name, token in candidates:
-        if tokenizer.token_to_id(token) is None:
-            failures.append(f"{field_name} {token!r} is not a vocabulary entry")
+    for name in ("think_open", "think_close", "end_of_turn"):
+        match = _SPECIAL_TOKEN_RE.match(getattr(fmt, name).strip())
+        if match and tokenizer.token_to_id(match.group()) is None:
+            failures.append(f"{name} {match.group()!r} is not a vocabulary entry")
 
     # Phase 2: the rendered prompt must show the template switched thinking on.
     for marker in fmt.prompt_markers:
@@ -1044,11 +1034,7 @@ def rebuild_sequence(
     messages: List[Dict[str, str]] = [{"role": "user", "content": query}]
     if system is not None:
         messages.insert(0, {"role": "system", "content": system})
-    prompt_text = template.render(
-        messages=messages,
-        add_generation_prompt=True,
-        **fmt.template_kwargs,
-    )
+    prompt_text = template.render(messages=messages, add_generation_prompt=True, **fmt.template_kwargs)
     if not query.strip():
         raise TemplateMismatch("the stored query is empty or whitespace-only")
     # A template may drop system messages without complaint; the rebuilt prompt would then
@@ -1187,27 +1173,23 @@ def rebuild_sequence(
 
 @dataclass(frozen=True)
 class Run:
-    """One stored result file: ``<arm>--<stamp>.yaml`` of one seed."""
+    """The stored transcripts one manifest covers; frozen, so planned jobs can be grouped by it.
 
-    model: str
-    seed: int
+    Induction: one result file, ``<arm>--<stamp>.yaml`` of one seed. Deduction: one
+    ``<rung>/<arm>`` folder of one model's rows.
+    """
+
     arm: str
-    #: File stem after ``<arm>--`` (an ISO-like UTC stamp; contains ``:``).
-    stamp: str
+    #: Induction: the result file. Deduction: the rows file the folder's cells were read from.
     path: Path
-
-    @property
-    def key_dir(self) -> str:
-        """Folder of the run's captures below the key prefix."""
-        return f"induction/{self.model}/seed={self.seed}/{self.arm}--{self.stamp}"
-
-    def manifest_run(self) -> Dict[str, Any]:
-        """Return the ``"run"`` field of the run's manifests."""
-        return {"seed": self.seed, "arm": self.arm, "stamp": self.stamp, "source_file": self.path.name}
-
-    def manifest_job(self, item: "PlannedJob") -> Dict[str, Any]:
-        """Return the fields of a manifest's per-job entry that only this study has."""
-        return {"mark_index": item.mark_index}
+    #: Folder of the run's captures below the key prefix.
+    key_dir: str
+    #: Induction only.
+    seed: Optional[int] = None
+    #: Induction only: file stem after ``<arm>--`` (an ISO-like UTC stamp; contains ``:``).
+    stamp: str = ""
+    #: Deduction only.
+    rung: str = ""
 
 
 def find_runs(results_root: Path, model: str) -> List[Run]:
@@ -1231,8 +1213,11 @@ def find_runs(results_root: Path, model: str) -> List[Run]:
     """
     found = earliest_local_runs(Path(results_root) / "induction" / model)
     return [
-        Run(model, seed, arm, found[seed, arm].stem.removeprefix(f"{arm}--"), found[seed, arm])
-        for seed in sorted({seed for seed, _ in found}) for arm in ARMS if (seed, arm) in found
+        Run(
+            arm, path, f"induction/{model}/seed={seed}/{path.stem}",
+            seed=seed, stamp=path.stem.removeprefix(f"{arm}--"),
+        )
+        for seed in sorted({seed for seed, _ in found}) for arm in ARMS if (path := found.get((seed, arm)))
     ]
 
 
@@ -1259,37 +1244,7 @@ def _int_set(values: Optional[Sequence[int]], name: str) -> Optional[FrozenSet[i
     return frozenset(chosen)
 
 
-@dataclass(frozen=True)
-class HornRun:
-    """One ``<rung>/<arm>`` folder of one model's deduction (Horn) rows.
-
-    Deduction counterpart of ``Run``, owning a key prefix and a manifest. Frozen so it is
-    hashable for grouping.
-    """
-
-    model: str
-    rung: str
-    arm: str
-    #: The rows file the cells of this folder were read from.
-    rows_path: Path
-
-    @property
-    def key_dir(self) -> str:
-        """Folder of the cells' captures below the key prefix."""
-        return f"deduction/horn/{self.model}/{self.rung}/{self.arm}"
-
-    def manifest_run(self) -> Dict[str, Any]:
-        """Return the ``"run"`` field of the folder's manifests."""
-        return {"study": "horn", "rung": self.rung, "arm": self.arm, "source_file": self.rows_path.name}
-
-    def manifest_job(self, item: "PlannedJob") -> Dict[str, Any]:
-        """Return the fields of a manifest's per-job entry that only this study has."""
-        return {
-            "row_index": item.mark_index, "seed": item.seed, "rep": item.rep, "prompt_sha256": item.prompt_sha256,
-        }
-
-
-def run_prefix(s3_prefix: str, run: Union[Run, HornRun]) -> str:
+def run_prefix(s3_prefix: str, run: Run) -> str:
     """Return the key prefix (with trailing ``/``) holding one run's captures.
 
     Args:
@@ -1301,41 +1256,10 @@ def run_prefix(s3_prefix: str, run: Union[Run, HornRun]) -> str:
         ``<s3_prefix>/deduction/horn/<model>/<rung>/<arm>/`` for deduction.
 
     Examples:
-        >>> r = Run("m", 3, "intens", "2026-01-01T00:00:00Z", Path("x.yaml"))
-        >>> run_prefix("a/b", r)
-        'a/b/induction/m/seed=3/intens--2026-01-01T00:00:00Z/'
-        >>> run_prefix("a/b", HornRun("m", "m64", "lem", Path("m.jsonl")))
+        >>> run_prefix("a/b/", Run("lem", Path("m.jsonl"), "deduction/horn/m/m64/lem"))
         'a/b/deduction/horn/m/m64/lem/'
     """
     return "/".join(part for part in (s3_prefix.strip("/"), run.key_dir) if part) + "/"
-
-
-def job_id_for(run: Run, mark_index: int) -> str:
-    """Return the globally unique wire id of one mark.
-
-    Replaces characters outside ``[A-Za-z0-9._=+-]`` in the stamp (such as ``:``, which
-    ``attention.mass_job`` rejects) with ``-``.
-
-    Examples:
-        >>> r = Run("m", 0, "intens", "2026-01-01T00:00:00.5Z", Path("x.yaml"))
-        >>> job_id_for(r, 4)
-        's0.intens.2026-01-01T00-00-00.5Z.q4'
-    """
-    safe = _UNSAFE_ID_CHAR.sub("-", run.stamp)
-    return f"s{run.seed}.{run.arm}.{safe}.q{mark_index}"
-
-
-def _horn_job_id(rung: str, arm: str, seed: int, rep: int) -> str:
-    """Return the wire id of one deduction cell: ``horn.<rung>.<arm>.s<seed>.rep<rep>``.
-
-    Replaces characters outside ``_UNSAFE_ID_CHAR``'s allowed set with ``-``. ``read_captures``
-    rebuilds the same id from directory and file names to look cells up in manifests.
-
-    Examples:
-        >>> _horn_job_id("m64", "lem", 100, 2)
-        'horn.m64.lem.s100.rep2'
-    """
-    return _UNSAFE_ID_CHAR.sub("-", f"horn.{rung}.{arm}.s{seed}.rep{rep}")
 
 
 @dataclass(frozen=True)
@@ -1344,7 +1268,7 @@ class PlannedJob:
 
     job: attention.Job
     #: Induction: the stored result file. Deduction: the ``<rung>/<arm>`` folder.
-    run: Union[Run, HornRun]
+    run: Run
     #: Induction: the mark's index in its run. Deduction: the row's 0-based line index in the
     #: rows file.
     mark_index: int
@@ -1470,7 +1394,7 @@ class _Built:
     """The runs or cells one model's plan covers, and what rebuilding them gave."""
 
     #: Induction: the stored result files. Deduction: the ``<rung>/<arm>`` folders with a selected cell.
-    runs: List[Union[Run, HornRun]] = field(default_factory=list)
+    runs: List[Run] = field(default_factory=list)
     #: The arms of the plan, in plan order (deduction: see ``_horn_arm_order``).
     arm_order: List[str] = field(default_factory=list)
     #: Induction: marks read. Deduction: cells selected (planned plus errored).
@@ -1480,12 +1404,12 @@ class _Built:
     #: Plan errors; for deduction the file- and line-level ones come first.
     errors: List[str] = field(default_factory=list)
     #: arm -> the number of plan errors of that arm's marks or cells.
-    errors_by_arm: Dict[str, int] = field(default_factory=dict)
-    #: Deduction only: selected cells in plan order: rung (natural order), arm (``arm_order``),
-    #: seed, rep.
-    cells: List["_HornCell"] = field(default_factory=list)
+    errors_by_arm: Counter[str] = field(default_factory=Counter)
+    #: The transcripts to rebuild. Deduction: in plan order: rung (natural order), arm
+    #: (``arm_order``), seed, rep. Induction: read lazily, when ``_rebuild`` iterates.
+    items: Iterable["_Item"] = ()
     #: Deduction only: arm -> exception rows left out of the selection (after the filters).
-    exception_rows: Dict[str, int] = field(default_factory=dict)
+    exception_rows: Counter[str] = field(default_factory=Counter)
 
 
 #: Allowed spelling of a rung or arm name in a rows file. Both become a folder name in the
@@ -1499,18 +1423,6 @@ def _horn_name_ok(name: Any) -> bool:
     return isinstance(name, str) and bool(_HORN_NAME_RE.match(name)) and name not in (".", "..")
 
 
-@dataclass(frozen=True)
-class _HornCell:
-    """One selected deduction cell: its identity and the row that represents it."""
-
-    #: 0-based physical line index of the row in the rows file (blank lines count).
-    line_index: int
-    run: HornRun
-    seed: int
-    rep: int
-    row: Dict[str, Any]
-
-
 def _natural_key(text: str) -> List[Union[int, str]]:
     """Return a sort key that orders ``m20`` before ``m64`` before ``m128`` (digit runs as numbers).
 
@@ -1520,7 +1432,7 @@ def _natural_key(text: str) -> List[Union[int, str]]:
     return [int(tok) if tok.isdigit() else tok for tok in re.split(r"(\d+)", text)]
 
 
-def _horn_arm_order(seen: Sequence[str], wanted: Optional[Sequence[str]]) -> List[str]:
+def _horn_arm_order(seen: Iterable[str], wanted: Optional[Sequence[str]]) -> List[str]:
     """Return the arms of a deduction plan, in plan order.
 
     With an ``arms`` filter: its order, every arm present (also with no rows). Without: every
@@ -1531,8 +1443,7 @@ def _horn_arm_order(seen: Sequence[str], wanted: Optional[Sequence[str]]) -> Lis
     """
     if wanted is not None:
         return list(wanted)
-    known = list(bt.HORN_ARMS)
-    return known + sorted(arm for arm in set(seen) if arm not in known)
+    return list(dict.fromkeys((*bt.HORN_ARMS, *sorted(seen))))
 
 
 def _horn_cell_key(row: Any) -> Tuple[str, str, int, int]:
@@ -1584,7 +1495,7 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     rows_path = sel.rows_file(model)
     built = _Built(arm_order=_horn_arm_order((), sel.arms))
     try:
-        data = rows_path.read_bytes()
+        chunks = rows_path.read_bytes().split(b"\n")
     except FileNotFoundError:
         built.errors.append(f"{rows_path}: the rows file does not exist")
         return built
@@ -1592,10 +1503,7 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         built.errors.append(f"{rows_path}: cannot read the rows file: {type(exc).__name__}: {exc}")
         return built
 
-    chunks = data.split(b"\n")
-    terminated = data.endswith(b"\n") or not data
-    best: Dict[Tuple[str, str, int, int], Tuple[str, int, Dict[str, Any]]] = {}
-    seen_arms: set = set()
+    best: Dict[Tuple[str, str, int, int], Tuple[int, Dict[str, Any]]] = {}
     for index, chunk in enumerate(chunks):
         if not chunk.strip():
             continue  # blank line (also the empty piece after the final newline)
@@ -1603,16 +1511,16 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
             row = json.loads(chunk.decode("utf-8"))
             key = rung, arm, seed, rep = _horn_cell_key(row)
         except ValueError as exc:  # UnicodeDecodeError and JSONDecodeError are ValueErrors too
-            # Torn: the last line, cut off before its newline, so it does not parse. A last line
-            # that parses but has a bad shape is an ordinary bad line.
-            parse_failure = isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError))
-            if index == len(chunks) - 1 and not terminated and parse_failure:
-                built.errors.append(
-                    f"{rows_path}: line {index + 1}: torn last line (no trailing newline and it "
-                    f"does not parse: {exc}); a writer was cut off or is still writing"
+            # Torn: the last line, cut off before its newline (after a newline the last piece is
+            # empty), so it does not parse. A last line that parses but has a bad shape is an
+            # ordinary bad line.
+            what = str(exc)
+            if index == len(chunks) - 1 and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+                what = (
+                    f"torn last line (no trailing newline and it does not parse: {exc}); a "
+                    "writer was cut off or is still writing"
                 )
-            else:
-                built.errors.append(f"{rows_path}: line {index + 1}: {exc}")
+            built.errors.append(f"{rows_path}: line {index + 1}: {what}")
             continue
         # Filters first: a filtered-out row takes no part in the cells or the counts.
         if any(
@@ -1620,21 +1528,27 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
             for value, wanted in ((arm, sel.arms), (seed, sel.seeds), (rep, sel.reps))
         ):
             continue
-        seen_arms.add(arm)
         if row["verdict"] == "exception":
-            built.exception_rows[arm] = built.exception_rows.get(arm, 0) + 1
-            continue
-        rank = (row["ts"], index)
-        if key not in best or rank < best[key][:2]:
-            best[key] = (*rank, row)
+            built.exception_rows[arm] += 1
+        elif key not in best or row["ts"] < best[key][1]["ts"]:
+            best[key] = index, row  # equal stamps: the earlier line stays
 
-    built.arm_order = _horn_arm_order(sorted(seen_arms), sel.arms)
+    built.arm_order = _horn_arm_order({key[1] for key in best} | set(built.exception_rows), sel.arms)
     order = sorted(best, key=lambda key: (_natural_key(key[0]), built.arm_order.index(key[1]), key[2:]))
-    built.cells = [
-        _HornCell(best[key][1], HornRun(model, key[0], key[1], rows_path), key[2], key[3], best[key][2])
-        for key in order
-    ]
-    built.runs = list(dict.fromkeys(cell.run for cell in built.cells))
+    # (rung, seed) -> theory and lem lines, read once.
+    theories: Dict[Tuple[str, int], Any] = {}
+    items = []
+    for rung, arm, seed, rep in order:
+        index, row = best[rung, arm, seed, rep]
+        run = Run(arm, rows_path, f"deduction/horn/{model}/{rung}/{arm}", rung=rung)
+        stem = f"s{seed}.rep{rep}"  # ``_horn_stem`` takes it back out of the job id
+        items.append(_Item(
+            f"{rows_path} line {index + 1} ({rung}/{arm} seed {seed} rep {rep})", run, index,
+            _UNSAFE_ID_CHAR.sub("-", f"horn.{rung}.{arm}.{stem}"), stem, row.get("reasoning"),
+            functools.partial(_horn_cell_inputs, model, row, sel, theories),
+        ))
+    built.items = items
+    built.runs = list(dict.fromkeys(item.run for item in items))
     return built
 
 
@@ -1678,6 +1592,8 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
     #: listed jobs are planned, sent, audited and manifested: every count, token total, per-arm
     #: number and the storage estimate cover them, and ``ReplayPlan.selected`` lists them.
     #: Duplicates collapse. An id that is not among the model's built jobs is an error.
+    #: Ids: ``s<seed>.<arm>.<stamp, each ":" as "-">.q<mark>`` in induction and
+    #: ``horn.<rung>.<arm>.s<seed>.rep<rep>`` in deduction.
     job_ids: Optional[Sequence[str]] = None
     #: Capture mode, ``"mass"`` or ``"summary"``; ``None`` (default) means ``"mass"`` for
     #: induction and ``"summary"`` for deduction. It is set on every job and picks the storage
@@ -1774,10 +1690,6 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
         except RuntimeError as exc:
             raise TemplateUnavailable(f"{model}: cannot load the tokenizer: {exc}") from exc
 
-    def template(self, model: str) -> Any:
-        """Return the chat template of `model`."""
-        return (self.template_for or load_chat_template)(model)
-
     def config(self, model: str) -> Tuple[Mapping[str, Any], str]:
         """Return ``(config.json of `model`, where it came from)``."""
         if self.config_for is not None:
@@ -1810,7 +1722,7 @@ class _Item:
 
     #: Where it is stored; its plan error starts with this text.
     where: str
-    run: Union[Run, HornRun]
+    run: Run
     #: ``PlannedJob.mark_index``.
     index: int
     job_id: str
@@ -1849,32 +1761,29 @@ def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Ite
     run_of = {(r.seed, r.arm): r for r in runs}
 
     @functools.lru_cache(maxsize=None)
-    def base_queries(seed: int) -> Optional[List[str]]:
-        base = run_of.get((seed, RELATED_BASE_ARM))
-        if base is None:
-            return None
-        return [m.query for m in marks_from_yaml(base.path.read_text(encoding="utf-8")).marks]
+    def marks_of(run: Run) -> Sequence[Any]:
+        return marks_from_yaml(run.path.read_text(encoding="utf-8")).marks
 
     def prepare(run: Run, idx: int, mark: Any) -> _Inputs:
         _refuse_misdecoded(query=mark.query, reasoning=mark.reasoning, response=mark.response)
-        # By construction for related_intens: the pad range comes from the intens
-        # query of the same seed and question. extens is located only with the flag: without
-        # it the mark is rebuilt with the by-rule pad, so a default plan is unchanged.
+        # By construction, from the intens query of the same seed and question: always for
+        # related_intens; for extens only with the flag (else its pad is found by rule).
         pad_span: Optional[Tuple[int, int]] = None
         listing = run.arm == EXTENS_ARM and sel.label_added_lines
         if run.arm == RELATED_ARM or listing:
             what = "the listing of an extens" if listing else "the pad of a related_intens"
-            base = base_queries(run.seed)
-            if base is None:
+            base_run = run_of.get((run.seed, RELATED_BASE_ARM))
+            if base_run is None:
                 raise ValueError(
                     f"no {RELATED_BASE_ARM} run for seed {run.seed}; cannot locate {what} mark"
                 )
+            base = marks_of(base_run)
             if idx >= len(base):
                 raise ValueError(
                     f"question {idx} is missing from the {RELATED_BASE_ARM} run "
                     f"({len(base)} questions); cannot locate the " + ("listing" if listing else "pad")
                 )
-            pad_span = (_extens_listing_span if listing else _related_pad_span)(base[idx], mark.query)
+            pad_span = (_extens_listing_span if listing else _related_pad_span)(base[idx].query, mark.query)
         return (
             {"query": mark.query, "reasoning": mark.reasoning, "response": mark.response, "pad_query_span": pad_span},
             # A labelled extens job without a class-1 token would read as unpadded.
@@ -1884,9 +1793,10 @@ def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Ite
         )
 
     for run in runs:
+        id_stamp = _UNSAFE_ID_CHAR.sub("-", run.stamp)  # a stamp holds ":"
         for idx, mark in enumerate(marks_from_yaml(run.path.read_text(encoding="utf-8")).marks):
             yield _Item(
-                f"{run.path}#q{idx}", run, idx, job_id_for(run, idx), f"q{idx}", mark.reasoning,
+                f"{run.path}#q{idx}", run, idx, f"s{run.seed}.{run.arm}.{id_stamp}.q{idx}", f"q{idx}", mark.reasoning,
                 functools.partial(prepare, run, idx, mark),
             )
 
@@ -1905,20 +1815,9 @@ class _HornRowError(ValueError):
     """A selected deduction row cannot be rebuilt faithfully; the message says why."""
 
 
-def _horn_items(sel: ReplaySelection, cells: Sequence[_HornCell]) -> Iterator[_Item]:
-    """Yield every selected deduction cell (see ``_horn_cell_inputs`` for its checks)."""
-    theories: Dict[Tuple[str, int], Any] = {}  # (rung, seed) -> theory and lem lines, read once
-    for cell in cells:
-        run = cell.run
-        yield _Item(
-            f"{run.rows_path} line {cell.line_index + 1} ({run.rung}/{run.arm} seed {cell.seed} rep {cell.rep})",
-            run, cell.line_index, _horn_job_id(run.rung, run.arm, cell.seed, cell.rep),
-            f"s{cell.seed}.rep{cell.rep}", cell.row.get("reasoning"),
-            functools.partial(_horn_cell_inputs, cell, sel, theories),
-        )
-
-
-def _horn_cell_inputs(cell: _HornCell, sel: ReplaySelection, theories: Dict[Tuple[str, int], Any]) -> _Inputs:
+def _horn_cell_inputs(
+    model: str, row: Mapping[str, Any], sel: ReplaySelection, theories: Dict[Tuple[str, int], Any]
+) -> _Inputs:
     """Check one selected deduction row against its rendered cell and return rebuild inputs.
 
     Checks run in order; the first failure is the cell's plan error:
@@ -1936,7 +1835,7 @@ def _horn_cell_inputs(cell: _HornCell, sel: ReplaySelection, theories: Dict[Tupl
         ValueError: With the failure reason when any check above fails (``_HornRowError`` for
             row/cell checks, ``ValueError`` for mis-decoded text).
     """
-    row, model, arm = cell.row, cell.run.model, cell.run.arm
+    rung, arm, seed, rep = _horn_cell_key(row)
     if row.get("spec_key") != model:
         raise _HornRowError(f"spec_key {row.get('spec_key')!r} is not {model!r}")
     if row.get("provider_system_prompt"):
@@ -1945,7 +1844,7 @@ def _horn_cell_inputs(cell: _HornCell, sel: ReplaySelection, theories: Dict[Tupl
             "its text is not stored, so the prompt cannot be rebuilt"
         )
     rungs_dir: Path = sel.rungs_dir  # type: ignore[assignment]  # set for the deduction study
-    cell_dir = rungs_dir / cell.run.rung / f"s{cell.seed:04d}" / arm
+    cell_dir = rungs_dir / rung / f"s{seed:04d}" / arm
     paths = {name: cell_dir / name for name in ("prompt.md", "system.md")}
     for name, path in paths.items():
         if not path.is_file():
@@ -1969,7 +1868,7 @@ def _horn_cell_inputs(cell: _HornCell, sel: ReplaySelection, theories: Dict[Tupl
     pad: Dict[str, Any] = {"pad_query_span": (0, 0)}
     must_label = None
     if sel.label_added_lines:
-        spans = _horn_added_line_spans(rungs_dir, cell.run.rung, cell.seed, arm, query, theories)
+        spans = _horn_added_line_spans(rungs_dir, rung, seed, arm, query, theories)
         pad = {"pad_query_spans": spans}
         if arm != "lem":
             # A padded arm that labels nothing would read as an arm without a pad.
@@ -1977,7 +1876,7 @@ def _horn_cell_inputs(cell: _HornCell, sel: ReplaySelection, theories: Dict[Tupl
     return (
         {"query": query, "reasoning": text["reasoning"], "response": text["content"] or "", "system": system, **pad},
         must_label,
-        {"bedrock_token_counts": counts, "seed": cell.seed, "rep": cell.rep, "prompt_sha256": digest},
+        {"bedrock_token_counts": counts, "seed": seed, "rep": rep, "prompt_sha256": digest},
     )
 
 
@@ -2101,7 +2000,7 @@ def _select(model: str, sel: ReplaySelection) -> _Built:
     if sel.study == "horn":
         return _horn_select(model, sel)
     runs = [r for r in find_runs(sel.results_root, model) if sel.seeds is None or r.seed in sel.seeds]
-    return _Built(runs=runs, arm_order=list(ARMS))
+    return _Built(runs=runs, arm_order=list(ARMS), items=_induction_items(sel, runs))
 
 
 def _rebuild(model: str, sel: ReplaySelection, s3_prefix: str, built: _Built) -> None:
@@ -2122,10 +2021,11 @@ def _rebuild(model: str, sel: ReplaySelection, s3_prefix: str, built: _Built) ->
 
     if not built.runs:
         return
-    tokenizer, template, fmt = sel.tokenizer(model), sel.template(model), _reasoning_format(model)
-    items = _horn_items(sel, built.cells) if sel.study == "horn" else _induction_items(sel, built.runs)
+    tokenizer = sel.tokenizer(model)
+    template = (sel.template_for or load_chat_template)(model)
+    fmt = _reasoning_format(model)
     checked = False
-    for item in items:
+    for item in built.items:
         built.marks += 1
         built.unreasoned += not bt.reasoned(item.reasoning)
         try:
@@ -2147,7 +2047,7 @@ def _rebuild(model: str, sel: ReplaySelection, s3_prefix: str, built: _Built) ->
             raise
         except (ValueError, jinja2.exceptions.TemplateError) as exc:
             built.errors.append(f"{item.where}: {exc}")
-            built.errors_by_arm[item.run.arm] = built.errors_by_arm.get(item.run.arm, 0) + 1
+            built.errors_by_arm[item.run.arm] += 1
             continue
         built.planned.append(PlannedJob(job, item.run, item.index, rebuilt.notes, **extra))
 
@@ -2460,11 +2360,6 @@ def serve_settings(
     }
 
 
-def _usage_total(items: Sequence[PlannedJob], name: str) -> int:
-    """Return the sum of the service's ``bedrock_token_counts[name]`` over deduction `items`."""
-    return sum((item.bedrock_token_counts or {}).get(name, 0) for item in items)
-
-
 def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayPlan, List[PlannedJob]]:
     """Build one model's plan and its planned jobs without AWS access.
 
@@ -2534,11 +2429,11 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
         }
         if horn:
             stats.update({
-                "errors": built.errors_by_arm.get(arm, 0),
-                "exception_rows": built.exception_rows.get(arm, 0),
+                "errors": built.errors_by_arm[arm],
+                "exception_rows": built.exception_rows[arm],
                 "prompt_tokens": sum(int(p.job.query_start) for p in jobs_of_arm),  # type: ignore[arg-type]
-                "bedrock_prompt_tokens": _usage_total(jobs_of_arm, "prompt_tokens"),
-                "bedrock_completion_tokens": _usage_total(jobs_of_arm, "completion_tokens"),
+                "bedrock_prompt_tokens": sum(p.bedrock_token_counts["prompt_tokens"] for p in jobs_of_arm),
+                "bedrock_completion_tokens": sum(p.bedrock_token_counts["completion_tokens"] for p in jobs_of_arm),
                 "est_capture_bytes": estimate(jobs_of_arm)[0],  # the arm values add up to the total exactly
             })
         # Only with the labels (both studies): the per-arm dict of a default plan keeps its keys.
@@ -2637,7 +2532,7 @@ _Check = Union[str, Tuple[np.ndarray, Callable[[Tuple[int, ...]], str]]]
 
 
 def _first_failure(checks: Iterator[_Check]) -> Optional[str]:
-    """Return the reason of the first failed check, for its first offending cell, else ``None``.
+    """Return the first failed check's reason, for its first cell in C order, or ``None``.
 
     The audits yield their checks in a fixed order and are not resumed after a failure, so a
     check may rely on every earlier one having passed.
@@ -2647,7 +2542,7 @@ def _first_failure(checks: Iterator[_Check]) -> Optional[str]:
             return check
         mask, reason = check
         if mask.any():
-            return reason(_first_cell(mask))
+            return reason(tuple(np.argwhere(mask)[0].tolist()))
     return None
 
 
@@ -2686,7 +2581,7 @@ def _prompt_entropy_checks(
     # Phase 1: range of the values. NaN is legitimate here, so it is judged in phase 2.
     # Comparisons with NaN are False, so a NaN never trips these masks.
     yield np.isinf(pe), lambda cell: f"prompt_entropy holds inf at {_row_text(cell)}"
-    yield pe < _ENTROPY_FLOOR, lambda cell: f"{value(cell)} is below {_ENTROPY_FLOOR}"
+    yield pe < _ROUNDING_FLOOR, lambda cell: f"{value(cell)} is below {_ROUNDING_FLOOR}"
     # The renormalised distribution lives on the prompt keys a row can attend, with the
     # sink excluded: at most query_start, and on a windowed layer (window w, row i) at
     # most min(query_start, w - 1 - i). ln of that count bounds it; the slack is the
@@ -2696,23 +2591,19 @@ def _prompt_entropy_checks(
     # slack) so that phase 2, not this check, reports a finite value there.
     rows = np.arange(mass.shape[1], dtype=np.int64)[None, :]
     win = window.astype(np.int64)[:, None]
+    count = np.where(win > 0, np.minimum(query_start, win - 1 - rows), query_start)  # [L, P]
     if query_start > 0:
-        count = np.where(win > 0, np.minimum(query_start, win - 1 - rows), query_start)
-        count = np.maximum(count, 1)  # [L, P]
-        ceiling3 = np.broadcast_to(
-            (np.log(count.astype(np.float64)) + _ENTROPY_CEIL_TOL)[:, :, None], pe.shape
-        )
-        yield pe > ceiling3, lambda cell: (
+        ceiling = np.log(np.maximum(count, 1)) + _ENTROPY_CEIL_TOL
+        yield pe > ceiling[:, :, None], lambda cell: (
             f"{value(cell)} is above the ceiling ln(attendable prompt keys) + {_ENTROPY_CEIL_TOL} = "
-            f"{float(ceiling3[cell]):.4g} (window {int(window[cell[0]])}, query_start {query_start})"
+            f"{float(ceiling[cell[:2]]):.4g} (window {int(window[cell[0]])}, query_start {query_start})"
         )
 
     # Phase 2: NaN placement. A row can see a prompt key unless the layer is windowed
     # and the row has moved past the window (row i is at absolute position
     # query_start + i, and a window w admits keys j >= pos - (w - 1), i.e. a prompt key
     # iff i < w - 1), or there is no prompt at all.
-    no_prompt = ((win > 0) & (rows >= win - 1)) | (query_start == 0)  # [L, P]
-    no_prompt3 = np.broadcast_to(no_prompt[:, :, None], pe.shape)
+    no_prompt = (((win > 0) & (rows >= win - 1)) | (query_start == 0))[:, :, None]
     # Masked keys get -inf logits, so softmax gives them EXACTLY 0 and the one-hot class
     # reduction sums exact zeros: where no prompt key is attendable the stored prompt
     # mass is exactly 0, and that is what makes a NaN there trustworthy. The converse is
@@ -2721,12 +2612,12 @@ def _prompt_entropy_checks(
     # renormalised on the prompt keys is still defined. This rule encodes the plugin's
     # masks (causal plus sliding window); a layer type that masks prompt keys some other
     # way needs its geometry stored in the npz, or its NaNs are rejected here.
-    yield np.isfinite(pe) & no_prompt3, lambda cell: (
+    yield np.isfinite(pe) & no_prompt, lambda cell: (
         f"{value(cell)} is finite, but no prompt key is attendable there (window "
         f"{int(window[cell[0]])}, query_start {query_start})"
     )
-    prompt_mass = np.asarray(mass)[..., :3].astype(np.float64).sum(-1)  # [L, P, H]
-    yield np.isnan(pe) & ~(no_prompt3 & (prompt_mass == 0.0)), lambda cell: (
+    prompt_mass = mass[..., :3].astype(np.float64).sum(-1)  # [L, P, H]
+    yield np.isnan(pe) & ~(no_prompt & (prompt_mass == 0.0)), lambda cell: (
         f"prompt_entropy is NaN at {_row_text(cell)} with prompt mass "
         f"{float(prompt_mass[cell]):.3g}; NaN is valid only where no prompt key is "
         "attendable and the stored prompt mass is 0"
@@ -2744,26 +2635,8 @@ def _prompt_entropy_checks(
     # interval is wide: late rows with a large response mass r, where r * ln(i + 1) is large. The
     # whole-row entropy copied in as Hp is caught only when r is large: with a small r, H is close
     # to Hp and the copy stays inside the tolerance.
-    yield from _prompt_entropy_chain_checks(pe, np.asarray(mass), np.asarray(arrays["sink"]), entropy)
-
-
-def _prompt_entropy_chain_checks(
-    pe: np.ndarray, mass: np.ndarray, sink: np.ndarray, entropy: np.ndarray
-) -> Iterator[_Check]:
-    """Yield checks that ``m * Hp`` stays inside its grouping-rule interval, above then below.
-
-    Cells with a NaN `pe` are skipped. The interval and tolerance are described in
-    ``_prompt_entropy_checks``.
-
-    Args:
-        pe: Float64 ``prompt_entropy`` array (NaN allowed).
-        mass: Stored float16 mass array with the same ``[L, P, H]`` leading shape as `pe`.
-        sink: Stored float16 sink array with the same ``[L, P, H]`` shape as `pe`.
-        entropy: Stored float16 entropy array with the same ``[L, P, H]`` shape as `pe`.
-    """
-    m64 = mass[..., :3].astype(np.float64).sum(-1)
     r64 = mass[..., 3].astype(np.float64)
-    s64 = sink.astype(np.float64)
+    s64 = arrays["sink"].astype(np.float64)
     h64 = entropy.astype(np.float64)
 
     def plogp(p: np.ndarray) -> np.ndarray:
@@ -2771,11 +2644,12 @@ def _prompt_entropy_chain_checks(
         # where() only keeps the log away from 0, the outer one picks the 0 branch.
         return np.where(p > 0.0, p * np.log(np.where(p > 0.0, p, 1.0)), 0.0)
 
-    group = -(plogp(m64) + plogp(r64) + plogp(s64))
+    group = -(plogp(prompt_mass) + plogp(r64) + plogp(s64))
     # Row i holds at most i + 1 response keys, itself included.
-    ln_resp = np.log(np.arange(1, mass.shape[1] + 1, dtype=np.float64))[None, :, None]
+    ln_resp = np.log(rows + 1.0)[:, :, None]
     tol = _PE_CHAIN_ABS_TOL + _PE_CHAIN_REL_TOL * (1.0 + h64)
-    m_hp = m64 * pe  # NaN where pe is NaN, so those cells never trip a mask below
+    # NaN where pe is NaN, so those cells never trip a mask below.
+    m_hp = prompt_mass * pe
     upper = h64 - group + tol
     lower = h64 - group - r64 * ln_resp - tol
     for side, bad, bound in (
@@ -2786,7 +2660,7 @@ def _prompt_entropy_chain_checks(
             f"prompt_entropy fails the chain-rule cross-check at {_row_text(cell)}: "
             f"m * prompt_entropy = {float(m_hp[cell]):.4g} is {side} the bound "
             f"{float(bound[cell]):.4g} derived from entropy {float(h64[cell]):.4g}, "
-            f"mass {float(m64[cell]):.4g} (prompt) / {float(r64[cell]):.4g} "
+            f"mass {float(prompt_mass[cell]):.4g} (prompt) / {float(r64[cell]):.4g} "
             f"(response) / {float(s64[cell]):.4g} (sink)"
         )
 
@@ -2820,22 +2694,22 @@ def _mass_checks(
     entropy, sink = arrays["entropy"], arrays["sink"]
     if entropy.shape != mass.shape[:3] or sink.shape != mass.shape[:3]:
         yield f"entropy {entropy.shape} / sink {sink.shape} differ from mass[:3] {mass.shape[:3]}"
-    if "layers" in getattr(arrays, "files", ()) and len(arrays["layers"]) != mass.shape[0]:
+    if "layers" in arrays and len(arrays["layers"]) != mass.shape[0]:
         yield f"{len(arrays['layers'])} layer ids for {mass.shape[0]} mass layers"
     mass32, entropy32, sink32 = (np.asarray(a, dtype=np.float32) for a in (mass, entropy, sink))
-    if not (np.isfinite(mass32).all() and np.isfinite(entropy32).all() and np.isfinite(sink32).all()):
+    if not all(np.isfinite(a).all() for a in (mass32, entropy32, sink32)):
         yield "non-finite values in mass, entropy or sink"
     # Probabilities are non-negative: the row-sum check alone passes [1.5, -0.5, 0, 0].
     # Cast to float64 so the comparison sees the stored float16 values unrounded further.
     for name, values in (("mass", mass), ("sink", sink)):
-        low = float(np.asarray(values, dtype=np.float64).min()) if values.size else 0.0
-        if low < _MASS_FLOOR:
-            yield f"{name} minimum {low:.4g} is below {_MASS_FLOOR}"
-    worst = float(np.abs(mass32.sum(-1) + sink32 - 1.0).max()) if mass32.size else 0.0
+        low = float(np.asarray(values, dtype=np.float64).min(initial=0.0))
+        if low < _ROUNDING_FLOOR:
+            yield f"{name} minimum {low:.4g} is below {_ROUNDING_FLOOR}"
+    worst = float(np.abs(mass32.sum(-1) + sink32 - 1.0).max(initial=0.0))
     if worst > _ROW_SUM_TOL:
         yield f"mass.sum(-1) + sink deviates from 1 by {worst:.4g} (> {_ROW_SUM_TOL})"
-    if entropy32.size and float(entropy32.min()) < _ENTROPY_FLOOR:
-        yield f"entropy minimum {float(entropy32.min()):.4g} is below {_ENTROPY_FLOOR}"
+    if float(entropy32.min(initial=0.0)) < _ROUNDING_FLOOR:
+        yield f"entropy minimum {float(entropy32.min()):.4g} is below {_ROUNDING_FLOOR}"
 
     # Entropy ceiling: completion row i sits at absolute position query_start + i
     # and attends at most that many keys plus itself, plus one sink column on the
@@ -2843,34 +2717,24 @@ def _mass_checks(
     # so it cannot exceed ln(count). Sliding windows only shrink the support, so
     # ignoring them keeps the bound valid. Without a has_sink array the looser
     # bound (a sink on every layer) is used.
-    if "has_sink" in getattr(arrays, "files", ()):
+    if "has_sink" in arrays:
         has_sink = np.asarray(arrays["has_sink"], dtype=bool)
         if has_sink.shape != (n_layers,):
             yield f"has_sink shape {has_sink.shape} is not ({n_layers},)"
         sink_cols = has_sink.astype(np.int64)
     else:
         sink_cols = np.ones(n_layers, dtype=np.int64)
-    attended = (
-        int(job.query_start)  # type: ignore[arg-type]
-        + np.arange(expected_p, dtype=np.int64)[None, :]
-        + 1
-        + sink_cols[:, None]
-    )
-    ceiling = (np.log(attended.astype(np.float64)) + _ENTROPY_CEIL_TOL)[:, :, None]
-    excess = entropy32.astype(np.float64) - ceiling
-    if excess.size and float(excess.max()) > 0.0:
-        cell = tuple(int(i) for i in np.unravel_index(int(excess.argmax()), excess.shape))
+    attended = np.arange(int(job.query_start), job.n_tokens) + 1 + sink_cols[:, None]
+    ceiling = np.log(attended) + _ENTROPY_CEIL_TOL  # [L, P]
+    excess = entropy32.astype(np.float64) - ceiling[:, :, None]
+    if excess.max(initial=0.0) > 0.0:
+        cell = np.unravel_index(excess.argmax(), excess.shape)
         yield (
             f"entropy {float(entropy32[cell]):.4g} at {_row_text(cell)} exceeds the ceiling "
-            f"ln(attended keys) + {_ENTROPY_CEIL_TOL} = {float(ceiling[cell[0], cell[1], 0]):.4g}"
+            f"ln(attended keys) + {_ENTROPY_CEIL_TOL} = {float(ceiling[cell[:2]]):.4g}"
         )
     if capture_version >= 2:
         yield from _prompt_entropy_checks(arrays, job, entropy, mass, n_layers)
-
-
-def _first_cell(mask: np.ndarray) -> Tuple[int, ...]:
-    """Return the index (C order) of the first True entry of a non-empty `mask`."""
-    return tuple(int(i) for i in np.argwhere(mask)[0])
 
 
 def _cell_text(cell: Sequence[int]) -> str:
@@ -2976,10 +2840,9 @@ def _summary_checks(
     # the right test and no tolerance enters. Row i is at absolute position
     # query_start + i; a window w admits keys j >= pos - (w - 1), so a row sees a prompt
     # key (j < query_start) iff i < w - 1.
-    if query_start == 0:
-        expected_pe = np.zeros(n_layers, dtype=np.int64)
-    else:
-        expected_pe = np.where(window > 0, np.minimum(p, np.maximum(window - 1, 0)), p).astype(np.int64)
+    # Without a prompt no row sees a prompt key.
+    defined = p if query_start else 0
+    expected_pe = np.where(window > 0, np.minimum(defined, window - 1), defined)
     yield n_pe != expected_pe[:, None], lambda cell: (
         f"n_prompt_entropy {n_pe[cell].item()} at {_cell_text(cell)} != "
         f"{int(expected_pe[cell[0]])} given by the geometry (window {int(window[cell[0]])}, "
@@ -2987,8 +2850,8 @@ def _summary_checks(
     )
     # The pad ratio is defined on a row once its causal prefix holds a class-1 token, which
     # holds for every row from the first pad token on (the prefix only grows).
-    pad_positions = np.flatnonzero(classes == 1)
-    expected_pad = 0 if pad_positions.size == 0 else p - min(max(int(pad_positions[0]) - query_start, 0), p)
+    pads = np.flatnonzero(classes == 1)
+    expected_pad = p - min(max(int(pads[0]) - query_start, 0), p) if pads.size else 0
     yield n_pad != expected_pad, lambda cell: (
         f"n_pad_ratio {n_pad[cell].item()} at {_cell_text(cell)} != {expected_pad}, the number "
         f"of rows whose causal prefix holds a pad token"
@@ -2998,10 +2861,10 @@ def _summary_checks(
     # least the floor times the row count; the per-row floors are the mass audit's.
     n_pe_f = n_pe.astype(np.float64)
     yield from _floor_checks(values, (
-        ("sum_mass", _MASS_FLOOR * p),
-        ("sum_sink", _MASS_FLOOR * p),
-        ("sum_entropy", _ENTROPY_FLOOR * p),
-        ("sum_prompt_entropy", _ENTROPY_FLOOR * n_pe_f),
+        ("sum_mass", _ROUNDING_FLOOR * p),
+        ("sum_sink", _ROUNDING_FLOOR * p),
+        ("sum_entropy", _ROUNDING_FLOOR * p),
+        ("sum_prompt_entropy", _ROUNDING_FLOOR * n_pe_f),
     ))
     if v4:
         # No floor below 0: every per-row class contribution is -sum p ln p over keys with
@@ -3019,7 +2882,7 @@ def _summary_checks(
         # enabled), so the tolerance is relative to sum_prompt_entropy plus a tiny absolute part
         # per defined row (see _BY_CLASS_IDENTITY_RTOL).
         yield _by_class_identity(values, by_class, "sum_prompt_entropy", n_pe_f, show_tolerance=True)
-        yield from _answer_checks(values, stored, classes, query_start, p, expected_pe)
+        yield from _answer_checks(values, stored, classes[query_start:query_start + p], expected_pe)
 
     # Phase 6: the masses of a row sum to 1 with the sink, so the sums add up to P.
     # Tolerance: the mass audit allows _ROW_SUM_TOL per row, and the sum over P rows of a
@@ -3087,10 +2950,12 @@ def _summary_checks(
     tolerance = n_pe_f * (_PE_CHAIN_ABS_TOL + _PE_CHAIN_REL_TOL) + _PE_CHAIN_REL_TOL * np.maximum(
         values["sum_entropy"], 0.0
     )
-    m_hp, chain_hi, chain_lo = values["sum_m_hp"], values["sum_chain_hi"], values["sum_chain_lo"]
+    m_hp = values["sum_m_hp"]
+    upper = values["sum_chain_hi"] + tolerance
+    lower = values["sum_chain_lo"] - tolerance
     for side, bad, array, bound in (
-        ("above", m_hp > chain_hi + tolerance, "sum_chain_hi", chain_hi + tolerance),
-        ("below", m_hp < chain_lo - tolerance, "sum_chain_lo", chain_lo - tolerance),
+        ("above", m_hp > upper, "sum_chain_hi", upper),
+        ("below", m_hp < lower, "sum_chain_lo", lower),
     ):
         yield bad, lambda cell: (
             f"sum_m_hp fails the chain-rule cross-check at {_cell_text(cell)}: "
@@ -3140,15 +3005,13 @@ def _by_class_identity(
 def _answer_checks(
     values: Mapping[str, np.ndarray],
     stored: Mapping[str, np.ndarray],
-    classes: np.ndarray,
-    query_start: int,
-    p: int,
+    row_classes: np.ndarray,
     expected_pe: np.ndarray,
 ) -> Iterator[_Check]:
     """Yield checks of version-4 sums over answer rows (after phase 5b of ``_summary_checks``).
 
     Answer rows are response rows whose own token is class 4. Checks run in order:
-    ``rows_answer`` equals their count in ``classes``; ``n_prompt_entropy_answer`` is exact
+    ``rows_answer`` equals their count in `row_classes`; ``n_prompt_entropy_answer`` is exact
     (answer rows among the first ``expected_pe[l]`` rows, those with an attendable prompt key,
     so also ``<= n_prompt_entropy``); floors (``sum_prompt_entropy_answer >= -1e-3 *
     n_prompt_entropy_answer``, ``sum_entropy_answer`` and ``sum_mass_answer >= -1e-3 *
@@ -3159,22 +3022,22 @@ def _answer_checks(
     ``sum_prompt_entropy_by_class_answer.sum(-1)`` matches ``sum_prompt_entropy_answer`` within
     the all-rows identity tolerance.
     """
-    answer_idx = np.flatnonzero(np.asarray(classes)[query_start:query_start + p] == attention.ANSWER_CLASS)
+    answer_idx = np.flatnonzero(row_classes == attention.ANSWER_CLASS)
     rows_answer = int(stored["rows_answer"])
     if rows_answer != answer_idx.size:
         yield f"rows_answer {rows_answer} != {answer_idx.size}, the class-4 response rows of classes"
-    n_ans = np.asarray(stored["n_prompt_entropy_answer"])
+    n_ans = stored["n_prompt_entropy_answer"]
     # Defined rows are a prefix of the response rows (rows i < expected_pe[l]).
-    expected_ans = np.searchsorted(answer_idx, expected_pe).astype(np.int64)  # [L]
+    expected_ans = np.searchsorted(answer_idx, expected_pe)  # [L]
     yield n_ans != expected_ans[:, None], lambda cell: (
         f"n_prompt_entropy_answer {n_ans[cell].item()} at {_cell_text(cell)} != "
         f"{int(expected_ans[cell[0]])}, the answer rows with an attendable prompt key"
     )
     n_ans_f = n_ans.astype(np.float64)
     yield from _floor_checks(values, (
-        ("sum_prompt_entropy_answer", _ENTROPY_FLOOR * n_ans_f),
-        ("sum_entropy_answer", _ENTROPY_FLOOR * rows_answer),
-        ("sum_mass_answer", _MASS_FLOOR * rows_answer),
+        ("sum_prompt_entropy_answer", _ROUNDING_FLOOR * n_ans_f),
+        ("sum_entropy_answer", _ROUNDING_FLOOR * rows_answer),
+        ("sum_mass_answer", _ROUNDING_FLOOR * rows_answer),
     ))
     names = ("sum_prompt_entropy_answer", "sum_prompt_entropy_by_class_answer")
     yield from _zero_checks(values, names, n_ans == 0, "n_prompt_entropy_answer is 0 there")
@@ -3320,23 +3183,20 @@ def _audit_job(
                 array_failure = array_failure or f"rank {rank}: {failure}"
             else:
                 # Each rank holds a different slice of the heads, so byte-identical
-                # mass means a duplicated or swapped upload. All-zero mass and zero
-                # completion positions are skipped: degenerate arrays are identical
-                # across ranks legitimately, and must not trip the check.
+                # mass means a duplicated or swapped upload. All-zero mass is skipped: it
+                # is identical across ranks legitimately, and must not trip the check.
                 mass = np.asarray(loaded[mass_name])
-                if mass.size and mass.any():
+                if mass.any():
                     digest = hashlib.sha256(
                         str(mass.shape).encode() + str(mass.dtype).encode() + mass.tobytes()
                     ).digest()
-                    if digest in digests and duplicate is None:
+                    first = digests.setdefault(digest, rank)
+                    if first != rank and duplicate is None:
                         duplicate = (
-                            f"rank {rank} duplicates rank {digests[digest]}: identical "
+                            f"rank {rank} duplicates rank {first}: identical "
                             f"{mass_name} arrays"
                         )
-                    digests.setdefault(digest, rank)
-    if array_failure:
-        return array_failure
-    return duplicate
+    return array_failure or duplicate
 
 
 def audit_captures(
@@ -3863,8 +3723,6 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     primary: Optional[BaseException] = None
     shutdown_exc: Optional[Exception] = None
-    result: Optional[attention.CaptureResult] = None
-    tp: Optional[int] = None
     tag = run_tag(model_key, run_label, sel.study)
     # The caller's raw settings, and only those the caller set: an unset one (``None``, or
     # ``fill`` False) is left out, which is what ``None`` means to the serve (its own default;
@@ -3921,7 +3779,8 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             # Spend safety: the box is terminated however the capture ended
             # (provisioning, serving or a batch may raise). Cleanup must not
             # replace the error that matters, but a failed termination may leave a
-            # billed box, so it is logged loudly.
+            # billed box, so it is logged loudly. The call stays inline: an interrupt
+            # that arrives before it is then raised inside it, where it is retried.
             try:
                 ec2.shutdown_instance()
             except Exception as exc:  # noqa: BLE001
@@ -3945,7 +3804,6 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     # Phase 6: audit and manifests, after the box is gone. Reached only when the
     # batches returned: any exception above has already propagated, and the audit
     # of a capture that raised would have no result to check.
-    assert result is not None and tp is not None  # set whenever the batches returned
     # An engine death is not an error of this call: the box is down, the batches that did
     # finish are audited below, and the unsent jobs are reported so they can be sent again.
     report.not_sent = list(result.not_sent)
@@ -3987,25 +3845,23 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
                 f"were written; the capture results are kept on the report: "
                 f"{report.manifest_error}"
             )
-    except Exception as late_exc:  # noqa: BLE001
+    except BaseException as late_exc:
         # With the box down this error propagates as it always did. With a failed
         # shutdown it must not hide that failure (a box may still be billing), so
-        # both are logged and the shutdown failure is the one raised below.
+        # both are logged and the shutdown failure is the one raised below. Only an
+        # interrupt wins over it; the failure is then the last thing on the screen.
         if shutdown_exc is None:
+            raise
+        if not isinstance(late_exc, Exception):
+            logging.error(
+                "attention_replay: interrupted during the audit; shutdown_instance had "
+                f"FAILED and a billed instance may still be running: {shutdown_exc!r}"
+            )
             raise
         logging.error(
             "attention_replay: the audit raised after the shutdown had failed; the "
             f"shutdown failure is raised instead: {late_exc!r}"
         )
-    except BaseException:
-        # An interrupt during the audit wins, but the failed shutdown is logged again
-        # so it is the last thing on the screen.
-        if shutdown_exc is not None:
-            logging.error(
-                "attention_replay: interrupted during the audit; shutdown_instance had "
-                f"FAILED and a billed instance may still be running: {shutdown_exc!r}"
-            )
-        raise
     if shutdown_exc is not None:
         raise ShutdownFailed(
             f"{model_key}: the capture returned but shutdown_instance FAILED; a billed "
@@ -4054,9 +3910,9 @@ def _default_s3_factory() -> Any:
     return objects.signing_client(bt.RESULTS_S3_REGION)
 
 
-def _group_by_run(planned: Sequence[PlannedJob]) -> Dict[Union[Run, HornRun], List[PlannedJob]]:
+def _group_by_run(planned: Sequence[PlannedJob]) -> Dict[Run, List[PlannedJob]]:
     """Group `planned` by the run that owns a manifest, keeping the planned order of both levels."""
-    by_run: Dict[Union[Run, HornRun], List[PlannedJob]] = {}
+    by_run: Dict[Run, List[PlannedJob]] = {}
     for item in planned:
         by_run.setdefault(item.run, []).append(item)
     return by_run
@@ -4080,11 +3936,9 @@ def _write_run_manifest(
 
     Shared by ``replay_model`` and ``audit_existing``. Each job's entry has the shape
     ``read_captures`` reads; its status is ``report.status_of`` and its gate figure comes from
-    `gates` (null when absent). A deduction entry has the induction entry's keys with
-    ``mark_index`` replaced by ``row_index`` (the row's line index in the rows file), plus
-    ``seed``, ``rep`` and ``prompt_sha256``. A job that an earlier manifest
-    recorded as failed and that this run verified is plainly ``"verified"`` here: the reader
-    takes the union of the verified entries of all manifests of a folder.
+    `gates` (null when absent). A job that an earlier manifest recorded as failed and that this
+    run verified is plainly ``"verified"`` here: the reader takes the union of the verified
+    entries of all manifests of a folder.
 
     `mode` is the capture mode of the run's jobs (``"mass"``, ``"summary"``,
     or ``"mixed"`` from ``audit_existing`` when one run directory holds both). Keys that are
@@ -4093,10 +3947,14 @@ def _write_run_manifest(
     effective ``serve_settings``; ``audit_existing`` has none, because the settings of the
     original run are unknown to it).
     """
-    run = items[0].run
+    run, horn = items[0].run, sel.study == "horn"
     payload: Dict[str, Any] = {
         "model": report.model,
-        "run": run.manifest_run(),
+        "run": {
+            "arm": run.arm,
+            "source_file": run.path.name,
+            **({"study": "horn", "rung": run.rung} if horn else {"seed": run.seed, "stamp": run.stamp}),
+        },
         "tp": tp,
         "instance_type": report.instance_type,
         "served_model_name": report.served_model_name,
@@ -4112,13 +3970,16 @@ def _write_run_manifest(
                 "status": report.status_of(item.job.job_id),
                 "gate_max_rel": gates.get(item.job.job_id),
                 "notes": list(item.notes),
-                **run.manifest_job(item),
+                **({
+                    "row_index": item.mark_index, "seed": item.seed, "rep": item.rep,
+                    "prompt_sha256": item.prompt_sha256,
+                } if horn else {"mark_index": item.mark_index}),
             }
             for item in items
         ],
         "approximations": list(APPROXIMATIONS),
         # Induction marks carry no usage; a deduction row carries its own (see approximation 10).
-        "bedrock_token_counts": _HORN_BEDROCK_COUNTS_NOTE if sel.study == "horn" else None,
+        "bedrock_token_counts": _HORN_BEDROCK_COUNTS_NOTE if horn else None,
     }
     flags = {
         "post_hoc_audit": post_hoc_audit, "label_added_lines": sel.label_added_lines,
@@ -4185,9 +4046,9 @@ def _rank0_tp_and_version(client: Any, bucket: str, job: attention.Job) -> Tuple
         mode = meta.get("mode", "mass")
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"unreadable rank-0 meta {meta_key}: {exc!r}") from exc
-    for name, value, floor in (("tp", tp, 1), ("capture_version", version, 1)):
-        if isinstance(value, bool) or not isinstance(value, int) or value < floor:
-            raise ValueError(f"rank-0 meta {meta_key}: {name} {value!r} is not an integer >= {floor}")
+    for name, value in (("tp", tp), ("capture_version", version)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"rank-0 meta {meta_key}: {name} {value!r} is not an integer >= 1")
     # A mode outside MODES is refused here, as a failure of this one job: handed on to
     # audit_captures it would raise for the whole group of jobs sharing its tp and version.
     if mode not in MODES:
@@ -4269,8 +4130,8 @@ def audit_existing(
     # Design: one listing per run prefix, not one per job. It returns the same keys
     # ``attention.job_keys_present`` would (every key under ``<stem>.``) in far fewer calls.
     client = make_s3()
-    # (run, planned jobs to audit, {job id: (tp, capture_version, mode) or the reason it has none})
-    work: List[Tuple[Union[Run, HornRun], List[PlannedJob], Dict[str, Any]]] = []
+    # (key prefix of the run, planned jobs to audit, their outcome so far, the rest in groups)
+    work: List[Tuple[str, List[PlannedJob], dict, dict]] = []
     for run, items in _group_by_run(planned).items():
         run_keys_prefix = run_prefix(prefix, run)
         keys = [key for key, _size in objects.list_objects(client, bucket, run_keys_prefix)]
@@ -4279,7 +4140,11 @@ def audit_existing(
             if key.startswith(run_keys_prefix + "manifest--") and key.endswith(".json")
         ])
         candidates: List[PlannedJob] = []
-        formats: Dict[str, Any] = {}
+        outcome: Dict[str, Optional[str]] = {}
+        # audit_captures takes one tp, one capture version and one mode per call, so group by
+        # them (a run is normally one group; a re-capture under another plugin or in the other
+        # mode would be two).
+        groups: Dict[Tuple[int, int, str], List[attention.Job]] = {}
         tps_seen: set = set()
         for item in items:
             job = item.job
@@ -4301,7 +4166,7 @@ def audit_existing(
                 except ValueError as exc:
                     # Audited as failed, not skipped: the job is stored but cannot be trusted.
                     candidates.append(item)
-                    formats[job.job_id] = f"audit raised ValueError: {exc}"
+                    outcome[job.job_id] = f"audit raised ValueError: {exc}"
                     continue
                 if plan.tp_estimate not in (None, found[0]):
                     tps_seen.add(found[0])
@@ -4311,31 +4176,19 @@ def audit_existing(
                 _record_partial(report, job, present, missing, expected_tp)
                 continue
             candidates.append(item)
-            formats[job.job_id] = found
+            groups.setdefault(found, []).append(job)
         for tp_meta in sorted(tps_seen):
             logging.warning(
                 f"attention_replay: {run_keys_prefix}: capture meta says tp={tp_meta}, the plan "
                 f"estimated tp={plan.tp_estimate}; the meta is trusted"
             )
         if candidates:
-            work.append((run, candidates, formats))
+            work.append((run_keys_prefix, candidates, outcome, groups))
 
     # Phase 3: audit and manifest, one run directory at a time. The manifest goes out as
     # soon as its directory is audited: a call cut short (an expired session, an interrupt)
     # keeps everything finished, and a rerun finds those jobs recorded and skips them.
-    for run, candidates, formats in work:
-        run_keys_prefix = run_prefix(prefix, run)
-        outcome: Dict[str, Optional[str]] = {}
-        # audit_captures takes one tp, one capture version and one mode per call, so group by
-        # them (a run is normally one group; a re-capture under another plugin or in the other
-        # mode would be two).
-        groups: Dict[Tuple[int, int, str], List[attention.Job]] = {}
-        for item in candidates:
-            fmt = formats[item.job.job_id]
-            if isinstance(fmt, str):
-                outcome[item.job.job_id] = fmt
-            else:
-                groups.setdefault(fmt, []).append(item.job)
+    for run_keys_prefix, candidates, outcome, groups in work:
         for (tp, version, group_mode), jobs in groups.items():
             outcome.update(audit_captures(
                 make_s3, bucket, jobs, tp, model=model_key, config=config, arrays=arrays,
@@ -4407,7 +4260,7 @@ _STUDY_FILES: Dict[str, _StudyFiles] = {
         lambda entry, _run_dir: f"q{int(entry['mark_index'])}",
     ),
     # Inside ``<rung>/<arm>/``, neither being ``.`` or ``..`` (a path component that would climb
-    # out of the mirror); one capture per cell, whose job id is ``_horn_job_id``.
+    # out of the mirror); one capture per cell, whose job id ``_horn_select`` makes.
     "horn": _StudyFiles(
         ("deduction", "horn"),
         re.compile(
@@ -4480,24 +4333,16 @@ def pull_captures(
     return sum(objects.mirror_objects(client, bucket, listing, dest_of)[0] for listing in listings)
 
 
-class _MirrorStore:
-    """Local mirror as the store and the client that ``attention_analysis.load_capture`` reads."""
-
-    bucket = "local-mirror"
-
-    def __init__(self, root: Path) -> None:
-        self._root = root
-
-    def _client(self) -> "_MirrorStore":
-        return self
-
-    def get_object(self, Bucket: str, Key: str) -> Dict[str, Any]:  # noqa: N803 -- boto3 names
-        """Return ``{"Body": <readable>}`` for a key under the mirror root."""
-        return {"Body": io.BytesIO((self._root / Key).read_bytes())}
-
-
 #: The two entropy statistics ``read_captures`` summarises, in output order.
 _ENTROPY_STATS: Tuple[str, ...] = ("prompt_entropy", "entropy")
+#: The statistics ``_job_stats`` pools over layers, with their shape per layer.
+_POOLED_STATS: Dict[str, Tuple[int, ...]] = {
+    "prompt_entropy": (),
+    "entropy": (),
+    "prompt_entropy_answer": (),
+    "prompt_entropy_by_class": (attention.N_PROMPT_CLASSES,),
+    "prompt_entropy_by_class_answer": (attention.N_PROMPT_CLASSES,),
+}
 
 
 def _pool(total: np.ndarray, count: np.ndarray, select: Any) -> np.ndarray:
@@ -4544,209 +4389,138 @@ def _nanmean_columns(rows: Sequence[np.ndarray]) -> np.ndarray:
     return attention_analysis.safe_divide(*attention_analysis.nan_sums(np.vstack(rows), axis=0))
 
 
-def _job_stats(job: Mapping[str, Any], job_sums: np.ndarray, job_counts: np.ndarray) -> Dict[str, Any]:
-    """Reduce one loaded job to a flat record of its own means.
+def _job_stats(job: Mapping[str, Any], label: str, sums: np.ndarray, counts: np.ndarray) -> Dict[str, Any]:
+    """Reduce one loaded job to a flat record of its own means, plus what ``_arm_stats`` sums.
 
-    Keys combine a statistic with a layer suffix: ``""`` (all layers), ``"_global"`` (global
-    layers), or ``"_window"`` (sliding-window layers). ``prompt_entropy`` and ``entropy`` include
-    all three plus ``<stat>_layer`` (``[L]``). ``mass`` (``[4]``, by key class), ``ratio`` (pad
-    ratio over defined rows), ``prompt_entropy_by_class`` (``[3]``, classes 0, 1, 2),
-    ``prompt_entropy_answer`` (class-4 rows), and ``prompt_entropy_by_class_answer`` (``[3]``)
-    include ``""`` and ``"_global"``. Missing statistics are NaN; ``has_split`` (version-4
-    summary) and ``has_answer`` (``"prompt_entropy_answer"`` present from ``entropy_by_layer``)
-    record availability.
+    A mean's key is a statistic with a layer suffix: ``""`` (all layers), ``"_global"`` (global
+    layers), or ``"_window"`` (sliding-window layers). Every ``_POOLED_STATS`` entry has all three
+    and ``<stat>_layer`` (one row per layer); ``mass`` (``[4]``, by key class) and ``ratio`` (pad
+    ratio over defined rows) have the first two. Missing statistics are NaN; ``has_split``
+    (version-4 summary) and ``has_answer`` (answer rows labelled) record availability.
 
     A missing ``sliding_window`` treats all layers as global for ``mass`` and ``ratio``, but
-    leaves entropy, class-split, and answer global/window means NaN.
+    leaves the global and window means of the other statistics NaN.
 
     Args:
         job: Loaded capture dictionary from ``attention_analysis.load_capture``.
-        job_sums: Per-layer/head pad-ratio sums from ``attention_analysis.pad_ratio_sums``.
-        job_counts: Per-layer/head defined-row counts from ``attention_analysis.pad_ratio_sums``.
+        label: ``<folder>/<stem>`` of the job.
+        sums: ``[L, H]`` pad-ratio sums from ``attention_analysis.pad_ratio_sums``. A summary job
+            holds them (summed on the box) and a mass job reduces its rows to them, so the two
+            kinds mix freely in one arm.
+        counts: ``[L, H]`` defined-row counts from the same call.
     """
     by_layer = attention_analysis.entropy_by_layer(job)
-    window = job.get("sliding_window")
-    n_layers = job_sums.shape[0]
-    every = slice(None)
-    layers: Dict[str, Any] = {"": every, "_global": np.zeros(n_layers, bool), "_window": np.zeros(n_layers, bool)}
+    n_layers, window = sums.shape[0], job.get("sliding_window")
+    every, no_layer = slice(None), np.zeros(n_layers, bool)
+    layers = {"": every, "_global": no_layer, "_window": no_layer}
     if window is not None:
-        layers["_global"], layers["_window"] = np.asarray(window) == 0, np.asarray(window) > 0
+        layers |= {"_global": np.asarray(window) == 0, "_window": np.asarray(window) > 0}
     by_class = job.get(attention.SUMMARY_BY_CLASS_ARRAY)
     record: Dict[str, Any] = {
-        "has_split": by_class is not None, "has_answer": "prompt_entropy_answer" in by_layer,
+        "label": label,
+        "pad_tokens": int((np.asarray(job["classes"]) == attention_analysis.PAD_CLASS).sum()),
+        "is_summary": job["kind"] == "summary",
+        "is_v1": job["kind"] == "mass" and job.get("prompt_entropy") is None,
+        "has_split": by_class is not None,
+        "has_answer": "prompt_entropy_answer" in by_layer,
     }
 
-    # Entropy means of this job: its own pooled defined values per layer set.
-    # A summary job is reduced to ITS OWN means here, before the average over
-    # jobs: rows are never pooled across jobs, whichever kind a job is.
-    for stat in _ENTROPY_STATS:
-        mean, count = by_layer[stat], by_layer[f"{stat}_count"]
+    # Rows are never pooled across jobs: each job is reduced to its own means here, whichever
+    # kind it is, before the average over jobs.
+    for stat, tail in _POOLED_STATS.items():
+        # A class split is divided by the defined-row count of the entropy it splits, so the
+        # three classes add up to that job's value.
+        count_key = stat.replace("_by_class", "") + "_count"
+        count = by_layer.get(count_key, np.zeros(n_layers, dtype=np.int64))
+        mean = by_layer.get(stat, np.full((n_layers, *tail), np.nan))
+        total = mean * (count[:, None] if tail else count)
+        if stat == "prompt_entropy_by_class" and by_class is not None:
+            # The stored sums themselves: mean * count can differ from them in the last bit.
+            total = np.asarray(by_class, dtype=np.float64).sum(axis=1)
         record[f"{stat}_layer"] = mean
         for name, select in layers.items():
-            record[stat + name] = _pool(mean * count, count, select)
-
-    # The class split and the answer rows: the same pooling. The class sums are divided by the
-    # prompt entropy's own defined-row count, so the three add up to that job's value.
-    blank, blank_split = np.full(n_layers, np.nan), np.full((n_layers, attention.N_PROMPT_CLASSES), np.nan)
-    none = np.zeros(n_layers, dtype=np.int64)
-    if by_class is None:
-        split, split_count = blank_split, none
-    else:
-        split = np.asarray(by_class, dtype=np.float64).sum(axis=1)  # [L, 3]
-        split_count = np.asarray(by_layer["prompt_entropy_count"], dtype=np.int64)
-    answer_count = by_layer.get("prompt_entropy_answer_count", none)
-    answer = by_layer.get("prompt_entropy_answer", blank) * answer_count
-    answer_split = by_layer.get("prompt_entropy_by_class_answer", blank_split) * answer_count[:, None]
-    for name in ("", "_global"):
-        record["prompt_entropy_by_class" + name] = _pool(split, split_count, layers[name])
-        record["prompt_entropy_answer" + name] = _pool(answer, answer_count, layers[name])
-        record["prompt_entropy_by_class_answer" + name] = _pool(answer_split, answer_count, layers[name])
+            record[stat + name] = _pool(total, count, select)
 
     layer_mass = _job_layer_mass(job)
-    for name, select in (("", every), ("_global", np.ones(n_layers, bool) if window is None else layers["_global"])):
-        chosen, n_rows = layer_mass[select], int(job_counts[select].sum())
+    # Here every layer of a job without a stored window counts as global.
+    for name, select in (("", every), ("_global", ~no_layer if window is None else layers["_global"])):
+        chosen, n_rows = layer_mass[select], int(counts[select].sum())
         record["mass" + name] = chosen.mean(axis=0) if chosen.shape[0] else np.full(4, np.nan)
-        record["ratio" + name] = job_sums[select].sum() / n_rows if n_rows else np.nan
+        record["ratio" + name] = sums[select].sum() / n_rows if n_rows else np.nan
     return record
 
 
-class _ArmStats:
-    """Running reduction of one arm's loaded captures, shared by both studies.
+def _arm_stats(records: Sequence[Mapping[str, Any]], totals: Sequence[np.ndarray], n_skipped: int) -> Dict[str, Any]:
+    """Return the ``read_captures`` entry of an arm, for both studies.
 
-    Uses one code path for both induction and deduction so statistics match regardless of tree
-    layout.
-
-    Attributes:
-        labels: ``<folder>/<stem>`` of each job, in the order of ``records``.
-        records: One ``_job_stats`` record per added job.
+    Args:
+        records: The ``_job_stats`` record of every job read, at least one.
+        totals: The ``[L, H]`` pad-ratio sums and defined-row counts, each added over those jobs.
+        n_skipped: Number of jobs skipped because no manifest verified them.
     """
 
-    def __init__(self) -> None:
-        self.sums: Optional[np.ndarray] = None
-        self.counts: Optional[np.ndarray] = None
-        self.pad_total = 0
-        self.n_skipped = 0
-        self.n_v1 = 0
-        self.n_summary = 0
-        #: ``<folder>/<stem>`` of every job, in the order of ``records``.
-        self.labels: List[str] = []
-        #: One ``_job_stats`` record per job.
-        self.records: List[Dict[str, Any]] = []
+    def column(name: str) -> List[Any]:
+        return [record[name] for record in records]
 
-    def add(self, job: Mapping[str, Any], label: str, expected_heads: int, tp: int) -> None:
-        """Fold one loaded job into the arm.
-
-        Args:
-            job: Result of ``attention_analysis.load_capture`` (mass or summary).
-            label: Job origin (``<folder>/<stem>``), used in error messages.
-            expected_heads: Config head count; the joined job must match it exactly.
-            tp: Number of rank files joined into `job`, used in error messages.
-
-        Raises:
-            ValueError: If the head count differs from `expected_heads` (a rank is missing), or
-                the ``(layers, heads)`` shape differs from earlier jobs in this arm.
-        """
-        is_summary = job["kind"] == "summary"
-        # The head axis is axis 2 of the mass arrays [L, P, H, 4] and axis 1 of
-        # the summary arrays [L, H]; sum_entropy stands for the summary arrays.
-        heads_read = np.shape(job["sum_entropy"])[1] if is_summary else job["mass"].shape[2]
-        if heads_read != expected_heads:
-            raise ValueError(
-                f"{label}: the {tp} rank(s) hold {heads_read} heads in "
-                f"total, the config has {expected_heads}; a rank is missing"
-            )
-        # Design: the per-(layer, head) pad-ratio sum and defined-row count come from
-        # attention_analysis.pad_ratio_sums for both kinds. A summary job already holds
-        # them (summed on the box); a mass job reduces its rows to the same two arrays.
-        # Either way the arm pools sums and counts, so the two kinds mix freely.
-        job_sums, job_counts = attention_analysis.pad_ratio_sums(job)
-        if self.sums is None:
-            self.sums, self.counts = np.zeros_like(job_sums), np.zeros_like(job_counts)
-        elif self.sums.shape != job_sums.shape:
-            raise ValueError(
-                f"{label}: shape (L={job_sums.shape[0]}, H={job_sums.shape[1]}) differs from the "
-                f"arm's {self.sums.shape}"
-            )
-        self.sums += job_sums
-        self.counts += job_counts  # type: ignore[operator]
-        self.records.append(_job_stats(job, job_sums, job_counts))
-        self.labels.append(label)
-        self.n_summary += is_summary
-        self.n_v1 += not is_summary and job.get("prompt_entropy") is None
-        self.pad_total += int((np.asarray(job["classes"]) == attention_analysis.PAD_CLASS).sum())
-
-    def result(self) -> Optional[Dict[str, Any]]:
-        """Return the arm's statistics dict for ``read_captures``, or ``None`` if no jobs exist."""
-        if not self.records or self.sums is None or self.counts is None:
-            return None  # nothing read; any skips were already logged per folder
+    sums, counts = totals
+    total = int(counts.sum())
+    out: Dict[str, Any] = {
+        "jobs": len(records),
+        "pad_tokens_mean": sum(column("pad_tokens")) / len(records),
         # nan, not 0, where no query had a defined baseline (no pad token anywhere).
-        layer_head = attention_analysis.safe_divide(self.sums, self.counts)
-        total = int(self.counts.sum())
-        out: Dict[str, Any] = {
-            "jobs": len(self.records),
-            "pad_tokens_mean": self.pad_total / len(self.records),
-            "ratio_mean": float(self.sums.sum() / total) if total else float("nan"),
-            "ratio_layer_head": layer_head,
-            "skipped_unverified": self.n_skipped,
-            "prompt_entropy_v1_jobs": self.n_v1,
-            "summary_jobs": self.n_summary,
-            # One label per job, in the order of the ``<stat>_per_job`` lists below.
-            "job_labels": list(self.labels),
-        }
+        "ratio_mean": float(sums.sum() / total) if total else float("nan"),
+        "ratio_layer_head": attention_analysis.safe_divide(sums, counts),
+        "skipped_unverified": n_skipped,
+        "prompt_entropy_v1_jobs": sum(column("is_v1")),
+        "summary_jobs": sum(column("is_summary")),
+        # One label per job, in the order of the ``<stat>_per_job`` lists below.
+        "job_labels": column("label"),
+    }
 
-        def column(name: str) -> List[Any]:
-            return [record[name] for record in self.records]
-
-        # Every job counts once: mean over a job's positions, heads and layers first,
-        # then over jobs (the footnote's "mean per response"), not over pooled rows.
-        # The class split and the answer statistics appear only for an arm with at least one job
-        # that carries them; an arm of earlier captures keeps its key set.
-        n_split, n_answer = sum(column("has_split")), sum(column("has_answer"))
-        answer = ("prompt_entropy_answer",) if n_answer else ()
-        for stat in _ENTROPY_STATS + answer:
-            out[f"{stat}_mean"], out[f"{stat}_jobs"], sd = _mean_sd_over_jobs(column(stat))
-            out[f"{stat}_global_mean"] = _mean_sd_over_jobs(column(f"{stat}_global"))[0]
-            if stat in _ENTROPY_STATS:
-                out[f"{stat}_sd"] = sd
-                out[f"{stat}_window_mean"] = _mean_sd_over_jobs(column(f"{stat}_window"))[0]
-                out[f"{stat}_layer"] = _nanmean_columns(column(f"{stat}_layer"))
-        # Per key class: each job's own mean first, then the mean over the jobs defined there.
-        splits = [("prompt_entropy_by_class", n_split), ("prompt_entropy_by_class_answer", n_answer)]
-        for name in ("", "_global"):
-            out[f"mass{name}_mean"] = _nanmean_columns(column("mass" + name))
-            # The per-job values (NaN where undefined), for resampling (see ``entropy_ci``).
-            for stat in (*_ENTROPY_STATS, "ratio", *answer):
-                out[f"{stat}{name}_per_job"] = [float(v) for v in column(stat + name)]
-            for stat, n_jobs in splits:
-                if n_jobs:
-                    out[f"{stat}{name}_mean"] = _nanmean_columns(column(stat + name))
-                    out[f"{stat}{name}_per_job"] = [[float(v) for v in row] for row in column(stat + name)]
-        if n_split:
-            out["prompt_entropy_by_class_jobs"] = n_split
-        return out
+    # Every job counts once: mean over a job's positions, heads and layers first,
+    # then over jobs (the footnote's "mean per response"), not over pooled rows.
+    # The class split and the answer statistics appear only for an arm with at least one job
+    # that carries them; an arm of earlier captures keeps its key set.
+    n_split, n_answer = sum(column("has_split")), sum(column("has_answer"))
+    answer = ("prompt_entropy_answer",) if n_answer else ()
+    for stat in _ENTROPY_STATS + answer:
+        out[f"{stat}_mean"], out[f"{stat}_jobs"], sd = _mean_sd_over_jobs(column(stat))
+        out[f"{stat}_global_mean"] = _mean_sd_over_jobs(column(f"{stat}_global"))[0]
+        if stat in _ENTROPY_STATS:
+            out[f"{stat}_sd"] = sd
+            out[f"{stat}_window_mean"] = _mean_sd_over_jobs(column(f"{stat}_window"))[0]
+            out[f"{stat}_layer"] = _nanmean_columns(column(f"{stat}_layer"))
+    # Per key class: each job's own mean first, then the mean over the jobs defined there.
+    splits = [("prompt_entropy_by_class", n_split), ("prompt_entropy_by_class_answer", n_answer)]
+    for name in ("", "_global"):
+        out[f"mass{name}_mean"] = _nanmean_columns(column("mass" + name))
+        # The per-job values (NaN where undefined), for resampling (see ``entropy_ci``).
+        for stat in (*_ENTROPY_STATS, "ratio", *answer):
+            out[f"{stat}{name}_per_job"] = [float(v) for v in column(stat + name)]
+        for stat, n_jobs in splits:
+            if n_jobs:
+                values = column(stat + name)
+                out[f"{stat}{name}_mean"] = _nanmean_columns(values)
+                out[f"{stat}{name}_per_job"] = [[float(v) for v in row] for row in values]
+    if n_split:
+        out["prompt_entropy_by_class_jobs"] = n_split
+    return out
 
 
 def _job_layer_mass(job: Mapping[str, Any]) -> np.ndarray:
     """Return one job's mean attention mass per key class and layer as ``[L, 4]`` float64.
 
-    A mass job averages ``mass`` (``[L, P, H, 4]``) over rows and heads using float64
-    accumulation without copying the full array to float64; a summary job divides ``sum_mass``
-    (``[L, H, 4]``, summed over rows) by ``rows`` and averages over heads. Both yield the mean
-    over ``(row, head)`` pairs per layer, so a plain mean over layers is the job's pooled mean.
-
-    Returns:
-        Array of shape ``[L, 4]`` float64, filled with NaN when the job has no response rows (or
-        no heads in mass mode).
+    The mean is over ``(row, head)`` pairs, so a plain mean over layers is the job's pooled mean.
+    It is NaN when the job has no response rows (or no heads in mass mode).
     """
-    if job.get("kind") == "summary":
+    if job["kind"] == "summary":
         sum_mass = np.asarray(job["sum_mass"], dtype=np.float64)
-        rows = int(job["rows"])
-        if rows == 0:
+        if job["rows"] == 0:
             return np.full((sum_mass.shape[0], sum_mass.shape[-1]), np.nan)
-        return (sum_mass / rows).mean(axis=1)
+        return (sum_mass / job["rows"]).mean(axis=1)
     mass = np.asarray(job["mass"])
-    if mass.shape[1] == 0 or mass.shape[2] == 0:
-        return np.full((mass.shape[0], mass.shape[-1]), np.nan)
+    if 0 in mass.shape[1:3]:
+        return np.full((mass.shape[0], mass.shape[3]), np.nan)
     # float64 accumulation without a float64 copy of the whole array.
     return mass.mean(axis=(1, 2), dtype=np.float64)
 
@@ -4851,17 +4625,27 @@ def _earliest_run_dirs(base: Path, arm: str) -> Iterator[Path]:
 
 
 def _read_folder(
-    stats: _ArmStats, mirror_root: Path, run_dir: Path, study: str, require_verified: bool, expected_heads: int
-) -> None:
-    """Load every verified job in `run_dir` into `stats`.
+    records: List[Dict[str, Any]],
+    totals: List[np.ndarray],
+    mirror_root: Path,
+    run_dir: Path,
+    study: str,
+    require_verified: bool,
+    expected_heads: int,
+) -> int:
+    """Add every verified job in `run_dir` to its arm's `records` and `totals` (see ``_arm_stats``).
 
     When `require_verified` is True, a job must appear with ``status == "verified"`` in at least
-    one ``manifest--*.json`` in `run_dir`; unverified jobs are skipped, counted in
-    ``stats.n_skipped``, and reported with one WARNING per folder.
+    one ``manifest--*.json`` in `run_dir`; unverified jobs are skipped and reported with one
+    WARNING per folder.
+
+    Returns:
+        Number of skipped jobs.
 
     Raises:
         ValueError: If a manifest is invalid JSON or lacks expected entries, a job's rank files
-            are not exactly ``0..tp-1``, or ``_ArmStats.add`` rejects the job.
+            are not exactly ``0..tp-1``, its head count is not `expected_heads` (a rank is
+            missing), or its ``(layers, heads)`` shape differs from the arm's earlier jobs.
     """
     files = _STUDY_FILES[study]
     ranks: Dict[Tuple[int, ...], Tuple[str, set]] = {}  # the numbers of a stem -> (stem, its ranks)
@@ -4881,20 +4665,42 @@ def _read_folder(
     units = [ranks[numbers] for numbers in sorted(ranks)]
     unverified = [stem for stem, _ranks in units if require_verified and stem not in verified]
     if unverified:
-        stats.n_skipped += len(unverified)
         logging.warning(
             f"attention_replay: {run_dir}: skipping {len(unverified)} job(s) no manifest "
             f"records as verified: {', '.join(unverified)}"
         )
     rel = run_dir.relative_to(mirror_root).as_posix() + "/"
+    # The mirror as both the store and the client that ``load_capture`` reads.
+    store = SimpleNamespace(
+        bucket="local-mirror",
+        _client=lambda: store,
+        get_object=lambda Bucket, Key: {"Body": io.BytesIO((mirror_root / Key).read_bytes())},
+    )
     for stem, rank_set in units:
         if stem in unverified:
             continue
         tp = len(rank_set)
         if rank_set != set(range(tp)):
             raise ValueError(f"{run_dir}/{stem}: ranks {sorted(rank_set)} are not exactly 0..{tp - 1}")
-        job = attention_analysis.load_capture(_MirrorStore(mirror_root), rel, stem, tp)
-        stats.add(job, f"{run_dir}/{stem}", expected_heads, tp)
+        job = attention_analysis.load_capture(store, rel, stem, tp)
+        heads_read = np.shape(job["sum_entropy"])[1] if job["kind"] == "summary" else job["mass"].shape[2]
+        if heads_read != expected_heads:
+            raise ValueError(
+                f"{run_dir}/{stem}: the {tp} rank(s) hold {heads_read} heads in "
+                f"total, the config has {expected_heads}; a rank is missing"
+            )
+        sums, counts = attention_analysis.pad_ratio_sums(job)
+        if not totals:
+            totals += np.zeros_like(sums), np.zeros_like(counts)
+        elif totals[0].shape != sums.shape:
+            raise ValueError(
+                f"{run_dir}/{stem}: shape (L={sums.shape[0]}, H={sums.shape[1]}) differs from the "
+                f"arm's {totals[0].shape}"
+            )
+        totals[0] += sums
+        totals[1] += counts
+        records.append(_job_stats(job, f"{run_dir}/{stem}", sums, counts))
+    return len(unverified)
 
 
 def read_captures(
@@ -4915,18 +4721,12 @@ def read_captures(
         <mirror_root>/deduction/horn/<model>/<rung>/<arm>/s<seed>.rep<rep>.r<rank>.npz
 
     Files are grouped per run folder and stem; ``tp`` is the rank count, which must be exactly
-    ``0..tp-1``. Each job is loaded via ``attention_analysis.load_capture`` and reduced via
-    ``_ArmStats``. The joined head count (axis 2 of ``mass``, axis 1 of ``sum_entropy``) must
-    equal the config's head count so a missing top rank is caught. Mass and summary jobs may be
-    mixed within one arm.
+    ``0..tp-1``. The joined head count must equal the config's so a missing top rank is caught.
+    Mass and summary jobs may be mixed within one arm.
 
     For induction, when multiple ``<arm>--<stamp>`` folders exist under one ``seed=<s>``, only
     the lexicographically smallest stamp is read (later ones are logged at INFO); ``.superseded``
     markers do not exist in the mirror and are not checked.
-
-    When `require_verified` is True, a job is read only if some ``manifest--<stamp>.json`` in its
-    folder lists ``status == "verified"`` (matched by ``mark_index`` for induction, ``job_id`` for
-    deduction). Unverified jobs are skipped, counted, and reported with one WARNING per folder.
 
     Args:
         model_key: Roster key.
@@ -4939,68 +4739,48 @@ def read_captures(
             returns ``{}`` when none exists.
         config: Parsed ``config.json`` for the expected head count. Defaults to
             ``load_model_config(model_key)[0]``, which may download when unvendored.
-        require_verified: Whether to read only manifest-verified jobs.
+        require_verified: Whether to read a job only if some ``manifest--<stamp>.json`` in its
+            folder lists it as ``"verified"`` (matched by ``mark_index`` for induction, ``job_id``
+            for deduction). Skipped jobs are counted and reported with one WARNING per folder.
 
     Returns:
-        Mapping of arm name to statistics dict (arms with no read jobs are omitted):
+        Mapping of arm name to statistics dict (arms with no read jobs are omitted). Every
+        statistic is reduced per job first ("mean per response"), pooling its defined rows over
+        the selected layers; jobs where it is undefined are NaN and left out of the mean over
+        jobs. Its keys are ``<stat><layers><reduction>``:
 
-        * ``jobs``: Number of jobs read.
-        * ``pad_tokens_mean``: Mean class-1 token count per job.
-        * ``ratio_mean``: Pad-mass ratio pooled over all defined rows, layers, heads, and jobs
-          (longer completions weigh more; NaN when no pad token exists, such as default deduction
-          classes without ``label_added_lines``).
-        * ``ratio_layer_head``: ``[L, H]`` mean pad ratio over queries and jobs.
-        * ``skipped_unverified``: Count of jobs skipped because no manifest verified them.
-        * ``prompt_entropy_v1_jobs``: Count of version-1 mass jobs (missing ``prompt_entropy``;
-          excluded from prompt-entropy means and counts, ``entropy`` still read).
-        * ``summary_jobs``: Count of summary-mode jobs read.
-        * ``job_labels``: Job labels aligned with all ``*_per_job`` lists.
+        * ``<layers>``: ``""`` (all layers), ``_global`` (``sliding_window == 0``) or ``_window``
+          (``sliding_window > 0``).
+        * ``<reduction>``: ``_mean`` (over jobs), ``_per_job`` (one value per job in
+          ``job_labels`` order, for resampling as in ``entropy_ci``), and over all layers only
+          ``_jobs`` (jobs with a defined value), ``_sd`` (sample sd over jobs, NaN for fewer than
+          2) and ``_layer`` (``[L]`` mean over jobs).
 
-        Entropies (``s`` in ``prompt_entropy`` over renormalised prompt keys excluding sink, and
-        ``entropy`` over the whole row) are reduced per job first ("mean per response") by
-        pooling ``sum(mean_l * count_l) / sum(count_l)`` across selected layers with
-        ``count_l > 0``, then averaged over jobs (NaN skipped):
+        The statistics:
 
-        * ``<s>_mean``, ``<s>_global_mean``, ``<s>_window_mean``: Mean over jobs for all layers,
-          global layers (``sliding_window == 0``), and windowed layers (``sliding_window > 0``).
-          Missing ``sliding_window`` gives NaN for global and window.
-        * ``<s>_layer``: ``[L]`` float64 per-layer mean across jobs.
-        * ``<s>_jobs``: Count of jobs with a defined all-layer mean.
-        * ``<s>_sd``: Sample sd (``ddof=1``) over jobs' all-layer means (NaN if fewer than 2).
+        * ``prompt_entropy`` (over renormalised prompt keys excluding sink) and ``entropy`` (over
+          the whole row): every key above, except ``_window_per_job``.
+        * ``mass``: ``[4]`` attention mass by key class (0 informative prompt, 1 pad, 2
+          template/whitespace, 3 response); ``_mean`` only, all and global layers.
+        * ``ratio``: Pad-mass ratio; ``_per_job`` for all and global layers. ``ratio_mean`` and
+          ``ratio_layer_head`` (``[L, H]``) instead pool all defined rows of the arm (longer
+          completions weigh more; NaN when no pad token exists, such as default deduction classes
+          without ``label_added_lines``).
+        * ``prompt_entropy_answer``: Prompt entropy of the answer rows (class 4); ``_mean`` and
+          ``_per_job`` for all and global layers, and ``_jobs``. Only if a job has answer rows
+          (a version-4 summary with ``rows_answer > 0``, or mass with class 4 in ``classes``).
+        * ``prompt_entropy_by_class`` and ``prompt_entropy_by_class_answer``: ``[3]`` split of the
+          two by prompt key class; ``_mean`` and ``_per_job`` for all and global layers. The first
+          appears only if a job is a version-4 summary, with ``_jobs`` counting those; the second
+          appears with ``prompt_entropy_answer`` and is NaN for mass jobs.
 
-        Attention mass by key class (0 informative prompt, 1 pad, 2 template/whitespace,
-        3 response), mean per response first:
+        A missing ``sliding_window`` counts all layers as global for ``mass`` and ``ratio``, and
+        gives NaN for the global and window values of the others.
 
-        * ``mass_mean``, ``mass_global_mean``: ``[4]`` float64 means over all layers and global
-          layers (missing ``sliding_window`` treats all layers as global).
-
-        Per-job lists in ``job_labels`` order (for resampling, e.g. ``entropy_ci``):
-
-        * ``<s>_per_job``, ``<s>_global_per_job``: Per-job entropy means.
-        * ``ratio_per_job``, ``ratio_global_per_job``: Per-job pooled pad ratios (missing
-          ``sliding_window`` treats all layers as global).
-
-        Prompt-entropy class split (present only if at least one version-4 summary job exists):
-
-        * ``prompt_entropy_by_class_per_job``, ``prompt_entropy_by_class_global_per_job``:
-          ``[3]`` float lists per job (NaN triples when absent or undefined).
-        * ``prompt_entropy_by_class_mean``, ``prompt_entropy_by_class_global_mean``: ``[3]``
-          float64 means over defined jobs.
-        * ``prompt_entropy_by_class_jobs``: Count of jobs carrying the split.
-
-        Answer-row prompt entropy (class-4 tokens; present only if at least one job has answer
-        rows: version-4 summary with ``rows_answer > 0`` or mass with class 4 in ``classes``):
-
-        * ``prompt_entropy_answer_per_job``, ``prompt_entropy_answer_global_per_job``: Per-job
-          floats.
-        * ``prompt_entropy_answer_mean``, ``prompt_entropy_answer_global_mean``: Means over
-          defined jobs.
-        * ``prompt_entropy_answer_jobs``: Count of jobs with a defined all-layer answer value.
-        * ``prompt_entropy_by_class_answer_per_job``,
-          ``prompt_entropy_by_class_answer_global_per_job``,
-          ``prompt_entropy_by_class_answer_mean``,
-          ``prompt_entropy_by_class_answer_global_mean``: Class split over answer rows (NaN for
-          mass jobs).
+        Per arm: ``jobs`` (read), ``pad_tokens_mean`` (class-1 tokens per job),
+        ``skipped_unverified``, ``prompt_entropy_v1_jobs`` (version-1 mass jobs: no
+        ``prompt_entropy``, but they count for ``entropy``), ``summary_jobs`` and ``job_labels``
+        (``<folder>/<stem>``).
 
     Raises:
         ValueError: If ranks are not ``0..tp-1``, head count differs from config, layer/head
@@ -5044,15 +4824,16 @@ def read_captures(
             arms = [a for a in bt.HORN_ARMS if a in found] + sorted(found - set(bt.HORN_ARMS))
         run_dirs = {arm: [rung_dir / arm] for arm in arms if (rung_dir / arm).is_dir()}
 
-    # Phase 2: reduce every arm's verified jobs with one accumulator per arm.
+    # Phase 2: reduce every arm's verified jobs.
     out: Dict[str, Dict[str, Any]] = {}
     for arm, folders in run_dirs.items():
-        stats = _ArmStats()
+        records: List[Dict[str, Any]] = []
+        totals: List[np.ndarray] = []
+        n_skipped = 0
         for run_dir in folders:
-            _read_folder(stats, mirror, run_dir, study, require_verified, expected_heads)
-        arm_result = stats.result()
-        if arm_result is not None:
-            out[arm] = arm_result
+            n_skipped += _read_folder(records, totals, mirror, run_dir, study, require_verified, expected_heads)
+        if records:  # any skips were already logged per folder
+            out[arm] = _arm_stats(records, totals, n_skipped)
     return out
 
 

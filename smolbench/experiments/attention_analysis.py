@@ -53,19 +53,10 @@ from smolbench.experiments.attention import (
 #: contract's class encoding (0 info, 1 pad, 2 other whitespace, 3 completion).
 PAD_CLASS: int = 1
 
-#: Head axis of every per-rank array that is concatenated: 2 in the ``[L, P, H_local, ...]``
-#: arrays of mass mode, 1 in the ``[L, H_local, ...]`` sums of summary mode. Any other array
-#: of a rank is the job's own and is taken from rank 0.
-_HEAD_AXES: Dict[str, int] = {
-    "mass": 2,
-    "entropy": 2,
-    "sink": 2,
-    "prompt_entropy": 2,
-    **{name: 1 for name in (*SUMMARY_ARRAYS, *SUMMARY_V4_ARRAYS) if name != "rows"},
-}
-#: The values every rank of one job must agree on.
+#: The values every rank of one job must agree on; the joined job takes them from rank 0. Every
+#: other array holds the rank's own heads and is concatenated.
 _SHARED_FIELDS: Tuple[str, ...] = (
-    "rows", "classes", "query_start", "layers", "rows_answer", "sliding_window",
+    "kind", "rows", "classes", "query_start", "layers", "rows_answer", "sliding_window",
 )
 #: The 0-d arrays, read as ints; an error about one quotes both ranks' values.
 _SCALAR_FIELDS: Tuple[str, ...] = ("rows", "query_start", "rows_answer")
@@ -80,7 +71,7 @@ def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> Dict[str, Any]:
     if kind == "summary":
         version_4 = (*SUMMARY_V4_ARRAYS, "rows_answer")
         present = [name for name in version_4 if name in npz]
-        if present and len(present) < len(version_4):
+        if 0 < len(present) < len(version_4):
             raise ValueError(
                 f"rank {rank} of job {job_id!r} holds only part of the version-4 summary arrays"
             )
@@ -90,7 +81,7 @@ def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> Dict[str, Any]:
         names = ["mass", "entropy", "sink"] + (["prompt_entropy"] if "prompt_entropy" in npz else [])
     names += ["classes", "query_start", "layers"]
     names += ["sliding_window"] if "sliding_window" in npz else []
-    arrays = {name: npz[name] for name in names}
+    arrays = {"kind": kind, **{name: npz[name] for name in names}}
     for name in _SCALAR_FIELDS:
         if name in arrays:
             arrays[name] = int(arrays[name])
@@ -158,7 +149,6 @@ def load_capture(store: Any, prefix: str, job_id: str, tp: int) -> Dict[str, Any
     # and the ``tp`` reads here are one logical read of one job.
     client = store._client()
     ranks: List[Dict[str, Any]] = []
-    kind = ""
     for rank in range(tp):
         key = rank_keys(f"{prefix}{job_id}.npz", rank)[0]
         # No try/except: a missing rank propagates the store's own error.
@@ -166,17 +156,17 @@ def load_capture(store: Any, prefix: str, job_id: str, tp: int) -> Dict[str, Any
         # ``np.load`` is lazy, so _read_rank pulls every wanted array out of this one body.
         npz = np.load(io.BytesIO(body))
         # A rank is a summary rank iff it holds ``sum_entropy``; mass ranks never do.
-        rank_kind = "summary" if "sum_entropy" in npz else "mass"
+        kind = "summary" if "sum_entropy" in npz else "mass"
         # Kind first: a mass rank beside a summary rank shares none of its arrays.
-        if ranks and rank_kind != kind:
+        if ranks and kind != ranks[0]["kind"]:
             raise ValueError(
-                f"rank {rank} of job {job_id!r} is a {rank_kind} capture but rank 0 "
-                f"is a {kind} capture: the ranks come from different captures, "
+                f"rank {rank} of job {job_id!r} is a {kind} capture but rank 0 "
+                f"is a {ranks[0]['kind']} capture: the ranks come from different captures, "
                 "refusing to concatenate their heads"
             )
-        kind = rank_kind
         arrays = _read_rank(npz, kind, rank, job_id)
-        first = ranks[0] if ranks else arrays
+        ranks.append(arrays)
+        first = ranks[0]
         # A different array set is another capture version; then the values.
         differing = sorted(arrays.keys() ^ first.keys()) or [
             name for name in _SHARED_FIELDS
@@ -192,17 +182,17 @@ def load_capture(store: Any, prefix: str, job_id: str, tp: int) -> Dict[str, Any
                 f"rank {rank} of job {job_id!r} disagrees about {details}: "
                 "the ranks captured different jobs, refusing to concatenate their heads"
             )
-        ranks.append(arrays)
 
     # Rank order is list order, so a plain concatenate reproduces the model's
     # own head numbering. Dtypes are preserved (no ``astype``) by design.
-    joined: Dict[str, Any] = {"kind": kind}
-    for name, value in ranks[0].items():
-        joined[name] = (
-            np.concatenate([r[name] for r in ranks], axis=_HEAD_AXES[name])
-            if name in _HEAD_AXES else value
-        )
-    if kind == "mass":
+    is_mass = ranks[0]["kind"] == "mass"
+    head_axis = 2 if is_mass else 1  # ``[L, P, H, ...]`` rows or ``[L, H, ...]`` sums
+    joined = {
+        name: value if name in _SHARED_FIELDS
+        else np.concatenate([r[name] for r in ranks], axis=head_axis)
+        for name, value in ranks[0].items()
+    }
+    if is_mass:
         joined.setdefault("prompt_entropy", None)
     joined.setdefault("sliding_window", None)
     return joined
@@ -409,30 +399,22 @@ def whitespace_ratio(mass: np.ndarray, classes: np.ndarray, query_start: int) ->
         raise ValueError(f"mass must be 4-d [L, P, H, C], got ndim {mass.ndim}")
 
     classes = np.asarray(classes)
-    n_queries = mass.shape[1]
-    needed = query_start + n_queries
+    needed = query_start + mass.shape[1]
     # Checked BEFORE the cumsum is sliced: a short ``classes`` would otherwise
-    # slice down to fewer than P baselines and surface as an opaque broadcast
-    # error instead of naming the two lengths that actually disagree.
+    # surface as an opaque broadcast error instead of naming the two lengths.
     if classes.shape[0] < needed:
         raise ValueError(
             f"classes covers {classes.shape[0]} positions but the array carries queries "
             f"up to {needed - 1}, needing {needed}"
         )
 
-    # ``cum[j]`` = pad tokens in ``classes[: j + 1]``, so the baseline's
-    # numerator for query p is simply ``cum[p]`` -- one cumsum for all queries.
-    cum = np.cumsum(classes == PAD_CLASS)
-    n_pad = cum[query_start:needed].astype(np.float64)
-    context_len = np.arange(query_start, needed, dtype=np.float64) + 1.0
-    baseline = n_pad / context_len
-
-    # Broadcast the per-query baseline over layers and heads.
-    baseline = baseline.reshape(1, n_queries, 1)
-    observed = mass[..., PAD_CLASS]
+    # ``cumsum[p]`` counts the pad tokens in ``classes[: p + 1]``: one cumsum for all queries.
+    n_pad = np.cumsum(classes == PAD_CLASS)[query_start:needed]
+    baseline = n_pad / (np.arange(query_start, needed, dtype=np.float64) + 1.0)
+    baseline = baseline.reshape(1, mass.shape[1], 1)
 
     # float16 in -> float32 out: the ratio is what gets averaged, and nan (the
     # undefined-baseline marker) must be representable in the result dtype.
     out_dtype = np.result_type(mass.dtype, np.float32)
     with np.errstate(divide="ignore", invalid="ignore"):  # no warning for a signalling nan in ``mass``
-        return safe_divide(observed, baseline, out_dtype)
+        return safe_divide(mass[..., PAD_CLASS], baseline, out_dtype)

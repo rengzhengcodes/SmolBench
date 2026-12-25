@@ -246,7 +246,7 @@ class AttentionRun(RunModel):
 
 
 def _print_plan(model: str, results_root: Path, s3_uri: str, serve: Dict[str, object],
-                **kwargs: object) -> int:
+                **kwargs: object) -> None:
     """Print the offline plan, its errors, and the serve settings without building an AWS client.
 
     A setting rejected by ``attention_replay.serve_settings`` raises ``ValueError`` before the
@@ -256,9 +256,6 @@ def _print_plan(model: str, results_root: Path, s3_uri: str, serve: Dict[str, ob
         serve: ``fill``, ``gate_tol``, ``execute_model_timeout_s``, and
             ``gpu_memory_utilization`` keywords for ``attention_replay.serve_settings``.
         **kwargs: Planning keywords for ``attention_replay.plan_replay``.
-
-    Returns:
-        Process exit code (``EXIT_OK``).
     """
     plan = ar.plan_replay(results_root, [model], s3_uri=s3_uri, **kwargs)[model]
     print(plan.summary())
@@ -276,13 +273,12 @@ def _print_plan(model: str, results_root: Path, s3_uri: str, serve: Dict[str, ob
     print(f"  fill: {settings['fill']}")
     print(f"  GPU memory share: {settings['gpu_memory_utilization']}")
     print("plan only: nothing was launched (pass --approved to run it)")
-    return EXIT_OK
 
 
-def _print_report(model: str, report: "ar.ReplayReport") -> None:
+def _print_report(report: "ar.ReplayReport") -> None:
     """Print report counts, per-arm over-context counts, and the first failures."""
     print(
-        f"{model}: {len(report.verified)} verified, {len(report.failed)} failed, "
+        f"{report.model}: {len(report.verified)} verified, {len(report.failed)} failed, "
         f"{len(report.audit_failures)} failed the audit, {len(report.skipped_existing)} already stored, "
         f"{len(report.partial)} partial, {len(report.manifests)} manifests, "
         f"{len(report.not_sent)} not sent"
@@ -306,30 +302,25 @@ def _print_report(model: str, report: "ar.ReplayReport") -> None:
         print("  manifest error:", report.manifest_error)
 
 
-def _write_report(report: "ar.ReplayReport", report_dir: Path, kind: str = "report",
-                  study: str = "induction") -> Path:
-    """Write the report JSON to ``<report_dir>/attention_<kind>[--horn]--<model>--<stamp>.json``.
+def _write_report(report: "ar.ReplayReport", report_dir: Path, kind: str) -> None:
+    """Write ``attention_<kind>--<model>--<stamp>.json`` and print its path.
 
-    Creates the file exclusively (mode ``"x"``) so a billed run's record is never overwritten.
-    The timestamp has microsecond precision.
+    Creates the file in `report_dir` exclusively (mode ``"x"``) so a billed run's record is
+    never overwritten. The timestamp has microsecond precision.
 
     Args:
-        kind: ``"report"`` for a capture run or ``"audit"`` for ``audit_only``.
-        study: Adds ``--horn`` after ``kind`` when ``"horn"``; induction names are unchanged.
-
-    Returns:
-        Path to the written report file.
+        kind: ``"report"`` for a capture run or ``"audit"`` for ``audit_only``, with ``--horn``
+            after it for the deduction study.
 
     Raises:
         FileExistsError: If the target file already exists.
     """
     report_dir.mkdir(parents=True, exist_ok=True)
-    infix = "--horn" if study == "horn" else ""
-    path = report_dir / f"attention_{kind}{infix}--{report.model}--{format_run_ts(utcnow())}.json"
+    path = report_dir / f"attention_{kind}--{report.model}--{format_run_ts(utcnow())}.json"
     with open(path, "x", encoding="utf-8") as handle:
         json.dump(dataclasses.asdict(report), handle, indent=2, sort_keys=True)
         handle.write("\n")
-    return path
+    print(f"report: {path}")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -349,10 +340,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """
     args, given = run_from_argv(AttentionRun, argv, switches=("--approved",))
     default_root, default_s3 = default_locations(args.smoke)
-    results_root = args.results_root if args.results_root is not None else default_root
+    results_root = args.results_root or default_root
     s3_uri = args.s3_uri if args.s3_uri is not None else default_s3
     # The mirror's parent is the results folder (it also holds horn/ and attention-v2/).
-    report_dir = args.report_dir if args.report_dir is not None else results_root.parent
+    report_dir = args.report_dir or results_root.parent
 
     # The keys carry the drivers' own keyword names, so each call is a list of names.
     def options(*names: str) -> Dict[str, object]:
@@ -360,7 +351,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # Keywords shared by plan, replay and audit.
     select = options("seeds", "capture_max_model_len", "label_added_lines", "label_answer_tokens", "job_ids")
+    kind = "audit" if args.audit_only else "report"
     if args.study == "horn":
+        kind += "--horn"
         select |= {
             "study": "horn",
             "horn_rows": args.horn_rows or results_root.parent / "horn" / f"{args.model}.jsonl",
@@ -376,15 +369,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.model, results_root, s3_uri,
                 arrays=args.audit_arrays, workers=args.audit_workers, **select,
             )
-            _print_report(args.model, report)
+            _print_report(report)
             print(f"  {report.not_captured} planned job(s) have no capture in the bucket")
-            print(f"report: {_write_report(report, report_dir, 'audit', args.study)}")
+            _write_report(report, report_dir, kind)
             # NOTE: as for a capture run, a manifest error or a partial job still exits 0 (both
             # are printed above and held in the report file); only a failed audit exits 3. After
             # a manifest error the audited jobs are not recorded: run the audit again.
             return EXIT_JOBS_FAILED if report.audit_failures else EXIT_OK
         if "--approved" not in given:
-            return _print_plan(args.model, results_root, s3_uri, serve, mode=args.mode, **select)
+            _print_plan(args.model, results_root, s3_uri, serve, mode=args.mode, **select)
+            return EXIT_OK
         try:
             report = ar.replay_model(
                 args.model, results_root, s3_uri,
@@ -403,14 +397,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # keep them, then report the incident. A failed write must not turn this
             # exit code into 1.
             print(f"error: {exc}", file=sys.stderr)
-            _print_report(args.model, exc.report)
+            _print_report(exc.report)
             try:
-                print(f"report: {_write_report(exc.report, report_dir, study=args.study)}")
+                _write_report(exc.report, report_dir, kind)
             except OSError as write_exc:
                 print(f"error: the report could not be written: {write_exc!r}", file=sys.stderr)
             return EXIT_SHUTDOWN_FAILED
-        _print_report(args.model, report)
-        print(f"report: {_write_report(report, report_dir, study=args.study)}")
+        _print_report(report)
+        _write_report(report, report_dir, kind)
         # NOTE: the exit rule counts failed, audit-failed and not-sent jobs (a dead engine
         # leaves the rest unsent, so they were not captured). A manifest error or a partial
         # job (a stored job missing a rank object) still exits 0; both are printed above and
