@@ -30,8 +30,12 @@ class BudgetRun(RunModel):
 # (MLP/MoE) carry no attention block -- neither holds KV.
 _HYBRID_KINDS = {"*": "full", "M": "linear", "-": "none", "E": "none"}
 
-# HF ``layer_types`` entries that are not full attention.
-_LAYER_TYPES = {"sliding_attention": "sliding", "linear_attention": "linear"}
+# HF ``layer_types`` entries.
+_LAYER_TYPES = {
+    "full_attention": "full",
+    "sliding_attention": "sliding",
+    "linear_attention": "linear",
+}
 
 
 def _text_config(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -48,6 +52,7 @@ def _layer_mix(cfg: Dict[str, Any]) -> List[str]:
     Raises:
         ValueError: If ``hybrid_override_pattern`` has the wrong length or
             contains unknown symbols.
+        KeyError: If ``layer_types`` contains an unknown entry.
     """
     n_layers = cfg["num_hidden_layers"]
     pattern = cfg.get("hybrid_override_pattern")
@@ -63,7 +68,7 @@ def _layer_mix(cfg: Dict[str, Any]) -> List[str]:
         return [_HYBRID_KINDS[ch] for ch in pattern]
     layer_types = cfg.get("layer_types")
     if isinstance(layer_types, list) and layer_types:
-        return [_LAYER_TYPES.get(t, "full") for t in layer_types]
+        return [_LAYER_TYPES[t] for t in layer_types]
     pattern = cfg.get("sliding_window_pattern")  # EXAONE: "LLLG", repeated over the layers
     if isinstance(pattern, str) and pattern:
         return ["sliding" if pattern[i % len(pattern)] == "L" else "full" for i in range(n_layers)]
@@ -112,14 +117,16 @@ def _latent(cfg: Dict[str, Any]) -> Optional[Tuple[str, int]]:
     replication. MLA is flagged by ``kv_lora_rank``. DeepSeek-V4's shared latent
     (K=V, ``head_dim + qk_rope_head_dim`` wide) is matched by label or structure
     so renamed releases retain the arithmetic.
+
+    Raises:
+        KeyError: If a config with a latent cache lacks ``qk_rope_head_dim``.
     """
-    rope = cfg.get("qk_rope_head_dim", 0)
     if cfg.get("kv_lora_rank") is not None:
-        return "MLA", cfg["kv_lora_rank"] + rope
+        return "MLA", cfg["kv_lora_rank"] + cfg["qk_rope_head_dim"]
     if cfg.get("model_type") == "deepseek_v4" or (
         cfg.get("num_key_value_heads") == 1 and cfg.get("qk_rope_head_dim") is not None
     ):
-        return "shared latent (K=V)", _layer_kv_shape(cfg)[1] + rope
+        return "shared latent (K=V)", _layer_kv_shape(cfg)[1] + cfg["qk_rope_head_dim"]
     return None
 
 
@@ -133,6 +140,9 @@ def kv_bytes(cfg: Dict[str, Any], ctx: int, tp: int = 1, naive: bool = False) ->
         tp: Tensor-parallel degree. Applied per layer because Gemma-4 blocks have
             different KV-head counts; can only raise the ``tp=1`` total.
         naive: If ``True``, use full-context GQA at model-level geometry.
+
+    Raises:
+        ValueError: If a layer is sliding and ``sliding_window`` is not set.
     """
     n_layers = cfg["num_hidden_layers"]
     latent = None if naive else _latent(cfg)
@@ -147,7 +157,9 @@ def kv_bytes(cfg: Dict[str, Any], ctx: int, tp: int = 1, naive: bool = False) ->
     blocks = [(None, n_layers)] if naive else [(k, 1) for k in _kv_layers(cfg)]
     for kind, count in blocks:
         kv_heads, dim = _layer_kv_shape(cfg, kind)
-        eff_ctx = min(ctx, window) if (kind == "sliding" and window) else ctx
+        if kind == "sliding" and not window:
+            raise ValueError("config has sliding layers but no sliding_window")
+        eff_ctx = min(ctx, window) if kind == "sliding" else ctx
         per_token = 2 * kv_heads * dim * BYTES_BF16
         total += per_token * eff_ctx * count * max(1, tp / kv_heads)
     return int(total)
@@ -178,7 +190,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     print(f"{'model':<28}{'naive GB':>10}{'actual GB':>11}{'@spec tp':>10}   notes")
     for model in sorted(raw):
         cfg = _text_config(raw[model])
-        tp = EC2_DEPLOY_SPECS.get(model, {}).get("tp", 1)
+        tp = EC2_DEPLOY_SPECS[model].get("tp", 1)
         naive = kv_bytes(cfg, ctx, tp=1, naive=True) / gib
         actual = kv_bytes(cfg, ctx, tp=1) / gib
         at_tp = kv_bytes(cfg, ctx, tp=tp) / gib

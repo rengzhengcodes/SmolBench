@@ -1,5 +1,6 @@
 """Pin roster KV@131k figures from ``arch_configs_raw.json``."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -42,6 +43,13 @@ def test_hybrid_pattern_bills_only_attention_layers(model: str, attention: int) 
     assert _kv_gb(model) == pytest.approx(_kv_gb(model, naive=True) * share, rel=1e-6)
 
 
+@pytest.mark.parametrize("window", [{}, {"sliding_window": None}, {"sliding_window": 0}])
+def test_kv_bytes_refuses_a_sliding_layer_without_a_window(window: dict) -> None:
+    cfg = {k: v for k, v in kvb._text_config(RAW["gemma-4-12b"]).items() if k != "sliding_window"}
+    with pytest.raises(ValueError, match="no sliding_window"):
+        kvb.kv_bytes({**cfg, **window}, CTX)
+
+
 def test_gemma_global_layers_use_their_own_head_geometry() -> None:
     cfg, e2b = (kvb._text_config(RAW[m]) for m in ("gemma-4-12b", "gemma-4-e2b"))
     assert kvb._layer_kv_shape(cfg, "sliding") == (8, 256)
@@ -71,11 +79,31 @@ def test_sliding_window_pattern_alone_gives_the_layer_types_mix(model: str) -> N
     assert by_pattern == kvb._layer_mix(cfg)
 
 
+def test_layer_mix_refuses_an_unknown_layer_type() -> None:
+    with pytest.raises(KeyError, match="mamba"):
+        kvb._layer_mix({"num_hidden_layers": 2, "layer_types": ["full_attention", "mamba"]})
+
+
 def test_only_the_v4_rungs_are_shared_latents() -> None:
     notes = {m: (kvb._latent(kvb._text_config(raw)) or [None])[0] for m, raw in RAW.items()}
     assert {m for m, note in notes.items() if note == "shared latent (K=V)"} == {
         "deepseek-v4-pro", "deepseek-v4-flash"}
     assert {m for m, note in notes.items() if note == "MLA"} == {"deepseek-v3.1", "glm-4.7-flash"}
+
+
+@pytest.mark.parametrize("model", ["deepseek-v3.1", "deepseek-v4-pro"])
+def test_latent_refuses_a_config_without_the_rope_width(model: str) -> None:
+    cfg = {k: v for k, v in kvb._text_config(RAW[model]).items() if k != "qk_rope_head_dim"}
+    with pytest.raises(KeyError, match="qk_rope_head_dim"):
+        kvb._latent(cfg)
+
+
+def test_main_refuses_a_model_without_a_deploy_spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    configs = tmp_path / "arch_configs_raw.json"
+    configs.write_text(json.dumps({"no-such-model": RAW["glm-4.7"]}))
+    monkeypatch.setattr(kvb, "_CONFIGS", configs)
+    with pytest.raises(KeyError, match="no-such-model"):
+        kvb.main([])
 
 
 def test_tp_and_attention_kind() -> None:

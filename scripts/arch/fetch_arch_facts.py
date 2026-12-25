@@ -2,8 +2,9 @@
 
 Uses deploy-spec revision pins so moving branch tips cannot alter audited KV
 figures; config wins over model cards because it matches served weights.
-Retains pinned and resolved SHAs to detect moved or deleted pins. ``check: true``
-writes nothing on a mismatch, preserving prior audit files.
+Retains pinned and resolved SHAs to detect moved or deleted pins. A failed
+config fetch, or a mismatch under ``check: true``, writes nothing, preserving
+prior audit files.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 # Use the documented API to resolve revision pins to commit SHAs.
 from huggingface_hub import HfApi, hf_hub_download
-from huggingface_hub.errors import EntryNotFoundError
+from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from smolbench.experiments.run_config import RunModel, run_from_argv
@@ -190,8 +191,8 @@ def _fetch(
     the roster sweep.
 
     Returns:
-        ``(payload, resolved_revision, error)``; absent files return
-        ``"absent"`` as the error.
+        ``(payload, resolved_revision, error)``; files absent from the Hub
+        return ``"absent"`` as the error.
     """
     path = payload = None
     try:
@@ -200,9 +201,13 @@ def _fetch(
         # Delay metadata lookup so import stays offline and 404s stay clear.
         resolved_revision = HfApi().repo_info(repo_id=repo, revision=revision).sha
     except Exception as exc:  # noqa: BLE001 -- report, never abort the sweep
-        # Covers both hub 404s and local-cache misses.
         # Only a failed download counts: repo_info can raise the same class.
-        if path is None and isinstance(exc, EntryNotFoundError):
+        # A cache miss without a network is an outage, not an absent file.
+        if (
+            path is None
+            and isinstance(exc, EntryNotFoundError)
+            and not isinstance(exc, LocalEntryNotFoundError)
+        ):
             return None, None, "absent"
         # Keep payload so cross_check can report the missing revision.
         return payload, None, f"{type(exc).__name__}: {exc}"
@@ -345,6 +350,9 @@ def cross_check(facts: Dict[str, Any]) -> List[str]:
 
     Returns:
         Problem descriptions, empty when all checks pass.
+
+    Raises:
+        KeyError: If a fixture row lacks one of the four fields.
     """
     problems: List[str] = []
 
@@ -373,9 +381,9 @@ def cross_check(facts: Dict[str, Any]) -> List[str]:
                 "num_key_value_heads",
                 "max_position_embeddings",
             ):
-                if merged.get(field) != expected.get(field):
+                if merged.get(field) != expected[field]:
                     problems.append(
-                        f"{spec_key}.{field}: fixture={expected.get(field)!r} "
+                        f"{spec_key}.{field}: fixture={expected[field]!r} "
                         f"fetched={merged.get(field)!r}"
                     )
 
@@ -422,6 +430,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"cross-check vs tests/fixtures/roster_configs.json: all {len(bundle['facts'])} agree"
         )
 
+    if failures:
+        print(f"FAILED to fetch: {failures}")
+        return 1
+
     _RAW_PATH.write_text(
         json.dumps(bundle["raw"], sort_keys=True, separators=(",", ":")) + "\n"
     )
@@ -442,12 +454,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         facts_display, raw_display = _FACTS_PATH, _RAW_PATH
     print(
         f"\nwrote {facts_display} and {raw_display} "
-        f"({len(bundle['facts']) - len(failures)}/{len(bundle['facts'])} ok)"
+        f"({len(bundle['facts'])}/{len(bundle['facts'])} ok)"
     )
-    if failures:
-        print(f"FAILED to fetch: {failures}")
-
-    return 1 if failures else 0
+    return 0
 
 
 if __name__ == "__main__":
