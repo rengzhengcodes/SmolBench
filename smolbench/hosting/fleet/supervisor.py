@@ -9,6 +9,7 @@ part of a model's run). Nothing in this package loads a dotenv file or imports
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import subprocess
@@ -63,6 +64,11 @@ class ChildRun:
         return self.log_dir / f"{self.key}.log"
 
     @property
+    def separator(self) -> str:
+        """Line that `launch` logs before each child, without its newline."""
+        return f"==== smolbench fleet: launch of {self.key} ===="
+
+    @property
     def terminal(self) -> bool:
         """Whether this run halted or completed.
 
@@ -90,12 +96,15 @@ class ChildRun:
         """Start the child, appending to its log.
 
         Appending preserves earlier failure evidence and the healthy-serve line
-        the family gate checks.
+        the family gate checks. The separator marks where this launch begins.
         """
         self.pending_relaunch_at = None
         argv = self.job.argv
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        with self.log.open("ab") as sink:
+        # Unbuffered: the separator is in the file before the child writes, and
+        # closing the log has nothing left to flush.
+        with self.log.open("ab", buffering=0) as sink:
+            self._mark_launch(sink)
             # No `with` on the child: it outlives this block, and poll() owns
             # it.
             self.proc = subprocess.Popen(
@@ -108,6 +117,26 @@ class ChildRun:
         logging.info(
             "%s: launched pid %s: %s", self.key, self.proc.pid, " ".join(argv)
         )
+
+    def _mark_launch(self, sink: io.RawIOBase) -> None:
+        """Write the separator, warning if the log does not take all of it.
+
+        A full disk must not stop the launch. Without this separator the readers
+        start at an earlier one, or judge the whole window as they did before
+        separators existed.
+        """
+        line = f"{self.separator}\n".encode()
+        try:
+            written = sink.write(line)
+        except OSError as error:
+            logging.warning(
+                "%s: no launch separator in %s: %s", self.key, self.log, error
+            )
+            return
+        if written != len(line):
+            logging.warning(
+                "%s: launch separator cut short in %s", self.key, self.log
+            )
 
     def _log_end(self) -> tuple[str, bool]:
         """Return the log's end and whether it starts past the log's first byte.
@@ -133,12 +162,26 @@ class ChildRun:
         """Return the log's last `n` characters, or `""` if it is unreadable."""
         return self._log_end()[0][-n:]
 
+    def since_launch(self, window: str) -> str:
+        """Return the part of a log window after the last launch separator.
+
+        The last launch wrote it, unless a child of an earlier launch or of a
+        second supervisor still writes to this log: nothing tells those apart.
+        It is the whole window if that holds no separator: the launch began
+        before the window, or an older version, which wrote none, launched it.
+        A launch whose separator the log did not take is read together with the
+        launch before it.
+        """
+        # Not matched as a whole line: a killed child can leave a partial line
+        # before the separator, and `tail` drops the last newline.
+        return window.rpartition(self.separator)[2]
+
     def exit_evidence(self) -> str:
-        """Return the log text for the restart policy.
+        """Return the last launch's part of the log's last 40 lines.
 
         The restart policy classifies a dead child by this text.
         """
-        return self.tail()
+        return self.since_launch(self.tail())
 
 
 class Supervisor:

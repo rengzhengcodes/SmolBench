@@ -439,6 +439,21 @@ def selected_models() -> tuple[str, ...]:
     return tuple(m for m in MODELS if m in keys)
 
 
+def _report_complete(models: tuple[str, ...]) -> None:
+    """Print the line that tells the fleet that this run is complete.
+
+    A supervisor that adopted this process has no exit status and reads the
+    line from the log. `main` prints it when every model has run and when no
+    replicate was outstanding, and nowhere else.
+    """
+    # The fleet owns teardown.
+    print(
+        f"INDUCTION STUDY RUN COMPLETE: {list(models)} (no teardown -- "
+        "fleet-owned)",
+        flush=True,
+    )
+
+
 def main(argv: Optional[list[str]] = None) -> None:
     """Warm tokenizers, derive budgets, provision, run, and summarize.
 
@@ -474,6 +489,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             "to run",
             list(models),
         )
+        _report_complete(models)
         return
 
     EXPERIMENT.provision()
@@ -487,12 +503,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             request_timeout=request_timeout_seconds(budgets[model]),
         )
         EXPERIMENT.summarize(model)
-    # The fleet owns teardown.
-    print(
-        f"INDUCTION STUDY RUN COMPLETE: {list(models)} (no teardown -- "
-        "fleet-owned)",
-        flush=True,
-    )
+    _report_complete(models)
 
 
 if __name__ == "__main__":

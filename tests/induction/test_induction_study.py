@@ -243,6 +243,59 @@ def test_main_provisions_only_outstanding_work_and_passes_the_derived_timeout(
     assert seen == {"teardown": True}, "nothing runs"
 
 
+def test_main_reports_the_run_complete_at_its_two_clean_ends_only(
+    run_study: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A supervisor that adopted the process judges it by this line alone.
+    done = "INDUCTION STUDY RUN COMPLETE"
+    models = list(run_study.MODELS)[:2]
+    stages = ("provision", "run", "summarize")
+    monkeypatch.setattr(run_study, "for_model", lambda model: StubTokenizer())
+    monkeypatch.setattr(
+        run_study, "completion_budget", lambda model, seeds: 96_000
+    )
+    monkeypatch.setattr(
+        ReplicateHarness,
+        "has_outstanding",
+        lambda self, model: model in outstanding,
+    )
+    monkeypatch.setattr(InductionExperiment, "teardown", lambda self: None)
+
+    def passes(*_args: object, **_kwargs: object) -> None:
+        """Stand in for a stage that works."""
+
+    def fails_last(_: object, model: str = "", **_kwargs: object) -> None:
+        # provision gets no model and fails outright.
+        if model in ("", chosen[-1]):
+            raise RuntimeError("a stage failed")
+
+    # A fleet child runs one model; a run by hand can name more.
+    for chosen in (models, models[:1]):
+        monkeypatch.setenv("INDUCTION_MODELS", ",".join(chosen))
+        # One outstanding model makes it a run. The first model is done when a
+        # stage of the last one fails: the line would then report a half-run
+        # shard as complete.
+        for outstanding, broken in itertools.product(
+            (chosen, chosen[:1]), stages
+        ):
+            for stage in stages:
+                stand_in = fails_last if stage == broken else passes
+                monkeypatch.setattr(InductionExperiment, stage, stand_in)
+            with pytest.raises(RuntimeError, match="a stage failed"):
+                run_study.main([])
+            assert done not in capsys.readouterr().out
+
+        monkeypatch.setattr(InductionExperiment, "summarize", passes)
+        for outstanding in (chosen, ()):
+            run_study.main([])
+            assert done in capsys.readouterr().out
+
+    run_study.main(["--teardown"])
+    assert done not in capsys.readouterr().out
+
+
 def test_a_bare_fleet_prefix_is_rejected_even_with_a_lane() -> None:
     """The base is validated first.
 

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import time
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
@@ -1177,6 +1178,150 @@ def test_how_far_back_a_reclaim_marker_counts(
         assert (run.reclaim_relaunches, run.crash_relaunches) == (
             (1, 0) if verdict == "reclaim" else (0, 1)
         ), run.key
+
+
+_RECLAIM = "botocore ... InsufficientInstanceCapacity for g6e.12xlarge\n"
+_DONE = "INDUCTION STUDY RUN COMPLETE\n"
+
+
+def _verdict(run: Any) -> str:
+    return policy.classify_exit(run.exit_evidence(), instance_present=True)
+
+
+@pytest.mark.parametrize("output", [_CRASH, ""], ids=["crash", "no-output"])
+def test_a_reclaim_marker_of_an_earlier_launch_does_not_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, output: str
+) -> None:
+    script = [(1, "killed in mid-line"), (1, _RECLAIM), (1, output)]
+    _fake_launches(monkeypatch, rc=1, scripts={"m": script, "glm-4.7": script})
+    for run in (_shard_fleet(tmp_path)[0], _lane_run(tmp_path, "glm-4.7")):
+        run.log.write_text(_RECLAIM)
+        verdicts = []
+        for _ in script:
+            run.launch()
+            verdicts.append(_verdict(run))
+        assert verdicts == ["crash", "reclaim", "crash"], run.key
+
+
+def test_a_separator_after_a_line_cut_in_the_middle_still_counts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A killed child can leave its reclaim marker without a newline.
+    script = [(1, _RECLAIM.rstrip("\n")), (1, _CRASH)]
+    _fake_launches(monkeypatch, rc=1, scripts={"m": script, "glm-4.7": script})
+    for run in (_shard_fleet(tmp_path)[0], _lane_run(tmp_path, "glm-4.7")):
+        verdicts = []
+        for _ in script:
+            run.launch()
+            verdicts.append(_verdict(run))
+        assert verdicts == ["reclaim", "crash"], run.key
+
+
+def test_a_done_marker_of_an_earlier_launch_does_not_complete_a_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = [(1, _CRASH), (0, _DONE), (1, _CRASH)]
+    _fake_launches(monkeypatch, rc=1, scripts={"m": script})
+    first, _ = _shard_fleet(tmp_path)
+    first.log.write_text(_DONE)
+    # A replacement supervisor adopts the shard; no such process is left.
+    adopted, _ = _shard_fleet(tmp_path, adopted_pid=2**30)
+    statuses = []
+    for _ in script:
+        first.launch()
+        statuses.append(adopted.poll())
+    assert statuses == [1, 0, 1]
+
+
+def test_a_log_without_a_separator_is_judged_by_its_whole_window(
+    tmp_path: Path,
+) -> None:
+    shard, _ = _shard_fleet(tmp_path, adopted_pid=2**30)
+    for run in (shard, _lane_run(tmp_path, "glm-4.7")):
+        run.log.write_text(_RECLAIM + _CRASH)
+        assert _verdict(run) == "reclaim", run.key
+    shard.log.write_text(_DONE + _CRASH)
+    assert shard.poll() == 0
+
+
+def test_the_gate_finds_the_healthy_line_of_an_earlier_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = [(1, _UP.format("glm-4.7") + "\n"), (1, _CRASH)]
+    _fake_launches(monkeypatch, rc=1, scripts={"glm-4.7": script})
+    run = _lane_run(tmp_path, "glm-4.7")
+    for _ in script:
+        run.launch()
+    assert run.serve_healthy() is True
+
+
+def test_no_reader_of_the_log_takes_the_separator_for_child_output(
+    tmp_path: Path,
+) -> None:
+    shard, _ = _shard_fleet(tmp_path)
+    lanes = [_lane_run(tmp_path, key) for key in laneenv.LANES]
+    for run in (shard, *lanes):
+        assert run.key in run.separator and "\n" not in run.separator
+        assert not policy.RECLAIM_RE.search(run.separator)
+        assert not laneruns.SERVE_HEALTHY_RE.search(run.separator)
+        assert shard.job.done_marker not in run.separator
+
+
+def test_a_launch_logs_the_separator_before_the_child_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    job = jobs.Job(
+        key="any", command=(sys.executable, "-c", "print('x')"), env={}
+    )
+    run = sup.ChildRun(job=job, log_dir=tmp_path)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            run.launch()
+            assert run.proc.wait(timeout=60) == 0
+    assert run.log.read_text() == f"{run.separator}\nx\n" * 2
+    assert "separator" not in caplog.text
+
+    # On disk already when the child starts, not only when the log is closed.
+    on_disk = []
+
+    def popen(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
+        on_disk.append(run.log.read_text())
+        return _proc(0)
+
+    monkeypatch.setattr(
+        sup,
+        "subprocess",
+        SimpleNamespace(Popen=popen, STDOUT=subprocess.STDOUT),
+    )
+    run.log.unlink()
+    run.launch()
+    assert on_disk == [f"{run.separator}\n"]
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_a_launch_that_cannot_log_the_separator_still_starts_the_child(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    job = jobs.Job(key="any", command=(sys.executable, "-c", "pass"), env={})
+    run = sup.ChildRun(job=job, log_dir=tmp_path)
+    # Every write to this log fails as on a full disk.
+    run.log.symlink_to("/dev/full")
+    with caplog.at_level(logging.WARNING):
+        run.launch()
+    assert run.proc.wait(timeout=60) == 0
+    assert "any: no launch separator" in caplog.text
+
+
+def test_a_separator_that_the_log_takes_only_in_part_is_reported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    job = jobs.Job(key="any", command=("unused",), env={})
+    run = sup.ChildRun(job=job, log_dir=tmp_path)
+    with caplog.at_level(logging.WARNING):
+        run._mark_launch(SimpleNamespace(write=lambda line: len(line) - 1))
+    assert "any: launch separator cut short" in caplog.text
 
 
 def test_run_shards_launches_the_selected_shards_and_reports_a_halt(

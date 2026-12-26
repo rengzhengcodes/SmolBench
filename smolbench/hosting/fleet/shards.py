@@ -57,22 +57,23 @@ class ShardRun(ChildRun):
     def poll(self) -> Optional[int]:
         """Return the exit status, inferring it for an adopted process.
 
-        Adopted processes infer success from the job's done marker; an
-        unreadable log fails, preferring a bounded relaunch to a false completed
-        run.
+        Adopted processes infer success from the job's done marker, if the last
+        launch logged it; an unreadable log fails, preferring a bounded relaunch
+        to a false completed run.
         """
         if self.adopted_pid is None:
             return super().poll()
         if Path(f"/proc/{self.adopted_pid}").exists():
             return None
-        return 0 if self.job.done_marker in self.tail_chars(4000) else 1
+        output = self.since_launch(self.tail_chars(4000))
+        return 0 if self.job.done_marker in output else 1
 
     def exit_evidence(self) -> str:
-        """Return the log's last 2,000 characters.
+        """Return the last launch's part of the log's last 2,000 characters.
 
-        Returns them however many lines they span.
+        Returns it however many lines it spans.
         """
-        return self.tail_chars(2000)
+        return self.since_launch(self.tail_chars(2000))
 
     def launch(self) -> None:
         """Start the child.
