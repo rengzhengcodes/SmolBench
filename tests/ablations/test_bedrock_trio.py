@@ -560,9 +560,9 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
     assert paper == {
         a: (rung / "s0100" / a / "prompt.md").read_bytes() for a in paper_arms
     }
-    # The assertion below asserts the exact value.
-    # pylint: disable-next=use-implicit-booleaness-not-comparison
-    assert horn_repro.verify_rung(rung, 2, [100]) == []
+    # An empty list exactly: ``None`` would also be falsy.
+    problems = horn_repro.verify_rung(rung, 2, [100])
+    assert isinstance(problems, list) and not problems
     with pytest.raises(ValueError, match="bad arm"):
         bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=("nope",))
     # A fresh rung asked for one ablation arm also gets the paper arms the

@@ -536,9 +536,9 @@ def test_spot_price_map(monkeypatch):
     monkeypatch.setattr(
         ec2._aws, "ec2_client", raiser(RuntimeError("no credentials"))
     )
-    # Asserts the exact value.
-    # pylint: disable-next=use-implicit-booleaness-not-comparison
-    assert ec2._spot_price_map("us-east-1", ["p5.48xlarge"]) == {}
+    # An empty dict exactly: ``None`` would also be falsy.
+    prices = ec2._spot_price_map("us-east-1", ["p5.48xlarge"])
+    assert isinstance(prices, dict) and not prices
 
 
 _RUNNING = {"State": {"Name": "running"}, "PublicIpAddress": "1.2.3.4"}

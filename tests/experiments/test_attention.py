@@ -132,13 +132,9 @@ def test_summary_is_a_capture_mode_and_a_job_carries_its_mode() -> None:
     assert (
         attention.mass_job("q0", (1,), (2,), [0, 3], "p/q0.npz").mode == "mass"
     )
-    # Asserts the exact value.
-    assert (
-        attention.Job(  # pylint: disable=use-implicit-booleaness-not-comparison
-            "q0", (1,), (2,), (1,), "p/q0.npz"
-        ).mass_keys()
-        == {}
-    )
+    # An empty dict exactly: ``None`` would also be falsy.
+    keys = attention.Job("q0", (1,), (2,), (1,), "p/q0.npz").mass_keys()
+    assert isinstance(keys, dict) and not keys
     for kw, match in (
         ({"mode": "sum"}, "mode"),
         ({"mode": "summary", "classes": [3, 3]}, "class"),
