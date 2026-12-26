@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 # Excludes routine provisioning logs so crashes do not receive reclaim retries.
+# Excludes the driver's "agent unreachable ... in a row" death too: AWS is not
+# asked there, so the box may still run and could stay billed through twelve
+# relaunches.
 RECLAIM_RE = re.compile(
     r"InsufficientInstanceCapacity"
     r"|spot quota exhausted"
@@ -20,13 +23,15 @@ RECLAIM_RE = re.compile(
     r"|spot capacity"
     r"|capacity-not-available"
     r"|spot interruption"
+    r"|\(spot reclaimed\?\)"
+    r"|VcpuLimitExceeded"
     r"|endpoint unreachable",
     re.IGNORECASE,
 )
 
 
 def classify_exit(log_tail: str, instance_present: bool) -> str:
-    """Return "reclaim" (a spot reclaim) or "crash" for a lane's non-zero exit.
+    """Return "reclaim" (no usable box) or "crash" for a lane's non-zero exit.
 
     Treats an absent instance or a reclaim marker as reclaim; otherwise crash,
     avoiding abandoned interruptions or money-burning crash retries.

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 from conftest import import_run_study
 
 from smolbench.hosting import instances
@@ -37,7 +38,7 @@ from smolbench.common.study_config import (
     tag_for,
 )
 from tests._paths import NOTEBOOKS, REPO_ROOT, SCRIPTS, load_by_path
-from tests.fakes import FakeAws, _argv, compliant_marks
+from tests.fakes import FakeAws, _argv, client_error, compliant_marks, raiser
 
 fleet, shards = (
     load_by_path(
@@ -435,6 +436,61 @@ def test_the_reclaim_patterns_match_what_ec2_and_the_driver_log() -> None:
     assert (
         policy.classify_exit("nothing interesting here\n", False) == "reclaim"
     )
+
+
+_BOX = {"region": "us-east-2", "instance_id": "i-1"}
+# For _launch_fresh: types, regions, volume, idle, lifetime, caller address.
+_HUNT = (("g6.xlarge",), ("us-east-2",), 300, 30, 1440, "203.0.113.7")
+# Each case names words of its own message. In brackets the code is the refusal
+# itself: the list of a hunt that went on to other zones has it without them.
+_LOSSES = {
+    "spot-reclaimed-ip": (
+        "right after launch",
+        ec2._wait_public_ip,
+        "us-east-2",
+        "i-1",
+    ),
+    "spot-reclaimed-agent": ("waiting for its agent", ec2._wait_agent, _BOX),
+    "vcpu-limit": ("(VcpuLimitExceeded)", ec2._launch_fresh, *_HUNT),
+}
+
+
+@pytest.mark.parametrize("loss", _LOSSES.values(), ids=_LOSSES)
+def test_the_drivers_own_words_for_a_lost_or_refused_box_read_as_a_reclaim(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: SimpleNamespace,
+    fake_s3: FakeAws,
+    loss: tuple[Any, ...],
+) -> None:
+    words, dies, *args = loss
+    gone = {"Instances": [{"State": {"Name": "terminated"}}]}
+    fake_s3.replies.update(
+        describe_instances={"Reservations": [gone]},
+        describe_instance_type_offerings={"InstanceTypeOfferings": [{}]},
+        run_instances=client_error("VcpuLimitExceeded"),
+    )
+    pool = ec2._RegionResources([("subnet-1", "az")], "ami", "sda", "sg")
+    monkeypatch.setattr(ec2, "_region_resources", lambda *_a: pool)
+    monkeypatch.setattr(ec2, "EC2_S3_MODEL_CACHE", "")
+    monkeypatch.delenv("EC2_CAPACITY_RESERVATION", raising=False)
+    monkeypatch.setattr(ec2, "_probe_status", raiser(RuntimeError("down")))
+    monkeypatch.setattr(ec2._aws, "time", clock)
+    with pytest.raises((RuntimeError, ClientError)) as raised:
+        dies(*args)
+    assert words in str(raised.value)
+    assert policy.classify_exit(str(raised.value), True) == "reclaim"
+
+
+def test_an_unreachable_agent_stays_a_crash_for_a_listed_box(
+    monkeypatch: pytest.MonkeyPatch, clock: SimpleNamespace
+) -> None:
+    # AWS is not asked here, so the box may still run: as a reclaim it could
+    # stay billed through twelve relaunches.
+    monkeypatch.setattr(ec2, "_probe_status", raiser(RuntimeError("down")))
+    monkeypatch.setattr(ec2._aws, "time", clock)
+    with pytest.raises(RuntimeError, match="agent unreachable") as raised:
+        ec2._wait_model_ready(_BOX, "m")
+    assert policy.classify_exit(str(raised.value), True) == "crash"
 
 
 @pytest.mark.parametrize(
