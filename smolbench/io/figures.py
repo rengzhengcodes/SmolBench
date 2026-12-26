@@ -10,6 +10,7 @@ matplotlib is imported inside each function, so importing this module does not n
 from collections.abc import Mapping, Sequence
 from operator import sub
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 
@@ -33,9 +34,20 @@ OUTCOME_STYLE = {
 
 def use_agg() -> None:
     """Select matplotlib's file-only Agg backend."""
+    # Late: importing this module must not load matplotlib.
     import matplotlib  # pylint: disable=import-outside-toplevel
 
     matplotlib.use("Agg")
+
+
+def _pyplot() -> ModuleType:
+    """Return ``matplotlib.pyplot``, imported at the first call.
+
+    Importing this module must not load matplotlib.
+    """
+    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+
+    return plt
 
 
 def save_fig(
@@ -46,7 +58,7 @@ def save_fig(
     Args:
         dpi: Resolution applied to the PNG output only.
     """
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+    plt = _pyplot()
 
     pdf, png = out / f"{stem}.pdf", out / f"{stem}.png"
     fig.savefig(pdf, **options)
@@ -132,7 +144,7 @@ def ladder_figure(
     """
     if len(panels) > 7:
         raise ValueError(f"{len(panels)} panels; the figure holds up to seven")
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+    plt = _pyplot()
 
     fig, axes = plt.subplots(2, 4, figsize=(11, 5.4), sharey=True)
     axes = axes.ravel()
@@ -194,7 +206,7 @@ def routes_figure(
             median, quartiles and 1.5 IQR whiskers, no outliers.
         y_clip: Upper limit of the right panel.
     """
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+    plt = _pyplot()
 
     xs = np.arange(len(names))
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4))
@@ -313,7 +325,7 @@ def outcome_figure(
         bars: Tick label -> segment -> %.
         segments: ``OUTCOME_STYLE`` key -> legend label, bottom to top.
     """
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+    plt = _pyplot()
 
     fig, ax = plt.subplots(figsize=(5, 4))
     xs = np.arange(len(bars))
@@ -347,7 +359,7 @@ def grouped_outcome_figure(
         arms: The three arms -> the short text under their bars.
         segments: ``OUTCOME_STYLE`` key -> legend label, bottom to top.
     """
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+    plt = _pyplot()
 
     names = list(groups)
     xs = np.arange(len(names))
@@ -402,7 +414,7 @@ def ratio_figure(
         ratios: The two legend labels -> one ratio per name (NaN for none).
         baseline: Legend label of the line at 1.
     """
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+    plt = _pyplot()
 
     xs = np.arange(len(names))
     width = 0.4
@@ -437,7 +449,7 @@ def interval_grid_figure(
         conditions: Tick label of each bar.
         cells: ``cells[row][column][condition]`` with ``mean``, ``lower`` and ``upper``.
     """
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+    plt = _pyplot()
 
     # Design: bars from a zero baseline in the default matplotlib colour cycle, one colour
     # per condition, the same in every panel. The tick labels name the conditions, so

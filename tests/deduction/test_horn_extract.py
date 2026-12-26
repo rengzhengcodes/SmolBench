@@ -1,3 +1,5 @@
+"""The answer extraction and scoring modes of the Horn benchmark."""
+
 import pytest
 
 from smolbench.deduction.horn.checker import designed_proof

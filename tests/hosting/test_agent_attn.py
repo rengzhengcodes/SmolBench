@@ -1,5 +1,8 @@
 """The control agent's ``/attn`` endpoint and ``/serve``'s env/files, run offline from the asset."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import io
@@ -81,6 +84,7 @@ def fixture_agent(
     mod.launched = []
 
     def popen(cmd, **kw):
+        del kw  # Unused: the agent passes subprocess.Popen keywords.
         # Recorded at construction: /serve must stage `files` BEFORE docker runs.
         mod.launched.append(
             (
@@ -103,7 +107,7 @@ def write_done(
 ) -> None:
     path = Path(agent.ATTN_DIR, "done", f"{job_id}.r{rank}.json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(body))
+    path.write_text(json.dumps(body), encoding="utf-8")
 
 
 @pytest.fixture(name="requests_seen")
@@ -114,7 +118,9 @@ def fixture_requests_seen(
     seen: list[SimpleNamespace] = []
 
     def urlopen(req, timeout=None):
-        current = json.loads(Path(agent.ATTN_DIR, "current.json").read_text())
+        current = json.loads(
+            Path(agent.ATTN_DIR, "current.json").read_text(encoding="utf-8")
+        )
         seen.append(
             SimpleNamespace(
                 url=req.full_url,
@@ -229,6 +235,7 @@ def test_stale_done_files_are_never_read_as_this_jobs_result(
 def test_a_failing_job_is_recorded_and_the_loop_continues(
     agent, requests_seen, monkeypatch
 ) -> None:
+    del requests_seen  # Unused: the fixture is asked for its stand-in vLLM.
     answer, calls = agent.urllib.request.urlopen, []
 
     def flaky(req, timeout=None):
@@ -253,6 +260,7 @@ def test_a_failing_job_is_recorded_and_the_loop_continues(
 def test_a_second_attn_while_one_runs_is_refused(
     agent, requests_seen, monkeypatch
 ) -> None:
+    del requests_seen  # Unused: the fixture is asked for its stand-in vLLM.
     answer, gate = agent.urllib.request.urlopen, threading.Event()
 
     def blocked(req, timeout=None):
@@ -274,6 +282,7 @@ def test_a_second_attn_while_one_runs_is_refused(
 def test_status_carries_the_attn_block_the_contract_lists(
     agent, requests_seen
 ) -> None:
+    del requests_seen  # Unused: the fixture is asked for its stand-in vLLM.
     h = handler(agent)
     h.path = "/status"
     h.do_GET()
@@ -304,7 +313,7 @@ def test_serve_stages_files_and_env_before_docker_and_sweeps_stale_capture_state
         agent, "q7", 0, {"ok": True}
     )  # stale capture state from a previous serve
     Path(agent.ATTN_DIR, "current.json").write_text(
-        json.dumps({"job_id": "q7", "seq": 3})
+        json.dumps({"job_id": "q7", "seq": 3}), encoding="utf-8"
     )
     h = handler(agent)
     h._serve(
@@ -326,11 +335,11 @@ def test_serve_stages_files_and_env_before_docker_and_sweeps_stale_capture_state
     assert "-e SMOLBENCH_ATTN_DIR=/root/.cache/huggingface/attn" in cmd[2]
     assert {plugin, entry_points} <= files_present
     assert (
-        Path(agent.HF_CACHE, plugin).read_text()
+        Path(agent.HF_CACHE, plugin).read_text(encoding="utf-8")
         == "def register():\n    pass\n"
     )
     assert not Path(agent.ATTN_DIR, "current.json").exists()
-    assert list(Path(agent.ATTN_DIR, "done").glob("*")) == []
+    assert not list(Path(agent.ATTN_DIR, "done").glob("*"))
 
 
 @pytest.mark.parametrize(

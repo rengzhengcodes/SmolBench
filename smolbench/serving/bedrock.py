@@ -72,6 +72,7 @@ def _api_key() -> str:
 
 def _connection(model: str) -> tuple[str, str]:
     """Return ``(chat-completions URL, bearer token)``; the model is selected in the body."""
+    del model  # Unused: ChatClient.connection calls it with the model.
     return f"{_base_url()}/chat/completions", _api_key()
 
 
@@ -86,6 +87,7 @@ def get_model_context_length(model: str) -> int:
     Args:
         model: Unused; kept for parity with other providers' signatures.
     """
+    del model  # Unused: ChatClient.context_length calls it with the model.
     return int(os.getenv("AWS_BEDROCK_CONTEXT_LENGTH", "200000"))
 
 
@@ -98,6 +100,7 @@ def list_models(model: str = "") -> list[str]:
     Args:
         model: Unused; kept for parity with the EC2 provider.
     """
+    del model  # Unused: the signature matches the EC2 provider's.
     return model_ids(_base_url(), _api_key())
 
 
@@ -250,10 +253,11 @@ def converse_client(
     Authenticates with `AWS_BEARER_TOKEN_BEDROCK` when it is set, otherwise with the standard
     AWS credential chain (such as an `aws login` session).
     """
+    # Late, so that the OpenAI-compatible path, which is pure HTTP, never loads the AWS SDK.
     import boto3  # pylint: disable=import-outside-toplevel
-    from botocore.config import (
+    from botocore.config import (  # pylint: disable=import-outside-toplevel
         Config,
-    )  # pylint: disable=import-outside-toplevel
+    )
 
     config = Config(
         read_timeout=read_timeout_s,

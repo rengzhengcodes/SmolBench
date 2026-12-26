@@ -32,7 +32,9 @@ def load_tokenizer(name: str) -> Tokenizer:
         return StubTokenizer()
     try:
         return TiktokenTokenizer(name)
-    except Exception as exc:  # ImportError, network, or cache miss
+    # Any failure to load the encoding (ImportError, network, cache miss, a
+    # tiktoken plugin's own error) means that it is unavailable, so skip.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         pytest.skip(f"tiktoken {name} unavailable offline: {exc}")
 
 

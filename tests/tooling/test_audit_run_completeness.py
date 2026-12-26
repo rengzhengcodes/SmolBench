@@ -1,5 +1,8 @@
 """Offline contracts for ``audit_run_completeness.py``."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from types import SimpleNamespace
 
 import pytest

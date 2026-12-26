@@ -349,9 +349,9 @@ def run_cell(
             request_timeout=st.timeout,
             max_retries=st.max_retries,
         )
-    except (
-        Exception
-    ) as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+    # Any failure becomes an ``exception`` row, so the other cells go on and a rerun
+    # retries this one.
+    except Exception as err:  # pylint: disable=broad-exception-caught
         return base_row(cell, st, rendered) | {
             "verdict": "exception",
             "reason": f"{type(err).__name__}: {str(err)[:500]}",
@@ -464,7 +464,7 @@ class EndpointRun(SweepRun):
     concurrency: int = 8
 
 
-def run_sweep(  # pylint: disable=too-many-locals
+def run_sweep(
     a: SweepRun,
     st: Settings,
     make_client: Callable[[], Any],

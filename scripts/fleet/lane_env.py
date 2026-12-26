@@ -17,6 +17,8 @@ from typing import Optional
 from study_paths import DRIVER
 
 from smolbench.common.study_config import load_study_config, roster_keys
+from smolbench.serving import provider
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
 # Load the induction driver by path: notebooks/ is not a package. It sets up
 # logging, and its dotenv file supplies the allowlisted AWS and cache variables.
@@ -25,15 +27,13 @@ run_study = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = run_study
 _spec.loader.exec_module(run_study)
 
-# These follow run_study's dotenv setup, which lifecycle reads when fleet_image imports it.
-from smolbench.serving import provider  # noqa: E402
-from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
-
 STUDY = load_study_config()
 #: Every tier hunts the configured fleet regions, in order. Tier D has no literal
 #: of its own because B200 placement is shifting.
 DEFAULT_REGIONS = ",".join(STUDY.fleet.regions)
 # Alias the provider's resolved image so fleet and provider cannot pin different digests.
+# fleet_image() imports lifecycle, which freezes its EC2_* settings, so this call must
+# follow run_study's dotenv setup.
 FLEET_IMAGE = provider.fleet_image()
 # V4 runs digest-pinned v0.27.1 because its SM90 serving path uses Marlin MXFP4
 # plus FLASHMLA_SPARSE_DSV4; see the DeepSeek block in EC2_DEPLOY_SPECS.

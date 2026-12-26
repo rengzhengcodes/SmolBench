@@ -11,13 +11,13 @@ import os
 # aws-bedrock-token-generator: declared in the project's `aws` extra.
 from aws_bedrock_token_generator import provide_token
 
-os.environ["AWS_BEARER_TOKEN_BEDROCK"] = provide_token(region="us-east-1")
-os.environ["AWS_REGION"] = "us-east-1"
-os.environ["INFERENCE_PROVIDER"] = "aws"
-
 from smolbench.common import ToF
 from smolbench.serving import provider
 from smolbench.serving import bedrock as aws
+
+os.environ["AWS_BEARER_TOKEN_BEDROCK"] = provide_token(region="us-east-1")
+os.environ["AWS_REGION"] = "us-east-1"
+os.environ["INFERENCE_PROVIDER"] = "aws"
 
 models = aws.list_models()
 print(f"list_models: {len(models)} models; sample: {models[:5]}", flush=True)

@@ -5,7 +5,10 @@ from __future__ import annotations
 import functools
 import json
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
+import boto3
+from botocore.config import Config
 import numpy as np
 import pytest
 
@@ -125,7 +128,13 @@ def test_summary_is_a_capture_mode_and_a_job_carries_its_mode() -> None:
     assert (
         attention.mass_job("q0", (1,), (2,), [0, 3], "p/q0.npz").mode == "mass"
     )
-    assert attention.Job("q0", (1,), (2,), (1,), "p/q0.npz").mass_keys() == {}
+    # Asserts the exact value.
+    assert (
+        attention.Job(  # pylint: disable=use-implicit-booleaness-not-comparison
+            "q0", (1,), (2,), (1,), "p/q0.npz"
+        ).mass_keys()
+        == {}
+    )
     for kw, match in (
         ({"mode": "sum"}, "mode"),
         ({"mode": "summary", "classes": [3, 3]}, "class"),
@@ -263,8 +272,6 @@ def test_token_classes_needs_one_piece_per_token() -> None:
 
 def offline_boto3_s3(monkeypatch, **kw: Any) -> Any:
     """A real boto3 S3 client with fake static credentials and no user config: it can only sign."""
-    import boto3
-
     set_fake_key(monkeypatch)
     return boto3.session.Session().client("s3", region_name="us-west-2", **kw)
 
@@ -273,10 +280,6 @@ def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it(
     monkeypatch,
 ) -> None:
     """Signed, S3 refuses a PUT onto an existing key; a default client's SigV2 URL drops the condition."""
-    from urllib.parse import parse_qs, urlsplit
-
-    from botocore.config import Config
-
     target = (
         "smolbench-rebuttals-414266451290",
         "bedrock-trio/attention/q0.r0.npz",
@@ -311,9 +314,9 @@ def test_run_capture_batches_sends_longest_first_and_verifies_every_rank() -> (
         ["long", "mid"],
         ["short"],
     ]
-    assert (
-        sorted(result.verified) == ["long", "mid", "short"]
-        and result.failed == {}
+    assert (sorted(result.verified), result.failed) == (
+        ["long", "mid", "short"],
+        {},
     )
     assert result.gates["long"] == {"0": 0.001, "1": 0.001}
     assert all(
@@ -362,7 +365,7 @@ def test_an_existing_capture_is_skipped_and_never_overwritten() -> None:
     # A second invocation finds everything present and starts no batch at all.
     again_box = CaptureBox(s3)
     again = run(again_box, s3, [done, partial, fresh])
-    assert again_box.batches == [] and set(again.skipped_existing) == {
+    assert not again_box.batches and set(again.skipped_existing) == {
         "done",
         "partial",
         "fresh",
@@ -380,7 +383,7 @@ def test_run_capture_batches_sends_summary_jobs_and_verifies_their_arrays() -> (
         [job("x", 4, 3, "summary"), job("y", 6, 2, "summary")],
         mode="summary",
     )
-    assert sorted(result.verified) == ["x", "y"] and result.failed == {}
+    assert (sorted(result.verified), result.failed) == (["x", "y"], {})
     line = box.batches[0]["jobs"][0]
     assert (
         line["mode"] == "summary"
@@ -443,7 +446,7 @@ def test_bad_arguments_raise_before_the_box_or_the_bucket_is_touched() -> None:
     ]:
         with pytest.raises(ValueError, match=match):
             run(box, None, jobs, factory=never, **kw)
-    assert box.batches == []
+    assert not box.batches
 
 
 def verify(s3: FakeAws, j: attention.Job, mode: str | None = None) -> bool:
@@ -579,8 +582,13 @@ DOWN = {
 }
 
 
-def death_run(errors: dict[str, str], status: Any = DOWN, *, hook=None):
-    """Five jobs in batches [j1, j2, j3], [j4, j5]; returns the box, the result and what the hook got."""
+def death_run(errors: dict[str, str], status: Any = None, *, hook=None):
+    """Five jobs in batches [j1, j2, j3], [j4, j5]; returns the box, the result and what the hook got.
+
+    ``status`` is the box's full status, ``DOWN`` when it is not given.
+    """
+    if status is None:
+        status = DOWN
     s3, seen = FakeAws(), []
     box = CaptureBox(s3, agent_errors=errors, full_status=status)
     result = run(
@@ -660,7 +668,7 @@ def test_an_engine_death_needs_a_trailing_engine_error_and_an_unhealthy_status(
 
 
 def test_a_death_hook_that_raises_does_not_lose_the_result() -> None:
-    _box, result, seen = death_run(
+    _, result, seen = death_run(
         {"j3": ENGINE_REFUSED}, hook=raiser(OSError("disk full"))
     )
     assert (
@@ -683,7 +691,7 @@ def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one() -> (
     )  # rank 0 stored by an earlier run, rank 1 lost
     box = CaptureBox(s3, fill=True)
     result = run(box, s3, [part])
-    assert box.batches == [] and set(result.skipped_existing) == {"part"}
+    assert not box.batches and set(result.skipped_existing) == {"part"}
     store_capture(s3, done)
     before = dict(s3.objects)
     result = run(box, s3, [part, done, fresh], fill=True)
@@ -695,7 +703,7 @@ def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one() -> (
         == len(box.sent["part"]["meta_put_urls"])
         == 2
     )
-    assert sorted(result.verified) == ["fresh", "part"] and result.failed == {}
+    assert (sorted(result.verified), result.failed) == (["fresh", "part"], {})
     assert {
         k: s3.objects[k] for k in before
     } == before  # nothing that existed was replaced
@@ -749,7 +757,7 @@ def test_fill_completes_a_missing_meta_and_reads_a_meta_without_a_mode_as_mass()
     s3 = FakeAws()
     part = job("part", 6, 3)
     store_capture(s3, part)
-    (_npz0, meta0), (_npz1, meta1) = (
+    (_, meta0), (_, meta1) = (
         attention.rank_keys(part.key, rank) for rank in range(2)
     )
     del s3.objects[meta1]

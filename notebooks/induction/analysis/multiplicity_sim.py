@@ -19,11 +19,16 @@ from itertools import combinations, product
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
+from scipy.stats import chi2, norm
+
+from smolbench.io.results_store import LocalResultsStore
+
 # The sibling scripts import each other by bare name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import numpy as np
-from scipy.stats import chi2, norm
+# The path line above must run before a sibling is imported.
+# pylint: disable=wrong-import-position
 from study_design import (
     ALPHA,
     ALPHA_OMNIBUS,
@@ -54,7 +59,7 @@ from study_design import (
     reject_rate,
 )
 
-from smolbench.io.results_store import LocalResultsStore
+# pylint: enable=wrong-import-position
 
 #: Flushed so that a redirected log shows each row as it is computed.
 _log = functools.partial(print, flush=True)

@@ -173,14 +173,18 @@ def grade(
         ValueError: If ``quiz`` and ``responses`` differ in length.
     """
     # Late, so that a teardown, which imports this module, never needs the parser.
-    from smolbench.common.parsing import parse_for
+    from smolbench.common.parsing import (  # pylint: disable=import-outside-toplevel
+        parse_for,
+    )
 
     mark_list: list[Mark] = []
     for q, (raw, reasoning) in zip(quiz, responses, strict=True):
         score: Optional[int] = None
         try:
             parsed = parse_for(q, raw)
-        except Exception as exc:  # noqa: BLE001 -- preserve expensive runs.
+        # Any parser error is recorded as "parser-error" on its own mark, so that one response
+        # never loses the other answers of an expensive run.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.warning(
                 "grade: parser raised on a response, marking invalid: %s: %s",
                 type(exc).__name__,
@@ -276,7 +280,7 @@ class ChatClient:
     #: Diagnosis hook for an unreachable endpoint.
     on_unreachable: Optional[Callable[[Exception], None]] = None
 
-    def _flag(self, suffix: str) -> bool:
+    def env_flag(self, suffix: str) -> bool:
         """Read a call-time boolean environment flag ``{env_prefix}_{suffix}``.
 
         Defaults to ``False`` when unset.
@@ -294,7 +298,7 @@ class ChatClient:
             f"{var}={raw!r} is not a boolean flag (use 1/0/true/false/yes/no/on/off)"
         )
 
-    def _default_max_parallel(self) -> int:
+    def default_max_parallel(self) -> int:
         return int(os.getenv(f"{self.env_prefix}_MAX_PARALLEL_REQUESTS", "8"))
 
     def complete(
@@ -345,7 +349,7 @@ class ChatClient:
         messages.append({"role": "user", "content": prompt})
 
         # Per-lane streaming preserves existing non-streamed rows.
-        stream: bool = self._flag("STREAM_COMPLETIONS")
+        stream: bool = self.env_flag("STREAM_COMPLETIONS")
 
         attempt: int = 0
         connection_failures: int = 0
@@ -398,7 +402,7 @@ class ChatClient:
                     body = (
                         collect_stream(response) if stream else response.json()
                     )
-                if self._flag("INFO") and self._flag("INFO_RESPONSE"):
+                if self.env_flag("INFO") and self.env_flag("INFO_RESPONSE"):
                     logging.info(body)
 
                 choice = body["choices"][0]
@@ -432,7 +436,7 @@ class ChatClient:
                         total_tokens,
                         context_length,
                     )
-                elif self._flag("INFO"):
+                elif self.env_flag("INFO"):
                     logging.info(
                         "Response:\n%s\n was %s <= %s",
                         body,
@@ -529,7 +533,7 @@ class ChatClient:
         ctx_len: int = self.context_length(model)
         total: int = len(quiz)
         if max_parallel is None:
-            max_parallel = self._default_max_parallel()
+            max_parallel = self.default_max_parallel()
         elif max_parallel < 1:
             raise ValueError(
                 f"max_parallel must be at least 1, got {max_parallel}"
@@ -560,4 +564,4 @@ class ChatClient:
             if show_progress:
                 _render_progress(completed, total, model)
 
-        return grade(quiz, responses, model, log_invalid=self._flag("INFO"))
+        return grade(quiz, responses, model, log_invalid=self.env_flag("INFO"))

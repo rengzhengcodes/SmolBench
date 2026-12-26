@@ -198,6 +198,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     """Print the roster's naive and corrected KV-cache budgets."""
     ctx = run_from_argv(BudgetRun, argv).ctx
 
+    # Late: importing this file for its KV arithmetic loads no serving or
+    # hosting module.
+    # pylint: disable-next=import-outside-toplevel
     from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
     raw = json.loads(_CONFIGS.read_text())

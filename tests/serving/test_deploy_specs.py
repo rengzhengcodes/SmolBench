@@ -4,6 +4,9 @@ The study rungs are checked against ``tests/fixtures/roster_configs.json`` (fact
 checkpoint's config.json, vendored 2026-08-11; re-vendor a row when its rung is swapped).
 """
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import inspect
 import json
 import re

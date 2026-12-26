@@ -131,6 +131,7 @@ def test_summarize_counts_only_owned_seeds(harness, capsys):
 def test_forcing_a_seed_supersedes_its_stored_run_first(
     harness, evaluated, tmp_path, monkeypatch
 ):
+    del evaluated  # Unused: requested because the fixture fakes evaluate.
     harness.run_replicates("stub-model")
     intens = tmp_path / "decode_intens"
     original = (intens / "rep_1.yaml").read_bytes()

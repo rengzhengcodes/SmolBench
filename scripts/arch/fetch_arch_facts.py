@@ -205,7 +205,8 @@ def _fetch(
         resolved_revision = (
             HfApi().repo_info(repo_id=repo, revision=revision).sha
         )
-    except Exception as exc:  # noqa: BLE001 -- report, never abort the sweep
+    # The error is returned and recorded; the sweep goes on to the other rungs.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         # Only a failed download counts: repo_info can raise the same class.
         # A cache miss without a network is an outage, not an absent file.
         if (

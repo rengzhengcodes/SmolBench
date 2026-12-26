@@ -21,6 +21,7 @@ def fixture_fake_key(monkeypatch):
 def test_a_bulk_client_is_unsigned_only_for_a_public_bucket(
     fake_key, anonymous, signature
 ):
+    del fake_key  # Unused: requested for the credentials it sets.
     client = objects.bulk_client("us-west-2", 32, anonymous)
     assert client.meta.region_name == "us-west-2"
     assert (
@@ -30,6 +31,7 @@ def test_a_bulk_client_is_unsigned_only_for_a_public_bucket(
 
 
 def test_the_clients_are_built_for_their_region(fake_key):
+    del fake_key  # Unused: requested for the credentials it sets.
     assert (
         objects.fresh_client("eu-central-1").meta.region_name == "eu-central-1"
     )

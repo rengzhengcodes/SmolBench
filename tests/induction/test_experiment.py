@@ -1,5 +1,8 @@
 """Test ``InductionExperiment`` offline: no AWS, no network."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import contextlib
 import dataclasses
 import os
@@ -124,6 +127,7 @@ def test_importing_experiment_does_not_import_the_lifecycle_or_boto3():
 def test_replicates_are_built_per_seed_and_stored_per_arm(
     exp, evaluated, tmp_path
 ):
+    del evaluated  # Unused: the fixture is asked for its fake ``evaluate``.
     calls = []
     exp = dataclasses.replace(
         exp,
@@ -163,7 +167,7 @@ def test_run_serves_then_runs_replicates_then_exits(
         yield model
         events.append(("exit", model))
 
-    def fake_run(_self, model, **kw):
+    def fake_run(unused_self, model, **kw):
         events.append(("run", model))
         captured.update(kw)
 

@@ -11,6 +11,7 @@ and 9000 admit only the caller's /32 and require a per-experiment token.
 roster and the chat client know, which this layer must not import.
 """
 
+import base64
 import contextlib
 import dataclasses
 import functools
@@ -29,6 +30,7 @@ from typing import Any, NamedTuple, NoReturn, Optional, TypeVar
 import requests
 
 from smolbench.hosting import aws as _aws
+from smolbench.hosting import payloads
 from smolbench.hosting.payloads import pack_user_data, render_user_data
 from smolbench.hosting.instances import derive_tp, gpu_info, parse_vllm_flags
 from smolbench.common.paths import repo_root
@@ -218,7 +220,8 @@ def _best_effort(call: Callable[[], _T]) -> Optional[_T]:
     """Return ``call()``, or None when it raises: provenance must never crash a lane."""
     try:
         return call()
-    except Exception:  # noqa: BLE001
+    # The field is recorded as None and the lane goes on.
+    except Exception:  # pylint: disable=broad-exception-caught
         return None
 
 
@@ -352,9 +355,8 @@ def server_config(
             "max_parallel_requests": _best_effort(max_parallel),
             "stream": _best_effort(stream),
         }
-    except (
-        Exception
-    ):  # noqa: BLE001 -- see Notes: provenance never crashes a lane
+    # Logged with its traceback: provenance must never crash a lane.
+    except Exception:  # pylint: disable=broad-exception-caught
         logging.warning(
             "server_config: could not snapshot the serving config",
             exc_info=True,
@@ -508,7 +510,8 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
             detail = f"instance {state["instance_id"]} is {inst_state}"
         except RuntimeError:
             raise
-        except Exception as exc:  # noqa: BLE001 -- diagnosis only, never mask
+        # Diagnosis only: it goes into the detail and must not mask ``err``.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             detail = f"instance-state check failed: {type(exc).__name__}: {exc}"
     raise RuntimeError(
         f"Inference endpoint unreachable after {EC2_MAX_CONNECTION_FAILURES} consecutive "
@@ -539,9 +542,6 @@ _CAPACITY_ERROR_CODES = frozenset(
 )
 
 
-_error_code = _s3.error_code
-
-
 def _my_public_ip() -> str:
     return requests.get(
         "https://checkip.amazonaws.com", timeout=10
@@ -566,7 +566,7 @@ def _offers_instance_type(region: str, instance_type: str) -> bool:
 
 def _authorize_ingress(region: str, group_id: str, ip: str) -> None:
     """Open EC2_VLLM_PORT and EC2_AGENT_PORT to ip/32; tolerate existing rules."""
-    from botocore.exceptions import ClientError
+    _, client_error = _s3.aws_errors()
 
     ec2 = _aws.ec2_client(region)
     for port in (EC2_VLLM_PORT, EC2_AGENT_PORT):
@@ -587,14 +587,14 @@ def _authorize_ingress(region: str, group_id: str, ip: str) -> None:
                     }
                 ],
             )
-        except ClientError as err:
-            if _error_code(err) != "InvalidPermission.Duplicate":
+        except client_error as err:
+            if _s3.error_code(err) != "InvalidPermission.Duplicate":
                 raise
 
 
 def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
     """Return the experiment security group's id, and create it if absent."""
-    from botocore.exceptions import ClientError
+    _, client_error = _s3.aws_errors()
 
     ec2 = _aws.ec2_client(region)
 
@@ -616,9 +616,9 @@ def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
                 Description="smolbench inference (vLLM + control agent), caller-IP scoped",
                 VpcId=vpc_id,
             )["GroupId"]
-        except ClientError as err:
+        except client_error as err:
             if (
-                _error_code(err) != "InvalidGroup.Duplicate"
+                _s3.error_code(err) != "InvalidGroup.Duplicate"
             ):  # racing another run
                 raise
             group_id = find()
@@ -668,8 +668,6 @@ def _recover_state_from_instance(
     Returns None when the user-data will not parse (a foreign or older-format
     instance), leaving the caller to refuse reuse.
     """
-    import base64
-
     try:
         attr = _aws.ec2_client(region).describe_instance_attribute(
             InstanceId=instance["InstanceId"], Attribute="userData"
@@ -677,7 +675,8 @@ def _recover_state_from_instance(
         user_data = _decode_user_data(
             base64.b64decode(attr["UserData"]["Value"])
         )
-    except Exception as exc:  # noqa: BLE001 -- recovery is best-effort
+    # Logged: recovery is best-effort, and the caller refuses reuse on None.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         logging.warning(
             "state recovery: could not read instance user-data: %s", exc
         )
@@ -728,14 +727,14 @@ def _describe_instance(
     expires, typically ~an hour after termination). Callers needing only the
     state Name should use ``_instance_state``.
     """
-    from botocore.exceptions import ClientError
+    _, client_error = _s3.aws_errors()
 
     try:
         reservations = _aws.ec2_client(region).describe_instances(
             InstanceIds=[instance_id]
         )["Reservations"]
-    except ClientError as err:
-        if _error_code(err) == "InvalidInstanceID.NotFound":
+    except client_error as err:
+        if _s3.error_code(err) == "InvalidInstanceID.NotFound":
             return None
         raise
     return next((i for r in reservations for i in r["Instances"]), None)
@@ -761,13 +760,13 @@ def _try_launch(region: str, kwargs: dict[str, Any]) -> str:
     Returns:
         Launched EC2 instance ID.
     """
-    from botocore.exceptions import ClientError
+    _, client_error = _s3.aws_errors()
 
     ec2 = _aws.ec2_client(region)
     try:
         response = ec2.run_instances(**kwargs)
-    except ClientError as err:
-        if _error_code(err) not in (
+    except client_error as err:
+        if _s3.error_code(err) not in (
             "InvalidParameterCombination",
             "UnsupportedOperation",
         ):
@@ -888,7 +887,7 @@ def _wait_agent(state: dict[str, Any]) -> None:
             ``pending`` or ``running``.
         TimeoutError: No answer within ``EC2_PROVISION_TIMEOUT_MIN``.
     """
-    from botocore.exceptions import ClientError
+    _, client_error = _s3.aws_errors()
 
     misses = 0
 
@@ -906,7 +905,7 @@ def _wait_agent(state: dict[str, Any]) -> None:
             return None
         try:  # every minute, make sure the box still exists
             inst_state = _instance_state(state["region"], state["instance_id"])
-        except ClientError:
+        except client_error:
             # A transient describe failure (throttling, an AWS-side blip) must
             # not abort the wait: the next liveness check decides.
             return None
@@ -1028,7 +1027,8 @@ def _spot_price_map(
                 float(row["SpotPrice"]),
             )
         return prices
-    except Exception as exc:  # noqa: BLE001 -- pricing is advisory only
+    # Logged: pricing is advisory only, and the capacity hunt goes on without it.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         logging.info(
             "_spot_price_map: %s lookup failed (%s); hunting price-blind",
             region,
@@ -1245,7 +1245,7 @@ def _launch_fresh(
         )
     )
 
-    from botocore.exceptions import ClientError
+    _, client_error = _s3.aws_errors()
 
     request = functools.partial(
         _run_instances_kwargs,
@@ -1345,19 +1345,19 @@ def _launch_fresh(
         key: usd for table in by_region.values() for key, usd in table.items()
     }
     type_caps: dict[str, Optional[str]] = {}
-    for _type in instance_types:
+    for bid_type in instance_types:
         observed = sorted(
             price
-            for (obs_type, _az), price in prices.items()
-            if obs_type == _type
+            for (obs_type, _), price in prices.items()
+            if obs_type == bid_type
         )
         if observed and EC2_SPOT_BID_MULTIPLIER > 0:
             median = observed[len(observed) // 2]
-            type_caps[_type] = f"{EC2_SPOT_BID_MULTIPLIER * median:.4f}"
+            type_caps[bid_type] = f"{EC2_SPOT_BID_MULTIPLIER * median:.4f}"
             logging.info(
                 "provision_spot_instance: %s bid cap $%s/h (%sx median of %s AZ prices, range $%.2f-$%.2f)",
-                _type,
-                type_caps[_type],
+                bid_type,
+                type_caps[bid_type],
                 EC2_SPOT_BID_MULTIPLIER,
                 len(observed),
                 observed[0],
@@ -1366,11 +1366,11 @@ def _launch_fresh(
         else:
             # No MaxPrice (on-demand ceiling): pricing lookup failed, or
             # EC2_SPOT_BID_MULTIPLIER <= 0 asked for it.
-            type_caps[_type] = None
+            type_caps[bid_type] = None
             if EC2_SPOT_BID_MULTIPLIER <= 0:
                 logging.info(
                     "provision_spot_instance: %s bidding UNCAPPED (EC2_SPOT_BID_MULTIPLIER<=0) -- ceiling is the on-demand price, the maximum EC2 allows.",
-                    _type,
+                    bid_type,
                 )
 
     region_info: dict[str, Optional[_RegionResources]] = (
@@ -1410,8 +1410,8 @@ def _launch_fresh(
                         az,
                     )
                     instance_id = _try_launch(region, kwargs)
-                except ClientError as err:
-                    code = _error_code(err)
+                except client_error as err:
+                    code = _s3.error_code(err)
                     attempts.append(f"{instance_type} @ {az}: {code}")
                     if code == "MaxSpotInstanceCountExceeded":
                         # Per-region spot quota: no AZ in this region can help.
@@ -1639,11 +1639,6 @@ class CaptureSettings:
                 ``--max-num-batched-tokens`` that does not fit the context. The
                 payload is then unchanged.
         """
-        # Lazy import: capture-off callers never touch the plugin asset, and
-        # an import-time read would turn a missing asset into an ImportError
-        # for every eval.
-        from smolbench.hosting.payloads import attention_capture_plugin_py
-
         model, max_len = payload["served_model_name"], payload["max_model_len"]
         # A copy, stored in the payload only once every check has passed.
         vllm_args = list(payload["vllm_args"])
@@ -1743,8 +1738,11 @@ class CaptureSettings:
         dist_info = "attn_plugin/smolbench_attn-0.1.dist-info"
         files = {
             # Read before /serve is posted, so that the box never runs vLLM with
-            # VLLM_PLUGINS set and no plugin to load.
-            "attn_plugin/smolbench_attn/__init__.py": attention_capture_plugin_py(),
+            # VLLM_PLUGINS set and no plugin to load. Read here and not at
+            # import: capture-off callers never touch the plugin asset, and an
+            # import-time read would turn a missing asset into an ImportError
+            # for every eval.
+            "attn_plugin/smolbench_attn/__init__.py": payloads.attention_capture_plugin_py(),
             # The hand-written dist-info IS the discovery mechanism:
             # importlib.metadata finds distributions by scanning sys.path, so
             # a *.dist-info beside the package on PYTHONPATH is enough for
@@ -1937,7 +1935,8 @@ def serve_model(
                 "serve_model: background S3 cache upload kicked off for %r",
                 model,
             )
-        except Exception as exc:  # noqa: BLE001
+        # Logged: the upload is best-effort, and the model is already serving.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.info("serve_model: S3 cache upload skipped: %s", exc)
     try:
         yield model
@@ -2029,11 +2028,13 @@ def shutdown_instance(wait: bool = True) -> None:
                         "will be cut short; the next instance re-downloads whatever "
                         "is missing (wait and re-run this cell to let it finish)."
                     )
-            except Exception:  # noqa: BLE001
+            # The probe only feeds a warning; the termination below must go on.
+            except Exception:  # pylint: disable=broad-exception-caught
                 pass
         try:  # best-effort graceful halt; termination below is authoritative
             _agent(state, "POST", "/shutdown", timeout=10, connect_retries=0)
-        except Exception as exc:  # noqa: BLE001
+        # Logged: the authoritative termination below must go on.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.info(
                 "shutdown_instance: graceful shutdown skipped: %s", exc
             )
@@ -2048,7 +2049,11 @@ def shutdown_instance(wait: bool = True) -> None:
         _clear_state()
         return
 
-    from botocore.exceptions import ClientError, WaiterError
+    # Late on purpose: inference paths load this module without botocore.
+    from botocore.exceptions import (  # pylint: disable=import-outside-toplevel
+        ClientError,
+        WaiterError,
+    )
 
     ec2 = _aws.ec2_client(region)
     try:
@@ -2056,7 +2061,7 @@ def shutdown_instance(wait: bool = True) -> None:
     except ClientError as err:
         # Terminated instances age out of the EC2 API entirely, so "not
         # found" means the job is already done (the watchdog beat us to it).
-        if _error_code(err) != "InvalidInstanceID.NotFound":
+        if _s3.error_code(err) != "InvalidInstanceID.NotFound":
             raise
         logging.info("shutdown_instance: %s already gone.", instance_id)
         _clear_state(instance_id)

@@ -1,5 +1,8 @@
 """Offline contract for fetch_arch_facts: injected fetches, no network."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import json
 from pathlib import Path
 
@@ -37,7 +40,7 @@ def test_every_fetch_uses_the_spec_pinned_sha_not_main() -> None:
     roster = {k: v for k, v in EC2_DEPLOY_SPECS.items() if k != faf._SMOKE_KEY}
     assert len(bundle["facts"]) == len(roster) == 21
     assert calls, "collect() fetched nothing"
-    assert not any(revision == "main" for _repo, _filename, revision in calls)
+    assert not any(revision == "main" for _, _, revision in calls)
     for key, spec in roster.items():
         pinned = faf.spec_revision(spec)
         fetched = {

@@ -88,7 +88,7 @@ class ChildRun:
         argv = self.job.argv
         self.log_dir.mkdir(parents=True, exist_ok=True)
         with self.log.open("ab") as sink:
-            # pylint: disable-next=consider-using-with  # the child outlives this block; poll() owns it
+            # No `with` on the child: it outlives this block, and poll() owns it.
             self.proc = subprocess.Popen(
                 argv,
                 stdout=sink,

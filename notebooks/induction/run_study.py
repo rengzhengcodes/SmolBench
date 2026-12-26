@@ -30,9 +30,37 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
+from smolbench.common import Numeric
+from smolbench.experiments.experiment import (
+    default_tag,
+    validate_experiment_tag,
+)
+from smolbench.serving import provider
+from smolbench.experiments.run_config import RunModel, run_from_argv
+from smolbench.common.study_config import (
+    StudyParams,
+    load_study_config,
+    roster_keys,
+    tag_for,
+    thinking_toggle,
+)
+from smolbench.serving.tokenization import for_model
+from smolbench.induction.experiment import InductionExperiment
+from smolbench.induction.periodic import (
+    CONDITIONS,
+    Condition,
+    PeriodicConfig,
+    Prompter,
+    RenderedQuery,
+    get_periodic_prompts,
+    numeric_count_query_gen,
+    quizzes_from_prompts,
+)
+
 logging.basicConfig(level=logging.INFO)
 
-# EC2 reads environment constants at import time, so mutations precede its import.
+# Must run before the first provider call below: that call imports ``serving.ec2`` and
+# the lifecycle, whose EC2_* settings freeze when they are imported.
 # Not ``override=True``: the fleet exports a per-lane environment that
 # ``keys.env`` must not clobber.
 load_dotenv(Path(__file__).resolve().parent / "keys.env", verbose=True)
@@ -104,43 +132,13 @@ def _parse_force_seeds(raw: str, full_range: range) -> Optional[frozenset[int]]:
 
 SHARD = _parse_shard("INDUCTION_SHARD")
 
-# The provider freezes EC2_* constants at its first EC2 call, so imports follow load_dotenv.
-# pylint: disable=wrong-import-position
-from smolbench.common import Numeric
-from smolbench.experiments.experiment import (
-    default_tag,
-    validate_experiment_tag,
-)
-from smolbench.serving import provider
-from smolbench.experiments.run_config import RunModel, run_from_argv
-from smolbench.common.study_config import (
-    StudyParams,
-    load_study_config,
-    roster_keys,
-    tag_for,
-    thinking_toggle,
-)
-from smolbench.serving.tokenization import for_model
-from smolbench.induction.experiment import InductionExperiment
-from smolbench.induction.periodic import (
-    CONDITIONS,
-    Condition,
-    PeriodicConfig,
-    Prompter,
-    RenderedQuery,
-    get_periodic_prompts,
-    numeric_count_query_gen,
-    quizzes_from_prompts,
-)
-
-# pylint: enable=wrong-import-position
-
 # Use the canonical roster to prevent duplicate-map drift.
 MODELS: dict[str, str] = {key: tag_for(key) for key in roster_keys()}
 
 # Shards need distinct tags and state files to prevent model swaps.
-_LANE = ""
-if SHARD is not None:
+if SHARD is None:
+    _LANE = ""
+else:
     _requested = os.environ.get("INDUCTION_MODELS", "").split(",")
     _chosen = {key.strip() for key in _requested}
     # Canonical order makes equivalent model selections share a lane. Unknown keys are

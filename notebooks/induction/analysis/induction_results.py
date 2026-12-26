@@ -97,6 +97,7 @@ def spread_of(sd: float, n: int, spread: str) -> float:
         return 2 * sd
     if spread != "ci":
         raise ValueError(f"unknown spread {spread!r}; known: {list(SPREADS)}")
+    # Late on purpose: importing this script stays free of scipy and numpy.
     from scipy.stats import t  # pylint: disable=import-outside-toplevel
 
     return round(float(t.ppf(0.975, n - 1)), 3) * sd / n**0.5

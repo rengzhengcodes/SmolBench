@@ -1,5 +1,8 @@
 """Test answer extraction and violation labels."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import pytest
 
 from smolbench.common import Numeric, ToF, parsing

@@ -89,7 +89,10 @@ def _ec2() -> ModuleType:
 
 
 def provision_spot_instance(
-    instance_types: Optional[tuple[str, ...]] = None,
+    # Callers pass it by keyword, so it keeps the name of the function below.
+    instance_types: Optional[  # pylint: disable=redefined-outer-name
+        tuple[str, ...]
+    ] = None,
 ) -> dict[str, Any]:
     """Provision or reattach to the experiment's instance; see ``lifecycle.provision_spot_instance``."""
     return _ec2().lifecycle.provision_spot_instance(instance_types)

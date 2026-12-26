@@ -50,7 +50,7 @@ def fixture_calls(monkeypatch):
     """Stub the agent round-trip and return the list of (method, path, payload) calls."""
     state, made = dict(_STATE), []
 
-    def fake_agent(_state, method, path, payload=None, **_kw):
+    def fake_agent(unused_state, method, path, payload=None, **_kw):
         made.append((method, path, payload))
         return (
             {"healthy": True, "attn": _ATTN}
@@ -139,7 +139,7 @@ def test_the_plugin_asset_is_read_lazily_not_at_import():
             == "attention_capture_plugin.py.txt"
         ]
 
-    tree = ast.parse(Path(payloads.__file__).read_text())
+    tree = ast.parse(Path(payloads.__file__).read_text(encoding="utf-8"))
     assert reads(tree)
     assert not [
         node

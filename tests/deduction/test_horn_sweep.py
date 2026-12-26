@@ -72,6 +72,7 @@ def _proof(cell_dir):
 def test_sweep_request_reasoning_split_and_cap_hit(
     sweep, rung, stub_server, tmp_path
 ):
+    del sweep  # Unused: requested like in the other sweep tests; the script is loaded by path.
     out, proof = tmp_path / "rows.jsonl", _proof(rung / "s0000" / "lem")
     first = proof.splitlines()[0]
     usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
@@ -264,6 +265,7 @@ def test_thinking_args(sweep):
 def test_abort_is_exception_retried_and_nonzero_exit(
     sweep, stub_server, tmp_path
 ):
+    del sweep  # Unused: requested like in the other sweep tests; the script is loaded by path.
     rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
     _render(rung, seeds="0", arms=["lem", "both"])
     meta = json.loads((rung / "s0000" / "lem" / "meta.json").read_text())
@@ -327,7 +329,8 @@ def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(
     client = bedrock.connect(
         "us-west-2", SimpleNamespace(timeout=77, max_retries=3)
     )
-    ((service, region, config, token),) = built
+    # One client was built, so each column holds one value.
+    (service,), (region,), (config,), (token,) = zip(*built)
     assert (service, region, client.region) == (
         "bedrock-runtime",
         "us-west-2",
@@ -435,6 +438,7 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     commands = []
 
     def fake_run(cmd, check):
+        del check  # Unused: calibrate_m passes it to subprocess.run by keyword.
         commands.append(cmd)
         rows = [
             horn_row(
@@ -459,7 +463,7 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
         "timeout": 9,
     }
     assert calibrate.main(_argv(tmp_path, **keys)) == 0
-    ((_, script, *argv),) = commands
+    _, script, *argv = commands[0]  # the only one: see the count at the end
     run = load_run(*argv, bedrock_sweep.BedrockRun)
     assert script.endswith("bedrock_sweep.py") and (
         run.rung_dir,

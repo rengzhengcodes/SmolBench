@@ -108,7 +108,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # Source and destination are the same bucket (a within-bucket server-side
     # copy), resolved here so a redirected SMOLBENCH_RESULTS_S3 isn't missed.
-    bucket, _base_prefix = resolve_results_location()
+    bucket, _ = resolve_results_location()
 
     client = _s3()
     rows = iter_source_keys(client, bucket=bucket)
@@ -120,7 +120,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         agg["objects"] += 1
         agg["bytes"] += size
 
-    total_bytes = sum(size for _key, size in rows)
+    total_bytes = sum(size for _, size in rows)
     logging.info(
         "%s object(s), %.2f GB across %s model(s), 1 leg -> s3://%s/%s/",
         len(rows),

@@ -20,13 +20,16 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Optional
 
-# The sibling scripts import each other by bare name.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
 import numpy as np
 import statsmodels.api as sm
 from scipy.stats import fisher_exact, norm
 from statsmodels.tools.sm_exceptions import PerfectSeparationWarning
+
+# The sibling scripts import each other by bare name.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# The path line above must run before a sibling is imported.
+# pylint: disable=wrong-import-position
 from study_design import (
     ALPHA,
     ALPHA_OMNIBUS,
@@ -58,6 +61,8 @@ from study_design import (
     load_marks,
     reject_rate,
 )
+
+# pylint: enable=wrong-import-position
 
 N_SIMS = 10_000  # Monte Carlo SE of a power estimate <= 0.005.
 #: 200 keeps two GLM passes affordable (worst-case MC SE 0.035).
@@ -498,7 +503,7 @@ def primary_contrasts_table(rates: CellVectors, pooled: CellVectors) -> dict:
     results = _compute_sizing_results(
         build_primary_contrasts(), rates, pooled, ALPHA_PRIMARY
     )
-    needed = [n[SIZING_TARGET] for *_, n, _pooled in results]
+    needed = [n[SIZING_TARGET] for *_, n, unused_pooled in results]
     feasible = [r for r in needed if r is not None]
     if not feasible:
         raise SystemExit(
@@ -619,7 +624,7 @@ def render_equivalence_checks(
         f"Cross-check at R={r_star} (pooled two-sided Fisher exact, PRIMARY "
         f"alpha={ALPHA_PRIMARY:.6f}):"
     )
-    for name, key_a, key_b, needed, _pooled in primary_results:
+    for name, key_a, key_b, needed, unused_pooled in primary_results:
         if needed[SIZING_TARGET] is not None:
             p_fisher = fisher_check(
                 rates[key_a], rates[key_b], r_star, np.random.default_rng(SEED)
@@ -628,7 +633,7 @@ def render_equivalence_checks(
 
     near_ties = [
         (name, key_a, key_b)
-        for name, key_a, key_b, needed, _pooled in primary_results
+        for name, key_a, key_b, needed, unused_pooled in primary_results
         if needed[SIZING_TARGET] is None or needed[SIZING_TARGET] > NEAR_TIE_R
     ]
     n_ties = len(near_ties)

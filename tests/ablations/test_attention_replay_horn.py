@@ -1,5 +1,8 @@
 """Offline replay of the deduction (Horn) transcripts through the attention capture."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import dataclasses
 import json
 from pathlib import Path
@@ -7,7 +10,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from smolbench.deduction.horn.render import SYSTEM
 from smolbench.experiments import attention
+from smolbench.hosting import payloads
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from tests.fakes import (
     CONFIG,
     DSV31,
@@ -47,7 +53,7 @@ A, B, C = (
     "horn.m20.pad.s100.rep0",
 )
 FOLDER = f"{S3_PREFIX}/deduction/horn/{GEMMA}/m20/"
-NO_S3 = raiser(AssertionError("an S3 client was built"))
+refuse_s3_client = raiser(AssertionError("an S3 client was built"))
 
 
 def _basic(tmp_path: Path, rows=None, torn: str = "") -> dict:
@@ -232,8 +238,6 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
 
 @pytest.mark.parametrize("model", [DSV31, NEMO, GEMMA])
 def test_the_real_templates_render_the_system_turn(model, monkeypatch) -> None:
-    from smolbench.deduction.horn.render import SYSTEM
-
     tok, template = cached_checkpoint(model, monkeypatch)
     if template is None:
         pytest.skip(f"{model} chat template not cached")
@@ -338,9 +342,6 @@ def test_the_plan_estimates_both_modes_and_selects_job_ids(horn) -> None:
 
 
 def test_serve_settings_resolve_the_effective_values() -> None:
-    from smolbench.hosting import payloads
-    from smolbench.serving.vllm import EC2_DEPLOY_SPECS
-
     spec = EC2_DEPLOY_SPECS[GEMMA]
     share = float(
         spec["vllm_args"][
@@ -448,7 +449,7 @@ def test_the_replay_captures_summaries_under_the_deduction_layout_and_resumes(
     second = CaptureBox(s3)
     again = run(second)
     assert (
-        second.calls == []
+        not second.calls
         and len(again.skipped_existing) == 4
         and again.partial == []
     )
@@ -460,8 +461,8 @@ def test_the_approval_gate_comes_first_for_the_deduction_replay_too(
     box = CaptureBox(FakeAws())
     for kw in ({}, {"mode": "mass"}):
         with pytest.raises(ar.ApprovalRequired):
-            run(box, approved=False, s3_client_factory=NO_S3, **kw)
-    assert box.calls == []
+            run(box, approved=False, s3_client_factory=refuse_s3_client, **kw)
+    assert not box.calls
 
 
 def test_the_capture_context_override_reaches_the_serve(horn, run) -> None:
@@ -500,10 +501,10 @@ def test_mass_mode_is_refused_for_the_deduction_replay_with_its_size(
 ) -> None:
     box = CaptureBox(FakeAws())
     with pytest.raises(ValueError) as info:
-        run(box, mode="mass", s3_client_factory=NO_S3)
+        run(box, mode="mass", s3_client_factory=refuse_s3_client)
     # Planned after the refused replay, which aligned the provider's tp with the box's.
     mass_bytes = horn_plan(horn, mode="mass").est_capture_bytes
-    assert f"{mass_bytes} bytes" in str(info.value) and box.calls == []
+    assert f"{mass_bytes} bytes" in str(info.value) and not box.calls
     box = CaptureBox(FakeAws())
     report = run(box, mode="mass", allow_horn_mass=True)
     assert {line["mode"] for line in box.sent.values()} == {"mass"} and len(
@@ -617,7 +618,7 @@ def test_unknown_job_ids_are_an_error_naming_them(horn, run) -> None:
     box = CaptureBox(FakeAws())
     with pytest.raises(ValueError, match="nope"):
         run(box, job_ids=["nope"])
-    assert box.calls == []
+    assert not box.calls
     with pytest.raises(ValueError, match="nope"):
         audit_existing(UNUSED, FakeAws(), **horn, job_ids=["nope"])
 
@@ -635,8 +636,8 @@ def test_unknown_job_ids_are_an_error_naming_them(horn, run) -> None:
 def test_bad_serve_settings_are_refused_before_any_aws_call(run, kw) -> None:
     box = CaptureBox(FakeAws())
     with pytest.raises(ValueError):
-        run(box, s3_client_factory=NO_S3, **kw)
-    assert box.calls == []
+        run(box, s3_client_factory=refuse_s3_client, **kw)
+    assert not box.calls
 
 
 def test_fill_completes_partial_jobs_under_its_settings_and_a_plain_run_leaves_them(
@@ -655,7 +656,7 @@ def test_fill_completes_partial_jobs_under_its_settings_and_a_plain_run_leaves_t
     box = CaptureBox(s3)
     report = run(box)
     assert (
-        box.calls == []
+        not box.calls
         and sorted(report.partial) == [B, C]
         and report.refilled == []
     )
@@ -733,7 +734,7 @@ def test_fill_refuses_an_incompatible_stem_before_provisioning(
     with pytest.raises(ValueError, match=word) as caught:
         run(box, job_ids=[B], fill=True)
     assert B in str(caught.value)
-    assert box.calls == [] and box.batches == []
+    assert not box.calls and not box.batches
 
 
 def test_an_earlier_failed_job_completed_by_fill_is_read_as_verified(
@@ -785,7 +786,9 @@ def test_engine_death_shuts_down_saves_the_log_tail_and_reports_unsent_jobs(
     assert box.calls[-1] == "shutdown"
     path = Path(report.engine_log)
     assert path.parent == logs and ar.run_tag(GEMMA, study="horn") in path.name
-    assert path.read_text().startswith("EngineDeadError: step timed out")
+    assert path.read_text(encoding="utf-8").startswith(
+        "EngineDeadError: step timed out"
+    )
     entries = {
         e["job_id"]: e["status"]
         for k in report.manifests

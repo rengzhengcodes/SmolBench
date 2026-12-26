@@ -1,5 +1,8 @@
 """The ``related_intens`` arm: intensional rules, irrelevant rule lines, whitespace up to ``extens``."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import hashlib
 import itertools
 import math

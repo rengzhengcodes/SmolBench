@@ -30,6 +30,7 @@ def list_models(model: str = "") -> list[str]:
     Args:
         model: Accepted and ignored.
     """
+    del model  # Unused: the signature matches the Bedrock provider's.
     return model_ids(*lifecycle.endpoint())
 
 
@@ -40,6 +41,7 @@ def _connection(model: str) -> tuple[str, str]:
     instance re-provisioned mid-retry-loop is picked up on the next attempt,
     and the URL and token can never come from two different state versions.
     """
+    del model  # Unused: ChatClient.connection calls it with the model.
     base, key = lifecycle.endpoint()
     return f"{base}/chat/completions", key
 
@@ -89,7 +91,7 @@ complete = _CLIENT.complete
 evaluate = _CLIENT.evaluate
 
 # What ``lifecycle.server_config`` records of this client; both read the environment per call.
-default_max_parallel: Callable[[], int] = _CLIENT._default_max_parallel
+default_max_parallel: Callable[[], int] = _CLIENT.default_max_parallel
 streams: Callable[[], bool] = functools.partial(
-    _CLIENT._flag, "STREAM_COMPLETIONS"
+    _CLIENT.env_flag, "STREAM_COMPLETIONS"
 )

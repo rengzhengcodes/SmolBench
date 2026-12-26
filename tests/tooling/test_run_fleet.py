@@ -1,5 +1,8 @@
 """Offline contracts for fleet scripts."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import json
 import logging
 import os
@@ -146,7 +149,7 @@ def _fake_launches(
     launches: list[str] = []
 
     def popen(
-        _cmd: Any, *, stdout: Any, env: dict[str, str], **_kwargs: Any
+        unused_cmd: Any, *, stdout: Any, env: dict[str, str], **_kwargs: Any
     ) -> SimpleNamespace:
         model = env["INDUCTION_MODELS"]
         script = (scripts or {}).get(model, [(rc, log_text)])
@@ -405,7 +408,7 @@ def test_lane_overrides_and_image_precedence() -> None:
 
 def test_the_reclaim_patterns_match_what_ec2_and_the_driver_log() -> None:
     produced = "No spot capacity for any (instance type, region) combination:"
-    assert produced in Path(ec2.__file__).read_text()
+    assert produced in Path(ec2.__file__).read_text(encoding="utf-8")
     for tail in (
         f"ERROR:root:{produced}\n  g6e.12xlarge in us-east-2 -- no capacity",
         "botocore ... InsufficientInstanceCapacity for p5e.48xlarge\n",
@@ -485,7 +488,7 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
         "Placement": {"AvailabilityZone": "us-east-2b"},
         "LaunchTime": datetime.now(UTC) - timedelta(hours=2.0),
     }
-    instances = [
+    boxes = [
         {
             **base,
             "InstanceId": i,
@@ -496,7 +499,7 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
             ("i-theirs", "periodic-induction"),
         ]
     ]
-    page = {"Reservations": [{"Instances": instances}]}
+    page = {"Reservations": [{"Instances": boxes}]}
     regions = ("us-east-1", "us-east-2", "us-west-2")
     clients = defaultdict(lambda: FakeAws(replies={"describe_instances": page}))
     rows = status.fleet_rows(
@@ -576,7 +579,7 @@ def test_a_shards_driver_records_its_box_where_the_supervisor_looks(
         os, "environ", {**os.environ, "INDUCTION_STATE_FILE": "inherited.json"}
     )
     plan = shards.ShardPlan(**_SHARDS)
-    driver, exc, _env = import_run_study(
+    driver, exc, _ = import_run_study(
         "induction_run_study_shard", shards.shard_env(plan, 2)
     )
     assert exc is None, exc
@@ -1098,9 +1101,11 @@ def test_an_adopted_shard_infers_its_exit_from_the_log_and_terminates_its_box(
     relaunches: int,
 ) -> None:
     terminated: list[Any] = []
-    monkeypatch.setattr(
-        shardruns.ShardRun, "shutdown", lambda self: terminated.append(self)
-    )
+
+    def shutdown(self: Any) -> None:
+        terminated.append(self)
+
+    monkeypatch.setattr(shardruns.ShardRun, "shutdown", shutdown)
     launches = _fake_launches(monkeypatch, rc=0)
     monkeypatch.setattr(
         shardruns, "find_adoptable", lambda pattern, env: 2**30

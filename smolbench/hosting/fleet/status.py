@@ -44,9 +44,8 @@ def fleet_rows(
             instances = _aws.live_tagged_instances(
                 factory(region), f"{tag_prefix}*"
             )
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- one bad region must not hide others
+        # Logged, and the loop goes on: one bad region must not hide the others.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.warning(
                 "fleet_rows: %s describe_instances failed, skipping: %s",
                 region,

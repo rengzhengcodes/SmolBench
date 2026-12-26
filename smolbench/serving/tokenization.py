@@ -64,8 +64,13 @@ class HFTokenizer:
                 ``tokenizer.json``.
         """
         try:
-            from huggingface_hub import hf_hub_download
-            from tokenizers import Tokenizer as HFTokenizerImpl
+            # Late, so that importing this module loads neither heavy package.
+            from huggingface_hub import (  # pylint: disable=import-outside-toplevel
+                hf_hub_download,
+            )
+            from tokenizers import (  # pylint: disable=import-outside-toplevel
+                Tokenizer as HFTokenizerImpl,
+            )
         except ImportError as exc:  # pragma: no cover -- both are core deps
             raise ImportError(
                 "HFTokenizer needs `huggingface_hub` and `tokenizers` "
@@ -77,9 +82,7 @@ class HFTokenizer:
                 filename="tokenizer.json",
                 revision=revision,
             )
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- hub raises a wide family here
+        except Exception as exc:  # The hub raises a wide family here.
             raise RuntimeError(
                 f"could not fetch tokenizer.json from {repo_id!r}: "
                 f"{type(exc).__name__}: {exc}"
@@ -144,7 +147,8 @@ class TiktokenTokenizer:
 
     def __init__(self, encoding_name: str = "cl100k_base") -> None:
         """Load a ``tiktoken`` encoding by any name ``get_encoding`` accepts."""
-        import tiktoken
+        # Late, because only tests and offline work use this encoding.
+        import tiktoken  # pylint: disable=import-outside-toplevel
 
         self.name = f"tiktoken:{encoding_name}"
         self._encoding = tiktoken.get_encoding(encoding_name)
@@ -154,7 +158,7 @@ class TiktokenTokenizer:
         return len(self._encoding.encode(text))
 
 
-def _pinned_revision(spec: Mapping[str, Any]) -> str | None:
+def pinned_revision(spec: Mapping[str, Any]) -> str | None:
     """Return the ``--tokenizer-revision`` a deploy spec serves, if pinned.
 
     Raises:
@@ -188,9 +192,7 @@ def for_model(model: str) -> Tokenizer:
             "Tokenizer explicitly for models outside the spec table"
         )
     repo_id: str = spec.get("tokenizer_hf_id") or spec["hf_model_id"]
-    revision = (
-        _pinned_revision(spec) if repo_id == spec["hf_model_id"] else None
-    )
+    revision = pinned_revision(spec) if repo_id == spec["hf_model_id"] else None
     if revision is None:
         raise ValueError(f"{model!r} pins no tokenizer revision for {repo_id}")
     logging.info(

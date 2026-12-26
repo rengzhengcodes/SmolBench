@@ -38,7 +38,7 @@ _PYYAML_SCALARS = {
 for _versions, _tag, _pattern, _first_chars in implicit_resolvers:
     if (1, 1) in _versions:
         _name = _tag.rpartition(":")[2]
-        _rule = (
+        rule = (
             _tag,
             (
                 re.compile(_PYYAML_SCALARS[_name])
@@ -47,7 +47,7 @@ for _versions, _tag, _pattern, _first_chars in implicit_resolvers:
             ),
         )
         for _char in _first_chars:
-            _Resolver.versioned_resolver.setdefault(_char, []).append(_rule)
+            _Resolver.versioned_resolver.setdefault(_char, []).append(rule)
 
 
 class _Constructor(SafeConstructor):

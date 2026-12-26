@@ -1,6 +1,5 @@
 """Offline tests for ``notebooks/ablations/cap_probe.py``: the mantle stub and a fake Converse client."""
 
-# pylint: disable=redefined-outer-name,unused-argument  # fixtures are imported and requested by name
 import json
 import os
 import re
@@ -8,15 +7,14 @@ import sys
 
 import pytest
 
-# pylint: disable-next=unused-import
 from test_bedrock_trio import (
     DSV31,
     HIGH,
     _lines,
     _proof_response,
     bt,
-    mantle,
-)  # noqa: F401
+)
+
 from tests._paths import load_by_path
 from tests.fakes import FakeAws
 
@@ -24,6 +22,7 @@ from tests.fakes import FakeAws
 @pytest.fixture(name="probe")
 def fixture_probe(mantle, tmp_path, monkeypatch):
     """The script on the suite's ``bedrock_trio``, writing under ``tmp_path``."""
+    del mantle  # Unused: requested to point every mantle URL at the stub.
     monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
     monkeypatch.setattr(bt, "horn_m", lambda _key: 2)
     monkeypatch.setattr(

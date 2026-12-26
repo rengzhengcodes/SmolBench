@@ -226,9 +226,8 @@ class LaneFleet(Supervisor):
         """Refresh presence; a failed describe sweep leaves it unchanged."""
         try:
             swept = {row["lane"] for row in status.fleet_rows()}
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- one bad sweep must not crash the monitor
+        # One bad sweep is logged and must not end the monitor loop of every lane.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.warning(
                 "%s: describe_instances sweep failed this tick: %s",
                 self.name,

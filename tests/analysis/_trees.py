@@ -16,18 +16,37 @@ from tests.fakes import compliant_marks
 
 sys.path.insert(0, str(NOTEBOOKS / "induction" / "analysis"))
 
-# pylint: disable=wrong-import-order,unused-import  # sys.path scripts, re-exported to the tests
-import multiplicity_sim  # noqa: F401
-import power_analysis  # noqa: F401
-import run_all  # noqa: F401
-import study_design  # noqa: F401
+# The scripts below are importable only after the sys.path line above.
+# pylint: disable=wrong-import-position
+import multiplicity_sim
+import power_analysis
+import run_all
+import study_design
 from study_design import (
     INFOS,
     MODELS,
     N_HARMONICS,
     N_PRIMARY,
     N_REPLICATES,
-)  # noqa: F401
+)
+
+# pylint: enable=wrong-import-position
+
+# The scripts and the design constants are re-exported to the tests.
+__all__ = [
+    "FIRST_CELL",
+    "INFOS",
+    "MODELS",
+    "N_HARMONICS",
+    "N_PRIMARY",
+    "N_REPLICATES",
+    "build_tree",
+    "multiplicity_sim",
+    "power_analysis",
+    "run_all",
+    "run_captured",
+    "study_design",
+]
 
 FIRST_CELL: tuple[str, str] = (MODELS[0], INFOS[0])
 

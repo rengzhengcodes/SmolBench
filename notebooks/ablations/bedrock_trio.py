@@ -41,6 +41,7 @@ from typing import Any, Optional
 
 import requests
 
+from smolbench.deduction.horn import render as horn_render
 from smolbench.deduction.horn import sweep
 from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.stats import (
@@ -207,6 +208,7 @@ def mint_token(region: str) -> None:
     An already-set token is kept, so a long-term key or a token minted elsewhere wins.
     """
     if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
+        # Late: loads botocore, which a run with a token already set does not need.
         from aws_bedrock_token_generator import (  # pylint: disable=import-outside-toplevel
             provide_token,
         )
@@ -241,7 +243,7 @@ def resolve_ids(
 
 
 @contextlib.contextmanager
-def _env(**env: str) -> Iterator[None]:
+def scoped_env(**env: str) -> Iterator[None]:
     """Set environment variables for the duration of a block, then restore them."""
     saved = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
@@ -265,7 +267,7 @@ def use_model(
     request body carries the Bedrock ID. Responses are streamed because long reasoning
     responses can outlast an idle non-streamed connection.
     """
-    return _env(
+    return scoped_env(
         INFERENCE_PROVIDER="aws",
         AWS_REGION=region,
         AWS_INFERENCE_BASE_URL=base_url(model, region),
@@ -305,9 +307,10 @@ def probe(
     Raises:
         requests.exceptions.RequestException: If the request failed otherwise.
     """
-    from smolbench.serving import (
+    # Late: loads ``hosting.fleet``, which importing this module must not load.
+    from smolbench.serving import (  # pylint: disable=import-outside-toplevel
         provider,
-    )  # pylint: disable=import-outside-toplevel
+    )
 
     with use_model(model, region):
         try:
@@ -517,6 +520,7 @@ def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
         Mapping of arm name to that arm's quiz, one per arm of ``CONDITIONS`` and the
         ablation arm.
     """
+    # Late: importing this module must not import ``periodic`` (see ``INDUCTION_ARMS``).
     from smolbench.induction.periodic import (  # pylint: disable=import-outside-toplevel
         ABLATION_CONDITIONS,
     )
@@ -553,6 +557,8 @@ def induction_harness(
         ``ReplicateHarness`` backed by ``S3ResultsStore`` (if ``s3_uri`` is set) or
         ``ReproLayoutStore``.
     """
+    # Late: loads ``serving.provider`` and ``hosting.fleet``, which importing this module
+    # must not load.
     from smolbench.experiments.replicates import (  # pylint: disable=import-outside-toplevel
         ReplicateHarness,
     )
@@ -664,9 +670,11 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
     Returns:
         Mapping of arm name to its 9 ``marks[i].query`` strings (empty if absent).
     """
-    from smolbench.induction import (
+    # Late: only the functions that call it need ``induction.repro``; importing this module
+    # must not load it.
+    from smolbench.induction import (  # pylint: disable=import-outside-toplevel
         repro,
-    )  # pylint: disable=import-outside-toplevel
+    )
 
     proto = repro.load_protocol()
     s3 = repro.s3_client(proto["bucket"], proto["region"])
@@ -868,8 +876,8 @@ def check_related_prompts(
         head = base_text[:q]
         real = _RULE_LINE.findall(head)
         _need(real, f"{tag}no rules in the intens prompt's head")
-        real_labels = [label for _k, label in real]
-        real_periods = {int(k) for k, _label in real}
+        real_labels = [label for _, label in real]
+        real_periods = {int(k) for k, _ in real}
         base_len = len(real_labels[0])
         _need(
             len(set(map(len, real_labels))) == 1,
@@ -906,7 +914,7 @@ def check_related_prompts(
             (p for p, n in collections.Counter(pairs).items() if n > 1), None
         )
         _need(dup is None, f"{tag}pair {dup} repeats")
-        lengths = [len(label) for _k, label in pairs]
+        lengths = [len(label) for _, label in pairs]
         for before, after in zip(lengths, lengths[1:]):
             _need(
                 after >= before,
@@ -926,7 +934,7 @@ def check_related_prompts(
         parsed.append((head, t, added, real))
     # Phase 2: one stream, so every added block is a prefix of the longest (first on ties).
     reference = max((p[2] for p in parsed), key=len)
-    for i, (_head, _t, added, _real) in enumerate(parsed):
+    for i, (_, _, added, _) in enumerate(parsed):
         _need(
             reference.startswith(added),
             f"related_intens[{i}]: added lines are not a prefix of the stream the other questions share",
@@ -968,15 +976,17 @@ def induction_reasoning_report(
     ``null_score``, ``empty_response`` (reasoned but blank response), and
     ``compliance:<value>``.
     """
-    from smolbench.induction import (
+    # Late: only the functions that call it need ``induction.repro``; importing this module
+    # must not load it.
+    from smolbench.induction import (  # pylint: disable=import-outside-toplevel
         repro,
-    )  # pylint: disable=import-outside-toplevel
+    )
 
     out: dict[tuple[str, str], dict] = collections.defaultdict(
         collections.Counter
     )
     runs = repro.select_runs(results_dir / "induction", INDUCTION_ARMS)
-    for (model, _seed, arm), path in sorted(runs.items()):
+    for (model, _, arm), path in sorted(runs.items()):
         marks = yaml_loads(path.read_text(encoding="utf-8"))["marks"]
         c = out[(model, arm)]
         c["replicates"] += 1
@@ -999,9 +1009,10 @@ def induction_reasoning_report(
 
 def horn_m(key: str) -> int:
     """Return the model's ICLR chain length."""
-    from smolbench.deduction.horn import (
+    # Late: loads ``horn.cli``, which importing this module must not load.
+    from smolbench.deduction.horn import (  # pylint: disable=import-outside-toplevel
         repro,
-    )  # pylint: disable=import-outside-toplevel
+    )
 
     return int(repro.model_entry(key)["m"])
 
@@ -1034,12 +1045,10 @@ def render_horn_rung(
         RuntimeError: If a seed differs from the ICLR rung (including an unpinned ``m``, as
             in ``repro.verify_rung``).
     """
-    from smolbench.deduction.horn import (
-        render as horn_render,
-    )  # pylint: disable=import-outside-toplevel
-    from smolbench.deduction.horn import (
+    # Late: loads ``horn.cli``, which importing this module must not load.
+    from smolbench.deduction.horn import (  # pylint: disable=import-outside-toplevel
         repro,
-    )  # pylint: disable=import-outside-toplevel
+    )
 
     for arm in arms:
         horn_render.check_arm(arm)
@@ -1109,7 +1118,7 @@ def _horn_parts(client: Any, bucket: str, prefix: str) -> list[str]:
     """Return row-part keys under ``prefix`` in key (stamp) order."""
     return sorted(
         key
-        for key, _size in objects.list_objects(client, bucket, prefix)
+        for key, _ in objects.list_objects(client, bucket, prefix)
         if re.fullmatch(r"rows--[^/]*\.jsonl", key[len(prefix) :])
     )
 
@@ -1352,7 +1361,7 @@ class HornRunStopped(RuntimeError):
     """
 
 
-def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-statements,too-many-branches
+def run_horn(
     model: BedrockModel,
     region: str,
     reasoning_args: dict,
@@ -1524,7 +1533,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
         stopped: Optional[str] = None
         missing: Optional[OSError] = None
         with (
-            _env(HORN_STREAM_COMPLETIONS="1"),
+            scoped_env(HORN_STREAM_COMPLETIONS="1"),
             ThreadPoolExecutor(concurrency) as pool,
         ):
             futs = [pool.submit(start_cell, c) for c in todo]
@@ -1587,9 +1596,11 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                         continue
                     try:
                         keep(fut)
+                    # Broad: the failure is printed, and the other running cells' rows and
+                    # the final push must still go through.
                     except (
-                        Exception
-                    ) as err:  # pylint: disable=broad-exception-caught
+                        Exception  # pylint: disable=broad-exception-caught
+                    ) as err:
                         print(
                             f"{model.key}: a running cell left no row: {err!r}"
                         )

@@ -1,5 +1,8 @@
 """Offline tests for hosting/lifecycle.py's provisioning helpers, server_config and live probes."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import gzip
 import inspect
 from contextlib import nullcontext
@@ -187,6 +190,7 @@ def _launch_replies(az):
 @pytest.fixture(name="block_launch")
 def fixture_block_launch(fake_s3, monkeypatch, tmp_path):
     """Launch into capacity block cr-0abc, in us-east-2b; the one agent call is stubbed."""
+    del fake_s3  # Unused: requested so that every AWS call reaches the fake.
     env = {
         "EC2_CAPACITY_RESERVATION": "cr-0abc",
         "EC2_CAPACITY_RESERVATION_REGION": "us-east-2",
@@ -450,8 +454,13 @@ def test_shutdown_instance_survives_waiter_timeout(monkeypatch):
         wait=raiser(WaiterError("InstanceTerminated", "expired", {}))
     )
     terminated, cleared = [], []
-    client = SimpleNamespace(
-        terminate_instances=lambda InstanceIds: terminated.append(InstanceIds),
+
+    # boto3 fixes the keyword name InstanceIds.
+    def terminate_instances(InstanceIds):  # pylint: disable=invalid-name
+        terminated.append(InstanceIds)
+
+    ec2_client = SimpleNamespace(
+        terminate_instances=terminate_instances,
         get_waiter=lambda name: expired,
     )
     monkeypatch.setattr(
@@ -460,7 +469,7 @@ def test_shutdown_instance_survives_waiter_timeout(monkeypatch):
         lambda: {"instance_id": "i-slow", "region": "us-west-2"},
     )
     monkeypatch.setattr(ec2, "_agent", lambda *a, **k: {})
-    monkeypatch.setattr(ec2._aws, "ec2_client", lambda region: client)
+    monkeypatch.setattr(ec2._aws, "ec2_client", lambda region: ec2_client)
     monkeypatch.setattr(
         ec2,
         "_clear_state",
@@ -496,6 +505,8 @@ def test_spot_price_map(monkeypatch):
     monkeypatch.setattr(
         ec2._aws, "ec2_client", raiser(RuntimeError("no credentials"))
     )
+    # Asserts the exact value.
+    # pylint: disable-next=use-implicit-booleaness-not-comparison
     assert ec2._spot_price_map("us-east-1", ["p5.48xlarge"]) == {}
 
 
@@ -744,7 +755,8 @@ def test_serve_model_records_the_launched_argv_in_last_serve(
         | {"instance_type": "g7.12xlarge"}
     )
 
-    def fake_agent(_state, method, path, payload=None, **_kw):
+    def fake_agent(state, method, path, payload=None, **_kw):
+        del state, payload  # Unused: the signature mirrors lifecycle._agent.
         posted.append((method, path))
         return {"healthy": False}  # not already serving: take the real swap
 

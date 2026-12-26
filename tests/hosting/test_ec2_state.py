@@ -1,5 +1,8 @@
 """The EC2 state file: it holds an API key and a control token, and names the box to terminate."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import os
 
 import pytest
@@ -88,6 +91,7 @@ def test_missing_or_corrupt_state_degrades_to_none(state_file):
 def test_clear_state_is_ownership_scoped(
     state_file, saved_id, clear_arg, survives
 ):
+    del state_file  # Unused: requested so that EC2_STATE_FILE names a temporary file.
     ec2._save_state({"instance_id": saved_id})
     assert ec2._require_state() == {"instance_id": saved_id}
     ec2._clear_state(clear_arg)

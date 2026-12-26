@@ -5,6 +5,7 @@ import json
 
 import pytest
 from conftest import StubTokenizer
+from tests._paths import FIXTURES
 from tests.induction._periodic import (
     NUMERIC_PROMPTER,
     TOF_PROMPTER,
@@ -13,7 +14,6 @@ from tests.induction._periodic import (
 
 from smolbench.serving.tokenization import TiktokenTokenizer
 from smolbench.induction.periodic import PeriodicConfig
-from tests._paths import FIXTURES
 
 GOLDEN = json.loads((FIXTURES / "golden_quizzes.json").read_text())
 TOKENIZER = StubTokenizer()  # sizes the noise arm offline
@@ -73,7 +73,9 @@ def test_production_golden(run_study, monkeypatch):
 def test_production_arms_that_ignore_the_tokenizer(run_study, monkeypatch):
     try:
         other = TiktokenTokenizer("cl100k_base")
-    except Exception as exc:  # ImportError, network, or cache miss
+    # Any failure to load the encoding (ImportError, network, cache miss, a
+    # tiktoken plugin's own error) means that it is unavailable, so skip.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         pytest.skip(f"tiktoken cl100k_base unavailable offline: {exc}")
     monkeypatch.setattr(run_study, "for_model", lambda model: TOKENIZER)
     stub = production_hashes(run_study, 0)

@@ -38,6 +38,8 @@ def connect(region: str, st: sweep.Settings) -> BedrockClient:
     Loads `.env` from the repository root so `AWS_BEARER_TOKEN_BEDROCK` is used when set;
     otherwise falls back to the standard AWS credential chain (such as an `aws login` session).
     """
+    # Imported late: only a real connection reads `.env`; dry runs and importers of this
+    # module stay free of dotenv.
     from dotenv import load_dotenv  # pylint: disable=import-outside-toplevel
 
     load_dotenv(repo_root() / ".env")

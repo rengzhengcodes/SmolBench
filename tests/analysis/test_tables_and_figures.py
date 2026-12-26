@@ -145,12 +145,11 @@ def test_markdown_helpers():
 def test_ladder_figure_names_every_series_and_refuses_an_eighth_panel(
     tmp_path, monkeypatch
 ):
-    pytest.importorskip("matplotlib")
-    from matplotlib.figure import Figure
+    mpl_figure = pytest.importorskip("matplotlib.figure")
 
     saved = []
     monkeypatch.setattr(
-        Figure, "savefig", lambda fig, *_, **__: saved.append(fig)
+        mpl_figure.Figure, "savefig", lambda fig, *_, **__: saved.append(fig)
     )
     words = {"legend_title": "t", "ylabel": "y", "title": "T"}
     point = [(0, 0.5, 0.4, 0.6)]
@@ -186,8 +185,7 @@ def test_an_outcome_bar_without_a_segment_is_refused(tmp_path):
 def test_entropy_plot_draws_one_labelled_bar_per_condition(
     tmp_path, monkeypatch
 ):
-    pytest.importorskip("matplotlib")
-    from matplotlib.figure import Figure
+    mpl_figure = pytest.importorskip("matplotlib.figure")
 
     plot = load_by_path(
         NOTEBOOKS / "ablations" / "plot_entropy.py", "plot_entropy_under_test"
@@ -211,7 +209,9 @@ def test_entropy_plot_draws_one_labelled_bar_per_condition(
         (tmp_path / f"attention_ci--{key}.json").write_text(json.dumps(cells))
     saved = []
     monkeypatch.setattr(
-        Figure, "savefig", lambda fig, path, **_: saved.append((path, fig))
+        mpl_figure.Figure,
+        "savefig",
+        lambda fig, path, **_: saved.append((path, fig)),
     )
     paths = plot.plot(tmp_path / "figures")
     assert (

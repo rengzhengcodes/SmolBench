@@ -92,7 +92,8 @@ class ShardRun(ChildRun):
                 state["region"],
             )
             self.job.state_file.unlink(missing_ok=True)
-        except Exception as exc:  # noqa: BLE001 -- watchdog is the backstop
+        # Logged, and the other shards go on: the box's idle watchdog is the backstop.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.warning("%s: box termination skipped (%s)", self.key, exc)
 
 

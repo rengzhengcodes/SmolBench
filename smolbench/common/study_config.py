@@ -24,9 +24,11 @@ def _check(ok: bool, rule: str, value: Any) -> None:
 
 def _check_int(name: str, value: Any, floor: int) -> None:
     """Require an integer of at least `floor`."""
-    # ``type`` rather than ``isinstance``: ``seed = true`` is a typo, not a seed.
+    # ``bool`` is a subclass of ``int``: ``seed = true`` is a typo, not a seed.
     _check(
-        type(value) is int and value >= floor,
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= floor,
         f"{name} must be an integer >= {floor}",
         value,
     )

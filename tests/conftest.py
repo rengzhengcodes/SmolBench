@@ -14,7 +14,11 @@ from unittest.mock import patch
 
 import pytest
 
+from smolbench.hosting import lifecycle as ec2
+from smolbench.serving import bedrock
+from smolbench.serving import provider
 from smolbench.serving.tokenization import Tokenizer
+from smolbench.storage import s3
 from tests._paths import load_by_path
 from tests.fakes import FakeAws, attention_replay, graded_marks, raiser
 
@@ -36,7 +40,9 @@ def import_run_study(
     with patch.dict(os.environ, env or {}):
         try:
             module = load_by_path("notebooks/induction/run_study.py", name)
-        except BaseException as err:
+        # The driver runs whole here and can raise anything, SystemExit included;
+        # the caller gets the exception back and asserts on it.
+        except BaseException as err:  # pylint: disable=broad-exception-caught
             exc = err
         sys.modules.pop(name, None)
         return module, exc, dict(os.environ)
@@ -78,7 +84,8 @@ class _StubHandler(BaseHTTPRequestHandler):
             frame({"choices": [], "usage": obj["usage"]})
         self.wfile.write(b"data: [DONE]\n\n")
 
-    def do_POST(self) -> None:
+    # http.server looks the handler up by this name.
+    def do_POST(self) -> None:  # pylint: disable=invalid-name
         """Handle a stub chat-completion POST request."""
         length = int(self.headers.get("Content-Length", "0") or "0")
         payload = json.loads(self.rfile.read(length) or b"{}")
@@ -92,7 +99,8 @@ class _StubHandler(BaseHTTPRequestHandler):
         else:
             self._reply(response)
 
-    def do_GET(self) -> None:
+    # http.server looks the handler up by this name.
+    def do_GET(self) -> None:  # pylint: disable=invalid-name
         """Handle a stub metadata GET request."""
         self.server.requests.append(
             {"path": self.path, "body": None, "headers": dict(self.headers)}
@@ -185,6 +193,7 @@ class TruncatingTokenizer(StubTokenizer):
 
     def __init__(self, cap: int = 512):
         """Initialize the capped tokenizer."""
+        super().__init__()
         self.cap = cap
 
     def count(self, text: str) -> int:
@@ -227,10 +236,10 @@ def no_real_aws_in_ablation_tests(
     """
     if "ablations" not in request.node.path.parts:
         return
-    import boto3
-    import botocore.session
-
-    from smolbench.storage import s3
+    # Late: only the ablation tests load boto3 and botocore.session here, after the
+    # early return above.
+    import boto3  # pylint: disable=import-outside-toplevel
+    import botocore.session  # pylint: disable=import-outside-toplevel
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError(
@@ -252,8 +261,8 @@ def no_real_aws_in_ablation_tests(
     )
 
 
-@pytest.fixture
-def stub_server() -> Iterator[StubServer]:
+@pytest.fixture(name="stub_server")
+def fixture_stub_server() -> Iterator[StubServer]:
     """Start and stop the shared stub server."""
     server = StubServer()
     thread = threading.Thread(
@@ -265,11 +274,33 @@ def stub_server() -> Iterator[StubServer]:
     thread.join(timeout=5)
 
 
+#: What a routed call sets in the environment and must take back out.
+ROUTED_ENV = (
+    "INFERENCE_PROVIDER",
+    "AWS_INFERENCE_BASE_URL",
+    "AWS_INFERENCE_BODY_MODEL",
+    "AWS_BEDROCK_STREAM_COMPLETIONS",
+    "HORN_STREAM_COMPLETIONS",
+)
+
+
+@pytest.fixture(name="mantle")
+def fixture_mantle(stub_server, monkeypatch):
+    """Point every mantle URL at the stub, keeping the per-model path."""
+    monkeypatch.setattr(
+        bedrock,
+        "MANTLE_URL",
+        stub_server.base_url.removesuffix("/v1") + "{path}",
+    )
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
+    for name in ROUTED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    return stub_server
+
+
 @pytest.fixture
 def fake_s3(monkeypatch: pytest.MonkeyPatch) -> FakeAws:
     """Route ``storage.s3.fresh_client`` to an in-memory, append-only bucket."""
-    from smolbench.storage import s3
-
     client = FakeAws(append_only=True)
     monkeypatch.setattr(s3, "fresh_client", client.fresh)
     return client
@@ -278,8 +309,6 @@ def fake_s3(monkeypatch: pytest.MonkeyPatch) -> FakeAws:
 @pytest.fixture
 def evaluated(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, dict]]:
     """Every faked ``evaluate`` call as ``(seed, quiz size, set kwargs)``."""
-    from smolbench.serving import provider
-
     calls = []
 
     def evaluate(quiz, model, seed, **kwargs):
@@ -299,7 +328,7 @@ def evaluated(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, dict]]:
 @pytest.fixture(scope="module")
 def run_study() -> ModuleType:
     """The induction driver, imported once per test file without leaking its environment."""
-    module, exc, _env = import_run_study("induction_run_study")
+    module, exc, _ = import_run_study("induction_run_study")
     assert exc is None, exc
     assert isinstance(module, ModuleType)
     return module
@@ -313,8 +342,6 @@ def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
     ``hosting/instances.py``; what must never happen is a call that provisions, serves, talks
     to or terminates a box, or builds a real client.
     """
-    from smolbench.hosting import lifecycle as ec2
-
     refuse = raiser(
         AssertionError("audit_existing reached EC2 or built a real AWS client")
     )

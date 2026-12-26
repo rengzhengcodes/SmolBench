@@ -1,7 +1,11 @@
 """Offline tests of the Bedrock-transcript attention replay driver (``notebooks/ablations/attention_replay.py``)."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
+import functools
 import io
 import json
 import logging
@@ -14,14 +18,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
+import huggingface_hub
 import numpy as np
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
+from huggingface_hub import constants as hub_constants
+from huggingface_hub import errors as hub_errors
 
 from smolbench.experiments import attention
 from smolbench.hosting import lifecycle
 from smolbench.io import objects
 from smolbench.io.result_files import marks_from_yaml
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from tests.fakes import (
     CONFIG,
     DS_SPECIALS,
@@ -58,7 +66,7 @@ from tests.fakes import (
 ar = attention_replay()
 _MIRROR_CONFIG = {"num_hidden_layers": 3, "num_attention_heads": 4}
 _DENIED = (RuntimeError("TerminateInstances denied"),)
-NO_S3 = raiser(AssertionError("an S3 client was built"))
+no_s3 = raiser(AssertionError("an S3 client was built"))
 
 
 def _prompt_pad(tok, rebuilt) -> str:
@@ -234,7 +242,7 @@ def test_real_tokenizer_delimiters_and_class_boundaries(
         start = r.prompt_text.index(query)
         assert {
             c
-            for (_s, e), c in zip(tok.encode_offsets(r.prompt_text), r.classes)
+            for (_, e), c in zip(tok.encode_offsets(r.prompt_text), r.classes)
             if e <= start
         } == {2}
 
@@ -242,9 +250,6 @@ def test_real_tokenizer_delimiters_and_class_boundaries(
 def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(
     tmp_path, monkeypatch
 ) -> None:
-    import huggingface_hub.constants as hub_constants
-    import huggingface_hub.errors
-
     revision = "0123456789abcdef0123456789abcdef01234567"
     snapshot = tmp_path / "models--org--tpl" / "snapshots" / revision
     snapshot.mkdir(parents=True)
@@ -277,8 +282,9 @@ def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(
     assert template.source.startswith("CONFIG") and template.bos_token == "<s>"
 
     def not_in_repo(repo, filename, **_kw):
+        del repo  # Unused: hf_hub_download passes the repository first.
         if filename == "chat_template.jinja":
-            raise huggingface_hub.errors.EntryNotFoundError("404")
+            raise hub_errors.EntryNotFoundError("404")
         return str(snapshot / filename)
 
     # Online, the hub's "no such file" answer lets the config entry decide.
@@ -291,8 +297,6 @@ def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(
 def test_a_tokenizer_config_without_a_special_token_is_refused(
     tmp_path, monkeypatch, name, entry
 ) -> None:
-    import huggingface_hub
-
     config = {"bos_token": "<s>", "eos_token": {"content": "</s>"}}
     (tmp_path / "chat_template.jinja").write_text("{{ bos_token }}")
     monkeypatch.setattr(
@@ -333,8 +337,6 @@ def test_a_tokenizer_config_without_a_special_token_is_refused(
 def test_a_spec_without_a_pinned_tokenizer_revision_is_refused(
     monkeypatch, load, spec, repo
 ) -> None:
-    import huggingface_hub
-
     monkeypatch.setitem(ar.specs.EC2_DEPLOY_SPECS, "unpinned", spec)
     monkeypatch.setattr(
         huggingface_hub, "hf_hub_download", raiser(OSError("the hub was asked"))
@@ -451,8 +453,6 @@ def test_a_missing_or_damaged_vendored_config_file_is_not_replaced_by_a_download
 def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_and_never_sent(
     tmp_path,
 ) -> None:
-    from smolbench.serving.vllm import EC2_DEPLOY_SPECS
-
     assert (
         ar.CAPTURE_MAX_MODEL_LEN[DSV31]
         == 49152
@@ -517,8 +517,8 @@ def test_the_gates_refuse_before_any_client_and_say_what_would_launch(
         error,
         match="tokenizer" if error is ar.ServeUnverified else "approved=True",
     ):
-        replay(tmp_path, box, None, model=model, s3_client_factory=NO_S3, **kw)
-    assert box.calls == []
+        replay(tmp_path, box, None, model=model, s3_client_factory=no_s3, **kw)
+    assert not box.calls
     out = capsys.readouterr().out
     assert ar.INSTANCE_TYPES[model][0] in out and "us-east-1" in out
     assert ("serving: UNVERIFIED" in out) == (model == DSV31)
@@ -641,7 +641,7 @@ def test_replay_resumes_and_never_writes_a_key_twice(tmp_path) -> None:
     # Second invocation: everything exists, so nothing is provisioned and nothing is written.
     puts_before, second_box = list(s3.puts), CaptureBox(s3)
     again = replay(tmp_path, second_box, s3)
-    assert second_box.calls == [] and s3.puts == puts_before
+    assert not second_box.calls and s3.puts == puts_before
     assert len(again.skipped_existing) == 3
 
 
@@ -657,10 +657,10 @@ def test_replay_resumes_and_never_writes_a_key_twice(tmp_path) -> None:
 def test_replay_refuses_a_bad_call_before_the_box_is_provisioned(
     tmp_path, kw, word
 ) -> None:
-    _s3, box = _replay_fakes(tmp_path)
+    _, box = _replay_fakes(tmp_path)
     with pytest.raises(ValueError, match=word):
-        replay(tmp_path, box, None, s3_client_factory=NO_S3, **kw)
-    assert box.calls == []
+        replay(tmp_path, box, None, s3_client_factory=no_s3, **kw)
+    assert not box.calls
 
 
 def test_replay_refuses_a_missing_weight_mirror(tmp_path) -> None:
@@ -668,7 +668,7 @@ def test_replay_refuses_a_missing_weight_mirror(tmp_path) -> None:
     box.model_cache_uri = lambda: ""
     with pytest.raises(RuntimeError, match="EC2_S3_MODEL_CACHE"):
         replay(tmp_path, box, s3)
-    assert box.calls == []
+    assert not box.calls
     del box.model_cache_uri
     assert replay(tmp_path, box, s3).verified
 
@@ -688,7 +688,7 @@ def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(
         "serve_model": lambda model, spec, heads, list_models, *, capture, max_model_len, force: box.serve_model(
             model, capture=capture, max_model_len=max_model_len
         ),
-        "shutdown_instance": lambda wait: box.shutdown_instance(wait),
+        "shutdown_instance": lambda wait: box.shutdown_instance(wait=wait),
         "attn_start": box.attn_start,
         "attn_status": box.attn_status,
         "EC2_S3_MODEL_CACHE": "",
@@ -697,7 +697,7 @@ def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(
         monkeypatch.setattr(lifecycle, name, fake)
     with pytest.raises(RuntimeError, match="EC2_S3_MODEL_CACHE is not set"):
         replay(tmp_path, None, s3)
-    assert box.calls == []
+    assert not box.calls
     monkeypatch.setattr(lifecycle, "EC2_S3_MODEL_CACHE", "s3://mirror/hf")
     report = replay(tmp_path, None, s3)
     assert len(report.verified) == 3 and report.tp == box.tp
@@ -797,7 +797,7 @@ def test_a_stored_job_missing_a_rank_is_reported_partial_and_not_sent(
     with caplog.at_level(logging.WARNING):
         report = replay(tmp_path, box, s3)
     assert (
-        box.calls == []
+        not box.calls
         and report.partial == [jobs[1].job_id]
         and len(report.skipped_existing) == 3
     )
@@ -807,7 +807,7 @@ def test_a_stored_job_missing_a_rank_is_reported_partial_and_not_sent(
     del s3.objects[attention.rank_keys(jobs[0].key, 0)[1]]
     report = replay(tmp_path, box, s3, instance_types=("p5.48xlarge",))
     assert (
-        box.calls == []
+        not box.calls
         and report.partial == [jobs[0].job_id]
         and "unknown" in caplog.text.lower()
     )
@@ -878,7 +878,7 @@ def test_seeds_and_job_ids_select_exactly_those_jobs_everywhere(
             report.plan.total_tokens,
             report.plan.errors,
         ) == (0, 0, 0, [])
-        assert box.calls == [] and not box.s3.puts and not report.verified
+        assert not box.calls and not box.s3.puts and not report.verified
 
 
 def _run_dir(root: Path, arm: str, stamp: str = STAMP_A, seed: int = 0) -> Path:
@@ -1206,7 +1206,7 @@ def test_pull_captures_mirrors_what_read_captures_reads_and_only_reads_the_bucke
         _pull(s3, tmp_path / "all", None) == 10
         and _files(tmp_path / "all") == source
     )
-    assert {name for name, _kw in s3.calls} == {
+    assert {name for name, _ in s3.calls} == {
         "list_objects_v2",
         "get_object",
     } and s3.objects == before
@@ -1221,7 +1221,7 @@ def test_pull_captures_mirrors_what_read_captures_reads_and_only_reads_the_bucke
 def test_pull_captures_never_leaves_a_partial_file_under_a_final_name(
     tmp_path: Path, monkeypatch
 ) -> None:
-    s3, _source = _bucket_of(tmp_path, GEMMA)
+    s3, _ = _bucket_of(tmp_path, GEMMA)
     get = s3.get_object
 
     def dies(**kw):
@@ -1501,7 +1501,10 @@ def _mixed_store(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
     s3, jobs = FakeAws(), [p.job for p in build_jobs(tmp_path)[0]]
     for job in jobs:
         store_capture(s3, job)
-    set_meta(s3, jobs[1], 1, rank=0)
+    # Written here: ``rank`` is also the name of a parameter of ``set_meta``.
+    meta_key = attention.rank_keys(jobs[1].key, 1)[1]
+    meta = json.loads(s3.objects[meta_key]) | {"rank": 0}
+    s3.objects[meta_key] = json.dumps(meta).encode()
     store_edited(
         s3,
         jobs[5],
@@ -1517,15 +1520,19 @@ def test_a_threaded_audit_gives_the_sequential_result_on_a_client_per_thread(
 ) -> None:
     s3, jobs = _mixed_store(tmp_path)
     runs = []
+
+    def new_client(clients):
+        clients.append(FakeAws(s3.objects))
+        return clients[-1]
+
     for workers in (1, 4):
         clients: list[FakeAws] = []
-
-        def factory():
-            clients.append(FakeAws(s3.objects))
-            return clients[-1]
-
         verdicts = audit(
-            s3, jobs, arrays=arrays, factory=factory, workers=workers
+            s3,
+            jobs,
+            arrays=arrays,
+            factory=functools.partial(new_client, clients),
+            workers=workers,
         )
         assert 1 <= len(clients) <= workers and all(c.calls for c in clients)
         runs.append(
@@ -1588,7 +1595,7 @@ def test_an_unreadable_store_stops_the_audit_instead_of_failing_the_capture(
 
 # (window, has_sink) per layer; windows 6 and 10 are below the first Gemma job's query_start.
 _SYNTH_LAYERS = ((0, False), (6, False), (0, True), (10, True))
-_IS_GLOBAL = np.asarray([window == 0 for window, _sink in _SYNTH_LAYERS])[
+_IS_GLOBAL = np.asarray([window == 0 for window, _ in _SYNTH_LAYERS])[
     :, None, None
 ]
 _CORRUPTIONS = {  # each keeps the shape, the NaN pattern and the global ceiling
@@ -1699,7 +1706,7 @@ def test_a_prompt_entropy_failure_names_the_rule_the_side_and_the_cell(
         reason = _audit_edited_prompt_entropy(
             job,
             cap,
-            lambda rank, pe: np.concatenate(
+            lambda rank, pe, cap=cap: np.concatenate(
                 [cap["entropy"][:1, :, 2 * rank : 2 * rank + 2], pe[1:]]
             ),
         )
@@ -1963,6 +1970,7 @@ def test_an_audit_failure_does_not_hide_a_failed_shutdown(
     s3, box = _replay_fakes(tmp_path, shutdown_script=_DENIED)
 
     def broken_audit(*args, **kwargs):
+        del args, kwargs  # Unused: the signature takes any audit_captures call.
         box.calls.append("audit")
         raise OSError("audit read failed")
 
@@ -2355,7 +2363,7 @@ def test_audit_existing_refuses_bad_arguments_and_an_unreadable_manifest(
         with pytest.raises(TypeError, match="keyword argument"):
             audit_existing(tmp_path, s3, **unknown)
     assert (
-        audit_existing(tmp_path, s3, seeds=[]).plan.jobs == 0 and s3.calls == []
+        audit_existing(tmp_path, s3, seeds=[]).plan.jobs == 0 and not s3.calls
     )
     s3.objects[jobs[2].key.rsplit("/", 1)[0] + "/manifest--broken.json"] = (
         b"not json"

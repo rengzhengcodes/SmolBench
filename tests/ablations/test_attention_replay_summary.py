@@ -1,5 +1,8 @@
 """Audit and replay of summary-mode captures, offline."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import json
@@ -152,7 +155,7 @@ def test_a_capture_is_certified_only_by_the_audit_of_its_own_mode_and_version(
         ("summary", "mass", 4),
         ("mass", "summary", 2),
     ):
-        _cap, job, s3 = _stored(seed, mode, boost=boost)
+        _, job, s3 = _stored(seed, mode, boost=boost)
         assert _reason(s3, job) is None
         assert audit(
             s3, [job], layers=4, mode=mode, capture_version=version
@@ -189,7 +192,7 @@ def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
         ar._PE_CHAIN_REL_TOL,
         ar._ENTROPY_CEIL_TOL,
     )
-    cap, job, _s3 = _stored(20)
+    cap, job, _ = _stored(20)
     s, p = cap["summary"], RESPONSE
     # sum_mass + sum_sink may deviate from P by _ROW_SUM_TOL per row.
     assert _verdicts(
@@ -244,7 +247,7 @@ def test_the_plan_estimates_each_modes_storage_and_audit_existing_reads_the_mode
         mode: ar.plan_replay(tmp_path, [GEMMA], mode=mode, **kw)[GEMMA]
         for mode in ("mass", "summary", None)
     }
-    planned, _errors = build_jobs(tmp_path, mode="summary")
+    planned, _ = build_jobs(tmp_path, mode="summary")
     jobs, tp = [p.job for p in planned], plans["mass"].tp_estimate
     assert plans["summary"].est_capture_bytes == sum(
         60 * 32 * 26 * 8 + tp * j.n_tokens for j in jobs

@@ -1,8 +1,12 @@
 """Contracts for the design gates, the marks loader, the sizing scans and the multiplicity simulation."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import hashlib
 import inspect
 import json
+import operator
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -211,8 +215,8 @@ def test_replicates_needed_is_memoized_on_its_rate_vectors() -> None:
         power_analysis.replicates_needed(tuple(a.copy()), tuple(b.copy()))
         == first
     )
-    # pylint: disable-next=no-value-for-parameter  # lru_cache brain mistypes cache_info
-    info = power_analysis.replicates_needed.cache_info()
+    # methodcaller: pylint takes a direct cache_info() for a call of the function.
+    info = operator.methodcaller("cache_info")(power_analysis.replicates_needed)
     assert info.hits == 1 and info.misses == 1, info
 
 
@@ -283,10 +287,10 @@ def test_replicates_needed_uses_common_random_numbers(
     power_analysis.replicates_needed.cache_clear()
     rates_a, rates_b = (0.75,) * N_HARMONICS, (0.55,) * N_HARMONICS
     needed = power_analysis.replicates_needed(rates_a, rates_b)
-    cum_a, cum_b = streams  # two draws in all, not fresh ones per R
     reference = np.random.default_rng(study_design.SEED)
     shape = (power_analysis.N_SIMS, power_analysis.MAX_REPLICATES, N_HARMONICS)
-    for cum, rate in ((cum_a, 0.75), (cum_b, 0.55)):
+    # Strict: two draws in all, not fresh ones per R.
+    for cum, rate in zip(streams, (0.75, 0.55), strict=True):
         assert np.array_equal(
             cum,
             np.cumsum(reference.random(shape, dtype=np.float32) < rate, axis=1),
@@ -296,8 +300,7 @@ def test_replicates_needed_uses_common_random_numbers(
     crit = chi2.isf(study_design.ALPHA_PRIMARY, df=1)
     for r in (1, 5, N_REPLICATES, power_analysis.MAX_REPLICATES):
         stat = study_design.cmh_stat(
-            cum_a[:, r - 1].astype(np.int64),
-            cum_b[:, r - 1].astype(np.int64),
+            *(cum[:, r - 1].astype(np.int64) for cum in streams),
             r,
         )
         assert curve[r] == float((stat > crit).mean()), r
@@ -539,15 +542,16 @@ def test_part2_searches_eq_r_from_the_first_matching_rung(
     match_rung: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fake_powers(
-        _p_a: float,
-        _delta: float,
-        _rho: float,
+        unused_p_a: float,
+        unused_delta: float,
+        unused_rho: float,
         reps: int,
         *_args: object,
         stats: bool = True,
         icc: float = 0.0,
     ) -> tuple:
         """A paired gain at study depth that unpaired testing matches from `match_rung` on."""
+        del icc  # Unused: part2 passes it by keyword.
         if stats:
             return 0.50, 0.80, 0.1, 0.9
         if match_rung == 1 and reps == N_REPLICATES:

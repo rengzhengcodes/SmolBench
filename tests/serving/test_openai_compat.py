@@ -1,5 +1,8 @@
 """Offline round trips through the shared chat client and the EC2 provider."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import dataclasses
 import json
 import logging
@@ -361,7 +364,8 @@ ORDER_N = 6  # quiz size and thread fan-out, so the reversal is total
 class _EchoHandler(_StubHandler):
     """Echo each prompt as its own answer, once every later prompt has been answered."""
 
-    def do_POST(self):
+    # http.server looks the method up by this name.
+    def do_POST(self):  # pylint: disable=invalid-name
         payload = json.loads(
             self.rfile.read(int(self.headers["Content-Length"]))
         )

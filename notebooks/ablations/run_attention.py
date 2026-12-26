@@ -48,6 +48,15 @@ from typing import Annotated, Literal, Optional
 
 from pydantic import AfterValidator, Field, PositiveInt, model_validator
 
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
+from smolbench.io.results_store import format_run_ts, utcnow
+from smolbench.experiments.run_config import (
+    FilePath,
+    RunModel,
+    Seeds,
+    run_from_argv,
+)
+
 _HERE = Path(__file__).resolve().parent
 
 #: Environment that ``smolbench.hosting.lifecycle`` reads WHEN IT IS IMPORTED (module-level
@@ -69,15 +78,8 @@ for _name, _value in PROVIDER_ENV_DEFAULTS.items():
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-import attention_replay as ar  # noqa: E402 -- must follow the environment defaults above
-from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
-from smolbench.io.results_store import format_run_ts, utcnow  # noqa: E402
-from smolbench.experiments.run_config import (
-    FilePath,
-    RunModel,
-    Seeds,
-    run_from_argv,
-)  # noqa: E402
+# Must follow the environment defaults and the sys.path guard above.
+import attention_replay as ar  # pylint: disable=wrong-import-position
 
 EXIT_OK: int = 0
 EXIT_EXCEPTION: int = 1
@@ -454,9 +456,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if report.failed or report.audit_failures or report.not_sent
             else EXIT_OK
         )
-    except (
-        Exception
-    ) as exc:  # noqa: BLE001 -- any failure is an exit code, with its message
+    # Any failure is printed with its message and becomes the documented exit code.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_EXCEPTION
 

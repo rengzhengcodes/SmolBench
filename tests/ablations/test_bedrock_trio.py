@@ -1,5 +1,8 @@
 """Offline tests for ``notebooks/ablations/bedrock_trio.py`` against the shared OpenAI stub."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import collections
 import json
 import os
@@ -24,10 +27,9 @@ from smolbench.io.result_files import yaml_loads
 from smolbench.io.results_store import ReplicateAddress, S3ResultsStore
 from smolbench.induction import repro as induction_repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
-from smolbench.serving import bedrock
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import FakeAws, attention_replay, client_error, raiser
-from conftest import StubTokenizer, chat_completion
+from conftest import ROUTED_ENV, StubTokenizer, chat_completion
 
 bt = load_by_path(
     "notebooks/ablations/bedrock_trio.py", "bedrock_trio_under_test"
@@ -38,34 +40,12 @@ HIGH = {"reasoning_effort": "high"}
 URI, PREFIX = bt.RESULTS_S3, "bedrock-trio"
 NEMO_HORN = f"{PREFIX}/deduction/horn/{NEMO.key}/"
 NOW = datetime(2026, 8, 10, 19, 30, tzinfo=timezone.utc)
-#: What a routed call sets in the environment and must take back out.
-ROUTED_ENV = (
-    "INFERENCE_PROVIDER",
-    "AWS_INFERENCE_BASE_URL",
-    "AWS_INFERENCE_BODY_MODEL",
-    "AWS_BEDROCK_STREAM_COMPLETIONS",
-    "HORN_STREAM_COMPLETIONS",
-)
 
 
 def _final(content, reasoning=None, finish_reason="stop"):
     body = chat_completion(content, reasoning_content=reasoning)
     body["choices"][0]["finish_reason"] = finish_reason
     return body
-
-
-@pytest.fixture
-def mantle(stub_server, monkeypatch):
-    """Point every mantle URL at the stub, keeping the per-model path."""
-    monkeypatch.setattr(
-        bedrock,
-        "MANTLE_URL",
-        stub_server.base_url.removesuffix("/v1") + "{path}",
-    )
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
-    for name in ROUTED_ENV:
-        monkeypatch.delenv(name, raising=False)
-    return stub_server
 
 
 @pytest.fixture(name="rs")
@@ -222,6 +202,7 @@ def test_induction_writes_released_layout_and_resumes(mantle, rs, tmp_path):
 def test_a_local_tree_holding_the_paper_arms_gets_only_the_review_arm_and_empty_answers_are_counted(
     mantle, rs, tmp_path, monkeypatch
 ):
+    del rs  # Unused: the fixture installs the stub tokenizer in the driver.
     # What Bedrock sometimes returns: the bare answer as reasoning and no content.
     mantle.default_response = _final("", reasoning="280")
     with monkeypatch.context() as m:
@@ -244,6 +225,7 @@ def test_a_local_tree_holding_the_paper_arms_gets_only_the_review_arm_and_empty_
 def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree(
     mantle, rs, fake_s3, tmp_path, monkeypatch
 ):
+    del rs  # Unused: the fixture installs the stub tokenizer in the driver.
     local, mirror, fresh = (
         tmp_path / "a",
         tmp_path / "mirror",
@@ -429,6 +411,7 @@ def test_a_torn_last_line_is_neither_pushed_nor_counted(fake_s3, tmp_path):
 def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(
     tmp_path,
 ):
+    del tmp_path  # Unused: a pytest fixture; the fakes here keep all in memory.
     # The key appears between the existence check and the put. S3 says so by code, by status or both.
     for error in (
         client_error("PreconditionFailed", "PutObject", 400),
@@ -550,6 +533,8 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
     assert paper == {
         a: (rung / "s0100" / a / "prompt.md").read_bytes() for a in paper_arms
     }
+    # The assertion below asserts the exact value.
+    # pylint: disable-next=use-implicit-booleaness-not-comparison
     assert horn_repro.verify_rung(rung, 2, [100]) == []
     with pytest.raises(ValueError, match="bad arm"):
         bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=("nope",))
@@ -666,14 +651,14 @@ def test_horn_s3_uploads_parts_and_a_fresh_machine_resumes_with_no_requests(
         (c["service"], c["region"]) for c in fake_s3.sent("fresh_client")
     } == {("s3", "us-west-2")}
 
-    objects, second = dict(fake_s3.objects), tmp_path / "b" / "rows.jsonl"
+    stored, second = dict(fake_s3.objects), tmp_path / "b" / "rows.jsonl"
     assert _horn_run(rung, second, s3_uri=URI) == []
     assert (
         len(mantle.requests) == 8
     ), "rows collected elsewhere must not be re-billed"
     assert (
         sorted(_lines(second)) == sorted(_lines(first))
-        and fake_s3.objects == objects
+        and fake_s3.objects == stored
     )
 
 
@@ -958,6 +943,7 @@ def test_horn_failure_count_resets_on_a_success_and_zero_disables_the_limit(
 def test_horn_stop_is_reported_when_the_final_push_fails_and_a_repeated_arm_runs_once(
     mantle, fake_s3, tmp_path, monkeypatch
 ):
+    del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
     rung = _proof_response(mantle, tmp_path, reasoning="plan")
     assert (
         len(_horn_run(rung, tmp_path / "twice.jsonl", arms=("lem", "lem")))
@@ -1215,7 +1201,7 @@ def test_overlapping_processes_report_the_duplicate_rows(
         or pushed.append(bt.push_horn_rows(NEMO.key, URI, out=out_a)),
     )
     capsys.readouterr()
-    _out, rows_b = _from_region(
+    _, rows_b = _from_region(
         rung, tmp_path, "b", "us-east-2", [1, 2], concurrency=1
     )
     printed = capsys.readouterr().out
@@ -1239,6 +1225,7 @@ def test_overlapping_processes_report_the_duplicate_rows(
 
 
 def test_an_exception_row_does_not_make_a_retry_a_duplicate(fake_s3, tmp_path):
+    del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
     cell = {
         "model": "m",
         "rung": "r",

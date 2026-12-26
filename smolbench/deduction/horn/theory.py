@@ -191,7 +191,7 @@ def _paths(depth: int) -> list[str]:
     return ["".join(p) for p in itertools.product("01", repeat=depth)]
 
 
-def generate(  # pylint: disable=too-many-locals
+def generate(
     seed: int, m: int = 12, height: int = 2, n_extra: int = 4
 ) -> Theory:
     """Build a theory.

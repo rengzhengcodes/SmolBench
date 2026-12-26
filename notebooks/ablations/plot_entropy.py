@@ -66,9 +66,11 @@ def recompute(models: tuple[tuple[str, str, str], ...] = MODELS) -> None:
     Reads results/attention-v2 via attention_replay.read_entropy_table and writes
     results/attention_ci--<model>.json. Requires the cached model configuration.
     """
+    # Late on purpose: plotting from the stored intervals must not load the replay driver,
+    # which brings in the Bedrock and GPU-serving modules.
     import attention_replay as ar  # pylint: disable=import-outside-toplevel
 
-    for key, _name, layers in models:
+    for key, _, layers in models:
         table = ar.read_entropy_table(key, RESULTS_DIR / ar.CAPTURE_FOLDER)
         out: dict[str, dict[str, object]] = {}
         for (study, arm), stats in table.items():
@@ -104,13 +106,13 @@ def load_intervals(key: str) -> dict[str, dict[str, float]]:
 def plot(out_dir: Path = FIGURES_DIR) -> list[Path]:
     """Draw entropy_ci.pdf and entropy_ci.png under out_dir and return their paths."""
     use_agg()
-    intervals = [load_intervals(key) for key, _name, _layers in MODELS]
+    intervals = [load_intervals(key) for key, _, _ in MODELS]
     out_dir.mkdir(parents=True, exist_ok=True)
     return interval_grid_figure(
-        columns=[f"{name}\n({layers} layers)" for _key, name, layers in MODELS],
+        columns=[f"{name}\n({layers} layers)" for _, name, layers in MODELS],
         rows=[
             f"{study_name}\nprompt entropy (nats)"
-            for _study, study_name, _arm_index in STUDIES
+            for _, study_name, _ in STUDIES
         ],
         conditions=[condition[0] for condition in CONDITIONS],
         cells=[
@@ -121,7 +123,7 @@ def plot(out_dir: Path = FIGURES_DIR) -> list[Path]:
                 ]
                 for model in intervals
             ]
-            for study, _study_name, arm_index in STUDIES
+            for study, _, arm_index in STUDIES
         ],
         title="Mean prompt entropy of response tokens (label: mean [95% bootstrap interval])",
         out=out_dir,

@@ -1,5 +1,8 @@
 """Contracts for the family-ladder induction driver."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import itertools
@@ -82,7 +85,7 @@ def test_the_standalone_tag_comes_from_the_config(
 ) -> None:
     monkeypatch.delenv("EC2_EXPERIMENT_TAG", raising=False)
     env = {"INDUCTION_SHARD": "", "INDUCTION_MODELS": ""}
-    module, exc, _env = import_run_study("induction_run_study_standalone", env)
+    module, exc, _ = import_run_study("induction_run_study_standalone", env)
     assert exc is None, exc
     assert (
         module.EXPERIMENT.experiment_tag
@@ -247,7 +250,7 @@ def test_a_bare_fleet_prefix_is_rejected_even_with_a_lane() -> None:
         "INDUCTION_SHARD": "0/2",
         "INDUCTION_MODELS": MODEL,
     }
-    module, exc, _env = import_run_study("induction_run_study_bare_prefix", env)
+    module, exc, _ = import_run_study("induction_run_study_bare_prefix", env)
     assert module is None
     assert isinstance(exc, SystemExit)
     assert "bare fleet prefix" in str(exc)
@@ -257,12 +260,12 @@ def test_the_shard_lane_tag_is_canonical_order_independent() -> None:
     lanes = []
     for models in ("qwen3.5-27b,gemma-4-e2b", "gemma-4-e2b,qwen3.5-27b"):
         env = {"INDUCTION_SHARD": "0/2", "INDUCTION_MODELS": models}
-        module, exc, _env = import_run_study(
+        module, exc, _ = import_run_study(
             f"induction_run_study_lane_{len(lanes)}", env
         )
         assert exc is None, exc
         lanes.append(module.EXPERIMENT)
-    forward, reverse = lanes
+    forward, reverse = lanes[0], lanes[1]
     assert forward.experiment_tag == reverse.experiment_tag
     assert forward.experiment_tag.startswith("induction-scaling-")
     assert forward.experiment_tag.endswith("-s0of2")

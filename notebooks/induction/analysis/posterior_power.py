@@ -13,12 +13,17 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from scipy.stats import binomtest, norm
+
 # The sibling scripts import each other by bare name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import numpy as np
-from scipy.stats import binomtest, norm
+# The path line above must run before a sibling is imported.
+# pylint: disable=wrong-import-position
 from study_design import N_HARMONICS, Contrast, cmh_unpaired_p, design_effect
+
+# pylint: enable=wrong-import-position
 
 MIN_R_FOR_EQUIVALENCE = 5
 DEFAULT_MEI = 0.05

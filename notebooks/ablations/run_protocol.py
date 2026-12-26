@@ -279,16 +279,16 @@ def _print_horn_summary(
     """
     path = bt.horn_rows_path(args.model, results, args.rows_label)
     if args.rows_label is not None:
-        main = bt.horn_rows_path(args.model, results)
+        main_path = bt.horn_rows_path(args.model, results)
         if s3_uri is None:
             print(
-                f"  {path} is a working copy of this process; with s3: false nothing links it to {main}"
+                f"  {path} is a working copy of this process; with s3: false nothing links it to {main_path}"
             )
         else:
             print(
                 f"  {path} is a working copy: it holds this process's rows and the bucket's rows as of its start, "
-                f"not the other process's later rows, and the reports read {main}.\n"
-                f"  Refresh {main} with every row of the bucket (no process may be writing it) by running from "
+                f"not the other process's later rows, and the reports read {main_path}.\n"
+                f"  Refresh {main_path} with every row of the bucket (no process may be writing it) by running from "
                 f"the repository root:\n"
                 f"    python -c \"import sys; sys.path.insert(0, 'notebooks/ablations'); import bedrock_trio as bt; "
                 f"print(bt.pull_horn_rows({args.model!r}, {s3_uri!r}, "
@@ -378,6 +378,7 @@ def run(args: ProtocolRun) -> int:
         if args.study == "induction":
             return _run_induction(args, s3_uri, results)
         return _run_horn(args, s3_uri, results)
+    # Any failure is logged with its traceback and becomes the documented exit code.
     except Exception as err:  # pylint: disable=broad-exception-caught
         LOG.error(
             "%s %s failed: %s: %s",

@@ -248,8 +248,10 @@ def apply_corrections(pv: np.ndarray, alpha: float) -> dict[str, np.ndarray]:
     bh_ok = sortedp <= alpha * ranks / m
     missed = np.where(fwer_ok, np.inf, sortedp)
     holm = np.fmin.reduce(missed, axis=1, initial=np.inf)
-    hochberg = np.where(fwer_ok, sortedp, -np.inf).max(axis=1, initial=-np.inf)
-    bh = np.where(bh_ok, sortedp, -np.inf).max(axis=1, initial=-np.inf)
+    hochberg = np.max(
+        np.where(fwer_ok, sortedp, -np.inf), axis=1, initial=-np.inf
+    )
+    bh = np.max(np.where(bh_ok, sortedp, -np.inf), axis=1, initial=-np.inf)
     return {
         "Bonferroni": pv <= alpha / m,
         "Holm": pv < holm[:, None],

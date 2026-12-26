@@ -1,5 +1,8 @@
 """The committed study configuration, and the rejection of malformed ones."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import re
 import tomllib
 from pathlib import Path

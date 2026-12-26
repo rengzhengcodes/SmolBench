@@ -6,6 +6,9 @@ process, so a stale import or name in either would show up only on the bill.
 
 import json
 import os
+import runpy
+import tempfile
+from pathlib import Path
 
 from smolbench.common.paths import repo_root
 from smolbench.hosting import lifecycle
@@ -59,5 +62,8 @@ def test_the_lane_shutdown_snippet_runs_and_names_the_lanes_state_file(
     monkeypatch.setenv("EC2_STATE_FILE", "overwritten by the snippet")
     python, flag, snippet = job.shutdown_command
     assert (python, flag) == (str(VENV_PYTHON), "-c")
-    exec(snippet, {})  # pylint: disable=exec-used
+    with tempfile.TemporaryDirectory() as folder:
+        script = Path(folder) / "snippet.py"
+        script.write_text(snippet, encoding="utf-8")
+        runpy.run_path(str(script), run_name="__main__")
     assert seen == [str(repo_root() / ".ec2_state_scaling_glm-4.7.json")]

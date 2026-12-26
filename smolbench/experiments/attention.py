@@ -607,7 +607,9 @@ def verify_capture_uploads(
     Raises:
         ValueError: If `mode` is not in `CAPTURE_MODES`.
     """
-    import numpy as np
+    # Late on purpose: importing this module, and sending jobs up to the upload
+    # check, must not load numpy.
+    import numpy as np  # pylint: disable=import-outside-toplevel
 
     _check_mode(mode)
     # A numpy array that holds a mode name passes `_check_mode`. The lookup
@@ -646,9 +648,9 @@ def verify_capture_uploads(
                 ].read()
                 _check_arrays(np.load(io.BytesIO(body)), job, mode)
             ok.append(job.job_id)
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- every failure is reported, none hidden
+        # Every failure is logged and its job reported as failed; the other jobs
+        # must still be verified.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.warning(
                 "attention: %s failed capture verification: %r", job.key, exc
             )
@@ -719,7 +721,7 @@ def fill_refusal(
             f"fill refused: unexpected key(s) {unexpected} outside ranks 0..{tp - 1} "
             "(a capture with another tensor-parallel degree)"
         )
-    meta_key = next((key for _npz_key, key in expected if key in present), None)
+    meta_key = next((key for _, key in expected if key in present), None)
     if meta_key is None:
         return "fill refused: no meta (.json) among the existing objects, so the capture mode cannot be read"
     try:
@@ -981,9 +983,9 @@ def run_capture_batches(
                     full_status.get("healthy") is not True
                     or full_status.get("container") != "running"
                 )
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 -- an unreadable box is treated as a dead one
+            # An unreadable box is treated as a dead one: the error is recorded, and
+            # the run must still return the outcome of every job.
+            except Exception as exc:  # pylint: disable=broad-exception-caught
                 full_status = {"error": f"{type(exc).__name__}: {exc}"}
                 gone = True
             if gone:
@@ -997,9 +999,11 @@ def run_capture_batches(
                 if on_engine_death is not None:
                     try:
                         on_engine_death(full_status)
+                    # A hook must never lose the result: its error is logged, and the
+                    # upload verification below must go on.
                     except (
-                        Exception
-                    ) as exc:  # noqa: BLE001 -- a hook must never lose the result
+                        Exception  # pylint: disable=broad-exception-caught
+                    ) as exc:
                         logging.warning(
                             "attention: on_engine_death hook raised %r; ignored",
                             exc,

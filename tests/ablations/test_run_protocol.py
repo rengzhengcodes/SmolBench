@@ -1,6 +1,5 @@
 """Offline tests for ``notebooks/ablations/run_protocol.py`` against the shared OpenAI stub."""
 
-# pylint: disable=redefined-outer-name,unused-argument  # fixtures are imported and requested by name
 import inspect
 import os
 import sys
@@ -9,7 +8,6 @@ from datetime import datetime, timezone
 import pytest
 from conftest import StubTokenizer
 
-# pylint: disable-next=unused-import
 from test_bedrock_trio import (
     HIGH,
     NEMO,
@@ -17,8 +15,8 @@ from test_bedrock_trio import (
     _lines,
     _proof_response,
     bt,
-    mantle,
-)  # noqa: F401
+)
+
 from smolbench.io.result_files import yaml_loads
 from smolbench.experiments.run_config import load_run, parse_seeds
 from tests._paths import REPO_ROOT, load_by_path
@@ -39,18 +37,21 @@ def fixture_rp(monkeypatch):
 @pytest.fixture(name="cli")
 def fixture_cli(rp, mantle, tmp_path, monkeypatch):
     """The driver on the stub, with authentication and the probe faked and results under ``tmp_path``."""
+    del mantle  # Unused: requested to point every mantle URL at the stub.
     calls = {"mint": 0, "probe": 0, "bucket": []}
 
     def mint_token(
-        _region,
+        region,
     ):  # like the real one, it keeps a token already in the environment
+        del region  # Unused: the driver passes it to the real mint_token.
         calls["mint"] += 1
         monkeypatch.setenv(
             "AWS_BEARER_TOKEN_BEDROCK",
             os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or "tok",
         )
 
-    def pick_reasoning_args(_model, _region):
+    def pick_reasoning_args(model, region):
+        del model, region  # Unused: the driver passes them to the real one.
         calls["probe"] += 1
         return HIGH, [{}]
 
@@ -168,9 +169,9 @@ def test_the_committed_file_is_the_protocol_for_every_model_and_a_smoke_run(rp):
     assert runs.pop("smoke").smoke
     schemas = {"induction": rp.InductionRun, "horn": rp.HornRun}
     assert runs == {
-        f"{model}-{study}": schemas[study](study=study, model=model)
+        f"{model}-{study}": schema(study=study, model=model)
         for model in bt.TRIO
-        for study in schemas
+        for study, schema in schemas.items()
     }
 
 
@@ -231,8 +232,8 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     rp, calls = cli
     seen, signature = {}, inspect.signature(bt.run_horn)
 
-    def fake_run_horn(model, region, reasoning, _rung, seeds, reps, **kw):
-        signature.bind(model, region, reasoning, _rung, seeds, reps, **kw)
+    def fake_run_horn(model, region, reasoning, rung, seeds, reps, **kw):
+        signature.bind(model, region, reasoning, rung, seeds, reps, **kw)
         seen.update(
             model=model.key,
             region=region,
@@ -424,7 +425,8 @@ def test_induction_checks_the_prompts_unless_told_to_skip(
     mantle.default_response = _final("280", reasoning="2520 / 9")
     checked = []
 
-    def check_prompts(_mine, released, _tok):
+    def check_prompts(mine, released, tokenizer):
+        del mine, tokenizer  # Unused: the driver passes them to the real one.
         checked.append(released)
         return [{"added_lines": 1, "pad_tokens": 0}]
 
@@ -435,7 +437,7 @@ def test_induction_checks_the_prompts_unless_told_to_skip(
     keys = SMOKE_HORN | {"study": "induction", "seeds": [0]}
     assert (
         rp.main(_argv(tmp_path, **keys, skip_prompt_check=True)) == 0
-        and checked == []
+        and not checked
     )
     assert len(_posts(mantle)) == 36, "four arms x 9 questions"
     seed_dir = (
@@ -504,6 +506,7 @@ def test_bad_values_are_errors_before_any_billed_call(
 def test_a_labelled_run_writes_its_own_file_and_the_summary_says_how_to_refresh_the_main_one(
     cli, mantle, fake_s3, tmp_path, capsys
 ):
+    del fake_s3  # Unused: requested to replace the S3 client by a fake.
     rp, _ = cli
     _proof_response(mantle, tmp_path, reasoning="plan")
     keys = {

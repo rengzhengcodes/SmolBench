@@ -1,5 +1,8 @@
 """Posterior bootstrap resolution and clustered-data behavior."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import ast
@@ -50,6 +53,8 @@ def run_cell(source: str, namespace: dict, cwd: Path = REPO_ROOT) -> str:
     sink = io.StringIO()
     with patch.object(sys, "path", list(sys.path)):
         with contextlib.chdir(cwd), contextlib.redirect_stdout(sink):
+            # A notebook cell is source text that shares one namespace with the
+            # other cells, so it has to be executed as such.
             exec(code, namespace)  # pylint: disable=exec-used
     return sink.getvalue()
 
@@ -239,7 +244,7 @@ def test_resample_sweep_shows_the_posterior_alpha_is_not_resolved() -> None:
     ]  # largest B under-fills the tail
 
 
-def test_calibration_prints_inflation_at_study_R_and_alpha(
+def test_calibration_prints_inflation_at_study_r_and_alpha(
     calibration: tuple,
 ) -> None:
     namespace, out = calibration

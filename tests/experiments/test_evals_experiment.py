@@ -58,12 +58,13 @@ def test_safe_tags_are_accepted() -> None:
 
 
 def test_the_info_arms_have_no_shared_default() -> None:
+    without_info_types = {
+        "notebook_dir": "somewhere",
+        "archetype_tags": {},
+        "make_quizzes": make_quizzes,
+    }
     with pytest.raises(TypeError):
-        Experiment(
-            notebook_dir="somewhere",
-            archetype_tags={},
-            make_quizzes=make_quizzes,
-        )
+        Experiment(**without_info_types)
 
 
 def test_the_archetype_tags_are_a_snapshot() -> None:

@@ -9,13 +9,17 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from smolbench.experiments.run_config import RunModel, run_from_argv
+
 # The sibling scripts import each other by bare name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# The path line above must run before a sibling is imported.
+# pylint: disable=wrong-import-position
 import power_analysis
 import study_design
 
-from smolbench.experiments.run_config import RunModel, run_from_argv
+# pylint: enable=wrong-import-position
 
 
 class AnalysisRun(RunModel):
@@ -43,7 +47,7 @@ def main(
     if run_from_argv(AnalysisRun, argv).with_sim:
         # Imported on request: its import-time SCENARIO_RUNGS check and cost
         # belong to the simulation, not to the sizing report.
-        import multiplicity_sim
+        import multiplicity_sim  # pylint: disable=import-outside-toplevel
 
         chain.append(multiplicity_sim)
 

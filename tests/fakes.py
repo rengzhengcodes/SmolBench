@@ -6,6 +6,9 @@ stub tokenizer of the replay tests. The rest builds what those tests feed them: 
 captures, stored runs, Horn cells and the stubbed calls of ``notebooks/ablations/attention_replay.py``.
 """
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import contextlib
@@ -24,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import huggingface_hub
 import numpy as np
 import pytest
 from botocore.exceptions import ClientError
@@ -32,6 +36,10 @@ from smolbench.common import Mark, Marks, Numeric
 from smolbench.experiments import attention, attention_analysis
 from smolbench.common.quiz import COMPLIANT
 from smolbench.io.result_files import marks_to_yaml, yaml_dumps
+from smolbench.serving import provider
+from smolbench.serving import vllm as specs
+from smolbench.serving.tokenization import HFTokenizer, pinned_revision
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from tests._paths import load_by_path
 
 GEMMA, NEMO, DSV31 = (
@@ -266,8 +274,12 @@ class FakeAws:
                 kwargs["ContinuationToken"] = listing["NextContinuationToken"]
         yield {}
 
+    # boto3 fixes the argument names Params and ExpiresIn.
     def generate_presigned_url(
-        self, op: str, Params: dict, ExpiresIn: int
+        self,
+        op: str,
+        Params: dict,  # pylint: disable=invalid-name
+        ExpiresIn: int,  # pylint: disable=invalid-name
     ) -> str:
         assert op == "put_object"
         self._check("presign", Params)
@@ -472,8 +484,8 @@ def synthetic_capture(
         "classes": classes,
         "query_start": qs,
         "n_tokens": t,
-        "sliding_window": np.asarray([w for w, _s in layers], np.int32),
-        "has_sink": np.asarray([s for _w, s in layers], bool),
+        "sliding_window": np.asarray([w for w, _ in layers], np.int32),
+        "has_sink": np.asarray([s for _, s in layers], bool),
         **f16,
         "summary": summarize_rows(mass, ent, sink, pe, classes, qs, by_class),
         "summary_f16": summarize_rows(
@@ -497,7 +509,7 @@ def capture_npz(
     capture version: 4 (what the plugin writes) adds the class split and the answer sums, 3 is
     the layout of the stored earlier captures.
     """
-    n_layers, _p, heads = cap["entropy"].shape
+    n_layers, _, heads = cap["entropy"].shape
     local = slice(rank * (heads // tp), (rank + 1) * (heads // tp))
     arrays = {
         "classes": cap["classes"],
@@ -746,8 +758,6 @@ class CaptureBox:
     @staticmethod
     def _bind(name: str, *args: Any, **kwargs: Any) -> None:
         """``TypeError`` for a call the real provider function would refuse."""
-        from smolbench.serving import provider
-
         inspect.signature(getattr(provider, name)).bind(*args, **kwargs)
 
     def regions(self):
@@ -775,8 +785,6 @@ class CaptureBox:
     def serve_model(self, model, *, capture=None, **kw):
         self._bind("serve_model", model, capture=capture, **kw)
         if capture is not None:
-            from smolbench.serving import provider
-
             provider.check_capture_settings(**capture)
         self.serve_kwargs.append(
             kw
@@ -868,6 +876,7 @@ class CaptureBox:
         return ranks
 
     def attn_start(self, state, payload):
+        del state  # Unused: the real provider's signature has it.
         if self.attn_exc is not None:
             raise self.attn_exc
         self.batches.append(payload)
@@ -893,9 +902,11 @@ class CaptureBox:
         return {"ok": True}
 
     def attn_status(self, state):
+        del state  # Unused: the real provider's signature has it.
         return self._status.pop(0) if len(self._status) > 1 else self._status[0]
 
     def attn_full_status(self, state):
+        del state  # Unused: the real provider's signature has it.
         self.full_status_calls += 1
         assert (
             self.full_status is not None
@@ -1008,14 +1019,13 @@ def cached_checkpoint(model: str, monkeypatch: Any) -> tuple[Any, Any]:
 
     Skips the test when the tokenizer is not cached; the template is then None when only it is missing.
     """
-    from huggingface_hub import try_to_load_from_cache
-
-    from smolbench.serving.vllm import EC2_DEPLOY_SPECS
-    from smolbench.serving.tokenization import HFTokenizer, _pinned_revision
+    # Looked up before the setenv: the package loads its parts on first use, and
+    # its constants module reads HF_HUB_OFFLINE then.
+    try_to_load_from_cache = huggingface_hub.try_to_load_from_cache
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     spec = EC2_DEPLOY_SPECS[model]
-    revision = _pinned_revision(spec)
+    revision = pinned_revision(spec)
     if not isinstance(
         try_to_load_from_cache(
             spec["hf_model_id"], "tokenizer.json", revision=revision
@@ -1249,8 +1259,6 @@ def horn_replay(
     **kw: Any,
 ) -> Any:
     """``replay`` of the deduction cells, with the state files under ``tmp_path``."""
-    from smolbench.serving import vllm as specs
-
     monkeypatch.setattr(attention_replay(), "STATE_DIR", tmp_path / "state")
     # The resume check expects every rank of the plan's tp (derived from the real specs
     # before any box exists); align it with the fake box's tp so a complete job is complete.

@@ -543,7 +543,7 @@ def test_an_unverified_serve_is_refused_unless_the_key_is_given(
     keys = {"model": DSV31, "results_root": _root(tmp_path, DSV31)}
     assert _main(cli, tmp_path, "--approved", **keys) == 1
     assert "ServeUnverified" in capsys.readouterr().err
-    assert box.calls == [] and seen["allow_unverified_serve"] is False
+    assert not box.calls and seen["allow_unverified_serve"] is False
     assert (
         _main(cli, tmp_path, "--approved", **keys, allow_unverified_serve=True)
         == 0
@@ -556,6 +556,7 @@ def test_an_unverified_serve_is_refused_unless_the_key_is_given(
 @pytest.fixture(name="audit_cli")
 def fixture_audit_cli(cli, no_ec2, monkeypatch):
     """The driver with every route to a box or a plan failing the test."""
+    del no_ec2  # Unused: requested for its patches, which refuse every box.
     for name in ("replay_model", "plan_replay"):
         monkeypatch.setattr(cli.ar, name, raiser(RAN))
     return cli

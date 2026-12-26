@@ -96,6 +96,8 @@ from typing import Any, Optional, Union
 
 import numpy as np
 
+from smolbench.deduction.horn import render as horn_render
+from smolbench.deduction.horn.theory import Theory
 from smolbench.experiments import attention, attention_analysis
 from smolbench.serving import provider, tokenization
 from smolbench.serving import vllm as specs
@@ -108,7 +110,11 @@ _HERE = Path(__file__).resolve().parent
 # notebooks/ablations/ is not a package; the guard covers a caller that loaded this file by path.
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
-import bedrock_trio as bt  # noqa: E402  # pylint: disable=wrong-import-position
+# The import needs the sys.path line above, so it cannot join the other imports.
+# pylint: disable=wrong-import-position
+import bedrock_trio as bt
+
+# pylint: enable=wrong-import-position
 
 #: Private results bucket of the ablations (its name predates the term and stays, because stored objects are keyed on it).
 BUCKET: str = "smolbench-rebuttals-414266451290"
@@ -162,7 +168,7 @@ SERVE_UNVERIFIED: dict[str, str] = {
 CAPTURE_MAX_MODEL_LEN: dict[str, int] = {"deepseek-v3.1": 49152}
 
 
-def capture_max_model_len(
+def resolve_capture_max_model_len(
     model: str, spec: Mapping[str, Any], override: Optional[int] = None
 ) -> int:
     """Return the context length capture serves `model` with and plans against.
@@ -181,9 +187,9 @@ def capture_max_model_len(
             ``0 < value <= spec["max_model_len"]``. The message names ``capture_max_model_len``.
 
     Examples:
-        >>> capture_max_model_len("deepseek-v3.1", {"max_model_len": 131072})
+        >>> resolve_capture_max_model_len("deepseek-v3.1", {"max_model_len": 131072})
         49152
-        >>> capture_max_model_len("other", {"max_model_len": 8192})
+        >>> resolve_capture_max_model_len("other", {"max_model_len": 8192})
         8192
     """
     if override is None:
@@ -532,7 +538,8 @@ class ChatTemplate:
     def __init__(
         self, source: str, bos_token: str = "", eos_token: str = ""
     ) -> None:
-        import jinja2.sandbox
+        # Late: jinja2 comes only with the ``dev`` extra; importing this file must not need it.
+        import jinja2.sandbox  # pylint: disable=import-outside-toplevel
 
         def raise_exception(message: str) -> None:
             raise jinja2.TemplateError(message)
@@ -614,7 +621,7 @@ def _spec_repo_revision(model: str) -> tuple[dict[str, Any], str, str]:
         raise KeyError(f"no EC2_DEPLOY_SPECS entry for model {model!r}")
     repo = spec.get("tokenizer_hf_id") or spec["hf_model_id"]
     revision = (
-        tokenization._pinned_revision(spec)
+        tokenization.pinned_revision(spec)
         if repo == spec["hf_model_id"]
         else None
     )
@@ -630,7 +637,10 @@ def _hub_json(
     repo: str, filename: str, revision: Optional[str], local_files_only: bool
 ) -> Any:
     """Download one JSON file from the hub (cache-aware) and parse it."""
-    from huggingface_hub import hf_hub_download
+    # Late: importing this file, and reading a vendored config, stay free of the hub package.
+    from huggingface_hub import (  # pylint: disable=import-outside-toplevel
+        hf_hub_download,
+    )
 
     path = hf_hub_download(
         repo, filename, revision=revision, local_files_only=local_files_only
@@ -682,25 +692,27 @@ def load_chat_template(
             (including, with `local_files_only`, a file that is simply not cached rather than
             marked ``_CACHED_NO_EXIST``).
     """
-    from huggingface_hub import (
+    # Late: importing this file, and planning with an injected template, stay free of the hub package.
+    from huggingface_hub import (  # pylint: disable=import-outside-toplevel
         _CACHED_NO_EXIST,
         hf_hub_download,
         try_to_load_from_cache,
     )
-    from huggingface_hub.errors import (
+
+    # Late: as the import above.
+    from huggingface_hub.errors import (  # pylint: disable=import-outside-toplevel
         EntryNotFoundError,
         LocalEntryNotFoundError,
     )
 
-    _spec, repo, revision = _spec_repo_revision(model)
+    _, repo, revision = _spec_repo_revision(model)
     where = f"{repo}@{revision}"
     try:
         config = _hub_json(
             repo, "tokenizer_config.json", revision, local_files_only
         )
-    except (
-        Exception
-    ) as exc:  # noqa: BLE001 -- the hub raises a wide family here
+    # The hub raises a wide family here.
+    except Exception as exc:
         raise TemplateUnavailable(
             f"{model}: cannot load tokenizer_config.json of {where}: {type(exc).__name__}: {exc}"
         ) from exc
@@ -733,7 +745,7 @@ def load_chat_template(
             ) from exc
     except EntryNotFoundError:
         pass  # the hub said the repository has no template file: the config entry decides
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise TemplateUnavailable(
             f"{model}: cannot fetch chat_template.jinja of {where}: {type(exc).__name__}: {exc}"
         ) from exc
@@ -776,7 +788,7 @@ def load_model_config(model: str) -> tuple[dict[str, Any], str]:
         TemplateUnavailable: When the deploy spec pins no revision, or when the
             vendored copy does not apply and the download fails.
     """
-    _spec, repo, revision = _spec_repo_revision(model)
+    _, repo, revision = _spec_repo_revision(model)
     entry = json.loads(_ARCH_CONFIGS_PATH.read_text(encoding="utf-8")).get(
         model
     )
@@ -791,7 +803,7 @@ def load_model_config(model: str) -> tuple[dict[str, Any], str]:
         )
     try:
         config = _hub_json(repo, "config.json", revision, False)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise TemplateUnavailable(
             f"{model}: cannot load config.json of {repo}@{revision}: "
             f"{type(exc).__name__}: {exc}"
@@ -921,7 +933,7 @@ def _pad_span_in_pieces(
         (start, end) for (start, end), piece in zip(offsets, pieces) if piece
     ]
     if any(
-        a_end != b_start for (_s, a_end), (b_start, _e) in zip(kept, kept[1:])
+        a_end != b_start for (_, a_end), (b_start, _) in zip(kept, kept[1:])
     ):
         raise ValueError(
             "the tokens that overlap the query are not adjacent in the prompt text; "
@@ -1181,7 +1193,7 @@ def rebuild_sequence(
             answer_start = next(
                 (
                     i
-                    for i, (start, _end) in enumerate(c_offsets)
+                    for i, (start, _) in enumerate(c_offsets)
                     if start >= boundary
                 ),
                 len(c_offsets),
@@ -1740,7 +1752,7 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
 
 
 @dataclass(frozen=True)
-class ReplaySelection:  # pylint: disable=too-many-instance-attributes
+class ReplaySelection:
     """Which stored transcripts one call replays, and how their jobs are built.
 
     ``plan_replay``, ``replay_model``, and ``audit_existing`` accept these fields as keywords
@@ -1786,7 +1798,7 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
     #: its objects do not grow with the response length. The captures of the two modes of one job
     #: share a key, so a job captured in one mode is never re-sent in the other.
     mode: Optional[str] = None
-    #: Capture context of this call (both studies), replacing ``capture_max_model_len(model,
+    #: Capture context of this call (both studies), replacing ``resolve_capture_max_model_len(model,
     #: spec)``: an integer with ``0 < value <= spec["max_model_len"]``. Longer jobs are over-context.
     capture_max_model_len: Optional[int] = None
     #: Both studies: label the lines a condition adds as class 1. Deduction:
@@ -2133,16 +2145,14 @@ def _library_lines(text: str, where: Path) -> tuple[int, list[tuple[int, str]]]:
         _HornRowError: When ``LIBRARY_HEADING`` occurs zero or more than one time (`where`
             names the file in the message).
     """
-    from smolbench.deduction.horn.render import LIBRARY_HEADING
-
     lines = text.split("\n")
-    if lines.count(LIBRARY_HEADING) != 1:
+    if lines.count(horn_render.LIBRARY_HEADING) != 1:
         raise _HornRowError(
-            f"{where}: {lines.count(LIBRARY_HEADING)} '{LIBRARY_HEADING}' lines, expected exactly one; "
+            f"{where}: {lines.count(horn_render.LIBRARY_HEADING)} '{horn_render.LIBRARY_HEADING}' lines, expected exactly one; "
             "the added lines cannot be located"
         )
     offsets = itertools.accumulate((len(line) + 1 for line in lines), initial=0)
-    return lines.index(LIBRARY_HEADING), list(zip(offsets, lines))
+    return lines.index(horn_render.LIBRARY_HEADING), list(zip(offsets, lines))
 
 
 def _horn_added_line_spans(
@@ -2181,9 +2191,6 @@ def _horn_added_line_spans(
         _HornRowError: When ``theory.json`` or ``lem/prompt.md`` is missing or unreadable, `arm`
             is unknown to the renderer, or any check above fails.
     """
-    from smolbench.deduction.horn import render as horn_render
-    from smolbench.deduction.horn.theory import Theory
-
     seed_dir = rungs_dir / rung / f"s{seed:04d}"
     key = (rung, seed)
     if key not in cache:
@@ -2215,11 +2222,11 @@ def _horn_added_line_spans(
             )
         cache[key] = (
             theory,
-            [line for _o, line in lines[head + 1 : head + 1 + n_lemmas]],
+            [line for _, line in lines[head + 1 : head + 1 + n_lemmas]],
         )
     theory, lem_lines = cache[key]
     try:
-        shown, _padded = horn_render.arm_keys(theory, arm)
+        shown, _ = horn_render.arm_keys(theory, arm)
     except ValueError as exc:
         raise _HornRowError(f"arm {arm!r}: {exc}") from exc
     lemma_keys = {rule.key for rule in theory.lemmas()}
@@ -2227,7 +2234,7 @@ def _horn_added_line_spans(
     where = seed_dir / arm / "prompt.md"
     head, lines = _library_lines(query, where)
     first, after = head + 1, head + 1 + len(shown)
-    tail = [line for _o, line in lines[after : after + 2]]
+    tail = [line for _, line in lines[after : after + 2]]
     if len(lines) < after + 2 or tail[0] != "" or not tail[1].startswith("## "):
         raise _HornRowError(
             f"{where}: the theory shows {len(shown)} library lines for arm {arm!r}, but line "
@@ -2237,7 +2244,7 @@ def _horn_added_line_spans(
     tag = horn_render.LEMMA_TAG if arm == "marked-lemma" else ""
     kept = [
         line
-        for (_o, line), k in zip(lines[first:after], shown)
+        for (_, line), k in zip(lines[first:after], shown)
         if k in lemma_keys
     ]
     wanted = [tag + line for line in lem_lines]
@@ -2294,7 +2301,8 @@ def _rebuild(
         ReasoningFormatError: When the model's delimiters fail validation (stops the whole
             model rather than recording per-item errors).
     """
-    import jinja2.exceptions
+    # Late: jinja2 comes only with the ``dev`` extra; importing this file must not need it.
+    import jinja2.exceptions  # pylint: disable=import-outside-toplevel
 
     if not built.runs:
         return
@@ -2689,7 +2697,9 @@ def _plan_one(
     """
     horn = sel.study == "horn"
     spec = specs.EC2_DEPLOY_SPECS[model]
-    max_len = capture_max_model_len(model, spec, sel.capture_max_model_len)
+    max_len = resolve_capture_max_model_len(
+        model, spec, sel.capture_max_model_len
+    )
     built = _select(model, sel)
     try:
         _rebuild(model, sel, s3_prefix, built)
@@ -2860,7 +2870,7 @@ def plan_replay(
         KeyError: When a model has no deploy spec, or a selected deduction row
             has no ``content`` or ``reasoning``.
     """
-    _bucket, prefix = parse_s3_uri(s3_uri)
+    _, prefix = parse_s3_uri(s3_uri)
     sel = ReplaySelection(results_root=results_root, **select)
     model_list = list(models) if models is not None else list(bt.TRIO)
     if sel.job_ids is not None and len(model_list) > 1:
@@ -3029,7 +3039,7 @@ def _prompt_entropy_checks(
         ("above", m_hp > upper, upper),
         ("below", m_hp < lower, lower),
     ):
-        yield bad, lambda cell: (
+        yield bad, lambda cell, side=side, bound=bound: (
             f"prompt_entropy fails the chain-rule cross-check at {_row_text(cell)}: "
             f"m * prompt_entropy = {float(m_hp[cell]):.4g} is {side} the bound "
             f"{float(bound[cell]):.4g} derived from entropy {float(h64[cell]):.4g}, "
@@ -3147,7 +3157,7 @@ def _floor_checks(
         bound = np.broadcast_to(low, values[name].shape)
         yield values[
             name
-        ] < bound, lambda cell: f"{_value_text(values, name, cell)} is below {float(bound[cell]):.4g}"
+        ] < bound, lambda cell, name=name, bound=bound: f"{_value_text(values, name, cell)} is below {float(bound[cell]):.4g}"
 
 
 def _zero_checks(
@@ -3161,7 +3171,7 @@ def _zero_checks(
         mask = undefined if values[name].ndim == 2 else undefined[..., None]
         yield mask & (
             values[name] != 0.0
-        ), lambda cell: f"{_value_text(values, name, cell)} is not 0 although {why}"
+        ), lambda cell, name=name: f"{_value_text(values, name, cell)} is not 0 although {why}"
 
 
 def _summary_checks(
@@ -3243,7 +3253,7 @@ def _summary_checks(
     for name in tails:
         yield ~np.isfinite(
             values[name]
-        ), lambda cell: f"{name} holds a non-finite value at {_cell_text(cell)}"
+        ), lambda cell, name=name: f"{name} holds a non-finite value at {_cell_text(cell)}"
 
     window = stored["sliding_window"].astype(np.int64)
     has_sink = stored["has_sink"].astype(bool)
@@ -3292,7 +3302,7 @@ def _summary_checks(
         for name in (by_class, "sum_prompt_entropy_by_class_answer"):
             yield values[
                 name
-            ] < 0.0, lambda cell: f"{_value_text(values, name, cell)} is negative"
+            ] < 0.0, lambda cell, name=name: f"{_value_text(values, name, cell)} is negative"
 
     # Phase 5: sums that must be exactly 0 where no row has a prompt entropy.
     zero_names = (
@@ -3362,7 +3372,7 @@ def _summary_checks(
             log_sum = n * float(np.log(query_start))
         layer_ceiling = log_sum / n + _ENTROPY_CEIL_TOL
         mean_prompt = values["sum_prompt_entropy"][layer] / n
-        yield mean_prompt > layer_ceiling, lambda head: (
+        yield mean_prompt > layer_ceiling, lambda head, layer=layer, n=n, mean_prompt=mean_prompt, layer_ceiling=layer_ceiling: (
             f"sum_prompt_entropy {float(values["sum_prompt_entropy"][layer][head]):.6g} at "
             f"{_cell_text((layer, *head))} gives a mean {float(mean_prompt[head]):.4g} over its {n} "
             f"defined rows above the mean ceiling ln(attendable prompt keys) + "
@@ -3391,7 +3401,7 @@ def _summary_checks(
         ("above", m_hp > upper, "sum_chain_hi", upper),
         ("below", m_hp < lower, "sum_chain_lo", lower),
     ):
-        yield bad, lambda cell: (
+        yield bad, lambda cell, side=side, array=array, bound=bound: (
             f"sum_m_hp fails the chain-rule cross-check at {_cell_text(cell)}: "
             f"sum_m_hp = {float(m_hp[cell]):.6g} is {side} the bound {float(bound[cell]):.6g} "
             f"derived from {array} {float(values[array][cell]):.6g} with tolerance "
@@ -3498,7 +3508,7 @@ def _answer_checks(
         over = values[name] > values[whole] + 1e-9 * np.maximum(
             np.abs(values[whole]), 1.0
         )
-        yield over, lambda cell: (
+        yield over, lambda cell, name=name, whole=whole: (
             f"{name} {float(values[name][cell]):.8g} at {_cell_text(cell)} exceeds its all-rows "
             f"counterpart {whole} {float(values[whole][cell]):.8g}"
         )
@@ -3611,7 +3621,11 @@ def _audit_job(
         if not isinstance(rows_shape, list) or rows_shape != expected_shape:
             return f"rank {rank}: meta rows_shape {rows_shape!r} != {expected_shape}"
         gate, tol = meta.get("gate_max_rel"), meta.get("gate_tol")
-        if gate is None or tol is None or not float(gate) <= float(tol):
+        within_tol = (
+            gate is not None and tol is not None and float(gate) <= float(tol)
+        )
+        # Not written as ``gate > tol``: a NaN gate figure or tolerance must be refused too.
+        if not within_tol:
             return f"rank {rank}: self-consistency gate {gate} exceeds tolerance {tol}"
         # The gate compares the figure with the tolerance the meta itself declares, so a capture
         # could certify itself by declaring a loose one. The cap closes that. Ranks of one job may
@@ -3754,9 +3768,8 @@ def audit_captures(
                 capture_version,
                 mode,
             )
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- recorded per job, none hidden
+        # Recorded as this job's verdict, none hidden; the other jobs go on.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             if objects.is_access_failure(exc):
                 # Not a verdict on the capture: the store could not be read (expired
                 # session, no network). Manifests are append-only, so recording this
@@ -3798,17 +3811,17 @@ def audit_captures(
 
 
 def write_manifest(
-    client: Any, bucket: str, run_prefix: str, payload: Mapping[str, Any]
+    client: Any, bucket: str, run_key_prefix: str, payload: Mapping[str, Any]
 ) -> str:
     """Write one run's manifest, never overwriting.
 
-    Writes to ``<run_prefix>manifest--<utc stamp with microseconds>.json``. Confirms the key is
+    Writes to ``<run_key_prefix>manifest--<utc stamp with microseconds>.json``. Confirms the key is
     absent with ``list_objects_v2`` before uploading with ``IfNoneMatch="*"`` so S3 also
     rejects a concurrent overwrite.
 
     Args:
         client: S3 client with ``list_objects_v2`` and ``put_object``.
-        run_prefix: Run key prefix with trailing ``/`` (see ``run_prefix``).
+        run_key_prefix: Run key prefix with trailing ``/`` (see ``run_prefix``).
         payload: JSON-serialisable manifest content.
 
     Returns:
@@ -3819,7 +3832,7 @@ def write_manifest(
         FileExistsError: When the key already exists (two writers within one microsecond),
             whether seen by the listing or rejected by S3 with HTTP 412.
     """
-    key = f"{run_prefix}manifest--{format_run_ts(datetime.now(timezone.utc))}.json"
+    key = f"{run_key_prefix}manifest--{format_run_ts(datetime.now(timezone.utc))}.json"
     body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
     objects.put_new(client, bucket, key, body, ContentType="application/json")
     return key
@@ -3978,7 +3991,7 @@ def _record_partial(
     )
 
 
-def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
+def replay_model(
     model_key: str,
     results_root: Path = DEFAULT_RESULTS_ROOT,
     s3_uri: str = DEFAULT_S3_URI,
@@ -4103,7 +4116,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     }
     serve = serve_settings(
         spec=spec,
-        capture_max_model_len=capture_max_model_len(
+        capture_max_model_len=resolve_capture_max_model_len(
             model_key, spec, sel.capture_max_model_len
         ),
         **capture_settings,
@@ -4274,7 +4287,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             handle.write(text)
         report.engine_log = str(path)
 
-    with bt._env(
+    with bt.scoped_env(
         EC2_EXPERIMENT_TAG=tag,
         EC2_STATE_FILE=str(STATE_DIR / f".ec2_state--{tag}.json"),
     ):
@@ -4320,15 +4333,16 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             # that arrives before it is then raised inside it, where it is retried.
             try:
                 ec2.shutdown_instance()
-            except Exception as exc:  # noqa: BLE001
+            # Logged, then raised after the audit unless another error is in flight.
+            except Exception as exc:  # pylint: disable=broad-exception-caught
                 logging.error(
-                    "attention_replay: shutdown_instance FAILED"
-                    + (
+                    "attention_replay: shutdown_instance FAILED%s; a billed instance may still be running: %r",
+                    (
                         " while another error was propagating"
                         if primary is not None
                         else ""
-                    )
-                    + f"; a billed instance may still be running: {exc!r}"
+                    ),
+                    exc,
                 )
                 # On the success path the failure is kept and raised after the audit,
                 # which needs only S3 and must not be lost to a failed termination.
@@ -4351,13 +4365,14 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     report.engine_died = result.engine_died
     if result.engine_died is not None:
         logging.warning(
-            f"attention_replay: the serving engine died ({result.engine_died}); "
-            f"{len(result.not_sent)} job(s) were not sent"
-            + (
+            "attention_replay: the serving engine died (%s); %s job(s) were not sent%s",
+            result.engine_died,
+            len(result.not_sent),
+            (
                 f"; the log tail is in {report.engine_log}"
                 if report.engine_log
                 else ""
-            )
+            ),
         )
     try:
         report.failed.update(result.failed)
@@ -4402,8 +4417,9 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
                         mode=sel.mode,
                     )
         except (
-            Exception
-        ) as manifest_exc:  # noqa: BLE001 -- recorded, not hidden
+            # Recorded on the report, not hidden; the capture results must survive it.
+            Exception  # pylint: disable=broad-exception-caught
+        ) as manifest_exc:
             report.manifest_error = (
                 f"{type(manifest_exc).__name__}: {manifest_exc}"
             )
@@ -4412,7 +4428,8 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
                 len(report.manifests),
                 report.manifest_error,
             )
-    except BaseException as late_exc:
+    # Logged or raised again; a failed shutdown (a box may still be billing) is raised below.
+    except BaseException as late_exc:  # pylint: disable=broad-exception-caught
         # With the box down this error propagates as it always did. With a failed
         # shutdown it must not hide that failure (a box may still be billing), so
         # both are logged and the shutdown failure is the one raised below. Only an
@@ -4461,9 +4478,8 @@ def _retry_shutdown_after_interrupt(ec2: Any) -> None:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         ec2.shutdown_instance(wait=False)
-    except (
-        Exception
-    ) as retry_exc:  # noqa: BLE001 -- must not replace the interrupt
+    # Logged; it must not replace the interrupt, which the caller raises again.
+    except Exception as retry_exc:  # pylint: disable=broad-exception-caught
         logging.error(
             "attention_replay: the termination retry after an interrupt FAILED; a billed instance may still be running: %r",
             retry_exc,
@@ -4535,7 +4551,7 @@ def _write_run_manifest(
         "instance_type": report.instance_type,
         "served_model_name": report.served_model_name,
         "hf_repo": spec["hf_model_id"],
-        "hf_revision": tokenization._pinned_revision(spec),
+        "hf_revision": tokenization.pinned_revision(spec),
         "capture": attention.CAPTURE_MARKER,
         "mode": mode,
         "jobs": [
@@ -4745,9 +4761,7 @@ def audit_existing(
         run_keys_prefix = run_prefix(prefix, run)
         keys = [
             key
-            for key, _size in objects.list_objects(
-                client, bucket, run_keys_prefix
-            )
+            for key, _ in objects.list_objects(client, bucket, run_keys_prefix)
         ]
         audited = _audited_job_ids(
             client,
@@ -4852,8 +4866,9 @@ def audit_existing(
                 post_hoc_audit=True,
             )
         except (
-            Exception
-        ) as manifest_exc:  # noqa: BLE001 -- recorded, not hidden
+            # Recorded on the report, not hidden; the finished audits must survive it.
+            Exception  # pylint: disable=broad-exception-caught
+        ) as manifest_exc:
             report.manifest_error = (
                 f"{type(manifest_exc).__name__}: {manifest_exc}"
             )
@@ -5309,7 +5324,7 @@ def entropy_ci(
         return float("nan"), float("nan"), float("nan"), 0, 0
     # Per seed: the sum and the number of its responses. A draw of seeds then has the
     # mean sum(sums) / sum(counts), the mean over the responses it holds.
-    _unique, index = np.unique(seeds, return_inverse=True)
+    _, index = np.unique(seeds, return_inverse=True)
     sums = np.bincount(index, weights=values)
     counts = np.bincount(index).astype(np.float64)
     draws = np.random.default_rng(seed).integers(
@@ -5381,10 +5396,10 @@ def _read_folder(
     for path in run_dir.iterdir():
         match = files.capture_file.match(path.name)
         if match:
-            stem, *numbers, rank = match.groups()
-            ranks.setdefault(tuple(map(int, numbers)), (stem, set()))[1].add(
-                int(rank)
-            )
+            stem, *stem_numbers, rank = match.groups()
+            ranks.setdefault(tuple(map(int, stem_numbers)), (stem, set()))[
+                1
+            ].add(int(rank))
     verified: set = set()
     if require_verified:
         for path in sorted(run_dir.glob("manifest--*.json")):
@@ -5399,11 +5414,9 @@ def _read_folder(
                 raise ValueError(
                     f"{path}: unreadable manifest: {exc!r}"
                 ) from exc
-    units = [ranks[numbers] for numbers in sorted(ranks)]
+    units = [ranks[stem_numbers] for stem_numbers in sorted(ranks)]
     unverified = [
-        stem
-        for stem, _ranks in units
-        if require_verified and stem not in verified
+        stem for stem, _ in units if require_verified and stem not in verified
     ]
     if unverified:
         logging.warning(

@@ -33,7 +33,8 @@ def fresh_client(service: str, region: Optional[str] = None):
         region: If ``None``, defers to boto3's resolution order (used for IAM, a
             global service).
     """
-    import boto3  # lazy: keep the inference paths boto3-free
+    # Lazy: inference paths load this module without boto3 or botocore.
+    import boto3  # pylint: disable=import-outside-toplevel
 
     return boto3.session.Session().client(service, region_name=region)
 
@@ -44,8 +45,11 @@ def signing_client(region: str) -> Any:
     V2 presigned URLs silently drop ``IfNoneMatch``. Builds a new ``Session`` on every call so
     rotated credentials are picked up.
     """
-    import boto3.session
-    from botocore.config import Config
+    # Lazy: inference paths load this module without boto3 or botocore.
+    import boto3.session  # pylint: disable=import-outside-toplevel
+    from botocore.config import (  # pylint: disable=import-outside-toplevel
+        Config,
+    )
 
     return boto3.session.Session().client(
         "s3", region_name=region, config=Config(signature_version="s3v4")
@@ -59,11 +63,12 @@ def bulk_client(region: Optional[str], workers: int, anonymous: bool) -> Any:
         region: Bucket region, or ``None`` to use boto3's resolution chain.
         anonymous: Send unsigned requests, which a public bucket accepts without credentials.
     """
+    # Lazy: inference paths load this module without boto3 or botocore.
     import boto3  # pylint: disable=import-outside-toplevel
     from botocore import UNSIGNED  # pylint: disable=import-outside-toplevel
-    from botocore.config import (
+    from botocore.config import (  # pylint: disable=import-outside-toplevel
         Config,
-    )  # pylint: disable=import-outside-toplevel
+    )
 
     config = Config(
         signature_version=UNSIGNED if anonymous else None,
@@ -77,6 +82,7 @@ def aws_errors() -> tuple[type[Exception], ...]:
 
     ``BotoCoreError`` covers transport and credential errors, ``ClientError`` an error answer.
     """
+    # Lazy: inference paths load this module without boto3 or botocore.
     from botocore.exceptions import (  # pylint: disable=import-outside-toplevel
         BotoCoreError,
         ClientError,
@@ -118,7 +124,7 @@ def list_objects(
 
 def list_keys(client: Any, bucket: str, prefix: str) -> list[str]:
     """Return every key under `prefix` in listing order, following pagination. Read-only."""
-    return [key for key, _size in list_objects(client, bucket, prefix)]
+    return [key for key, _ in list_objects(client, bucket, prefix)]
 
 
 def mirror_objects(
@@ -189,9 +195,7 @@ def put_new(
     Raises:
         FileExistsError: If the key already exists.
     """
-    from botocore.exceptions import (
-        ClientError,
-    )  # pylint: disable=import-outside-toplevel
+    _, client_error = aws_errors()
 
     exists = FileExistsError(
         f"refusing to overwrite s3://{bucket}/{key}: the bucket is append-only"
@@ -202,7 +206,7 @@ def put_new(
         client.put_object(
             Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **put_args
         )
-    except ClientError as err:
+    except client_error as err:
         if (
             err.response.get("Error", {}).get("Code") == "PreconditionFailed"
             or err.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
@@ -286,11 +290,10 @@ def is_access_failure(exc: BaseException) -> bool:
     expired or refused session or a throttled or unavailable service. A missing key
     (``NoSuchKey``, 404) is False: a capture that lacks an object is a bad capture.
     """
-    from botocore.exceptions import BotoCoreError, ClientError
-
-    if isinstance(exc, ClientError):
+    transport_error, client_error = aws_errors()
+    if isinstance(exc, client_error):
         return exc.response.get("Error", {}).get("Code") in _ACCESS_ERROR_CODES
-    return isinstance(exc, BotoCoreError)
+    return isinstance(exc, transport_error)
 
 
 #: Access-denied `ClientError` codes.
@@ -345,14 +348,14 @@ def ensure_bucket(client: Any, bucket: str, region: str) -> None:
         ClientError: The bucket cannot be created, also when another account
             owns the name (``BucketAlreadyExists``).
     """
-    from botocore.exceptions import ClientError
+    _, client_error = aws_errors()
 
     try:
         client.create_bucket(
             Bucket=bucket,
             CreateBucketConfiguration={"LocationConstraint": region},
         )
-    except ClientError as err:
+    except client_error as err:
         if error_code(err) != "BucketAlreadyOwnedByYou":
             raise
 
@@ -371,20 +374,24 @@ def ensure_cache_bucket(uri: str, region: str) -> str:
         ValueError: ``uri`` is not an S3 URI.
         RuntimeError: The bucket exists but this account cannot use it.
     """
-    from smolbench.common.paths import parse_s3_uri  # lazy: stdlib-only module
+    # Lazy: importing this module must not load ``smolbench.common``, which
+    # ``hosting.aws``, ``io.objects`` and ``storage.results`` do without.
+    from smolbench.common.paths import (  # pylint: disable=import-outside-toplevel
+        parse_s3_uri,
+    )
 
     try:
         bucket = parse_s3_uri(uri)[0]
     except ValueError as err:
         raise ValueError(f"EC2_S3_MODEL_CACHE: {err}") from None
 
-    from botocore.exceptions import ClientError
+    _, client_error = aws_errors()
 
     client = fresh_client("s3", region)
     try:
         client.head_bucket(Bucket=bucket)
         return bucket
-    except ClientError as err:
+    except client_error as err:
         code = error_code(err)
         # 403/301 is ambiguous: either the name exists in another account
         # or region (surfaced here rather than failing confusingly at
@@ -430,7 +437,7 @@ def ensure_policy(iam: Any, bucket: str, name: str) -> str:
         RuntimeError: If IAM reports ``EntityAlreadyExists`` but the policy is absent
             from ``list_policies(Scope='Local')``.
     """
-    from botocore.exceptions import ClientError
+    _, client_error = aws_errors()
 
     try:
         response = iam.create_policy(
@@ -438,7 +445,7 @@ def ensure_policy(iam: Any, bucket: str, name: str) -> str:
             PolicyDocument=json.dumps(policy_document(bucket)),
         )
         return response["Policy"]["Arn"]
-    except ClientError as err:
+    except client_error as err:
         if error_code(err) != "EntityAlreadyExists":
             raise
 
@@ -467,7 +474,7 @@ def provision_bucket(
     Returns:
         The AWS operation that was denied, which ends the setup, or ``None``.
     """
-    from botocore.exceptions import ClientError
+    _, client_error = aws_errors()
 
     client = fresh_client("s3", region)
     iam = fresh_client("iam")
@@ -519,7 +526,7 @@ def provision_bucket(
         report(f"-> {label}")
         try:
             result = call(result)
-        except ClientError as err:
+        except client_error as err:
             if error_code(err) not in _ACCESS_DENIED_CODES:
                 raise
             return operation

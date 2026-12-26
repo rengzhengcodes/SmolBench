@@ -197,8 +197,9 @@ def _tree_renamer(
     names = fresh_words(rng, used)
 
     @functools.cache
-    def fresh(_link: int, pred: str) -> str:
+    def fresh(link: int, pred: str) -> str:
         """Return the renamed predicate for ``pred`` in one tree (best of 40 draws)."""
+        del link  # Unused: part of the cache key, so each tree draws its own names.
         want = tok.count(f"{pred}(x)")
         draws: list[tuple[int, str]] = []
         while len(draws) < 40 and not (draws and draws[-1][0] == 0):

@@ -1,3 +1,5 @@
+"""Offline contracts for ``snapshot_analysis_data.py``."""
+
 import json
 
 import pytest

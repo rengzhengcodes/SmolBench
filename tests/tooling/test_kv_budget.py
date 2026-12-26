@@ -1,5 +1,8 @@
 """Pin roster KV@131k figures from ``arch_configs_raw.json``."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 import json
 from pathlib import Path
 

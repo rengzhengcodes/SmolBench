@@ -6,6 +6,9 @@ the kernel's OUTPUT, which the plugin's ``rows @ V`` gate checks; ``_reference_r
 mistake the plugin shares with one of them is caught only because the other disagrees.
 """
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import functools
@@ -19,11 +22,11 @@ import types
 import numpy as np
 import pytest
 
-torch = pytest.importorskip("torch")
+from smolbench.experiments import attention as client
+from tests._paths import REPO_ROOT, load_by_path
+from tests.fakes import summarize_rows
 
-from smolbench.experiments import attention as client  # noqa: E402
-from tests._paths import REPO_ROOT  # noqa: E402
-from tests.fakes import summarize_rows  # noqa: E402
+torch = pytest.importorskip("torch")
 
 PLUGIN = (
     REPO_ROOT
@@ -155,6 +158,7 @@ class StubAttention:
         return torch.einsum("htn,nhd->thd", torch.exp(logits - norm), v)
 
     def forward(self, query, key, value, output_shape=None, output_dtype=None):
+        del output_shape, output_dtype  # Unused: vLLM's signature.
         t = query.shape[0]
         if key is None:
             k3, v3 = StubAttention.registry[
@@ -245,6 +249,7 @@ class StubMLAAttention:
     def forward(
         self, q, kv_c_normed, k_pe, output_shape=None, q_dcp_replicated=None
     ):
+        del output_shape, q_dcp_replicated  # Unused: vLLM's signature.
         if (
             getattr(self, "forced_output_numel", None) is not None
         ):  # malformed inputs: no real math
@@ -370,24 +375,29 @@ class Box:
         monkeypatch.delenv("SMOLBENCH_ATTN_FILL", raising=False)
         self.root, self.uploads, self.sent, self.script = root, {}, [], []
         self.job_mtime_ns = time.time_ns()
-        self.plugin = types.ModuleType("smolbench_attn")
-        exec(
-            compile(PLUGIN.read_text(), str(PLUGIN), "exec"),
-            self.plugin.__dict__,
-        )
+        # Loaded from a .py copy: the asset's .txt name has no import loader.
+        source = root / "smolbench_attn.py"
+        source.write_text(PLUGIN.read_text(encoding="utf-8"), encoding="utf-8")
+        # load_by_path registers the module; monkeypatch takes the entry out at teardown.
+        monkeypatch.setitem(sys.modules, "smolbench_attn", None)
+        self.plugin = load_by_path(source, "smolbench_attn")
         no_sleep = types.SimpleNamespace(sleep=lambda _s: None, time=time.time)
         monkeypatch.setattr(self.plugin, "time", no_sleep)
         self.plugin.register()
 
     def _put(self, url, data=None, headers=None, timeout=None):
         """``requests.put``: record the attempt, then answer the next scripted status (default 200)."""
+        del timeout  # Unused: the plugin passes requests.put's timeout.
         self.sent.append((url, bytes(data), dict(headers or {})))
-        step = self.script.pop(0) if self.script else 200
-        if isinstance(step, BaseException):
-            raise step
-        if step == 200:
+        status = 200
+        if self.script:
+            step = self.script.pop(0)
+            if isinstance(step, BaseException):
+                raise step
+            status = step
+        if status == 200:
             self.uploads[url] = bytes(data)
-        return types.SimpleNamespace(status_code=step)
+        return types.SimpleNamespace(status_code=status)
 
     def arm(self, job_id, n_tokens, positions, *, seq=1, tp=1, **fields):
         job = {
@@ -868,7 +878,7 @@ def _assert_summary_matches_mass(mass, summary, classes, query_start):
 def test_summary_mode_equals_the_float64_sums_of_the_mass_mode_rows(
     box, monkeypatch, kind
 ) -> None:
-    _layers, _t, qs, classes, positions, run = _scenario(box, monkeypatch, kind)
+    _, _, qs, classes, positions, run = _scenario(box, monkeypatch, kind)
     for seq, mode in enumerate(("mass", "summary"), 1):
         box.arm_reduced(mode, mode, classes, positions, seq=seq)
         run()
@@ -1485,7 +1495,7 @@ def test_put_never_overwrites_and_reads_412_by_history_and_fill_mode(
     assert got == _expected_status(box.plugin, status)
     assert box.plugin._landed(got) is (status != 412)
     assert len(box.sent) == attempts
-    for _url, _body, headers in box.sent:
+    for _, _, headers in box.sent:
         assert headers["If-None-Match"] == "*"
         assert headers["Content-Type"] == "application/octet-stream"
 
@@ -1535,9 +1545,7 @@ def test_done_file_and_meta_record_how_each_object_was_stored(
     if not stored:
         assert "upload failed" in done["error"]
     metas = [
-        json.loads(body)
-        for url, body, _headers in box.sent
-        if url.endswith(".json")
+        json.loads(body) for url, body, _ in box.sent if url.endswith(".json")
     ]
     assert len(metas) == len(statuses) - 1
     for meta in metas:

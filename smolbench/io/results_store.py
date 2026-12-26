@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from smolbench.common import Marks
 from smolbench.common.paths import parse_s3_uri, repo_root
@@ -318,10 +318,11 @@ class S3ResultsStore(ResultsStore):
 
     def __post_init__(self) -> None:
         """Refuse a store whose log prefix would be ``""``, as ``S3RunLog`` does."""
-        self._log  # pylint: disable=pointless-statement
+        _ = self.run_log
 
     @property
-    def _log(self) -> S3RunLog:
+    def run_log(self) -> S3RunLog:
+        """Return the S3 log that holds this store's runs."""
         return S3RunLog(
             self.bucket, self.base_prefix, self.experiment, self.region
         )
@@ -347,11 +348,11 @@ class S3ResultsStore(ResultsStore):
             )
         stamp = format_run_ts(run_ts)
         text = marks_to_yaml(marks)
-        self._log.write_run(addr.model, addr.seed, addr.info, stamp, text)
+        self.run_log.write_run(addr.model, addr.seed, addr.info, stamp, text)
 
     def _cell(self, addr: ReplicateAddress) -> Cell:
         """Return `addr`'s runs and markers."""
-        return self._log.cell(addr.model, addr.seed, addr.info)
+        return self.run_log.cell(addr.model, addr.seed, addr.info)
 
     def list_runs(self, addr: ReplicateAddress) -> "list[str]":
         """Return ascending run stamps without sibling supersession markers."""
@@ -359,7 +360,7 @@ class S3ResultsStore(ResultsStore):
 
     def load_marks(self, addr: ReplicateAddress) -> Marks:
         """Load the earliest surviving S3 run."""
-        prefix = self._log.info_prefix(addr.model, addr.seed, addr.info)
+        prefix = self.run_log.info_prefix(addr.model, addr.seed, addr.info)
         runs, markers = self._cell(addr)
         stamps = survivors((runs, markers))
         if not stamps:
@@ -372,8 +373,8 @@ class S3ResultsStore(ResultsStore):
             raise FileNotFoundError(
                 f"no logged run under s3://{self.bucket}/{prefix}"
             )
-        earliest_key, _etag = runs[stamps[0]]
-        return marks_from_yaml(self._log.read(earliest_key).decode())
+        earliest_key, _ = runs[stamps[0]]
+        return marks_from_yaml(self.run_log.read(earliest_key).decode())
 
     def supersede(
         self, addr: ReplicateAddress, run_ts: str, reason: str
@@ -398,7 +399,7 @@ class S3ResultsStore(ResultsStore):
         body = json.dumps(
             {"superseded_at": utcnow().isoformat(), "reason": reason}
         )
-        return self._log.write_marker(
+        return self.run_log.write_marker(
             addr.model, addr.seed, addr.info, run_ts, body
         )
 
@@ -420,13 +421,13 @@ class S3ResultsStore(ResultsStore):
             )
         return sorted(
             seed
-            for (seed, entry_info), cell in self._log.scan(model).items()
+            for (seed, entry_info), cell in self.run_log.scan(model).items()
             if entry_info == info and survivors(cell)
         )
 
     def describe(self) -> str:
         """See ``ResultsStore.describe``."""
-        return f"s3://{self.bucket}/{self._log.log_prefix}"
+        return f"s3://{self.bucket}/{self.run_log.log_prefix}"
 
 
 def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
@@ -497,7 +498,7 @@ def sync_down(
         )
 
     local = LocalResultsStore(results_dir.resolve(), prefix)
-    log = store._log
+    log = store.run_log
     client = log.client()
     downloaded = 0
     skipped = 0

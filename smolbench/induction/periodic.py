@@ -732,6 +732,7 @@ def numeric_count_query_gen(
 
     Ignores ``seed`` to share the query-generator protocol; config labels remain seeded.
     """
+    del seed  # Unused: ``Prompter.query_gen`` is called with a seed.
     seq_len = max(pos_to_compound.keys())
     for period, label in sorted(period_to_label.items()):
         yield {"label": label, "seq_len": str(seq_len)}, seq_len // period

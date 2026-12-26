@@ -107,7 +107,7 @@ def content_index(theory: Theory, rendered: Rendered) -> dict[Sig, Rule]:
     return {(r.head, frozenset(r.body)): r for r in rules}
 
 
-def verify(  # pylint: disable=too-many-locals
+def verify(
     theory: Theory, rendered: Rendered, text: str, finish_reason: str = "stop"
 ) -> Verdict:
     """Score ``text`` as an answer to ``rendered``.
@@ -221,9 +221,7 @@ class Certificate:
     reasons: list[str] = field(default_factory=list)
 
 
-def certify(
-    theory: Theory, rendered: Rendered
-) -> Certificate:  # pylint: disable=too-many-locals
+def certify(theory: Theory, rendered: Rendered) -> Certificate:
     """Check that ``rendered`` is a sound instance of its arm.
 
     Every arm: rule content is unique; the goal is derivable; every library

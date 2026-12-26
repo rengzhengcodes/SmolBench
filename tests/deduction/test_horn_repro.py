@@ -85,6 +85,8 @@ def test_the_committed_runs_are_the_documented_commands(capsys):
 def test_render_matches_the_served_rung(tmp_path):
     seeds = [100, 157]
     repro.render_rung(tmp_path, 2, seeds)
+    # Asserts the exact value.
+    # pylint: disable-next=use-implicit-booleaness-not-comparison
     assert repro.verify_rung(tmp_path, 2, seeds) == []
     (tmp_path / "s0157" / "pad" / "prompt.md").write_text(
         "changed", encoding="utf-8"
@@ -104,7 +106,7 @@ def _printed_run(tmp_path, capsys, **keys):
     config, command = (
         capsys.readouterr().out.split("<<'EOF'\n")[1].split("EOF\n")
     )
-    _python, script, file, name = command.split()
+    _, script, file, name = command.split()
     (tmp_path / file).write_text(config)
     schema = (
         bedrock_sweep.BedrockRun if "bedrock" in script else sweep.EndpointRun

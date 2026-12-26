@@ -78,6 +78,8 @@ def fixture_data(tmp_path):
 
 def test_check_data_catches_a_changed_file(data):
     folder, _ = data
+    # Asserts the exact value.
+    # pylint: disable-next=use-implicit-booleaness-not-comparison
     assert check_data(folder) == []
     path = folder / "horn" / "rows" / f"{MODEL}.jsonl"
     path.write_bytes(path.read_bytes() + b"\n")

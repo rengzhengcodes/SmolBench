@@ -292,6 +292,7 @@ def test_sync_down_translates_and_guards(
     tmp_path: Path,
 ) -> None:
     """model -> tag, into ``{prefix}{tag}_{info}/rep_{seed}.yaml``, earliest run only."""
+    del s3_env  # Unused: the fixture points the results store at S3.
     results = fake_repo / "notebooks/periodic/results"
     body, rerun = marks_to_yaml(RIGHT).encode(), marks_to_yaml(WRONG).encode()
     fake_s3.objects[log_key("gpt-oss-120b", 1776, "extens")] = body
@@ -384,6 +385,7 @@ def test_harness_runs_summarizes_and_syncs_down(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The store is the cached log store; a run logs only to S3; sync_down lands it."""
+    del s3_env  # Unused: the fixture points the results store at S3.
     evaluated: list[tuple[int, int]] = []
 
     def evaluate(quiz: Any, model: str, seed: int, **_kwargs: Any) -> Marks:
@@ -533,6 +535,8 @@ def test_an_info_name_may_hold_the_separator(
     s3_env: None, fake_repo: Path, fake_s3: FakeAws
 ) -> None:
     """Every reader resolves ``intens--v2`` to its own earliest survivor, and ``intens`` to its own."""
+    del s3_env  # Unused: the fixture points the results store at S3.
+    del fake_s3  # Unused: the fixture replaces the S3 client with a fake.
     results = fake_repo / "notebooks/periodic_moe/results"
     store = resolve_store(results)
     arm = dataclasses.replace(ADDR, info="intens--v2")
@@ -564,6 +568,7 @@ def test_all_four_readers_resolve_one_tree_alike(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The S3 store, its ``exists``, ``repro.select_runs`` and ``find_runs`` share one naming rule."""
+    del s3_env  # Unused: the fixture points the results store at S3.
     arms = ("intens", "intens--v2", "extens")
     expected = {
         (
@@ -656,6 +661,7 @@ def test_a_malformed_seed_key_in_the_log_is_skipped(fake_s3: FakeAws) -> None:
 def test_sync_down_skips_superseded_runs(
     fake_repo: Path, s3_env: None, fake_s3: FakeAws
 ) -> None:
+    del s3_env  # Unused: the fixture points the results store at S3.
     results = fake_repo / "notebooks/periodic_moe/results"
     for ts, marks in ((TS1, RIGHT), (TS2, WRONG)):
         fake_s3.objects[

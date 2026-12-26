@@ -1,5 +1,8 @@
 """Labelling the added lines of a deduction (Horn) prompt as class 1, offline."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import json
@@ -257,7 +260,7 @@ def test_the_added_lines_are_the_tree_slots_and_the_same_in_every_padded_arm(
 ) -> None:
     found = {}
     for arm in (*ARMS, "rep", "marked-lemma"):
-        query, _system, spans = _cell(rungs, rung, seed, arm)
+        query, _, spans = _cell(rungs, rung, seed, arm)
         # Each span is one whole line plus its newline, or a run of such lines.
         assert all(
             (lo == 0 or query[lo - 1] == "\n") and query[hi - 1] == "\n"
@@ -275,13 +278,13 @@ def test_the_added_lines_are_the_tree_slots_and_the_same_in_every_padded_arm(
         assert sum(hi - lo for lo, hi in spans) == sum(
             len(line) + 1 for line, added in lines if added
         )
-    lemmas = [line for line, _added in found["lem"]]
-    slots = [added for _line, added in found["pad"]]
-    assert not any(added for _line, added in found["lem"])
+    lemmas = [line for line, _ in found["lem"]]
+    slots = [added for _, added in found["pad"]]
+    assert not any(added for _, added in found["lem"])
     for arm in ("pad", "tjunk", "both", "rep", "marked-lemma"):
         tag = horn_render.LEMMA_TAG if arm == "marked-lemma" else ""
         assert [
-            added for _line, added in found[arm]
+            added for _, added in found[arm]
         ] == slots  # one set for every padded arm
         assert [
             line.removeprefix(tag) for line, added in found[arm] if not added
@@ -290,9 +293,7 @@ def test_the_added_lines_are_the_tree_slots_and_the_same_in_every_padded_arm(
         assert sum(slots) == 1614 - 462 == 1152
     # The pad arm's added lines are exactly its lorem-ipsum lines; both's are the real tree rules.
     lorem = set(horn_render._LOREM)
-    assert slots == [
-        set(line.split()) <= lorem for line, _added in found["pad"]
-    ]
+    assert slots == [set(line.split()) <= lorem for line, _ in found["pad"]]
     theory = Theory.from_json(
         (rungs / rung / f"s{seed:04d}" / "theory.json").read_text(
             encoding="utf-8"
@@ -522,7 +523,7 @@ def test_cells_whose_added_lines_cannot_be_located_are_refused(
     def locate(text, arm="pad"):
         return ar._horn_added_line_spans(rungs, "m20", 100, arm, text, {})
 
-    added = {lo for lo, _hi in locate(query)}
+    added = {lo for lo, _ in locate(query)}
     assert added
     with pytest.raises(
         ar._HornRowError, match="disagree"
@@ -554,7 +555,7 @@ def test_a_marked_lemma_prompt_with_an_untagged_lemma_line_is_refused(
     assert ar._horn_added_line_spans(
         rungs, "m20", 100, "marked-lemma", query, {}
     )
-    head, _tag, rest = query.partition("\n" + horn_render.LEMMA_TAG)
+    head, _, rest = query.partition("\n" + horn_render.LEMMA_TAG)
     with pytest.raises(
         ar._HornRowError, match="first difference at lemma line 1;"
     ):

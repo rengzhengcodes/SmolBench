@@ -89,8 +89,12 @@ def preflight(lanes: Sequence[lane_env.Lane]) -> None:
     for lane in lanes:
         try:
             run_study.completion_budget(lane.key, run_study.STUDY.all_seeds)
-        # SystemExit isn't an Exception; both are collected.
-        except (Exception, SystemExit) as exc:  # noqa: BLE001
+        # SystemExit isn't an Exception; both are collected. Any failure is
+        # recorded for its lane, and the other lanes are still checked.
+        except (  # pylint: disable=broad-exception-caught
+            Exception,
+            SystemExit,
+        ) as exc:
             failures.append(f"{lane.key}: {type(exc).__name__}: {exc}")
     if failures:
         raise SystemExit(
@@ -110,7 +114,9 @@ def check_cot(keys: Sequence[str]) -> dict[str, Optional[str]]:
     """
     try:
         store = build_results_store()  # once per tick, not once per lane
-    except Exception as exc:  # noqa: BLE001 -- must not crash the monitor
+    # Must not crash the monitor: the failure is logged, and the fleet's loop
+    # goes on supervising paid boxes.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         logging.warning(
             "run_fleet: reasoning_fraction store unavailable: %s", exc
         )
@@ -119,7 +125,9 @@ def check_cot(keys: Sequence[str]) -> dict[str, Optional[str]]:
     for key in keys:
         try:
             fraction = reasoning_fraction(store, lane_env.LANES[key])
-        except Exception as exc:  # noqa: BLE001 -- must not crash the monitor
+        # Must not crash the monitor: the failure is logged, and the other
+        # lanes are still judged.
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.warning(
                 "run_fleet[%s]: reasoning_fraction check failed: %s", key, exc
             )

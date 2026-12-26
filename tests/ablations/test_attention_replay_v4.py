@@ -1,5 +1,8 @@
 """Capture version 4 in the ablation replay (audit, loader, reader) and the class 1 and 4 labels."""
 
+# Tests read private members of the code under test.
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import io
@@ -84,7 +87,9 @@ def test_the_identity_tolerance_admits_float32_order_and_tf32_rounding() -> (
     cap, s3 = _cap(61), FakeAws()
     job = capture_job(cap)
     for factor, passes in ((1 + 4.9e-4, True), (1 + 2e-3, False)):
-        store_edited(s3, job, cap, **{BY_CLASS: lambda a: a * factor})
+        store_edited(
+            s3, job, cap, **{BY_CLASS: lambda a, factor=factor: a * factor}
+        )
         assert (audit(s3, [job], layers=4)["q0"] is None) is passes, factor
 
 

@@ -12,6 +12,7 @@ Functions import ``botocore`` lazily so inference paths do not
 require AWS credentials or the SDK.
 """
 
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -73,9 +74,7 @@ def ensure_instance_profile(
             already attached), and ``AccessDenied`` on ``create_role`` (scoped
             credentials; returns ``role_name`` optimistically).
     """
-    import json as _json
-
-    from botocore.exceptions import ClientError
+    _, client_error = s3.aws_errors()
 
     iam = s3.fresh_client("iam")
     name = role_name
@@ -93,10 +92,10 @@ def ensure_instance_profile(
     created = False
     try:
         iam.create_role(
-            RoleName=name, AssumeRolePolicyDocument=_json.dumps(trust)
+            RoleName=name, AssumeRolePolicyDocument=json.dumps(trust)
         )
         created = True
-    except ClientError as err:
+    except client_error as err:
         if s3.error_code(err) == "AccessDenied":
             # Scoped credentials (the EC2-only operator key) cannot manage IAM
             # at all, and create_role is the first IAM call, so this fails even
@@ -119,7 +118,7 @@ def ensure_instance_profile(
     iam.put_role_policy(
         RoleName=name,
         PolicyName="smolbench-s3-model-cache",
-        PolicyDocument=_json.dumps(cache_policy),
+        PolicyDocument=json.dumps(cache_policy),
     )
     iam.attach_role_policy(
         RoleName=name,
@@ -128,14 +127,14 @@ def ensure_instance_profile(
     try:
         iam.create_instance_profile(InstanceProfileName=name)
         created = True
-    except ClientError as err:
+    except client_error as err:
         if s3.error_code(err) != "EntityAlreadyExists":
             raise
     try:
         iam.add_role_to_instance_profile(
             InstanceProfileName=name, RoleName=name
         )
-    except ClientError as err:
+    except client_error as err:
         if s3.error_code(err) != "LimitExceeded":  # role already attached
             raise
     if created:

@@ -25,15 +25,14 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+# The imports below need the repository root that the lines above put on sys.path.
 # pylint: disable=wrong-import-position
-from smolbench.deduction.horn import sweep  # noqa: E402
-from smolbench.experiments.run_config import (
-    RunModel,
-    Seeds,
-    run_from_argv,
-)  # noqa: E402
-from smolbench.deduction.horn.extract import SCORING_MODES  # noqa: E402
-from smolbench.deduction.horn.repro import render_rung, report  # noqa: E402
+from smolbench.deduction.horn import sweep
+from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv
+from smolbench.deduction.horn.extract import SCORING_MODES
+from smolbench.deduction.horn.repro import render_rung, report
+
+# pylint: enable=wrong-import-position
 
 ECHO = "A step applies one library rule with x set to one constant."
 
@@ -44,7 +43,8 @@ class Oracle(BaseHTTPRequestHandler):
     proofs: dict[str, list[str]] = {}
     sep = "\n"
 
-    def do_POST(self):  # noqa: N802  # pylint: disable=invalid-name
+    # http.server looks the handler up by this name.
+    def do_POST(self):  # pylint: disable=invalid-name
         """Handle one non-streaming chat completion request."""
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         steps = self.proofs[body["messages"][-1]["content"]]
@@ -71,9 +71,8 @@ class Oracle(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def log_message(
-        self, format, *args
-    ):  # noqa: A002  # pylint: disable=redefined-builtin
+    # BaseHTTPRequestHandler.log_message names this argument `format`.
+    def log_message(self, format, *args):  # pylint: disable=redefined-builtin
         return
 
 
