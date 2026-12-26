@@ -92,7 +92,9 @@ class ShardRun(ChildRun):
             logging.warning(f"{self.key}: box termination skipped ({exc})")
 
 
-def find_adoptable(pattern: str, env: Mapping[str, Optional[str]]) -> Optional[int]:
+def find_adoptable(
+    pattern: str, env: Mapping[str, Optional[str]]
+) -> Optional[int]:
     """Return the PID of a live process that ``pgrep -f pattern`` finds and ``env`` fits, or ``None``.
 
     Compares each variable of ``env`` (None means unset) with
@@ -120,7 +122,9 @@ def find_adoptable(pattern: str, env: Mapping[str, Optional[str]]) -> Optional[i
     return None
 
 
-def run_shards(name: str, jobs: Sequence[ShardJob], log_dir: Path) -> dict[str, str]:
+def run_shards(
+    name: str, jobs: Sequence[ShardJob], log_dir: Path
+) -> dict[str, str]:
     """Adopt or launch every shard, then supervise them all to completion or halt.
 
     Args:
@@ -132,7 +136,10 @@ def run_shards(name: str, jobs: Sequence[ShardJob], log_dir: Path) -> dict[str, 
     """
     runs = {job.key: ShardRun(job=job, log_dir=log_dir) for job in jobs}
     shards = Supervisor(
-        name, runs, poll_seconds=POLL_SECONDS, stagger_seconds=LAUNCH_STAGGER_SECONDS
+        name,
+        runs,
+        poll_seconds=POLL_SECONDS,
+        stagger_seconds=LAUNCH_STAGGER_SECONDS,
     )
     shards.launch([key for key, run in runs.items() if not run.adopt()])
     return shards.supervise()

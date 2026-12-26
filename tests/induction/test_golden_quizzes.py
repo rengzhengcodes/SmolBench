@@ -1,10 +1,15 @@
 """SHA-256 pins catching generation, prompt and padding drift, under an offline stub tokenizer."""
+
 import hashlib
 import json
 
 import pytest
 from conftest import StubTokenizer
-from tests.induction._periodic import NUMERIC_PROMPTER, TOF_PROMPTER, build_quizzes
+from tests.induction._periodic import (
+    NUMERIC_PROMPTER,
+    TOF_PROMPTER,
+    build_quizzes,
+)
 
 from smolbench.serving.tokenization import TiktokenTokenizer
 from smolbench.induction.periodic import PeriodicConfig
@@ -13,7 +18,9 @@ from tests._paths import FIXTURES
 GOLDEN = json.loads((FIXTURES / "golden_quizzes.json").read_text())
 TOKENIZER = StubTokenizer()  # sizes the noise arm offline
 PRODUCTION_ARMS = ("intens", "extens", "noise_intens", "zero")
-PRODUCTION_MODEL = "gemma-4-e2b"  # any roster key works because the tokenizer is stubbed
+PRODUCTION_MODEL = (
+    "gemma-4-e2b"  # any roster key works because the tokenizer is stubbed
+)
 
 
 def quiz_hashes(quizzes):
@@ -38,7 +45,10 @@ def production_hashes(run_study, seed):
 @pytest.mark.parametrize("seed", (1776, 1777))
 def test_periodic_golden(seed):
     cfg = PeriodicConfig(n=9, labels=9, seed=seed)
-    for kind, prompter in (("numeric", NUMERIC_PROMPTER), ("tof", TOF_PROMPTER)):
+    for kind, prompter in (
+        ("numeric", NUMERIC_PROMPTER),
+        ("tof", TOF_PROMPTER),
+    ):
         key = f"periodic_{kind}_{seed}"
         hashes = quiz_hashes(build_quizzes(cfg, TOKENIZER, prompter))
         assert hashes == GOLDEN[key], f"generation drifted from golden {key}"
@@ -51,9 +61,13 @@ def test_production_golden(run_study, monkeypatch):
     zero, one = production_hashes(run_study, 0), production_hashes(run_study, 1)
     assert zero == GOLDEN["production_seed_0"]
     assert one == GOLDEN["production_seed_1"]
-    assert not [arm for arm in PRODUCTION_ARMS if zero[arm] == one[arm]]  # the pins are seed sensitive
+    assert not [
+        arm for arm in PRODUCTION_ARMS if zero[arm] == one[arm]
+    ]  # the pins are seed sensitive
     # Production uses a distinct template and seed.
-    assert set(zero.values()).isdisjoint(GOLDEN["periodic_numeric_1776"].values())
+    assert set(zero.values()).isdisjoint(
+        GOLDEN["periodic_numeric_1776"].values()
+    )
 
 
 def test_production_arms_that_ignore_the_tokenizer(run_study, monkeypatch):

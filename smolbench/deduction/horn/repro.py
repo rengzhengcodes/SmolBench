@@ -27,7 +27,12 @@ from pydantic import Field, model_validator
 from ruamel.yaml import YAML
 
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
-from smolbench.experiments.run_config import RunModel, Seeds, parse_seeds, run_from_argv
+from smolbench.experiments.run_config import (
+    RunModel,
+    Seeds,
+    parse_seeds,
+    run_from_argv,
+)
 
 from .cli import build_theory, write_seed
 from .render import ARMS, Tokenizer
@@ -65,11 +70,15 @@ def seed_digest(seed_dir: Path, arms: tuple[str, ...] = ARMS) -> str:
     return h.hexdigest()
 
 
-def verify_rung(rung: Path, m: int, seeds: list[int] | None = None) -> list[str]:
+def verify_rung(
+    rung: Path, m: int, seeds: list[int] | None = None
+) -> list[str]:
     """Return problems found when comparing `rung` with recorded digests (empty if identical)."""
     recorded = load_protocol()["rung_digests"].get(str(m))
     if recorded is None:
-        return [f"no recorded digests for m={m}; recorded levels: {sorted(load_protocol()['rung_digests'], key=int)}"]
+        return [
+            f"no recorded digests for m={m}; recorded levels: {sorted(load_protocol()['rung_digests'], key=int)}"
+        ]
     problems = []
     for s in seeds or [int(x) for x in recorded]:
         sd = rung / f"s{s:04d}"
@@ -80,7 +89,9 @@ def verify_rung(rung: Path, m: int, seeds: list[int] | None = None) -> list[str]
         else:
             try:
                 if seed_digest(sd) != recorded[str(s)]:
-                    problems.append(f"s{s:04d}: digest differs from the served rung")
+                    problems.append(
+                        f"s{s:04d}: digest differs from the served rung"
+                    )
             except FileNotFoundError as err:
                 problems.append(f"s{s:04d}: {err.filename} missing")
     return problems
@@ -116,7 +127,11 @@ def check_data(data: Path) -> list[str]:
 
 
 def render_rung(
-    out: Path, m: int, seeds: list[int], arms: tuple[str, ...] = ARMS, keep_existing: bool = False
+    out: Path,
+    m: int,
+    seeds: list[int],
+    arms: tuple[str, ...] = ARMS,
+    keep_existing: bool = False,
 ) -> None:
     """Render and certify `arms` of every seed at chain length `m`.
 
@@ -126,10 +141,21 @@ def render_rung(
     tok = None
     for seed in seeds:
         sd = out / f"s{seed:04d}"
-        todo = [a for a in arms if not (keep_existing and all((sd / a / f).exists() for f in ARM_FILES))]
+        todo = [
+            a
+            for a in arms
+            if not (
+                keep_existing and all((sd / a / f).exists() for f in ARM_FILES)
+            )
+        ]
         if todo:
             tok = tok or Tokenizer()
-            write_seed(out, build_theory(seed, m, proto["height"], proto["alt_per_lemma"]), todo, tok)
+            write_seed(
+                out,
+                build_theory(seed, m, proto["height"], proto["alt_per_lemma"]),
+                todo,
+                tok,
+            )
 
 
 def model_entry(key: str) -> dict:
@@ -164,7 +190,9 @@ def serve_command(key: str) -> list[str]:
     ]  # fmt: skip
 
 
-def sweep_run(key: str, rung: Path, out: Path, endpoint: str | None = None) -> tuple[str, dict]:
+def sweep_run(
+    key: str, rung: Path, out: Path, endpoint: str | None = None
+) -> tuple[str, dict]:
     """Return the sweep script for `key` and the keys of its run on `rung` with the protocol's settings."""
     proto = load_protocol()
     entry = model_entry(key)
@@ -178,11 +206,19 @@ def sweep_run(key: str, rung: Path, out: Path, endpoint: str | None = None) -> t
         "out": str(out),
     }
     if entry["backend"] == "bedrock":
-        run = {"model": entry["bedrock_model_id"], "region": entry["bedrock_region"], **common}
+        run = {
+            "model": entry["bedrock_model_id"],
+            "region": entry["bedrock_region"],
+            **common,
+        }
         if entry.get("bedrock_extra_fields"):
             run["extra_fields"] = entry["bedrock_extra_fields"]
         return BEDROCK_SWEEP, run
-    return SWEEP, {"endpoint": endpoint or "http://127.0.0.1:8000/v1", "model": key, **common}
+    return SWEEP, {
+        "endpoint": endpoint or "http://127.0.0.1:8000/v1",
+        "model": key,
+        **common,
+    }
 
 
 def report(paths: list[Path], rng_seed: int = 0) -> str:
@@ -197,7 +233,9 @@ def report(paths: list[Path], rng_seed: int = 0) -> str:
         ref = published.get(scorings[0]) if len(scorings) == 1 else None
         seeds = sorted({s for arm in arms.values() for s in arm})
         n = sum(len(v) for arm in arms.values() for v in arm.values())
-        lines.append(f"== {model} {rung}: {n} cells, {len(seeds)} seeds, scoring {'/'.join(scorings)}")
+        lines.append(
+            f"== {model} {rung}: {n} cells, {len(seeds)} seeds, scoring {'/'.join(scorings)}"
+        )
         head = f"   {'':10s} {'pass %':>8s}"
         lines.append(head + (f" {'published':>10s}" if ref else ""))
         for arm in sorted(arms, key=arm_order):
@@ -287,17 +325,22 @@ class ReportRun(RunModel):
 
 #: The schema of one run; ``command`` selects the model.
 ReproRun = Annotated[
-    Union[ModelsRun, RenderRun, VerifyRun, CommandRun, CheckDataRun, ReportRun], Field(discriminator="command")
+    Union[ModelsRun, RenderRun, VerifyRun, CommandRun, CheckDataRun, ReportRun],
+    Field(discriminator="command"),
 ]
 
 
 def cmd_models(_: ModelsRun) -> int:
     """List the models, their chain lengths, and backends."""
     proto = load_protocol()
-    print(f"{'model':28s} {'m':>3s}  {'backend':8s} {'lem':>6s} {'pad':>6s} {'both':>6s}  notes")
+    print(
+        f"{'model':28s} {'m':>3s}  {'backend':8s} {'lem':>6s} {'pad':>6s} {'both':>6s}  notes"
+    )
     for key, e in proto["models"].items():
         r = e["results"]["iclr"]
-        print(f"{key:28s} {e['m']:3d}  {e['backend']:8s} {r['lem']:6.1f} {r['pad']:6.1f} {r['both']:6.1f}  {e.get('notes', '')}")
+        print(
+            f"{key:28s} {e['m']:3d}  {e['backend']:8s} {r['lem']:6.1f} {r['pad']:6.1f} {r['both']:6.1f}  {e.get('notes', '')}"
+        )
     return 0
 
 
@@ -310,7 +353,9 @@ def cmd_render(a: RenderRun) -> int:
     render_rung(out, m, seeds)
     print(f"rendered m={m}, {len(seeds)} seeds x {len(ARMS)} arms to {out}")
     if str(m) not in proto["rung_digests"]:
-        print(f"m={m} is not a level of the ICLR run; nothing to verify against")
+        print(
+            f"m={m} is not a level of the ICLR run; nothing to verify against"
+        )
         return 0
     return _print_verify(out, m, seeds)
 
@@ -335,7 +380,11 @@ def cmd_command(a: CommandRun) -> int:
     """Print the serve command (for self-hosted models), the sweep's run file, and the sweep command."""
     entry = model_entry(a.model)
     if entry["backend"] == "vllm":
-        print("# 1. Serve the model (image " + load_protocol()["vllm_image"] + "):")
+        print(
+            "# 1. Serve the model (image "
+            + load_protocol()["vllm_image"]
+            + "):"
+        )
         print(shlex.join(serve_command(a.model)))
         print("# 2. Run the sweep:")
     else:
@@ -352,7 +401,11 @@ def cmd_check_data(a: CheckDataRun) -> int:
     problems = check_data(Path(a.data))
     for p in problems:
         print(f"  {p}")
-    print(f"FAIL: {len(problems)} problems" if problems else f"OK: {a.data} matches its MANIFEST")
+    print(
+        f"FAIL: {len(problems)} problems"
+        if problems
+        else f"OK: {a.data} matches its MANIFEST"
+    )
     return 1 if problems else 0
 
 
@@ -380,4 +433,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

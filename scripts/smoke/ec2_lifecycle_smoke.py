@@ -7,6 +7,7 @@ environment before the script starts.
 EC2_EXPERIMENT_TAG and EC2_STATE_FILE are read at call time, but every step shares
 one, so set them up front too.
 """
+
 import json
 import os
 import time
@@ -32,13 +33,17 @@ def log(msg: str) -> None:
     print(f"[{time.time() - T0:7.1f}s] {msg}", flush=True)
 
 
-log(f"tag={provider.experiment_tag()} types={provider.instance_types()} "
-    f"regions={provider.regions()} state_file={provider.state_path()}")
+log(
+    f"tag={provider.experiment_tag()} types={provider.instance_types()} "
+    f"regions={provider.regions()} state_file={provider.state_path()}"
+)
 
 if STEP == "provision":
     state = provider.provision_spot_instance()
-    log(f"provisioned: id={state['instance_id']} type={state['instance_type']} "
-        f"region={state['region']} ip={state['public_ip']}")
+    log(
+        f"provisioned: id={state['instance_id']} type={state['instance_type']} "
+        f"region={state['region']} ip={state['public_ip']}"
+    )
 elif STEP == "serve_eval":
     os.environ["INFERENCE_PROVIDER"] = "ec2"
     how = "Answer True or False only."
@@ -48,10 +53,13 @@ elif STEP == "serve_eval":
     )
     with provider.serve_model("qwen2.5-1.5b"):
         log("model healthy; running 4-question seeded evaluate")
-        marks = provider.evaluate(quiz, "qwen2.5-1.5b", seed=1776,
-                                  max_parallel=2, show_progress=False)
-    log(f"evaluate done: correct={marks.correct} incorrect={marks.incorrect} "
-        f"invalid={marks.invalid} (model={marks.model})")
+        marks = provider.evaluate(
+            quiz, "qwen2.5-1.5b", seed=1776, max_parallel=2, show_progress=False
+        )
+    log(
+        f"evaluate done: correct={marks.correct} incorrect={marks.incorrect} "
+        f"invalid={marks.invalid} (model={marks.model})"
+    )
     assert marks.correct + marks.incorrect + marks.invalid == 4
 elif STEP == "reattach":
     t = time.time()
@@ -65,8 +73,12 @@ elif STEP == "recover":
     sf.unlink()
     log(f"state file {sf} deleted; re-provisioning (tag-recovery branch)")
     state = provider.provision_spot_instance()
-    log(f"recovered: id={state['instance_id']} (expected {saved['instance_id']})")
-    assert state["instance_id"] == saved["instance_id"], "recovered a different instance!"
+    log(
+        f"recovered: id={state['instance_id']} (expected {saved['instance_id']})"
+    )
+    assert (
+        state["instance_id"] == saved["instance_id"]
+    ), "recovered a different instance!"
 elif STEP == "shutdown":
     provider.shutdown_instance()
     log("shutdown_instance() returned")

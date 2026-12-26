@@ -64,7 +64,9 @@ def run_probe(a: ProbeRun) -> list[dict]:
     """
     # The digest check needs the four paper arms, so they are rendered with the probe's arm.
     arms = tuple(dict.fromkeys(bt.HORN_PAPER_ARMS + (a.arm,)))
-    rung = bt.render_horn_rung(bt.horn_m(a.model), a.seeds, rungs_dir=PROBE_RUNGS, arms=arms)
+    rung = bt.render_horn_rung(
+        bt.horn_m(a.model), a.seeds, rungs_dir=PROBE_RUNGS, arms=arms
+    )
     if a.render_only:
         return []
     label = f"{a.transport}--{a.region}--{a.model}--{a.arm}--cap{a.max_tokens}"
@@ -86,9 +88,15 @@ def run_probe(a: ProbeRun) -> list[dict]:
             rung_dir=str(rung), arms=[a.arm], seeds=a.seeds, replicates=1, max_tokens=a.max_tokens,
             context_length=bt.HORN_CONTEXT_LENGTH, extra_fields=REASONING, out=str(out),
         ))  # fmt: skip
-    rows = [json.loads(line) for line in row_lines(out.read_text(encoding="utf-8"))]
+    rows = [
+        json.loads(line) for line in row_lines(out.read_text(encoding="utf-8"))
+    ]
     if a.push and rows:
-        key = bt.push_file(out, bt.RESULTS_S3, f"probes/cap-probe--{label}--{format_run_ts(utcnow())}.jsonl")
+        key = bt.push_file(
+            out,
+            bt.RESULTS_S3,
+            f"probes/cap-probe--{label}--{format_run_ts(utcnow())}.jsonl",
+        )
         print(f"pushed {key}")
     return rows
 

@@ -61,7 +61,9 @@ def _parse_shard(var: str) -> Optional[tuple[int, int]]:
             f"{var}={raw!r}: expected 'index/count', e.g. {var}=0/3"
         ) from exc
     if count < 1 or not 0 <= index < count:
-        raise SystemExit(f"{var}={raw!r}: need count >= 1 and 0 <= index < count")
+        raise SystemExit(
+            f"{var}={raw!r}: need count >= 1 and 0 <= index < count"
+        )
     return index, count
 
 
@@ -104,7 +106,10 @@ SHARD = _parse_shard("INDUCTION_SHARD")
 # The provider freezes EC2_* constants at its first EC2 call, so imports follow load_dotenv.
 # pylint: disable=wrong-import-position
 from smolbench.common import Numeric
-from smolbench.experiments.experiment import default_tag, validate_experiment_tag
+from smolbench.experiments.experiment import (
+    default_tag,
+    validate_experiment_tag,
+)
 from smolbench.serving import provider
 from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.common.study_config import (
@@ -255,7 +260,9 @@ def _zero_template(base: string.Template) -> string.Template:
             silently retain the range.
     """
     if RANGE_CLAUSE not in base.template:
-        raise ValueError(f"RANGE_CLAUSE {RANGE_CLAUSE!r} not found in template.")
+        raise ValueError(
+            f"RANGE_CLAUSE {RANGE_CLAUSE!r} not found in template."
+        )
     return string.Template(base.template.replace(RANGE_CLAUSE, ""))
 
 
@@ -286,7 +293,9 @@ def rendered_queries(
     # ``labels`` must equal ``n`` when given as a count (one label per harmonic).
     cfg = PeriodicConfig(n=N_HARMONICS, labels=N_HARMONICS, seed=seed)
     prompter = Prompter(
-        template, numeric_count_query_gen, range_free_template=_zero_template(template)
+        template,
+        numeric_count_query_gen,
+        range_free_template=_zero_template(template),
     )
     return list(
         get_periodic_prompts(
@@ -323,7 +332,10 @@ def probe_seeds(seeds: range) -> list[int]:
         seeds: Non-empty range to sample from.
     """
     return sorted(
-        {seeds[i * (len(seeds) - 1) // (PROBE_SEEDS - 1)] for i in range(PROBE_SEEDS)}
+        {
+            seeds[i * (len(seeds) - 1) // (PROBE_SEEDS - 1)]
+            for i in range(PROBE_SEEDS)
+        }
     )
 
 
@@ -447,7 +459,10 @@ def main(argv: Optional[list[str]] = None) -> None:
     for model in models:
         EXPERIMENT.run(
             model,
-            extra_args={"max_completion_tokens": budgets[model], **COT_ARGS[model]},
+            extra_args={
+                "max_completion_tokens": budgets[model],
+                **COT_ARGS[model],
+            },
             request_timeout=request_timeout_seconds(budgets[model]),
         )
         EXPERIMENT.summarize(model)

@@ -12,7 +12,14 @@ from pathlib import Path
 from typing import Annotated, Any, Optional, Sequence
 
 from pydantic import (
-    AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, NonNegativeInt, ValidationError, model_validator,
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    ValidationError,
+    model_validator,
 )
 from ruamel.yaml import YAML, YAMLError
 
@@ -50,9 +57,16 @@ def parse_seeds(spec: str) -> list[int]:
 #: ``FilePath``, the path need not exist.
 FilePath = Annotated[Path, Field(strict=False)]
 #: One or more non-negative integers, repeats dropped.
-Indices = Annotated[list[NonNegativeInt], Field(min_length=1), AfterValidator(lambda v: list(dict.fromkeys(v)))]
+Indices = Annotated[
+    list[NonNegativeInt],
+    Field(min_length=1),
+    AfterValidator(lambda v: list(dict.fromkeys(v))),
+]
 #: ``Indices``, or text such as ``100-129``.
-Seeds = Annotated[Indices, BeforeValidator(lambda v: parse_seeds(v) if isinstance(v, str) else v)]
+Seeds = Annotated[
+    Indices,
+    BeforeValidator(lambda v: parse_seeds(v) if isinstance(v, str) else v),
+]
 
 
 class RunFile[Run](RunModel):
@@ -65,7 +79,13 @@ class RunFile[Run](RunModel):
     @classmethod
     def _lay_runs_over_defaults(cls, data: Any) -> Any:
         try:
-            return {**data, "runs": {name: {**data.get("defaults", {}), **run} for name, run in data["runs"].items()}}
+            return {
+                **data,
+                "runs": {
+                    name: {**data.get("defaults", {}), **run}
+                    for name, run in data["runs"].items()
+                },
+            }
         except (AttributeError, KeyError, TypeError):
             return data  # not the layout; the field checks say what is wrong
 
@@ -87,17 +107,25 @@ def load_run(path: Path | str, name: Optional[str], schema: Any) -> Any:
         data = YAML(typ="safe").load(Path(path).read_text(encoding="utf-8"))
         runs = RunFile[schema].model_validate(data).runs
     except ValidationError as err:
-        lines = (f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in err.errors())
+        lines = (
+            f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in err.errors()
+        )
         raise ValueError("\n  ".join([f"{path}:", *lines])) from err
     except (YAMLError, ValueError) as err:
         raise ValueError(f"{path}: {err}") from err
     if name not in runs:
         problem = "no run name given" if name is None else f"no run {name!r}"
-        raise ValueError("\n  ".join([f"{path}: {problem}; the runs are:", *runs]))
+        raise ValueError(
+            "\n  ".join([f"{path}: {problem}; the runs are:", *runs])
+        )
     return runs[name]
 
 
-def run_from_argv(schema: Any, argv: Optional[Sequence[str]] = None, switches: Sequence[str] = ()) -> Any:
+def run_from_argv(
+    schema: Any,
+    argv: Optional[Sequence[str]] = None,
+    switches: Sequence[str] = (),
+) -> Any:
     """Load the run that the command line names; any error exits with code 1.
 
     The command line is ``[<config.yaml> [<run-name>]]`` and nothing else: with no file the run is
@@ -112,15 +140,28 @@ def run_from_argv(schema: Any, argv: Optional[Sequence[str]] = None, switches: S
     given = frozenset(word for word in words if word in switches)
     words = [word for word in words if word not in switches]
     if len(words) > 2 or any(word.startswith("-") for word in words):
-        sys.exit(f"usage: {Path(sys.argv[0]).name} [<config.yaml> [<run-name>]] {' '.join(f'[{s}]' for s in switches)}".rstrip())
+        sys.exit(
+            f"usage: {Path(sys.argv[0]).name} [<config.yaml> [<run-name>]] {' '.join(f'[{s}]' for s in switches)}".rstrip()
+        )
     try:
         if words:
-            run = load_run(words[0], words[1] if len(words) == 2 else None, schema)
+            run = load_run(
+                words[0], words[1] if len(words) == 2 else None, schema
+            )
         else:
-            run = RunFile[schema].model_validate({"runs": {"defaults": {}}}).runs["defaults"]
+            run = (
+                RunFile[schema]
+                .model_validate({"runs": {"defaults": {}}})
+                .runs["defaults"]
+            )
     except ValidationError as err:
-        sys.exit("error: no run file given, and the defaults are not a run:\n  " + "\n  ".join(
-            f"{'.'.join(map(str, e['loc'][2:]))}: {e['msg']}" for e in err.errors()))
+        sys.exit(
+            "error: no run file given, and the defaults are not a run:\n  "
+            + "\n  ".join(
+                f"{'.'.join(map(str, e['loc'][2:]))}: {e['msg']}"
+                for e in err.errors()
+            )
+        )
     except (OSError, ValueError) as err:
         sys.exit(f"error: {err}")
     return (run, given) if switches else run

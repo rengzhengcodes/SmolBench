@@ -1,4 +1,5 @@
 """Each layer imports only what it may (the table in ``smolbench/README.md``), here and inside functions."""
+
 import ast
 from pathlib import Path
 from typing import Iterator
@@ -16,8 +17,16 @@ ALLOWED = {
 }
 #: Third-party package -> the folders and files that may import it.
 ONLY_IN = {
-    "boto3": ("smolbench/storage/", "smolbench/hosting/", "smolbench/serving/bedrock.py"),
-    "botocore": ("smolbench/storage/", "smolbench/hosting/", "smolbench/serving/bedrock.py"),
+    "boto3": (
+        "smolbench/storage/",
+        "smolbench/hosting/",
+        "smolbench/serving/bedrock.py",
+    ),
+    "botocore": (
+        "smolbench/storage/",
+        "smolbench/hosting/",
+        "smolbench/serving/bedrock.py",
+    ),
     "matplotlib": ("smolbench/io/",),
 }
 
@@ -26,7 +35,11 @@ def _layer(dotted: str) -> str:
     """The layer of ``smolbench.<package>...``, or of a file outside smolbench/."""
     top, _, rest = dotted.partition(".")
     package = rest.partition(".")[0]
-    return "experiments" if top != "smolbench" or package in ("induction", "deduction") else package
+    return (
+        "experiments"
+        if top != "smolbench" or package in ("induction", "deduction")
+        else package
+    )
 
 
 def _is_module(dotted: str) -> bool:
@@ -41,7 +54,9 @@ def _imports(path: Path) -> Iterator[str]:
         if isinstance(node, ast.Import):
             yield from (alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            base = package[: len(package) - node.level + 1] if node.level else ()
+            base = (
+                package[: len(package) - node.level + 1] if node.level else ()
+            )
             module = ".".join([*base, *([node.module] if node.module else [])])
             for alias in node.names:
                 submodule = f"{module}.{alias.name}"
@@ -57,7 +72,10 @@ def _violations() -> Iterator[tuple[str, str]]:
                 top = module.partition(".")[0]
                 if top in ONLY_IN and not name.startswith(ONLY_IN[top]):
                     yield name, top
-                elif module.startswith("smolbench.") and _layer(module) not in ALLOWED[own]:
+                elif (
+                    module.startswith("smolbench.")
+                    and _layer(module) not in ALLOWED[own]
+                ):
                     yield name, module
 
 

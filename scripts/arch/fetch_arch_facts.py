@@ -196,10 +196,14 @@ def _fetch(
     """
     path = payload = None
     try:
-        path = hf_hub_download(repo_id=repo, filename=filename, revision=revision)
+        path = hf_hub_download(
+            repo_id=repo, filename=filename, revision=revision
+        )
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         # Delay metadata lookup so import stays offline and 404s stay clear.
-        resolved_revision = HfApi().repo_info(repo_id=repo, revision=revision).sha
+        resolved_revision = (
+            HfApi().repo_info(repo_id=repo, revision=revision).sha
+        )
     except Exception as exc:  # noqa: BLE001 -- report, never abort the sweep
         # Only a failed download counts: repo_info can raise the same class.
         # A cache miss without a network is an outage, not an absent file.
@@ -214,7 +218,11 @@ def _fetch(
 
     if not resolved_revision:
         # Do not silently accept an empty SHA.
-        return payload, None, "repo_info returned no commit sha for this revision"
+        return (
+            payload,
+            None,
+            "repo_info returned no commit sha for this revision",
+        )
 
     return payload, resolved_revision, None
 
@@ -284,7 +292,9 @@ def spec_revision(spec: Dict[str, Any]) -> str:
     return vllm_args[flag_index + 1]
 
 
-_FetchFn = Callable[[str, str, str], Tuple[Optional[Any], Optional[str], Optional[str]]]
+_FetchFn = Callable[
+    [str, str, str], Tuple[Optional[Any], Optional[str], Optional[str]]
+]
 
 
 def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
@@ -294,7 +304,9 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
         Dict with ``fetched_at``, ``raw``, and ``facts`` keys.
     """
     fetch = fetch or _fetch
-    roster = {key: spec for key, spec in EC2_DEPLOY_SPECS.items() if key != _SMOKE_KEY}
+    roster = {
+        key: spec for key, spec in EC2_DEPLOY_SPECS.items() if key != _SMOKE_KEY
+    }
     fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     raw: Dict[str, Any] = {}
     facts: Dict[str, Any] = {}
@@ -305,13 +317,19 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
         # An unpinned spec is a roster defect, not a recoverable fetch failure.
         pinned = spec_revision(spec)
         config, revision, error = fetch(repo, "config.json", pinned)
-        generation, _, generation_error = fetch(repo, "generation_config.json", pinned)
+        generation, _, generation_error = fetch(
+            repo, "generation_config.json", pinned
+        )
         status = "ok " if config else "FAIL"
         detail = "" if error is None else f"  <- {error}"
         print(f"{status}  {spec_key:<28} {repo}{detail}", flush=True)
 
         # Every record keeps both SHAs so cross_check can report moved or deleted pins.
-        identity = {"repo": repo, "pinned_revision": pinned, "revision": revision}
+        identity = {
+            "repo": repo,
+            "pinned_revision": pinned,
+            "revision": revision,
+        }
         raw[spec_key] = {
             **identity,
             "fetched_at": fetched_at,
@@ -362,7 +380,9 @@ def cross_check(facts: Dict[str, Any]) -> List[str]:
         fixture = json.loads(_FIXTURE_PATH.read_text())
         missing = set(fixture) ^ set(facts)
         if missing:
-            problems.append(f"roster key mismatch vs fixture: {sorted(missing)}")
+            problems.append(
+                f"roster key mismatch vs fixture: {sorted(missing)}"
+            )
 
         for spec_key, expected in sorted(fixture.items()):
             actual = facts.get(spec_key)

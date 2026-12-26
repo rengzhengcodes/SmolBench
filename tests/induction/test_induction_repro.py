@@ -17,7 +17,9 @@ from tests._paths import NOTEBOOKS, REPO_ROOT, load_by_path
 from tests.fakes import FakeAws, _argv, set_fake_key
 
 ARMS = ("intens", "noise_intens", "extens")
-CORRECT = dict(zip(ARMS, (9, 6, 3)))  # right answers of 9 at seed 0; one fewer per later seed
+CORRECT = dict(
+    zip(ARMS, (9, 6, 3))
+)  # right answers of 9 at seed 0; one fewer per later seed
 STAMP = "20260811T065805Z"
 # ``repro.report`` before the ablation arm existed, on the glm-4.7 runs of ``CORRECT``.
 REPORT_WITHOUT_REVIEW = (
@@ -35,7 +37,9 @@ def _write(data, model, seed, arm, correct, stamp=STAMP, null=0):
     path = data / "induction" / model / f"seed={seed}" / f"{arm}--{stamp}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     scores = [1] * correct + [None] * null + [0] * (9 - correct - null)
-    path.write_text(yaml_dumps({"marks": [{"score": score} for score in scores]}))
+    path.write_text(
+        yaml_dumps({"marks": [{"score": score} for score in scores]})
+    )
     return path
 
 
@@ -47,7 +51,9 @@ def data(tmp_path):
             _write(tmp_path, model, seed, "zero", 0)
             for arm, correct in CORRECT.items():
                 _write(tmp_path, model, seed, arm, correct - seed)
-    superseded = _write(tmp_path, "gemma-4-e2b", 0, "intens", 0, stamp="20260101T000000Z")
+    superseded = _write(
+        tmp_path, "gemma-4-e2b", 0, "intens", 0, stamp="20260101T000000Z"
+    )
     superseded.with_suffix(".superseded").write_text("{}")
     _write(tmp_path, "gemma-4-e2b", 0, "intens", 1, stamp="20260901T000000Z")
     return tmp_path
@@ -55,13 +61,20 @@ def data(tmp_path):
 
 def test_protocol_record_is_complete():
     proto = repro.load_protocol()
-    assert proto["arms"] == list(ARMS) and repro.parse_seeds(proto["seeds"]) == list(range(30))
+    assert proto["arms"] == list(ARMS) and repro.parse_seeds(
+        proto["seeds"]
+    ) == list(range(30))
     assert repro.parse_seeds("0-2,7") == [0, 1, 2, 7]
-    assert len(proto["models"]) == 16 and list(proto["seed_digests"]) == list(proto["models"])
+    assert len(proto["models"]) == 16 and list(proto["seed_digests"]) == list(
+        proto["models"]
+    )
     for key, entry in proto["models"].items():
         spec, results = EC2_DEPLOY_SPECS[key], entry["results"]
         assert entry["hf_model_id"] == spec["hf_model_id"], key
-        assert entry["revision"] == spec["vllm_args"][spec["vllm_args"].index("--revision") + 1], key
+        assert (
+            entry["revision"]
+            == spec["vllm_args"][spec["vllm_args"].index("--revision") + 1]
+        ), key
         for a, b in repro.DELTAS:
             computed = repro.delta(results[a]["mean"], results[b]["mean"])
             assert f"{computed:.1f}" == f"{results[f'{a}-{b}']:.1f}", key
@@ -81,7 +94,10 @@ def test_selection_scoring_cells_and_report(data):
     text = repro.report(data)
     assert text.index("== gemma-4-e2b") < text.index("== glm-4.7")
     assert "0.948  0.100" in text and "+83.3" in text
-    assert repro.replicate_accuracy(_write(data, "m", 0, "intens", 4, null=2)) == 4 / 9
+    assert (
+        repro.replicate_accuracy(_write(data, "m", 0, "intens", 4, null=2))
+        == 4 / 9
+    )
     short = data / "short.yaml"
     short.write_text(yaml_dumps({"marks": [{"score": 1}]}))
     with pytest.raises(ValueError, match="1 marks, expected 9"):
@@ -94,24 +110,42 @@ def test_selection_reads_seed_folders_by_their_number(data):
     (model / "seed=2").rename(model / "seed=02")
     (model / "seed=3").touch()
     runs = repro.select_runs(data, ARMS)
-    assert len(runs) == 2 * 3 * 3 and all(path.is_file() for path in runs.values())
+    assert len(runs) == 2 * 3 * 3 and all(
+        path.is_file() for path in runs.values()
+    )
     assert runs["glm-4.7", 2, "intens"].parent.name == "seed=02"
     (model / "seed=x").mkdir()  # refused even when empty
-    with pytest.raises(ValueError, match="glm-4.7/seed=x: seed directory name must be seed=<int>"):
+    with pytest.raises(
+        ValueError,
+        match="glm-4.7/seed=x: seed directory name must be seed=<int>",
+    ):
         repro.select_runs(data, ARMS)
 
 
-def test_check_data_finds_changed_and_missing_runs_but_ignores_the_ablation_arm(data, monkeypatch):
+def test_check_data_finds_changed_and_missing_runs_but_ignores_the_ablation_arm(
+    data, monkeypatch
+):
     runs = repro.select_runs(data, ARMS)
-    digests = {str(s): repro.seed_digest({a: runs["glm-4.7", s, a] for a in ARMS}) for s in range(3)}
+    digests = {
+        str(s): repro.seed_digest({a: runs["glm-4.7", s, a] for a in ARMS})
+        for s in range(3)
+    }
     proto = dict(repro.load_protocol(), seed_digests={"glm-4.7": digests})
     monkeypatch.setattr(repro, "load_protocol", lambda: proto)
     assert not repro.check_data(data)
     for seed in range(3):
         _write(data, "glm-4.7", seed, "related_intens", 4)
-    assert not repro.check_data(data), "a ablation-arm run must not disturb the published digests"
+    assert not repro.check_data(
+        data
+    ), "a ablation-arm run must not disturb the published digests"
     _write(data, "glm-4.7", 1, "extens", 9)
-    (data / "induction" / "glm-4.7" / "seed=2" / f"noise_intens--{STAMP}.yaml").unlink()
+    (
+        data
+        / "induction"
+        / "glm-4.7"
+        / "seed=2"
+        / f"noise_intens--{STAMP}.yaml"
+    ).unlink()
     assert repro.check_data(data) == [
         "glm-4.7/seed=1: digest differs from the published runs",
         "glm-4.7/seed=2: missing noise_intens",
@@ -127,24 +161,34 @@ def test_fetch_keeps_the_layout_and_resumes(tmp_path):
     assert [call["Key"] for call in client.sent("get_object")] == [key]
 
 
-def test_an_empty_bucket_name_is_refused_and_not_read_as_the_public_bucket(tmp_path, monkeypatch):
+def test_an_empty_bucket_name_is_refused_and_not_read_as_the_public_bucket(
+    tmp_path, monkeypatch
+):
     set_fake_key(monkeypatch)
     # Port 9 has no listener: a request that boto3 lets through stays local.
     client = boto3.client("s3", "us-west-2", endpoint_url="http://127.0.0.1:9")
     monkeypatch.setattr(repro, "s3_client", lambda *args: client)
     with pytest.raises(ParamValidationError, match='Invalid bucket name ""'):
-        repro.main(_argv(tmp_path, command="fetch", out=str(tmp_path / "o"), bucket=""))
+        repro.main(
+            _argv(tmp_path, command="fetch", out=str(tmp_path / "o"), bucket="")
+        )
 
 
 def test_only_the_public_bucket_is_read_without_credentials(monkeypatch):
-    monkeypatch.setattr(repro.objects, "bulk_client", lambda *args, **kw: (*args, kw))
+    monkeypatch.setattr(
+        repro.objects, "bulk_client", lambda *args, **kw: (*args, kw)
+    )
     public = repro.load_protocol()["bucket"]
     assert repro.s3_client(public, "r") == ("r", 32, {"anonymous": True})
     assert repro.s3_client("mine", None) == (None, 32, {"anonymous": False})
 
 
-def test_results_script_checks_the_data_then_writes_the_tables(data, tmp_path, capsys):
-    mod = load_by_path("notebooks/induction/analysis/induction_results.py", "induction_results")
+def test_results_script_checks_the_data_then_writes_the_tables(
+    data, tmp_path, capsys
+):
+    mod = load_by_path(
+        "notebooks/induction/analysis/induction_results.py", "induction_results"
+    )
     assert mod.spread_of(0.1, 30, "ci") == pytest.approx(2.045 * 0.1 / 30**0.5)
     assert mod.spread_of(0.1, 30, "2sd") == pytest.approx(0.2)
     assert mod.spread_of(0.1, 4, "ci") == pytest.approx(3.182 * 0.1 / 2)
@@ -155,15 +199,23 @@ def test_results_script_checks_the_data_then_writes_the_tables(data, tmp_path, c
     assert "set skip_check: true" in capsys.readouterr().out
     assert mod.main(_argv(tmp_path, **keys, skip_check=True)) == 0
     tex = (out / "induction_table.tex").read_text(encoding="utf-8")
-    assert tex.startswith("% The induction table in the ICLR 2027 submission was improperly captioned.")
+    assert tex.startswith(
+        "% The induction table in the ICLR 2027 submission was improperly captioned."
+    )
     for suffix in ("", "-2sd", "-ci95"):
         assert tex.count(f"tab:induction-results{suffix}}}") == 1
     assert "over 3 seeds" in tex and tex.count(r"\addlinespace") == 3
     assert r"Gemma4 E2B-it & $\mathbf{0.889 \pm 0.111}$ &" in tex
-    summary = json.loads((out / "induction_summary.json").read_text(encoding="utf-8"))
-    assert "improperly captioned" in summary["note"] and list(summary["spreads"]) == ["sd", "2sd", "ci"]
+    summary = json.loads(
+        (out / "induction_summary.json").read_text(encoding="utf-8")
+    )
+    assert "improperly captioned" in summary["note"] and list(
+        summary["spreads"]
+    ) == ["sd", "2sd", "ci"]
     assert list(summary["models"]) == ["gemma-4-e2b", "glm-4.7"]
-    assert summary["models"]["glm-4.7"]["deltas"]["intens-extens"] == pytest.approx(66.7)
+    assert summary["models"]["glm-4.7"]["deltas"][
+        "intens-extens"
+    ] == pytest.approx(66.7)
     assert "0 of 16 cells match" in capsys.readouterr().out
     committed = NOTEBOOKS / "induction" / "analysis" / "configs" / "iclr.yaml"
     assert not load_run(committed, "table", mod.TableRun).skip_check
@@ -171,27 +223,55 @@ def test_results_script_checks_the_data_then_writes_the_tables(data, tmp_path, c
 
 def test_the_commands_run_from_a_run_file(data, tmp_path, monkeypatch, capsys):
     path = REPO_ROOT / "smolbench" / "induction" / "configs" / "iclr.yaml"
-    runs = {name: load_run(path, name, repro.ReproRun) for name in yaml_loads(path.read_text())["runs"]}
+    runs = {
+        name: load_run(path, name, repro.ReproRun)
+        for name in yaml_loads(path.read_text())["runs"]
+    }
     assert {run.command for run in runs.values()} == set(repro.COMMANDS)
-    assert repro.main([str(path), "models"]) == 0 and "glm-4.7" in capsys.readouterr().out
+    assert (
+        repro.main([str(path), "models"]) == 0
+        and "glm-4.7" in capsys.readouterr().out
+    )
     assert repro.main(_argv(tmp_path, command="report", data=str(data))) == 0
     assert "== glm-4.7: 3 seeds" in capsys.readouterr().out
-    assert repro.main(_argv(tmp_path, command="check-data", data=str(data))) == 1
+    assert (
+        repro.main(_argv(tmp_path, command="check-data", data=str(data))) == 1
+    )
     fetched = []
     monkeypatch.setattr(repro, "s3_client", lambda *args: args)
-    monkeypatch.setattr(repro, "fetch", lambda *args: fetched.append(args) or (0, 0))
+    monkeypatch.setattr(
+        repro, "fetch", lambda *args: fetched.append(args) or (0, 0)
+    )
     assert repro.main(_argv(tmp_path, command="fetch", out="o")) == 0
-    assert repro.main(_argv(tmp_path, command="fetch", out="o", bucket="b", prefix="/runs/")) == 0
+    assert (
+        repro.main(
+            _argv(
+                tmp_path, command="fetch", out="o", bucket="b", prefix="/runs/"
+            )
+        )
+        == 0
+    )
     proto = repro.load_protocol()
     public = (proto["bucket"], proto["region"])
-    assert fetched == [(Path("o"), public[0], "", public), (Path("o"), "b", "runs", ("b", None))]
-    for argv in ([], _argv(tmp_path, command="fetch"), _argv(tmp_path, command="models", out="o")):
+    assert fetched == [
+        (Path("o"), public[0], "", public),
+        (Path("o"), "b", "runs", ("b", None)),
+    ]
+    for argv in (
+        [],
+        _argv(tmp_path, command="fetch"),
+        _argv(tmp_path, command="models", out="o"),
+    ):
         with pytest.raises(SystemExit, match="command|out"):
             repro.main(argv)
 
 
-def test_review_arm_is_reported_when_present_but_not_in_the_published_protocol(tmp_path):
-    assert repro.ABLATION_ARMS == tuple(ABLATION_CONDITIONS) == ("related_intens",)
+def test_review_arm_is_reported_when_present_but_not_in_the_published_protocol(
+    tmp_path,
+):
+    assert (
+        repro.ABLATION_ARMS == tuple(ABLATION_CONDITIONS) == ("related_intens",)
+    )
     assert "related_intens" not in repro.load_protocol()["arms"]
     for seed in range(3):
         for arm, correct in CORRECT.items():
@@ -201,11 +281,21 @@ def test_review_arm_is_reported_when_present_but_not_in_the_published_protocol(t
     for seed in range(3):
         _write(tmp_path, "glm-4.7", seed, "related_intens", 5 - seed)
     cells = repro.load_cells(tmp_path)
-    assert cells["glm-4.7", "related_intens"] == pytest.approx({0: 5 / 9, 1: 4 / 9, 2: 3 / 9})
-    assert set(repro.load_cells(tmp_path, arms=ARMS)) == {("glm-4.7", arm) for arm in ARMS}
+    assert cells["glm-4.7", "related_intens"] == pytest.approx(
+        {0: 5 / 9, 1: 4 / 9, 2: 3 / 9}
+    )
+    assert set(repro.load_cells(tmp_path, arms=ARMS)) == {
+        ("glm-4.7", arm) for arm in ARMS
+    }
     lines = repro.report(tmp_path).splitlines()
-    assert set(REPORT_WITHOUT_REVIEW.splitlines()) <= set(lines), "the published rows are untouched"
+    assert set(REPORT_WITHOUT_REVIEW.splitlines()) <= set(
+        lines
+    ), "the published rows are untouched"
     rows = {line.split()[0]: line.split() for line in lines}
-    assert rows["related_intens"] == ["related_intens", "0.444", "0.111"], "no published value exists"
+    assert rows["related_intens"] == [
+        "related_intens",
+        "0.444",
+        "0.111",
+    ], "no published value exists"
     assert rows["related_intens-extens"] == ["related_intens-extens", "+22.2"]
     assert list(rows).index("related_intens") > list(rows).index("extens")

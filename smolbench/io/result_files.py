@@ -31,14 +31,21 @@ class _Resolver(VersionedResolver):
 _PYYAML_SCALARS = {
     "bool": r"(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$",
     "float": r"(?:[-+]?[0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?"
-             r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
+    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
     "int": r"(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+"
-           r"|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$",
+    r"|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$",
 }
 for _versions, _tag, _pattern, _first_chars in implicit_resolvers:
     if (1, 1) in _versions:
         _name = _tag.rpartition(":")[2]
-        _rule = (_tag, re.compile(_PYYAML_SCALARS[_name]) if _name in _PYYAML_SCALARS else _pattern)
+        _rule = (
+            _tag,
+            (
+                re.compile(_PYYAML_SCALARS[_name])
+                if _name in _PYYAML_SCALARS
+                else _pattern
+            ),
+        )
         for _char in _first_chars:
             _Resolver.versioned_resolver.setdefault(_char, []).append(_rule)
 
@@ -101,7 +108,10 @@ class _Emitter(Emitter):
 
     def check_simple_key(self) -> bool:
         """Write an empty key after ``?``."""
-        return super().check_simple_key() and getattr(self.event, "value", None) != ""
+        return (
+            super().check_simple_key()
+            and getattr(self.event, "value", None) != ""
+        )
 
     def choose_scalar_style(self) -> str:
         """Write text that is not plain in single quotes where they can hold it, else in double ones."""
@@ -111,10 +121,21 @@ class _Emitter(Emitter):
             self.analysis = self.analyze_scalar(self.event.value)
         analysis = self.analysis
         in_key = self.simple_key_context
-        if self.event.implicit[0] and not (in_key and (analysis.empty or analysis.multiline)):
-            if analysis.allow_flow_plain if self.flow_level else analysis.allow_block_plain:
+        if self.event.implicit[0] and not (
+            in_key and (analysis.empty or analysis.multiline)
+        ):
+            if (
+                analysis.allow_flow_plain
+                if self.flow_level
+                else analysis.allow_block_plain
+            ):
                 return ""
-        return "'" if analysis.allow_single_quoted and not (in_key and analysis.multiline) else '"'
+        return (
+            "'"
+            if analysis.allow_single_quoted
+            and not (in_key and analysis.multiline)
+            else '"'
+        )
 
     def process_scalar(self) -> None:
         """Write a list item one space after its dash, not at the indent."""

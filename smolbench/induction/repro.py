@@ -44,7 +44,14 @@ PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
 #: which ``model_stats`` follows.
 FAMILIES = (
     ("Gemma 4", ("gemma-4-e2b", "gemma-4-12b", "gemma-4-31b")),
-    ("Nemotron 3", ("nemotron-3-nano-4b", "nemotron-3-nano-30b-a3b", "nemotron-3-super-120b-a12b")),
+    (
+        "Nemotron 3",
+        (
+            "nemotron-3-nano-4b",
+            "nemotron-3-nano-30b-a3b",
+            "nemotron-3-super-120b-a12b",
+        ),
+    ),
     ("Qwen3.5", ("qwen3.5-27b", "qwen3.5-122b-a10b", "qwen3.5-397b-a17b")),
     ("DeepSeek", ("deepseek-v4-flash", "deepseek-v3.1")),
     ("GLM", ("glm-4.7-flash", "glm-4.7")),
@@ -84,7 +91,9 @@ def parse_seeds(spec: str) -> list[int]:
     return seeds
 
 
-def select_runs(data: Path, arms: tuple[str, ...]) -> dict[tuple[str, int, str], Path]:
+def select_runs(
+    data: Path, arms: tuple[str, ...]
+) -> dict[tuple[str, int, str], Path]:
     """Find the run that counts for every replicate in a results folder.
 
     Args:
@@ -135,12 +144,16 @@ def check_data(data: Path) -> list[str]:
     for model, digests in proto["seed_digests"].items():
         for seed, digest in digests.items():
             where = f"{model}/seed={seed}"
-            found = {arm: runs.get((model, int(seed), arm)) for arm in proto["arms"]}
+            found = {
+                arm: runs.get((model, int(seed), arm)) for arm in proto["arms"]
+            }
             missing = [arm for arm, path in found.items() if path is None]
             if missing:
                 problems.append(f"{where}: missing {', '.join(missing)}")
             elif seed_digest(found) != digest:
-                problems.append(f"{where}: digest differs from the published runs")
+                problems.append(
+                    f"{where}: digest differs from the published runs"
+                )
     return problems
 
 
@@ -188,7 +201,9 @@ def cell_stats(per_seed: dict[int, float]) -> tuple[float, float]:
         ``(mean, sd)``; ``sd`` is 0.0 for a single seed.
     """
     values = list(per_seed.values())
-    return statistics.mean(values), statistics.stdev(values) if len(values) > 1 else 0.0
+    return statistics.mean(values), (
+        statistics.stdev(values) if len(values) > 1 else 0.0
+    )
 
 
 def delta(mean_a: float, mean_b: float) -> float:
@@ -210,9 +225,19 @@ def model_stats(
     """
     found = {model for model, _ in cells}
     roster = load_protocol()["models"]
-    for model in [m for m in roster if m in found] + sorted(found.difference(roster)):
-        stats = {arm: cell_stats(cells[model, arm]) for arm in arms if (model, arm) in cells}
-        points = {f"{a}-{b}": delta(stats[a][0], stats[b][0]) for a, b in pairs if a in stats and b in stats}
+    for model in [m for m in roster if m in found] + sorted(
+        found.difference(roster)
+    ):
+        stats = {
+            arm: cell_stats(cells[model, arm])
+            for arm in arms
+            if (model, arm) in cells
+        }
+        points = {
+            f"{a}-{b}": delta(stats[a][0], stats[b][0])
+            for a, b in pairs
+            if a in stats and b in stats
+        }
         yield model, stats, points
 
 
@@ -226,9 +251,13 @@ def report(data: Path) -> str:
     cells = load_cells(data)
     lines = []
     arms = (*proto["arms"], *ABLATION_ARMS)
-    for model, stats, deltas in model_stats(cells, arms, DELTAS + ABLATION_DELTAS):
+    for model, stats, deltas in model_stats(
+        cells, arms, DELTAS + ABLATION_DELTAS
+    ):
         ref = proto["models"].get(model, {}).get("results", {})
-        seeds = sorted({s for (m, _), v in cells.items() if m == model for s in v})
+        seeds = sorted(
+            {s for (m, _), v in cells.items() if m == model for s in v}
+        )
         lines.append(f"== {model}: {len(seeds)} seeds")
         lines.append(
             f"   {'':20s} {'mean':>6s} {'sd':>6s}"
@@ -241,7 +270,9 @@ def report(data: Path) -> str:
             lines.append(row)
         for name, points in deltas.items():
             row = f"   {name:20s} {points:+6.1f}"
-            lines.append(row + (f" {'':6s} {ref[name]:+9.1f}" if name in ref else ""))
+            lines.append(
+                row + (f" {'':6s} {ref[name]:+9.1f}" if name in ref else "")
+            )
     return "\n".join(lines)
 
 
@@ -273,7 +304,9 @@ def fetch(out: Path, bucket: str, prefix: str, client: Any) -> tuple[int, int]:
     study = load_protocol()["prefix"]
     root = "/".join(p for p in (prefix, study) if p) + "/"
     keep = len(root) - len(study) - 1
-    return objects.mirror_objects(client, bucket, root, lambda key: out / key[keep:], FETCH_WORKERS)
+    return objects.mirror_objects(
+        client, bucket, root, lambda key: out / key[keep:], FETCH_WORKERS
+    )
 
 
 class ModelsRun(RunModel):
@@ -302,13 +335,17 @@ class DataRun(RunModel):
 
 
 #: The schema of one run; ``command`` selects the model.
-ReproRun = Annotated[Union[ModelsRun, FetchRun, DataRun], Field(discriminator="command")]
+ReproRun = Annotated[
+    Union[ModelsRun, FetchRun, DataRun], Field(discriminator="command")
+]
 
 
 def cmd_models(_: ModelsRun) -> int:
     """List the models, their checkpoints, and published accuracies."""
     proto = load_protocol()
-    print(f"{'model':28s} {'intens':>7s} {'noise':>7s} {'extens':>7s}  checkpoint")
+    print(
+        f"{'model':28s} {'intens':>7s} {'noise':>7s} {'extens':>7s}  checkpoint"
+    )
     for key, e in proto["models"].items():
         r = e["results"]
         means = " ".join(f"{r[arm]['mean']:7.3f}" for arm in proto["arms"])
@@ -320,7 +357,9 @@ def cmd_fetch(a: FetchRun) -> int:
     """Download a results prefix into a local folder."""
     proto = load_protocol()
     bucket = proto["bucket"] if a.bucket is None else a.bucket
-    region = a.region or (proto["region"] if bucket == proto["bucket"] else None)
+    region = a.region or (
+        proto["region"] if bucket == proto["bucket"] else None
+    )
     got, skipped = fetch(
         Path(a.out), bucket, a.prefix.strip("/"), s3_client(bucket, region)
     )
@@ -353,7 +392,12 @@ def cmd_report(a: DataRun) -> int:
     return 0
 
 
-COMMANDS = {"models": cmd_models, "fetch": cmd_fetch, "check-data": cmd_check_data, "report": cmd_report}
+COMMANDS = {
+    "models": cmd_models,
+    "fetch": cmd_fetch,
+    "check-data": cmd_check_data,
+    "report": cmd_report,
+}
 
 
 def main(argv: Optional[list[str]] = None) -> int:

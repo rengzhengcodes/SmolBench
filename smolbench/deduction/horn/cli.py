@@ -59,7 +59,9 @@ class CheckRun(RunModel):
 HornRun = Annotated[Union[RenderRun, CheckRun], Field(discriminator="command")]
 
 
-def build_theory(seed: int, m: int, height: int = 2, alt_per_lemma: int = 5) -> Theory:
+def build_theory(
+    seed: int, m: int, height: int = 2, alt_per_lemma: int = 5
+) -> Theory:
     """Build the rung theory for a seed.
 
     Contains m chain lemmas and alt_per_lemma * m open alternatives, with every
@@ -90,7 +92,10 @@ def write_seed(
     sd.mkdir(parents=True, exist_ok=True)
     tj = sd / "theory.json"
     text = theory.to_json()
-    if tj.exists() and Theory.from_json(tj.read_text(encoding="utf-8")).to_json() != text:
+    if (
+        tj.exists()
+        and Theory.from_json(tj.read_text(encoding="utf-8")).to_json() != text
+    ):
         raise RuntimeError(
             f"{tj} exists with a different theory; rendering into it would desynchronize "
             "arms already rendered there. Use a new out directory."
@@ -145,8 +150,12 @@ def cmd_check(a: CheckRun) -> int:
     Reads only ``theory.json`` and ``meta.json``; the prompt files may be absent.
     """
     ad = Path(a.arm_dir)
-    theory = Theory.from_json((ad.parent / "theory.json").read_text(encoding="utf-8"))
-    rendered = Rendered.from_meta(json.loads((ad / "meta.json").read_text(encoding="utf-8")))
+    theory = Theory.from_json(
+        (ad.parent / "theory.json").read_text(encoding="utf-8")
+    )
+    rendered = Rendered.from_meta(
+        json.loads((ad / "meta.json").read_text(encoding="utf-8"))
+    )
     v = verify(theory, rendered, Path(a.answer).read_text(encoding="utf-8"))
     print(json.dumps(asdict(v), ensure_ascii=False, indent=1))
     return 0 if v.verdict == "success" else 1

@@ -68,7 +68,9 @@ EC2_REGIONS: Tuple[str, ...] = _csv(os.getenv("EC2_REGIONS", _DEFAULT_REGIONS))
 # holds OS and image only; on a type with no instance store the cache falls
 # back here and 300 GB is too small (deepseek-v4-pro is ~865 GB).
 EC2_ROOT_VOLUME_GB: int = int(os.getenv("EC2_ROOT_VOLUME_GB", "300"))
-EC2_ROOT_VOLUME_THROUGHPUT: int = int(os.getenv("EC2_ROOT_VOLUME_THROUGHPUT", "500"))
+EC2_ROOT_VOLUME_THROUGHPUT: int = int(
+    os.getenv("EC2_ROOT_VOLUME_THROUGHPUT", "500")
+)
 EC2_ROOT_VOLUME_IOPS: int = int(os.getenv("EC2_ROOT_VOLUME_IOPS", "3000"))
 # Digest-pinned on purpose: the :nightly tag is mutable. Bump this digest
 # deliberately; never fall back to a moving tag.
@@ -105,7 +107,9 @@ EC2_IDLE_TIMEOUT_MIN: int = int(os.getenv("EC2_IDLE_TIMEOUT_MIN", "30"))
 # Cold checkpoint pulls require this grace; match the watchdog fallback at "180".
 EC2_STARTUP_GRACE_MIN: int = int(os.getenv("EC2_STARTUP_GRACE_MIN", "180"))
 EC2_MAX_LIFETIME_MIN: int = int(os.getenv("EC2_MAX_LIFETIME_MIN", "1440"))
-EC2_PROVISION_TIMEOUT_MIN: int = int(os.getenv("EC2_PROVISION_TIMEOUT_MIN", "15"))
+EC2_PROVISION_TIMEOUT_MIN: int = int(
+    os.getenv("EC2_PROVISION_TIMEOUT_MIN", "15")
+)
 #: "spot" (default) or "on-demand". Set this only on purpose: on-demand pays
 #: several times the spot rate and cannot be reclaimed, so a forgotten box
 #: bills at full price until the idle watchdog or the lifetime backstop
@@ -124,7 +128,9 @@ EC2_MARKET: str = os.getenv("EC2_MARKET", "spot")
 #: when an AZ's price exceeds the cap. On-demand's priority protects against
 #: interruption, not against an empty pool: when on-demand reports no
 #: capacity, TRY SPOT before concluding the hardware is unavailable.
-EC2_SPOT_BID_MULTIPLIER: float = float(os.getenv("EC2_SPOT_BID_MULTIPLIER", "1.25"))
+EC2_SPOT_BID_MULTIPLIER: float = float(
+    os.getenv("EC2_SPOT_BID_MULTIPLIER", "1.25")
+)
 EC2_SERVE_TIMEOUT_MIN: int = int(os.getenv("EC2_SERVE_TIMEOUT_MIN", "180"))
 # Optional EC2 key pair for SSH debugging. Empty (the default) means no SSH:
 # boot problems are then visible only via the serial console or the instance
@@ -132,7 +138,9 @@ EC2_SERVE_TIMEOUT_MIN: int = int(os.getenv("EC2_SERVE_TIMEOUT_MIN", "180"))
 EC2_KEY_NAME: str = os.getenv("EC2_KEY_NAME", "")
 # Consecutive connection failures tolerated before concluding the endpoint is
 # gone (spot interruption or IP drift) rather than transiently overloaded.
-EC2_MAX_CONNECTION_FAILURES: int = int(os.getenv("EC2_MAX_CONNECTION_FAILURES", "10"))
+EC2_MAX_CONNECTION_FAILURES: int = int(
+    os.getenv("EC2_MAX_CONNECTION_FAILURES", "10")
+)
 # Soft, post-hoc token guard for models that have no deploy spec.
 EC2_CONTEXT_LENGTH: int = int(os.getenv("EC2_CONTEXT_LENGTH", "16384"))
 # Optional S3 model cache, e.g. s3://smolbench-model-cache-<acct>/hf. When
@@ -145,7 +153,9 @@ EC2_CONTEXT_LENGTH: int = int(os.getenv("EC2_CONTEXT_LENGTH", "16384"))
 # where spot capacity usually lands (EC2_S3_CACHE_REGION).
 EC2_S3_MODEL_CACHE: str = os.getenv("EC2_S3_MODEL_CACHE", "").rstrip("/")
 EC2_S3_CACHE_REGION: str = os.getenv("EC2_S3_CACHE_REGION", AWS_REGION)
-EC2_INSTANCE_ROLE_NAME: str = os.getenv("EC2_INSTANCE_ROLE_NAME", "smolbench-ec2-role")
+EC2_INSTANCE_ROLE_NAME: str = os.getenv(
+    "EC2_INSTANCE_ROLE_NAME", "smolbench-ec2-role"
+)
 # EC2_INFERENCE_BASE_URL / EC2_VLLM_API_KEY bypass the state file and point
 # the inference path at any OpenAI-compatible server (the StubServer in
 # tests/conftest.py). They are read at call time, in
@@ -249,7 +259,9 @@ def _fetch_vllm_cache_config(ip: str, vllm_api_key: str) -> Optional[List[str]]:
     lines = _best_effort(
         lambda: [
             line
-            for line in _vllm_get(ip, vllm_api_key, "/metrics").text.splitlines()
+            for line in _vllm_get(
+                ip, vllm_api_key, "/metrics"
+            ).text.splitlines()
             if "cache_config_info" in line and not line.startswith("#")
         ]
     )
@@ -264,14 +276,17 @@ def _fetch_agent_fingerprint(
     Best-effort probes use no retries; backend logs come from a moving
     ``log_tail`` window. Each element is None if unavailable.
     """
-    status = _best_effort(lambda: _probe_status(state, _SERVER_CONFIG_PROBE_TIMEOUT_S))
+    status = _best_effort(
+        lambda: _probe_status(state, _SERVER_CONFIG_PROBE_TIMEOUT_S)
+    )
     if status is None:
         return None, None
     backend_lines = _best_effort(
         lambda: [
             line.strip()
             for line in (status.get("log_tail") or "").splitlines()
-            if "attention backend" in line.lower() or "attn_backend" in line.lower()
+            if "attention backend" in line.lower()
+            or "attn_backend" in line.lower()
         ]
     )
     return status.get("fingerprint"), backend_lines or None
@@ -337,9 +352,9 @@ def server_config(
             "vllm_cache_config": vllm_cache_config,
             "attention_backend_log": attention_backend,
             "agent_fingerprint": agent_fp,
-            "vllm_image_digest": ((agent_fp or {}).get("image_repo_digests") or [None])[
-                0
-            ],
+            "vllm_image_digest": (
+                (agent_fp or {}).get("image_repo_digests") or [None]
+            )[0],
             # Guarded individually, not just by the function-wide except below:
             # both parse an env var, and a malformed override (e.g.
             # EC2_STREAM_COMPLETIONS=maybe) must degrade only THIS
@@ -347,9 +362,12 @@ def server_config(
             "max_parallel_requests": _best_effort(max_parallel),
             "stream": _best_effort(stream),
         }
-    except Exception:  # noqa: BLE001 -- see Notes: provenance never crashes a lane
+    except (
+        Exception
+    ):  # noqa: BLE001 -- see Notes: provenance never crashes a lane
         logging.warning(
-            "server_config: could not snapshot the serving config", exc_info=True
+            "server_config: could not snapshot the serving config",
+            exc_info=True,
         )
         return None
 
@@ -385,7 +403,9 @@ _MODEL_READY_POLL_S: int = 15
 
 def state_path() -> Path:
     """Return the state-file path; the env override is honored at call time."""
-    return Path(os.getenv("EC2_STATE_FILE", str(_DEFAULT_STATE_FILE))).expanduser()
+    return Path(
+        os.getenv("EC2_STATE_FILE", str(_DEFAULT_STATE_FILE))
+    ).expanduser()
 
 
 def _load_state() -> Optional[Dict[str, Any]]:
@@ -418,7 +438,10 @@ def _clear_state(instance_id: Optional[str] = None) -> None:
     try:
         if instance_id is not None:
             current = _load_state()
-            if current is not None and current.get("instance_id") != instance_id:
+            if (
+                current is not None
+                and current.get("instance_id") != instance_id
+            ):
                 logging.info(
                     f"_clear_state: keeping state for {current.get('instance_id')}; "
                     f"it is not {instance_id}, the instance being torn down."
@@ -474,10 +497,12 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
     if state is not None:
         detail = f"instance {state.get('instance_id', '?')} state could not be checked"
         try:
-            ec2 = _aws.ec2_client(state.get("region", AWS_REGION))  # lazy boto3 inside
-            reservations = ec2.describe_instances(InstanceIds=[state["instance_id"]])[
-                "Reservations"
-            ]
+            ec2 = _aws.ec2_client(
+                state.get("region", AWS_REGION)
+            )  # lazy boto3 inside
+            reservations = ec2.describe_instances(
+                InstanceIds=[state["instance_id"]]
+            )["Reservations"]
             instances = reservations[0]["Instances"] if reservations else []
             # Not _describe_instance: a raw ClientError must reach
             # the `except Exception` below and keep the generic detail.
@@ -527,7 +552,9 @@ _error_code = _s3.error_code
 
 
 def _my_public_ip() -> str:
-    return requests.get("https://checkip.amazonaws.com", timeout=10).text.strip()
+    return requests.get(
+        "https://checkip.amazonaws.com", timeout=10
+    ).text.strip()
 
 
 def _resolve_ami(region: str) -> Tuple[str, str]:
@@ -561,7 +588,10 @@ def _authorize_ingress(region: str, group_id: str, ip: str) -> None:
                         "FromPort": port,
                         "ToPort": port,
                         "IpRanges": [
-                            {"CidrIp": f"{ip}/32", "Description": "smolbench caller"}
+                            {
+                                "CidrIp": f"{ip}/32",
+                                "Description": "smolbench caller",
+                            }
                         ],
                     }
                 ],
@@ -596,7 +626,9 @@ def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
                 VpcId=vpc_id,
             )["GroupId"]
         except ClientError as err:
-            if _error_code(err) != "InvalidGroup.Duplicate":  # racing another run
+            if (
+                _error_code(err) != "InvalidGroup.Duplicate"
+            ):  # racing another run
                 raise
             group_id = find()
             if group_id is None:  # the racer's group is not visible yet
@@ -608,7 +640,9 @@ def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
 def _find_tagged_instance() -> Optional[Tuple[str, Dict[str, Any]]]:
     """Find a live instance tagged for this experiment across EC2_REGIONS."""
     for region in EC2_REGIONS:
-        for instance in _aws.live_tagged_instances(_aws.ec2_client(region), experiment_tag()):
+        for instance in _aws.live_tagged_instances(
+            _aws.ec2_client(region), experiment_tag()
+        ):
             return region, instance
     return None
 
@@ -649,9 +683,13 @@ def _recover_state_from_instance(
         attr = _aws.ec2_client(region).describe_instance_attribute(
             InstanceId=instance["InstanceId"], Attribute="userData"
         )
-        user_data = _decode_user_data(base64.b64decode(attr["UserData"]["Value"]))
+        user_data = _decode_user_data(
+            base64.b64decode(attr["UserData"]["Value"])
+        )
     except Exception as exc:  # noqa: BLE001 -- recovery is best-effort
-        logging.warning(f"state recovery: could not read instance user-data: {exc}")
+        logging.warning(
+            f"state recovery: could not read instance user-data: {exc}"
+        )
         return None
     # The env heredoc writes one NAME=value per line at column 0, ahead of the
     # embedded python scripts, so the first line of a name is the one to read.
@@ -667,13 +705,17 @@ def _recover_state_from_instance(
     return {
         "instance_id": instance["InstanceId"],
         "region": region,
-        "availability_zone": instance.get("Placement", {}).get("AvailabilityZone", "?"),
+        "availability_zone": instance.get("Placement", {}).get(
+            "AvailabilityZone", "?"
+        ),
         "instance_type": instance.get("InstanceType", "?"),
         "public_ip": instance.get("PublicIpAddress"),
         "security_group_id": groups[0]["GroupId"],
         "control_token": env["CONTROL_TOKEN"],
         "vllm_api_key": env["VLLM_API_KEY"],
-        "idle_timeout_min": int(env.get("IDLE_TIMEOUT_MIN") or EC2_IDLE_TIMEOUT_MIN),
+        "idle_timeout_min": int(
+            env.get("IDLE_TIMEOUT_MIN") or EC2_IDLE_TIMEOUT_MIN
+        ),
         "s3_cache": env.get("S3_CACHE_URI", EC2_S3_MODEL_CACHE),
         # From DescribeInstances, not the user-data env: without it a
         # recovered in-block instance would be misread as outside the
@@ -685,7 +727,9 @@ def _recover_state_from_instance(
     }
 
 
-def _describe_instance(region: str, instance_id: str) -> Optional[Dict[str, Any]]:
+def _describe_instance(
+    region: str, instance_id: str
+) -> Optional[Dict[str, Any]]:
     """Return the full DescribeInstances record for one instance, or None.
 
     None covers both "never existed" and "aged out of the API"
@@ -861,7 +905,9 @@ def _wait_agent(state: Dict[str, Any]) -> None:
         nonlocal misses
         try:
             _probe_status(state, timeout=5)
-            logging.info(f"control agent up at {state['public_ip']}:{EC2_AGENT_PORT}")
+            logging.info(
+                f"control agent up at {state['public_ip']}:{EC2_AGENT_PORT}"
+            )
             return True
         except (requests.exceptions.RequestException, RuntimeError):
             misses += 1
@@ -932,7 +978,11 @@ def _adopt_existing(my_ip: str) -> Optional[Dict[str, Any]]:
         )
         if state is None:
             name = next(
-                (t["Value"] for t in instance.get("Tags", []) if t["Key"] == "Name"),
+                (
+                    t["Value"]
+                    for t in instance.get("Tags", [])
+                    if t["Key"] == "Name"
+                ),
                 "?",
             )
             raise RuntimeError(
@@ -977,7 +1027,8 @@ def _spot_price_map(
         prices: Dict[Tuple[str, str], float] = {}
         for row in resp.get("SpotPriceHistory", []):
             prices.setdefault(
-                (row["InstanceType"], row["AvailabilityZone"]), float(row["SpotPrice"])
+                (row["InstanceType"], row["AvailabilityZone"]),
+                float(row["SpotPrice"]),
             )
         return prices
     except Exception as exc:  # noqa: BLE001 -- pricing is advisory only
@@ -1011,22 +1062,24 @@ def _region_resources(
         nothing was looked up or created beyond the subnets.
     """
     ec2 = _aws.ec2_client(region)
-    vpcs = ec2.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}])[
-        "Vpcs"
-    ]
+    vpcs = ec2.describe_vpcs(
+        Filters=[{"Name": "isDefault", "Values": ["true"]}]
+    )["Vpcs"]
     if not vpcs:
         return None
     vpc_id = vpcs[0]["VpcId"]
-    found = ec2.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}])[
-        "Subnets"
-    ]
+    found = ec2.describe_subnets(
+        Filters=[{"Name": "vpc-id", "Values": [vpc_id]}]
+    )["Subnets"]
     subnets = sorted((s["SubnetId"], s["AvailabilityZone"]) for s in found)
     if az is not None:
         subnets = [pair for pair in subnets if pair[1] == az]
     if vpc_id is None or not subnets:
         return None
     return _RegionResources(
-        subnets, *_resolve_ami(region), _ensure_security_group(region, vpc_id, my_ip)
+        subnets,
+        *_resolve_ami(region),
+        _ensure_security_group(region, vpc_id, my_ip),
     )
 
 
@@ -1114,7 +1167,10 @@ def _run_instances_kwargs(
         }
         if max_price:
             spot["MaxPrice"] = max_price
-        kwargs["InstanceMarketOptions"] = {"MarketType": "spot", "SpotOptions": spot}
+        kwargs["InstanceMarketOptions"] = {
+            "MarketType": "spot",
+            "SpotOptions": spot,
+        }
     if EC2_KEY_NAME:
         kwargs["KeyName"] = EC2_KEY_NAME
     if iam_profile:
@@ -1164,9 +1220,13 @@ def _launch_fresh(
         )
     iam_profile: Optional[str] = None
     if EC2_S3_MODEL_CACHE:
-        bucket = _s3.ensure_cache_bucket(EC2_S3_MODEL_CACHE, EC2_S3_CACHE_REGION)
+        bucket = _s3.ensure_cache_bucket(
+            EC2_S3_MODEL_CACHE, EC2_S3_CACHE_REGION
+        )
         # Empirically, RunInstances sees a new role or profile after 12 s.
-        iam_profile = _aws.ensure_instance_profile(EC2_INSTANCE_ROLE_NAME, bucket, 12)
+        iam_profile = _aws.ensure_instance_profile(
+            EC2_INSTANCE_ROLE_NAME, bucket, 12
+        )
         logging.info(
             f"provision_spot_instance: S3 model cache at {EC2_S3_MODEL_CACHE} "
             f"(instance profile {iam_profile})"
@@ -1258,7 +1318,9 @@ def _launch_fresh(
             f"{cb_id} @ {cb_az} (no Spot hunt)"
         )
         subnet_id = resources.subnets[0][0]
-        kwargs = request(resources, cb_type, subnet_id, capacity_reservation_id=cb_id)
+        kwargs = request(
+            resources, cb_type, subnet_id, capacity_reservation_id=cb_id
+        )
         instance_id = _try_launch(cb_region, kwargs)
         return launched(
             instance_id,
@@ -1274,11 +1336,15 @@ def _launch_fresh(
     # cap = EC2_SPOT_BID_MULTIPLIER x the median of its observed AZ prices
     # across ALL hunted regions.
     by_region = {r: _spot_price_map(r, list(instance_types)) for r in regions}
-    prices = {key: usd for table in by_region.values() for key, usd in table.items()}
+    prices = {
+        key: usd for table in by_region.values() for key, usd in table.items()
+    }
     type_caps: Dict[str, Optional[str]] = {}
     for _type in instance_types:
         observed = sorted(
-            price for (obs_type, _az), price in prices.items() if obs_type == _type
+            price
+            for (obs_type, _az), price in prices.items()
+            if obs_type == _type
         )
         if observed and EC2_SPOT_BID_MULTIPLIER > 0:
             median = observed[len(observed) // 2]
@@ -1299,7 +1365,9 @@ def _launch_fresh(
                     "price, the maximum EC2 allows."
                 )
 
-    region_info: Dict[str, Optional[_RegionResources]] = {}  # cached per-region lookups
+    region_info: Dict[str, Optional[_RegionResources]] = (
+        {}
+    )  # cached per-region lookups
     attempts: List[str] = []
     for instance_type in instance_types:
         for region in regions:
@@ -1317,7 +1385,9 @@ def _launch_fresh(
             # the priced ones (inf sorts last and the sort is stable).
             for subnet_id, az in sorted(
                 resources.subnets,
-                key=lambda pair, kind=instance_type: prices.get((kind, pair[1]), float("inf")),
+                key=lambda pair, kind=instance_type: prices.get(
+                    (kind, pair[1]), float("inf")
+                ),
             ):
                 kwargs = request(
                     resources,
@@ -1342,7 +1412,9 @@ def _launch_fresh(
                     if code in _CAPACITY_ERROR_CODES:
                         continue
                     raise
-                return launched(instance_id, region, az, instance_type, resources)
+                return launched(
+                    instance_id, region, az, instance_type, resources
+                )
 
     raise RuntimeError(
         "No spot capacity for any (instance type, region) combination:\n  "
@@ -1522,7 +1594,9 @@ class CaptureSettings:
                     f"{name} must be a finite number in (0, 1), got {value!r}"
                 )
 
-    def apply(self, payload: Dict[str, Any], context_overridden: bool = False) -> None:
+    def apply(
+        self, payload: Dict[str, Any], context_overridden: bool = False
+    ) -> None:
         """Turn a generation ``/serve`` payload into a capture one, in place.
 
         The study's own args stay identical to the generation serve, so the two
@@ -1618,7 +1692,10 @@ class CaptureSettings:
         if self.gpu_memory_utilization is not None:
             # Replace the spec's own value, never repeat the flag. The appends
             # above left its span where it was.
-            share = ["--gpu-memory-utilization", str(float(self.gpu_memory_utilization))]
+            share = [
+                "--gpu-memory-utilization",
+                str(float(self.gpu_memory_utilization)),
+            ]
             if "--gpu-memory-utilization" in flags:
                 vllm_args[flags["--gpu-memory-utilization"].span] = share
             else:
@@ -1638,7 +1715,8 @@ class CaptureSettings:
             "SMOLBENCH_ATTN_MODEL": model,
             # Always set, so no capture serve runs on vLLM's own default.
             "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": str(
-                self.execute_model_timeout_s or DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S
+                self.execute_model_timeout_s
+                or DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S
             ),
         }
         if self.gate_tol is not None:
@@ -1751,7 +1829,9 @@ def serve_model(
         # Derived from the box that actually landed, not pinned per spec:
         # the hunt list can hand one lane boxes with different GPU counts.
         "tp": derive_tp(model, state.get("instance_type", ""), spec, heads),
-        "max_model_len": spec_max_model_len if max_model_len is None else max_model_len,
+        "max_model_len": (
+            spec_max_model_len if max_model_len is None else max_model_len
+        ),
         # HF_TOKEN is deliberately NOT in this payload: it was baked into
         # the instance at provision time, so it never crosses plain HTTP.
         "vllm_args": list(spec.get("vllm_args", [])),
@@ -1761,7 +1841,9 @@ def serve_model(
         # _serve).
         serve_payload["adapters"] = [dict(a) for a in spec["adapters"]]
     if settings is not None:
-        settings.apply(serve_payload, context_overridden=max_model_len is not None)
+        settings.apply(
+            serve_payload, context_overridden=max_model_len is not None
+        )
     if not force:
         # Decide BEFORE yielding: the yield must sit outside this try, or an
         # exception raised by the with-body would be swallowed here and the
@@ -1780,10 +1862,14 @@ def serve_model(
         except (requests.exceptions.RequestException, RuntimeError):
             already_serving = False
         if already_serving:
-            logging.info(f"serve_model: {model!r} already serving; skipping the swap.")
+            logging.info(
+                f"serve_model: {model!r} already serving; skipping the swap."
+            )
             yield model
             return
-    logging.info(f"serve_model: requesting {model!r} ({spec['hf_model_id']}) ...")
+    logging.info(
+        f"serve_model: requesting {model!r} ({spec['hf_model_id']}) ..."
+    )
     _agent(state, "POST", "/serve", serve_payload)
     _wait_model_ready(state, model)
     served = list_models()
@@ -1803,7 +1889,9 @@ def serve_model(
     # clobber that newer instance's identity -- requests would go to the dead
     # box and shutdown would terminate the wrong id.
     current = _load_state()
-    if current is None or current.get("instance_id") != state.get("instance_id"):
+    if current is None or current.get("instance_id") != state.get(
+        "instance_id"
+    ):
         logging.warning(
             "serve_model: state file no longer records this instance "
             f"({state.get('instance_id')}); not writing last_serve."
@@ -1851,7 +1939,9 @@ def agent_status() -> Dict[str, Any]:
     return _agent(_require_state(), "GET", "/status")
 
 
-def attn_start(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
+def attn_start(
+    state: Dict[str, Any], payload: Dict[str, Any]
+) -> Dict[str, Any]:
     """Hand the box one batch of attention-capture jobs; return the agent's reply.
 
     ``/attn`` answers as soon as the background trigger loop starts, so a reply

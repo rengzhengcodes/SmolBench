@@ -290,7 +290,9 @@ def load_marks(
         seeds = store.list_seeds(None, model, info)
         if only_seed is not None:
             seeds = [seed for seed in seeds if seed == only_seed]
-        lane = store.path(ReplicateAddress(tag=model, info=info, seed=BASE_SEED)).parent
+        lane = store.path(
+            ReplicateAddress(tag=model, info=info, seed=BASE_SEED)
+        ).parent
         if not seeds:
             # Gate on seeds: missing and empty lanes both lack usable data.
             raise SystemExit(
@@ -440,7 +442,9 @@ def design_effect(
         return None
     observed = np.var(diffs, ddof=1)
     d = a.astype(float) - b.astype(float)
-    assumed = float(np.sum([d[harm_idx == k].var(ddof=1) for k in np.unique(harm_idx)]))
+    assumed = float(
+        np.sum([d[harm_idx == k].var(ddof=1) for k in np.unique(harm_idx)])
+    )
     if not np.isfinite(assumed) or assumed <= 0:
         return None
     return float(observed / assumed)

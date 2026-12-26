@@ -104,7 +104,8 @@ _ANSWER_LEAD = re.compile(r"answer\s*[:\-=]*\s*\**\s*", re.IGNORECASE)
 def _terminal(core: str) -> re.Pattern[str]:
     """Match ``core`` at the end of a text, allowing a lead-in and closing punctuation."""
     return re.compile(
-        r"(?:answer\s*[:\-=]*\s*)?\**\s*" + core + r"\s*[.!*\"'`]*\s*$", re.IGNORECASE
+        r"(?:answer\s*[:\-=]*\s*)?\**\s*" + core + r"\s*[.!*\"'`]*\s*$",
+        re.IGNORECASE,
     )
 
 
@@ -199,7 +200,9 @@ def _eval_arithmetic(text: str) -> Optional[int]:
         return None
 
     def evaluate(node):
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        if isinstance(node, ast.Constant) and isinstance(
+            node.value, (int, float)
+        ):
             return node.value
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
             return _UNARY_OPS[type(node.op)](evaluate(node.operand))
@@ -221,7 +224,9 @@ def _safe_int(digits: str) -> Optional[int]:
     Python raises ``ValueError`` on int/str conversion beyond 4,300 digits; the length
     guard prevents crashing grading.
     """
-    return int(digits) if len(digits.lstrip("-")) <= _MAX_ANSWER_DIGITS else None
+    return (
+        int(digits) if len(digits.lstrip("-")) <= _MAX_ANSWER_DIGITS else None
+    )
 
 
 def _preamble(text: str) -> Optional[str]:
@@ -249,8 +254,12 @@ def parse_tof(text: str) -> ParseResult:
     # The bare token wearing punctuation or markup, e.g. "**False**" or
     # '"True".' Still violates "nothing else", but only cosmetically, so it
     # gets its own label.
-    if re.fullmatch(r"[\s*_`\"'.]*(true|false)[\s*_`\"'.]*", stripped, re.IGNORECASE):
-        return ParseResult(_TOF_TOKEN.search(stripped).group(1).lower() == "true", MARKUP)
+    if re.fullmatch(
+        r"[\s*_`\"'.]*(true|false)[\s*_`\"'.]*", stripped, re.IGNORECASE
+    ):
+        return ParseResult(
+            _TOF_TOKEN.search(stripped).group(1).lower() == "true", MARKUP
+        )
 
     # A response that ENDS in a verdict did conclude, however much text came
     # before it; failing that, a short one is mined for its last verdict. An
@@ -262,7 +271,9 @@ def parse_tof(text: str) -> ParseResult:
     if terminal or (short and tokens):
         # Not always the last token: "untrue" is a terminal match but no token.
         verdict = terminal.group(1).lower() if terminal else tokens[-1]
-        violation = MULTIPLE_VALUES if len(set(tokens)) > 1 else _preamble(stripped)
+        violation = (
+            MULTIPLE_VALUES if len(set(tokens)) > 1 else _preamble(stripped)
+        )
         return ParseResult(verdict == "true", violation)
 
     # Right meaning, wrong vocabulary.
@@ -311,7 +322,9 @@ def parse_numeric(text: str) -> ParseResult:
 
     ints = _INT.findall(stripped)
     if not ints:
-        return ParseResult(None, TRUNCATED if len(stripped) > _LONG_RESPONSE else UNPARSEABLE)
+        return ParseResult(
+            None, TRUNCATED if len(stripped) > _LONG_RESPONSE else UNPARSEABLE
+        )
 
     if len(ints) == 1:
         return ParseResult(_safe_int(ints[0]), _preamble(stripped))

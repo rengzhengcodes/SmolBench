@@ -46,9 +46,21 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Optional, Sequence, Union
 
-from pydantic import AwareDatetime, BeforeValidator, Field, NonNegativeInt, PositiveInt, model_validator
+from pydantic import (
+    AwareDatetime,
+    BeforeValidator,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    model_validator,
+)
 
-from smolbench.experiments.run_config import Indices, RunModel, Seeds, run_from_argv
+from smolbench.experiments.run_config import (
+    Indices,
+    RunModel,
+    Seeds,
+    run_from_argv,
+)
 
 # An already-registered ``bedrock_trio`` is reused, so a caller keeps one
 # shared copy.
@@ -62,7 +74,12 @@ EXIT_OK, EXIT_ERROR, EXIT_STOPPED = 0, 1, 2
 
 #: An instant with a UTC offset (a naive one is refused, as the host timezone may differ from the
 #: operator's). YAML reads an unquoted timestamp as a ``datetime`` and a quoted one as text.
-Deadline = Annotated[AwareDatetime, BeforeValidator(lambda v: datetime.fromisoformat(v) if isinstance(v, str) else v)]
+Deadline = Annotated[
+    AwareDatetime,
+    BeforeValidator(
+        lambda v: datetime.fromisoformat(v) if isinstance(v, str) else v
+    ),
+]
 
 
 class _Run(RunModel):
@@ -84,7 +101,9 @@ class _Run(RunModel):
     @classmethod
     def _fill(cls, data: dict[str, Any]) -> dict[str, Any]:
         """Apply ``SMOKE`` to a smoke run."""
-        return (cls.SMOKE if data.get("smoke") is True else {}) | dict(data.items())
+        return (cls.SMOKE if data.get("smoke") is True else {}) | dict(
+            data.items()
+        )
 
 
 class InductionRun(_Run):
@@ -124,7 +143,9 @@ class HornRun(_Run):
     #: Run only these of ``range(reps)``; a second process takes the others.
     rep_indices: Optional[Indices] = None
     #: Use the rows file ``horn/<model>--<label>.jsonl``, so that a second process can run at once.
-    rows_label: Optional[str] = Field(None, pattern=f"^{bt.HORN_LABEL.pattern}$")
+    rows_label: Optional[str] = Field(
+        None, pattern=f"^{bt.HORN_LABEL.pattern}$"
+    )
     #: Cells in flight at the start, doubled every ``ramp_minutes`` up to ``concurrency``.
     ramp_start: Optional[PositiveInt] = None
     ramp_minutes: float = Field(30, gt=0, allow_inf_nan=False)
@@ -133,19 +154,27 @@ class HornRun(_Run):
     def _check_against_each_other(self) -> HornRun:
         """Repeat two checks of ``bt.run_horn``, which come after the reasoning probe has been billed."""
         if self.rep_indices is not None and max(self.rep_indices) >= self.reps:
-            raise ValueError(f"rep_indices: {self.rep_indices} must lie in range(reps), that is 0-{self.reps - 1}")
+            raise ValueError(
+                f"rep_indices: {self.rep_indices} must lie in range(reps), that is 0-{self.reps - 1}"
+            )
         if self.ramp_start is not None and self.ramp_start > self.concurrency:
-            raise ValueError(f"ramp_start: {self.ramp_start} must not exceed concurrency {self.concurrency}")
+            raise ValueError(
+                f"ramp_start: {self.ramp_start} must not exceed concurrency {self.concurrency}"
+            )
         return self
 
 
 #: The schema of one run; ``study`` selects the model.
-ProtocolRun = Annotated[Union[InductionRun, HornRun], Field(discriminator="study")]
+ProtocolRun = Annotated[
+    Union[InductionRun, HornRun], Field(discriminator="study")
+]
 
 
 def _seed_text(seeds: Sequence[int]) -> str:
     """Format consecutive seeds as ``start-end`` and non-consecutive ones as a comma list."""
-    if len(seeds) > 1 and list(seeds) == list(range(seeds[0], seeds[0] + len(seeds))):
+    if len(seeds) > 1 and list(seeds) == list(
+        range(seeds[0], seeds[0] + len(seeds))
+    ):
         return f"{seeds[0]}-{seeds[-1]}"
     return ",".join(map(str, seeds))
 
@@ -164,7 +193,9 @@ def _horn_scope_text(args: HornRun) -> str:
     return text
 
 
-def _prepare(args: ProtocolRun, s3_uri: Optional[str]) -> tuple[bt.BedrockModel, dict]:
+def _prepare(
+    args: ProtocolRun, s3_uri: Optional[str]
+) -> tuple[bt.BedrockModel, dict]:
     """Authenticate and probe reasoning arguments (notebook cells 3 and 5).
 
     Checks the bucket when ``s3_uri`` is set, drops any inherited
@@ -186,35 +217,60 @@ def _prepare(args: ProtocolRun, s3_uri: Optional[str]) -> tuple[bt.BedrockModel,
     os.environ.pop("AWS_BEARER_TOKEN_BEDROCK", None)
     bt.mint_token(args.region)
     model = bt.TRIO[args.model]
-    LOG.info("%s is %s at %s", model.key, model.bedrock_id, bt.base_url(model, args.region))
+    LOG.info(
+        "%s is %s at %s",
+        model.key,
+        model.bedrock_id,
+        bt.base_url(model, args.region),
+    )
     reasoning, probes = bt.pick_reasoning_args(model, args.region)
     LOG.info("reasoning arguments %s (probe: %s)", reasoning, probes[-1])
     return model, reasoning
 
 
-def _run_induction(args: InductionRun, s3_uri: Optional[str], results: Path) -> int:
+def _run_induction(
+    args: InductionRun, s3_uri: Optional[str], results: Path
+) -> int:
     """Run the induction study for ``args.model`` (notebook cells 7 and 9)."""
     model, reasoning = _prepare(args, s3_uri)
     if not args.skip_prompt_check:
         run_study = bt.load_run_study()
         related = bt.check_induction_prompts(
-            bt.induction_quizzes(0, model.key), bt.released_queries(model.key, 0), run_study.for_model(model.key)
+            bt.induction_quizzes(0, model.key),
+            bt.released_queries(model.key, 0),
+            run_study.for_model(model.key),
         )
         added = sorted({(r["added_lines"], r["pad_tokens"]) for r in related})
-        LOG.info("prompts consistent with the released ICLR prompts; related_intens (added lines, pad tokens): %s",
-                 added)
-    harness = bt.induction_harness([model], args.seeds, results_dir=results, s3_uri=s3_uri)
-    bt.run_induction(harness, model, args.region, reasoning, max_parallel=args.concurrency)
+        LOG.info(
+            "prompts consistent with the released ICLR prompts; related_intens (added lines, pad tokens): %s",
+            added,
+        )
+    harness = bt.induction_harness(
+        [model], args.seeds, results_dir=results, s3_uri=s3_uri
+    )
+    bt.run_induction(
+        harness, model, args.region, reasoning, max_parallel=args.concurrency
+    )
     if s3_uri is not None:
-        LOG.info("mirrored %d files to %s", bt.pull_induction(s3_uri, results), results / "induction")
-    print(f"== {model.key} induction summary (marks, unreasoned, null scores, empty responses per arm)")
-    for (key, arm), counts in sorted(bt.induction_reasoning_report(results).items()):
+        LOG.info(
+            "mirrored %d files to %s",
+            bt.pull_induction(s3_uri, results),
+            results / "induction",
+        )
+    print(
+        f"== {model.key} induction summary (marks, unreasoned, null scores, empty responses per arm)"
+    )
+    for (key, arm), counts in sorted(
+        bt.induction_reasoning_report(results).items()
+    ):
         if key == model.key:
             print(f"  {arm}: {counts}")
     return EXIT_OK
 
 
-def _print_horn_summary(args: HornRun, s3_uri: Optional[str], results: Path) -> None:
+def _print_horn_summary(
+    args: HornRun, s3_uri: Optional[str], results: Path
+) -> None:
     """Print verdict and finish-reason counts for the process's rows file.
 
     When ``rows_label`` is set, notes that the file is a working copy and
@@ -224,7 +280,9 @@ def _print_horn_summary(args: HornRun, s3_uri: Optional[str], results: Path) -> 
     if args.rows_label is not None:
         main = bt.horn_rows_path(args.model, results)
         if s3_uri is None:
-            print(f"  {path} is a working copy of this process; with s3: false nothing links it to {main}")
+            print(
+                f"  {path} is a working copy of this process; with s3: false nothing links it to {main}"
+            )
         else:
             print(
                 f"  {path} is a working copy: it holds this process's rows and the bucket's rows as of its start, "
@@ -233,7 +291,7 @@ def _print_horn_summary(args: HornRun, s3_uri: Optional[str], results: Path) -> 
                 f"the repository root:\n"
                 f"    python -c \"import sys; sys.path.insert(0, 'notebooks/ablations'); import bedrock_trio as bt; "
                 f"print(bt.pull_horn_rows({args.model!r}, {s3_uri!r}, "
-                f"results_dir=bt.Path({str(results)!r})))\""
+                f'results_dir=bt.Path({str(results)!r})))"'
             )
     if not path.exists():
         return
@@ -247,14 +305,27 @@ def _run_horn(args: HornRun, s3_uri: Optional[str], results: Path) -> int:
     """Run the Horn study for ``args.model`` (notebook cell 11)."""
     model, reasoning = _prepare(args, s3_uri)
     m = bt.horn_m(model.key)
-    rung = bt.render_horn_rung(m, args.seeds, rungs_dir=bt.RUNGS_DIR, arms=args.arms)
+    rung = bt.render_horn_rung(
+        m, args.seeds, rungs_dir=bt.RUNGS_DIR, arms=args.arms
+    )
     try:
         rows = bt.run_horn(
-            model, args.region, reasoning, rung, args.seeds, args.reps,
-            concurrency=args.concurrency, out=bt.horn_rows_path(model.key, results, args.rows_label),
-            arms=args.arms, s3_uri=s3_uri, push_every=args.push_every,
-            deadline=args.deadline, max_consecutive_failures=args.max_consecutive_failures,
-            rep_indices=args.rep_indices, ramp_start=args.ramp_start, ramp_minutes=args.ramp_minutes,
+            model,
+            args.region,
+            reasoning,
+            rung,
+            args.seeds,
+            args.reps,
+            concurrency=args.concurrency,
+            out=bt.horn_rows_path(model.key, results, args.rows_label),
+            arms=args.arms,
+            s3_uri=s3_uri,
+            push_every=args.push_every,
+            deadline=args.deadline,
+            max_consecutive_failures=args.max_consecutive_failures,
+            rep_indices=args.rep_indices,
+            ramp_start=args.ramp_start,
+            ramp_minutes=args.ramp_minutes,
         )
     except bt.HornRunStopped as err:
         # The rows are on disk and pushed; the run is continued by running its entry again.
@@ -277,11 +348,18 @@ def run(args: ProtocolRun) -> int:
         (unknown model, unreachable bucket, unreasoning model, etc.).
     """
     if args.model not in bt.TRIO:
-        print(f"unknown model {args.model!r}: choose one of {', '.join(bt.TRIO)}", file=sys.stderr)
+        print(
+            f"unknown model {args.model!r}: choose one of {', '.join(bt.TRIO)}",
+            file=sys.stderr,
+        )
         return EXIT_ERROR
     s3_uri, results = bt.results_location(args.smoke)
     s3_uri = s3_uri if args.s3 else None
-    arms, deadline = (args.arms, args.deadline) if args.study == "horn" else (bt.INDUCTION_ARMS, None)
+    arms, deadline = (
+        (args.arms, args.deadline)
+        if args.study == "horn"
+        else (bt.INDUCTION_ARMS, None)
+    )
     print(
         f"{args.model} {args.study}: seeds {_seed_text(args.seeds)}"
         + (f" x {args.reps} reps" if args.study == "horn" else "")
@@ -300,7 +378,14 @@ def run(args: ProtocolRun) -> int:
             return _run_induction(args, s3_uri, results)
         return _run_horn(args, s3_uri, results)
     except Exception as err:  # pylint: disable=broad-exception-caught
-        LOG.error("%s %s failed: %s: %s", args.model, args.study, type(err).__name__, err, exc_info=True)
+        LOG.error(
+            "%s %s failed: %s: %s",
+            args.model,
+            args.study,
+            type(err).__name__,
+            err,
+            exc_info=True,
+        )
         return EXIT_ERROR
 
 
@@ -315,7 +400,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ``SystemExit`` with code 1.
     """
     args = run_from_argv(ProtocolRun, argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     return run(args)
 
 

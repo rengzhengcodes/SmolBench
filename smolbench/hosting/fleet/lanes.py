@@ -136,7 +136,9 @@ class LaneFleet(Supervisor):
         self.first_tiers = first_tiers
         self.gated_tiers = gated_tiers
         self.gate_keys = gate_keys
-        self.gate_runs = [self.runs[key] for key in gate_keys if key in self.runs]
+        self.gate_runs = [
+            self.runs[key] for key in gate_keys if key in self.runs
+        ]
         self.check = check
         self.state_path = log_dir / FLEET_STATE_FILENAME
         #: Lanes in the last successful sweep. None until a sweep has found any:
@@ -175,7 +177,9 @@ class LaneFleet(Supervisor):
         """
         path = self.state_path
         if not path.exists():
-            logging.info(f"{self.name}: no supervisor state file at {path}; first run.")
+            logging.info(
+                f"{self.name}: no supervisor state file at {path}; first run."
+            )
             return 0
         to_monotonic = time.monotonic() - time.time()
         try:
@@ -232,13 +236,19 @@ class LaneFleet(Supervisor):
             f"\n=== fleet tick {self.ticks} ({time.strftime('%Y-%m-%d %H:%M:%S')}) ==="
         )
         for key, run in sorted(self.runs.items()):
-            state = "halted" if run.halted else "done" if run.done else run.job.label
+            state = (
+                "halted"
+                if run.halted
+                else "done" if run.done else run.job.label
+            )
             print(
                 f"{key:<28} status={state:<10} alive={str(run.alive):<5} "
                 f"last: {run.tail(1)[-120:]}"
             )
             if not run.terminal and run.poll():
-                print(f"ALERT [{key}]: process exited non-zero (rc={run.poll()}).")
+                print(
+                    f"ALERT [{key}]: process exited non-zero (rc={run.poll()})."
+                )
             if run.alive and not self.present(key):
                 print(
                     f"ALERT [{key}]: subprocess is still running but its instance is "
@@ -256,7 +266,9 @@ class LaneFleet(Supervisor):
     def check_output(self) -> None:
         """Apply `check` once to each lane, and halt the lanes it rejects."""
         pending = [
-            r.key for r in self.runs.values() if not (r.cot_checked or r.terminal)
+            r.key
+            for r in self.runs.values()
+            if not (r.cot_checked or r.terminal)
         ]
         if self.check is None or not pending:
             return
@@ -282,7 +294,9 @@ class LaneFleet(Supervisor):
             serving (its work was already done), shows nothing about the image,
             so it keeps the gate closed. All of them halting also closes it.
         """
-        while not all(run.serve_healthy() or run.terminal for run in self.gate_runs):
+        while not all(
+            run.serve_healthy() or run.terminal for run in self.gate_runs
+        ):
             self.tick()
             if all(run.halted for run in self.gate_runs):
                 return False
@@ -317,7 +331,9 @@ class LaneFleet(Supervisor):
             )
             self.launch(gated)
         else:
-            closed = [r.key for r in self.gate_runs if r.halted or not r.gate_passed]
+            closed = [
+                r.key for r in self.gate_runs if r.halted or not r.gate_passed
+            ]
             logging.error(
                 f"{self.name}: FAMILY GATE FAILED -- {closed} halted or never served; NOT "
                 f"launching tiers {'/'.join(self.gated_tiers)}. Investigate FLEET_IMAGE "

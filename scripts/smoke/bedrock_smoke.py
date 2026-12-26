@@ -5,6 +5,7 @@ default bedrock-mantle base URL built at call time,
 ``get_model_context_length``'s env-or-default path, and one seeded inference
 round trip.
 """
+
 import os
 
 # aws-bedrock-token-generator: declared in the project's `aws` extra.
@@ -29,8 +30,11 @@ assert ctx == 200000
 # A small, cheap, non-reasoning chat model for the content check. gemma-3, not
 # gemma-4: google.gemma-4-* 401s for this account ("Berm is not enabled") even
 # though it appears in the catalog.
-preferred = [m for m in models if "qwen3-8b" in m or "mistral-small" in m.lower()
-             or "gemma-3" in m.lower()]
+preferred = [
+    m
+    for m in models
+    if "qwen3-8b" in m or "mistral-small" in m.lower() or "gemma-3" in m.lower()
+]
 model = preferred[0] if preferred else models[0]
 print(f"evaluate model: {model}")
 
@@ -39,9 +43,15 @@ quiz = tuple(
     ToF(prompt=f"Is {n} a prime number? {how}", answer=prime)
     for n, prime in ((7, True), (8, False))
 )
-marks = provider.evaluate(quiz, model, seed=1776, max_parallel=2, show_progress=False)
-print(f"evaluate: correct={marks.correct} incorrect={marks.incorrect} invalid={marks.invalid}")
+marks = provider.evaluate(
+    quiz, model, seed=1776, max_parallel=2, show_progress=False
+)
+print(
+    f"evaluate: correct={marks.correct} incorrect={marks.incorrect} invalid={marks.invalid}"
+)
 for m in marks.marks:
-    print(f"  response={m.response!r} score={m.score} reasoning={'yes' if m.reasoning else 'no'}")
+    print(
+        f"  response={m.response!r} score={m.score} reasoning={'yes' if m.reasoning else 'no'}"
+    )
 assert marks.correct + marks.incorrect + marks.invalid == 2
 print("bedrock smoke: OK")

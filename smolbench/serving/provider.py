@@ -122,7 +122,10 @@ def server_config(model: str) -> Optional[Dict[str, Any]]:
     """Return a serving-stack snapshot for ``model``, never raising; see ``lifecycle.server_config``."""
     ec2 = _ec2()
     return ec2.lifecycle.server_config(
-        model, vllm.EC2_DEPLOY_SPECS.get(model, {}), ec2.default_max_parallel, ec2.streams
+        model,
+        vllm.EC2_DEPLOY_SPECS.get(model, {}),
+        ec2.default_max_parallel,
+        ec2.streams,
     )
 
 
@@ -136,7 +139,9 @@ def agent_status() -> Dict[str, Any]:
     return _ec2().lifecycle.agent_status()
 
 
-def attn_start(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
+def attn_start(
+    state: Dict[str, Any], payload: Dict[str, Any]
+) -> Dict[str, Any]:
     """Hand the instance one batch of capture jobs; see ``lifecycle.attn_start``."""
     return _ec2().lifecycle.attn_start(state, payload)
 
@@ -218,7 +223,9 @@ def gpu_info(instance_type: str) -> Optional[tuple[str, int]]:
 LaneFleet = lanes.LaneFleet
 
 
-def submit_shards(name: str, jobs: Sequence[ShardJob], log_dir: Path) -> dict[str, str]:
+def submit_shards(
+    name: str, jobs: Sequence[ShardJob], log_dir: Path
+) -> dict[str, str]:
     """Run one box per shard until every shard completes or halts. See `shards.run_shards`."""
     return shards.run_shards(name, jobs, log_dir)
 

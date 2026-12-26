@@ -27,7 +27,11 @@ if str(REPO_ROOT) not in sys.path:
 
 # pylint: disable=wrong-import-position
 from smolbench.deduction.horn import sweep  # noqa: E402
-from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import (
+    RunModel,
+    Seeds,
+    run_from_argv,
+)  # noqa: E402
 from smolbench.deduction.horn.extract import SCORING_MODES  # noqa: E402
 from smolbench.deduction.horn.repro import render_rung, report  # noqa: E402
 
@@ -48,8 +52,17 @@ class Oracle(BaseHTTPRequestHandler):
         data = json.dumps(
             {
                 "model": body["model"],
-                "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": content},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                },
             }
         ).encode()
         self.send_response(200)
@@ -58,7 +71,9 @@ class Oracle(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def log_message(self, format, *args):  # noqa: A002  # pylint: disable=redefined-builtin
+    def log_message(
+        self, format, *args
+    ):  # noqa: A002  # pylint: disable=redefined-builtin
         return
 
 

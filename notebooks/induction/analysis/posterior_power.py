@@ -51,12 +51,20 @@ def build_posterior_contrasts(
     for info in infos:
         for model_a, model_b in combinations(models, 2):
             out.append(
-                (f"[{info}] {model_a} vs {model_b}", (model_a, info), (model_b, info))
+                (
+                    f"[{info}] {model_a} vs {model_b}",
+                    (model_a, info),
+                    (model_b, info),
+                )
             )
     for model in models:
         for info_a, info_b in combinations(infos, 2):
             out.append(
-                (f"[{model}] {info_a} vs {info_b}", (model, info_a), (model, info_b))
+                (
+                    f"[{model}] {info_a} vs {info_b}",
+                    (model, info_a),
+                    (model, info_b),
+                )
             )
     return out
 
@@ -142,7 +150,9 @@ def paired_diff_ci(
     star = np.empty(n_boot)
     # Chunking avoids a roughly 90-GB intermediate at 500k resamples.
     for done in range(0, n_boot, CHUNK):
-        idx = rng.integers(0, n_blocks, size=(min(CHUNK, n_boot - done), n_blocks))
+        idx = rng.integers(
+            0, n_blocks, size=(min(CHUNK, n_boot - done), n_blocks)
+        )
         rate = succ[idx].sum(axis=1) / size[idx].sum(axis=1)[:, None]
         star[done : done + CHUNK] = rate[:, 0] - rate[:, 1]
 
@@ -163,7 +173,13 @@ def paired_diff_ci(
         tails = norm.cdf(z0 + shifted / (1 - accel * shifted))
     lo, hi = np.percentile(star, 100 * tails)
     se = float(star.std(ddof=1))
-    return {"diff": diff, "lo": float(lo), "hi": float(hi), "se": se, "fallback": fallback}
+    return {
+        "diff": diff,
+        "lo": float(lo),
+        "hi": float(hi),
+        "se": se,
+        "fallback": fallback,
+    }
 
 
 def verdict(

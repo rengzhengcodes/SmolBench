@@ -55,9 +55,7 @@ USABLE_TREE_ARMS = frozenset({"both", "marked-lemma"})
 #: The heading line that opens the rule list of a rendered prompt.
 LIBRARY_HEADING = "## Library"
 LEMMA_TAG = "[lemma] "
-MARKED_NOTE = (
-    "Rules marked [lemma] are enough: the goal has a proof that uses only [lemma] rules."
-)
+MARKED_NOTE = "Rules marked [lemma] are enough: the goal has a proof that uses only [lemma] rules."
 
 SYSTEM = (
     "You are a careful theorem prover. Answer with a proof in exactly the "
@@ -109,18 +107,26 @@ class Rendered:
     seed: int
     prompt: str
     system: str
-    ids: dict[str, str]  # "R3" -> rule key (line order; not shown in the prompt)
+    ids: dict[
+        str, str
+    ]  # "R3" -> rule key (line order; not shown in the prompt)
     constant: str
     facts: tuple[str, ...]
     goal: str
     n_tokens: int
     n_rules: int
     filler_tokens: int = 0
-    lemma_offsets: dict[str, int] = field(default_factory=dict)  # key -> token offset
-    extra_rules: list[dict] = field(default_factory=list)  # disc/fwd/tjunk rules, as dicts
+    lemma_offsets: dict[str, int] = field(
+        default_factory=dict
+    )  # key -> token offset
+    extra_rules: list[dict] = field(
+        default_factory=list
+    )  # disc/fwd/tjunk rules, as dicts
 
     @classmethod
-    def from_meta(cls, meta: dict, prompt: str = "", system: str = "") -> Rendered:
+    def from_meta(
+        cls, meta: dict, prompt: str = "", system: str = ""
+    ) -> Rendered:
         """Rebuild from a ``meta.json`` dict, ignoring keys that are not fields."""
         names = {f.name for f in fields(cls)} - {"prompt", "system"}
         kw = {k: v for k, v in meta.items() if k in names}
@@ -130,7 +136,9 @@ class Rendered:
 
 def load_arm(arm_dir: Path) -> tuple[Theory, Rendered]:
     """Load the theory and ``Rendered`` from ``<rung>/s<seed>/<arm>`` (``cli.write_seed``)."""
-    theory = Theory.from_json((arm_dir.parent / "theory.json").read_text(encoding="utf-8"))
+    theory = Theory.from_json(
+        (arm_dir.parent / "theory.json").read_text(encoding="utf-8")
+    )
     rendered = Rendered.from_meta(
         json.loads((arm_dir / "meta.json").read_text(encoding="utf-8")),
         prompt=(arm_dir / "prompt.md").read_text(encoding="utf-8"),
@@ -167,10 +175,14 @@ def _filler_line(tok: Tokenizer, target: int, salt: int) -> str:
     hi = max(4, target * 2)
     while tok.count(build(hi)) < target:
         hi *= 2
-    return build(bisect_left(range(hi), target, lo=1, key=lambda n: tok.count(build(n))))
+    return build(
+        bisect_left(range(hi), target, lo=1, key=lambda n: tok.count(build(n)))
+    )
 
 
-def _tree_renamer(theory: Theory, arm: str, tok: Tokenizer) -> Callable[[Rule], Rule]:
+def _tree_renamer(
+    theory: Theory, arm: str, tok: Tokenizer
+) -> Callable[[Rule], Rule]:
     """Return a function mapping an axiom to the rule ``arm`` shows in its slot.
 
     ``disc`` and ``tjunk`` rename leaf predicates (the lemma's body atoms) so the tree
@@ -196,7 +208,9 @@ def _tree_renamer(theory: Theory, arm: str, tok: Tokenizer) -> Callable[[Rule], 
 
     def rename(slot: Rule) -> Rule:
         leaves = () if arm == "fwd" else theory.library[slot.link - 1].body
-        body = tuple(fresh(slot.link, b) if b in leaves else b for b in slot.body)
+        body = tuple(
+            fresh(slot.link, b) if b in leaves else b for b in slot.body
+        )
         new_head = slot.depth == 0 and arm != "disc"
         head = fresh(slot.link, slot.head) if new_head else slot.head
         return Rule(f"{arm}.{slot.key}", head, body, arm, slot.link, slot.depth)
@@ -242,7 +256,9 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
                 n += 1
             else:
                 target += tok.count(f"{rule.text()}\n")
-                block = _filler_line(tok, target - filler, len(lines))  # carry rounding debt
+                block = _filler_line(
+                    tok, target - filler, len(lines)
+                )  # carry rounding debt
             filler += tok.count(block + "\n")
             lines.append(block)
             continue

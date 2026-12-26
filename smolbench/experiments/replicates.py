@@ -7,7 +7,15 @@ import functools
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AbstractSet, Callable, Dict, Iterator, Mapping, Optional, Sequence
+from typing import (
+    AbstractSet,
+    Callable,
+    Dict,
+    Iterator,
+    Mapping,
+    Optional,
+    Sequence,
+)
 
 from smolbench.common import Marks, Quiz
 from smolbench.io import results_store
@@ -61,7 +69,9 @@ class ReplicateHarness:
         Forced seeds remain outstanding to replace stored runs.
         """
         # A forced seed anywhere settles it before any store listing.
-        return any(seed in (self.force_seeds or ()) for seed in self.seeds) or any(
+        return any(
+            seed in (self.force_seeds or ()) for seed in self.seeds
+        ) or any(
             next(self._outstanding(model, seed), None) is not None
             for seed in self.seeds
         )
@@ -96,7 +106,9 @@ class ReplicateHarness:
             retiring: Dict[str, list] = {}
             if seed in forced:
                 for info in outstanding:
-                    addr = ReplicateAddress(tag=tag, info=info, seed=seed, model=model)
+                    addr = ReplicateAddress(
+                        tag=tag, info=info, seed=seed, model=model
+                    )
                     if isinstance(self.store, S3ResultsStore):
                         # S3 runs are immutable and ``exists`` is marker-blind, so
                         # retiring before a failed recollect would strand the seed:
@@ -125,10 +137,14 @@ class ReplicateHarness:
                     model=model,
                     marks=tuple(pooled.marks[start : start + n]),
                     # Copy so later caller mutations cannot alter stored provenance.
-                    server_config=dict(server_config) if server_config else None,
+                    server_config=(
+                        dict(server_config) if server_config else None
+                    ),
                 )
                 start += n
-                addr = ReplicateAddress(tag=tag, info=info, seed=seed, model=model)
+                addr = ReplicateAddress(
+                    tag=tag, info=info, seed=seed, model=model
+                )
                 self.store.dump_marks(marks, addr, run_ts)
                 for stamp in retiring.get(info, ()):  # S3 only
                     self.store.supersede(addr, stamp, reason)
@@ -146,7 +162,9 @@ class ReplicateHarness:
         for info in self.info_types:
             correct = incorrect = invalid = 0
             owned = set(self.seeds)
-            seeds = [s for s in self.store.list_seeds(model, tag, info) if s in owned]
+            seeds = [
+                s for s in self.store.list_seeds(model, tag, info) if s in owned
+            ]
             for seed in seeds:
                 marks = self.store.load_marks(
                     ReplicateAddress(tag=tag, info=info, seed=seed, model=model)

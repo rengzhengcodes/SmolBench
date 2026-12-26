@@ -25,7 +25,11 @@ def _check(ok: bool, rule: str, value: Any) -> None:
 def _check_int(name: str, value: Any, floor: int) -> None:
     """Require an integer of at least `floor`."""
     # ``type`` rather than ``isinstance``: ``seed = true`` is a typo, not a seed.
-    _check(type(value) is int and value >= floor, f"{name} must be an integer >= {floor}", value)
+    _check(
+        type(value) is int and value >= floor,
+        f"{name} must be an integer >= {floor}",
+        value,
+    )
 
 
 @dataclass(frozen=True)
@@ -122,7 +126,9 @@ class AnalysisParams:
 
     def __post_init__(self) -> None:
         _check_int("[analysis] seed", self.seed, 0)
-        _check(0 < self.alpha < 1, "[analysis] alpha must be in (0, 1)", self.alpha)
+        _check(
+            0 < self.alpha < 1, "[analysis] alpha must be in (0, 1)", self.alpha
+        )
         for name in ("power_targets", "equivalence_deltas"):
             values = tuple(float(v) for v in getattr(self, name))
             _check(
@@ -164,7 +170,9 @@ def load_study_config(path: Optional[Path] = None) -> StudyConfig:
     Raises:
         ValueError: If an entry is missing, unexpected, or invalid.
     """
-    return _load_cached((_DEFAULT_CONFIG_PATH if path is None else path).resolve())
+    return _load_cached(
+        (_DEFAULT_CONFIG_PATH if path is None else path).resolve()
+    )
 
 
 @functools.lru_cache(maxsize=None)
@@ -181,13 +189,17 @@ def _load_cached(resolved_path: Path) -> StudyConfig:
             analysis=AnalysisParams(**data["analysis"]),
         )
     except (KeyError, TypeError) as err:
-        raise ValueError(f"study_config.toml: missing or unexpected entry: {err}") from err
+        raise ValueError(
+            f"study_config.toml: missing or unexpected entry: {err}"
+        ) from err
 
 
 def roster_keys() -> "tuple[str, ...]":
     """Return checkpoint keys in ladder order."""
     return tuple(
-        key for rungs in load_study_config().roster.families.values() for key in rungs
+        key
+        for rungs in load_study_config().roster.families.values()
+        for key in rungs
     )
 
 

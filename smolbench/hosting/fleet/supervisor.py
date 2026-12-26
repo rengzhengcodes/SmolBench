@@ -95,7 +95,9 @@ class ChildRun:
                 env=self.job.env,
                 **self.popen_options,
             )
-        logging.info(f"{self.key}: launched pid {self.proc.pid}: {' '.join(argv)}")
+        logging.info(
+            f"{self.key}: launched pid {self.proc.pid}: {' '.join(argv)}"
+        )
 
     def _log_end(self) -> tuple[str, bool]:
         """Return the log's last `TAIL_MAX_BYTES` and whether they start past its first byte."""
@@ -176,7 +178,9 @@ class Supervisor:
         run.halted, run.halt_reason = True, reason
         if run.alive:
             run.proc.terminate()
-        logging.error(f"{self.name}[{run.key}]: HALTED -- {reason}; see {run.log}")
+        logging.error(
+            f"{self.name}[{run.key}]: HALTED -- {reason}; see {run.log}"
+        )
 
     def step(self) -> None:
         """Finish clean exits and apply the restart policy to the others.
@@ -221,7 +225,9 @@ class Supervisor:
         """Tick until every run is terminal and return the halt reason of each halted run."""
         while not all(run.terminal for run in self.runs.values()):
             self.tick()
-        halted = {key: run.halt_reason for key, run in self.runs.items() if run.halted}
+        halted = {
+            key: run.halt_reason for key, run in self.runs.items() if run.halted
+        }
         logging.log(
             logging.ERROR if halted else logging.INFO,
             f"{self.name}: fleet finished with {len(halted)} of {len(self.runs)} "

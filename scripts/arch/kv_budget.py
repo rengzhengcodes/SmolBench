@@ -69,9 +69,14 @@ def _layer_mix(cfg: Dict[str, Any]) -> List[str]:
     layer_types = cfg.get("layer_types")
     if isinstance(layer_types, list) and layer_types:
         return [_LAYER_TYPES[t] for t in layer_types]
-    pattern = cfg.get("sliding_window_pattern")  # EXAONE: "LLLG", repeated over the layers
+    pattern = cfg.get(
+        "sliding_window_pattern"
+    )  # EXAONE: "LLLG", repeated over the layers
     if isinstance(pattern, str) and pattern:
-        return ["sliding" if pattern[i % len(pattern)] == "L" else "full" for i in range(n_layers)]
+        return [
+            "sliding" if pattern[i % len(pattern)] == "L" else "full"
+            for i in range(n_layers)
+        ]
     # A bare ``sliding_window`` without a mix field is deliberately ignored:
     # DeepSeek-V4 carries ``sliding_window=128`` as CSA/HCA scaffolding while
     # keeping full-length KV; applying it would undersize the box and OOM it.
@@ -124,13 +129,19 @@ def _latent(cfg: Dict[str, Any]) -> Optional[Tuple[str, int]]:
     if cfg.get("kv_lora_rank") is not None:
         return "MLA", cfg["kv_lora_rank"] + cfg["qk_rope_head_dim"]
     if cfg.get("model_type") == "deepseek_v4" or (
-        cfg.get("num_key_value_heads") == 1 and cfg.get("qk_rope_head_dim") is not None
+        cfg.get("num_key_value_heads") == 1
+        and cfg.get("qk_rope_head_dim") is not None
     ):
-        return "shared latent (K=V)", _layer_kv_shape(cfg)[1] + cfg["qk_rope_head_dim"]
+        return (
+            "shared latent (K=V)",
+            _layer_kv_shape(cfg)[1] + cfg["qk_rope_head_dim"],
+        )
     return None
 
 
-def kv_bytes(cfg: Dict[str, Any], ctx: int, tp: int = 1, naive: bool = False) -> int:
+def kv_bytes(
+    cfg: Dict[str, Any], ctx: int, tp: int = 1, naive: bool = False
+) -> int:
     """Return total KV-cache bytes for one sequence of ``ctx`` tokens.
 
     Sums over all layers and tensor-parallel shards.
@@ -174,7 +185,10 @@ def _replication(cfg: Dict[str, Any], tp: int) -> float:
     if _latent(cfg):
         return 1.0
     return max(
-        (max(1, tp / _layer_kv_shape(cfg, kind)[0]) for kind in _kv_layers(cfg)),
+        (
+            max(1, tp / _layer_kv_shape(cfg, kind)[0])
+            for kind in _kv_layers(cfg)
+        ),
         default=1.0,
     )
 
@@ -187,7 +201,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
     raw = json.loads(_CONFIGS.read_text())
     gib = 1e9  # decimal GB
-    print(f"{'model':<28}{'naive GB':>10}{'actual GB':>11}{'@spec tp':>10}   notes")
+    print(
+        f"{'model':<28}{'naive GB':>10}{'actual GB':>11}{'@spec tp':>10}   notes"
+    )
     for model in sorted(raw):
         cfg = _text_config(raw[model])
         tp = EC2_DEPLOY_SPECS[model].get("tp", 1)

@@ -44,17 +44,23 @@ def connect(region: str, st: sweep.Settings) -> BedrockClient:
     return converse_client(region, st.timeout, st.max_retries)
 
 
-def run_cell(client: BedrockClient, cell: sweep.Cell, st: sweep.Settings) -> dict:
+def run_cell(
+    client: BedrockClient, cell: sweep.Cell, st: sweep.Settings
+) -> dict:
     """Run `sweep.run_cell` with Bedrock row fields (`ts` records the send time)."""
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
-    def base_row(cell: sweep.Cell, st: sweep.Settings, rendered: Rendered | None) -> dict:
+    def base_row(
+        cell: sweep.Cell, st: sweep.Settings, rendered: Rendered | None
+    ) -> dict:
         row = sweep.cell_fields(cell, st) | {
             "provider": f"bedrock:{client.region}",
             "sampling": st.extra_args | {"context_length": st.context_length},
             "ts": ts,
         }
-        return row | ({"n_prompt_tokens_rendered": rendered.n_tokens} if rendered else {})
+        return row | (
+            {"n_prompt_tokens_rendered": rendered.n_tokens} if rendered else {}
+        )
 
     row = sweep.run_cell(client, cell, st, base_row)
     row.pop("max_tokens_sent", None)
@@ -73,9 +79,13 @@ class BedrockRun(sweep.SweepRun):
 
 def run(a: BedrockRun, dry_run: bool = False) -> int:
     """Run one Bedrock sweep and return the exit code of `sweep.run_sweep`."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
     st = a.settings({"extra_fields": a.extra_fields})
-    return sweep.run_sweep(a, st, lambda: connect(a.region, st), run_cell, dry_run=dry_run)
+    return sweep.run_sweep(
+        a, st, lambda: connect(a.region, st), run_cell, dry_run=dry_run
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

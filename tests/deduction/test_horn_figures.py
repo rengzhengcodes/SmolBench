@@ -26,19 +26,52 @@ def data(tmp_path):
     rows = []
     for rep, seed, arm in itertools.product(range(3), range(100, 112), ARMS):
         ok = rng.random() < rate[arm]
-        scored = {"answer": "", "steps": 6, "route": "short", "reason": "", "ignored_lines": 0}
-        default = {**scored, "verdict": "success" if ok or arm == "both" else "invalid_step"}
-        rows.append({**scored, "verdict": "success" if ok else "invalid_step", "scoring_default": default,
-                     "model": MODEL, "spec_key": MODEL, "rung": "m6", "arm": arm, "seed": seed, "rep": rep,
-                     "prompt_tokens": 900, "completion_tokens": 2000 + 100 * ARMS.index(arm),
-                     "finish_reason": "stop", "content": "derive a(c) from f(c)\n", "reasoning": "",
-                     "scoring": "iclr", "source": "spot"})
+        scored = {
+            "answer": "",
+            "steps": 6,
+            "route": "short",
+            "reason": "",
+            "ignored_lines": 0,
+        }
+        default = {
+            **scored,
+            "verdict": "success" if ok or arm == "both" else "invalid_step",
+        }
+        rows.append(
+            {
+                **scored,
+                "verdict": "success" if ok else "invalid_step",
+                "scoring_default": default,
+                "model": MODEL,
+                "spec_key": MODEL,
+                "rung": "m6",
+                "arm": arm,
+                "seed": seed,
+                "rep": rep,
+                "prompt_tokens": 900,
+                "completion_tokens": 2000 + 100 * ARMS.index(arm),
+                "finish_reason": "stop",
+                "content": "derive a(c) from f(c)\n",
+                "reasoning": "",
+                "scoring": "iclr",
+                "source": "spot",
+            }
+        )
     folder, rel = tmp_path / "data", f"horn/rows/{MODEL}.jsonl"
     body = write_rows(folder / rel, rows).read_bytes()
     prompts = folder / "horn" / "prompts" / "m6"
     write_seed(prompts, build_theory(100, 6), list(ARMS), Tokenizer())
-    manifest = {"files": {rel: {"sha256": hashlib.sha256(body).hexdigest(), "rows": len(rows)}},
-                "prompts": {"m6": {"arms": list(ARMS), "digests": {"100": seed_digest(prompts / "s0100")}}}}
+    manifest = {
+        "files": {
+            rel: {"sha256": hashlib.sha256(body).hexdigest(), "rows": len(rows)}
+        },
+        "prompts": {
+            "m6": {
+                "arms": list(ARMS),
+                "digests": {"100": seed_digest(prompts / "s0100")},
+            }
+        },
+    }
     (folder / "MANIFEST.json").write_text(json.dumps(manifest))
     return folder, rows
 
@@ -48,11 +81,21 @@ def test_check_data_catches_a_changed_file(data):
     assert check_data(folder) == []
     path = folder / "horn" / "rows" / f"{MODEL}.jsonl"
     path.write_bytes(path.read_bytes() + b"\n")
-    assert check_data(folder) == [f"horn/rows/{MODEL}.jsonl: checksum differs from the MANIFEST"]
-    (folder / "horn" / "prompts" / "m6" / "s0100" / "pad" / "prompt.md").write_text("changed")
-    assert check_data(folder)[1:] == ["horn/prompts/m6/s0100: digest differs from the MANIFEST"]
-    (folder / "horn" / "prompts" / "m6" / "s0100" / "disc" / "meta.json").unlink()
-    assert check_data(folder)[1:] == ["horn/prompts/m6/s0100: meta.json missing"]
+    assert check_data(folder) == [
+        f"horn/rows/{MODEL}.jsonl: checksum differs from the MANIFEST"
+    ]
+    (
+        folder / "horn" / "prompts" / "m6" / "s0100" / "pad" / "prompt.md"
+    ).write_text("changed")
+    assert check_data(folder)[1:] == [
+        "horn/prompts/m6/s0100: digest differs from the MANIFEST"
+    ]
+    (
+        folder / "horn" / "prompts" / "m6" / "s0100" / "disc" / "meta.json"
+    ).unlink()
+    assert check_data(folder)[1:] == [
+        "horn/prompts/m6/s0100: meta.json missing"
+    ]
 
 
 def _argv(tmp_path, **keys):
@@ -67,34 +110,60 @@ def test_make_figures_writes_both_scorings(data, tmp_path):
     folder, rows = data
     out = tmp_path / "out"
     make_figures = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
-    assert make_figures.main(_argv(tmp_path, data=str(folder), out=str(out))) == 0
+    assert (
+        make_figures.main(_argv(tmp_path, data=str(folder), out=str(out))) == 0
+    )
     for mode in ("iclr", "default"):
-        arms = json.loads((out / mode / "horn_summary.json").read_text())["models"][MODEL]["arms"]
+        arms = json.loads((out / mode / "horn_summary.json").read_text())[
+            "models"
+        ][MODEL]["arms"]
         for arm in ARMS:
             per_seed = {}
             for row in (r for r in rows if r["arm"] == arm):
-                verdict = row["verdict"] if mode == "iclr" else row["scoring_default"]["verdict"]
-                per_seed.setdefault(row["seed"], []).append(verdict == "success")
-            expected = sum(sum(v) / len(v) for v in per_seed.values()) / len(per_seed)
+                verdict = (
+                    row["verdict"]
+                    if mode == "iclr"
+                    else row["scoring_default"]["verdict"]
+                )
+                per_seed.setdefault(row["seed"], []).append(
+                    verdict == "success"
+                )
+            expected = sum(sum(v) / len(v) for v in per_seed.values()) / len(
+                per_seed
+            )
             assert arms[arm]["mean"] == pytest.approx(expected)
-        for name in ("horn_table.tex", "horn_table_full.tex", "horn_ladder_arms.png", "horn_routes.md",
-                     "reasoning_length_increase.png"):
+        for name in (
+            "horn_table.tex",
+            "horn_table_full.tex",
+            "horn_ladder_arms.png",
+            "horn_routes.md",
+            "reasoning_length_increase.png",
+        ):
             assert (out / mode / name).exists(), name
         if mode == "default":
-            assert arms["both"]["mean"] == 1.0  # every both cell passes under default in this fixture
+            assert (
+                arms["both"]["mean"] == 1.0
+            )  # every both cell passes under default in this fixture
 
 
 def test_make_figures_without_a_low_density_arm(data, tmp_path):
     """A partial folder can lack ``both`` rows, which leaves the routes figure no model to plot."""
     pytest.importorskip("matplotlib")
     folder, rows = data
-    write_rows(folder / "horn" / "rows" / f"{MODEL}.jsonl", [r for r in rows if r["arm"] != "both"])
+    write_rows(
+        folder / "horn" / "rows" / f"{MODEL}.jsonl",
+        [r for r in rows if r["arm"] != "both"],
+    )
     make_figures = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
     out = tmp_path / "out"
     keys = {"data": str(folder), "out": str(out), "scoring": ["iclr"]}
-    assert make_figures.main(_argv(tmp_path, **keys)) == 1, "the changed file fails the MANIFEST check"
+    assert (
+        make_figures.main(_argv(tmp_path, **keys)) == 1
+    ), "the changed file fails the MANIFEST check"
     assert make_figures.main(_argv(tmp_path, **keys, skip_check=True)) == 0
-    assert (out / "iclr" / "horn_routes.png").exists() and not (out / "default").exists()
+    assert (out / "iclr" / "horn_routes.png").exists() and not (
+        out / "default"
+    ).exists()
 
 
 def test_make_figures_refuses_a_rung_without_a_chain_length(data, tmp_path):
@@ -105,7 +174,11 @@ def test_make_figures_refuses_a_rung_without_a_chain_length(data, tmp_path):
     models, _ = make_figures.horn_results.load_data(folder, "iclr")
     assert models[MODEL].m == 6
     write_rows(path, [{**r, "rung": "pilot"} for r in rows])
-    keys = {"data": str(folder), "out": str(tmp_path / "out"), "skip_check": True}
+    keys = {
+        "data": str(folder),
+        "out": str(tmp_path / "out"),
+        "skip_check": True,
+    }
     with pytest.raises(ValueError, match="rung 'pilot'"):
         make_figures.main(_argv(tmp_path, **keys))
 
@@ -131,7 +204,11 @@ def test_make_figures_refuses_an_arm_with_one_seed(data, tmp_path):
     path = folder / "horn" / "rows" / f"{MODEL}.jsonl"
     write_rows(path, [r for r in rows if r["arm"] != "pad" or r["seed"] == 100])
     make_figures = load_by_path(MAKE_FIGURES, "make_figures", on_path=True)
-    keys = {"data": str(folder), "out": str(tmp_path / "out"), "skip_check": True}
+    keys = {
+        "data": str(folder),
+        "out": str(tmp_path / "out"),
+        "skip_check": True,
+    }
     with pytest.raises(ValueError, match=r"one seed only \[100\]"):
         make_figures.main(_argv(tmp_path, **keys))
 
@@ -142,6 +219,11 @@ def test_the_figure_scripts_declare_their_runs():
     run = load_run(folder / "configs" / "iclr.yaml", "figures", mf.FiguresRun)
     assert run.scoring == ["iclr", "default"] and not run.skip_check
     assert mf.FiguresRun(data="d").out == mf.horn_results.OUT
-    for bad in ({"scoring": []}, {"scoring": ["x"]}, {"spread": "x"}, {"no_figures": True}):
+    for bad in (
+        {"scoring": []},
+        {"scoring": ["x"]},
+        {"spread": "x"},
+        {"no_figures": True},
+    ):
         with pytest.raises(ValueError, match=next(iter(bad))):
             mf.FiguresRun(data="d", **bad)

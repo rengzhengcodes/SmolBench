@@ -8,20 +8,31 @@ from smolbench.storage import s3 as weights
 from tests.fakes import client_error
 
 _CACHE_BUCKET = "smolbench-model-cache-414266451290"
-_NEW_BUCKET = {"Bucket": "some-new-bucket",
-               "CreateBucketConfiguration": {"LocationConstraint": "us-west-2"}}
+_NEW_BUCKET = {
+    "Bucket": "some-new-bucket",
+    "CreateBucketConfiguration": {"LocationConstraint": "us-west-2"},
+}
 
 
-@pytest.mark.parametrize("code,account,bucket,raises,created", [
-    ("403", "414266451290", _CACHE_BUCKET, False, []),
-    ("403", "999999999999", _CACHE_BUCKET, True, []),
-    ("404", "414266451290", "some-new-bucket", False, [_NEW_BUCKET]),
-])
+@pytest.mark.parametrize(
+    "code,account,bucket,raises,created",
+    [
+        ("403", "414266451290", _CACHE_BUCKET, False, []),
+        ("403", "999999999999", _CACHE_BUCKET, True, []),
+        ("404", "414266451290", "some-new-bucket", False, [_NEW_BUCKET]),
+    ],
+)
 def test_ensure_cache_bucket(fake_s3, code, account, bucket, raises, created):
-    fake_s3.replies.update(head_bucket=client_error(code, "HeadBucket"), create_bucket=None,
-                           get_caller_identity={"Account": account})
+    fake_s3.replies.update(
+        head_bucket=client_error(code, "HeadBucket"),
+        create_bucket=None,
+        get_caller_identity={"Account": account},
+    )
     with pytest.raises(RuntimeError) if raises else nullcontext():
-        assert weights.ensure_cache_bucket(f"s3://{bucket}/hf", "us-west-2") == bucket
+        assert (
+            weights.ensure_cache_bucket(f"s3://{bucket}/hf", "us-west-2")
+            == bucket
+        )
     assert fake_s3.sent("create_bucket") == created
 
 

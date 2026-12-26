@@ -60,7 +60,9 @@ def bulk_client(region: Optional[str], workers: int, anonymous: bool) -> Any:
     """
     import boto3  # pylint: disable=import-outside-toplevel
     from botocore import UNSIGNED  # pylint: disable=import-outside-toplevel
-    from botocore.config import Config  # pylint: disable=import-outside-toplevel
+    from botocore.config import (
+        Config,
+    )  # pylint: disable=import-outside-toplevel
 
     config = Config(
         signature_version=UNSIGNED if anonymous else None,
@@ -95,7 +97,9 @@ def error_code(err: Exception) -> str:
     return error.get("Code", "") if isinstance(error, dict) else ""
 
 
-def list_objects(client: Any, bucket: str, prefix: str) -> Iterator[tuple[str, int]]:
+def list_objects(
+    client: Any, bucket: str, prefix: str
+) -> Iterator[tuple[str, int]]:
     """Yield ``(key, size)`` of every object under ``prefix``, following pagination.
 
     Raises:
@@ -117,7 +121,11 @@ def list_keys(client: Any, bucket: str, prefix: str) -> List[str]:
 
 
 def mirror_objects(
-    client: Any, bucket: str, prefix: str, dest_of: Callable[[str], Optional[Path]], workers: int = 1
+    client: Any,
+    bucket: str,
+    prefix: str,
+    dest_of: Callable[[str], Optional[Path]],
+    workers: int = 1,
 ) -> Tuple[int, int]:
     """Copy objects under ``prefix`` to local files; return ``(files written, files kept)``.
 
@@ -145,7 +153,9 @@ def mirror_objects(
         part = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.part")
         try:
             with part.open("xb") as out:
-                shutil.copyfileobj(client.get_object(Bucket=bucket, Key=key)["Body"], out)
+                shutil.copyfileobj(
+                    client.get_object(Bucket=bucket, Key=key)["Body"], out
+                )
             part.replace(dest)
         except BaseException:
             part.unlink(missing_ok=True)
@@ -164,7 +174,9 @@ def key_exists(client: Any, bucket: str, key: str) -> bool:
     return any(obj["Key"] == key for obj in resp.get("Contents", []))
 
 
-def put_new(client: Any, bucket: str, key: str, body: bytes, **put_args: Any) -> None:
+def put_new(
+    client: Any, bucket: str, key: str, body: bytes, **put_args: Any
+) -> None:
     """Write ``body`` to ``key``, refusing to replace an existing object.
 
     The put sends ``IfNoneMatch="*"``, so S3 rejects a key that appears after the existence
@@ -176,23 +188,32 @@ def put_new(client: Any, bucket: str, key: str, body: bytes, **put_args: Any) ->
     Raises:
         FileExistsError: If the key already exists.
     """
-    from botocore.exceptions import ClientError  # pylint: disable=import-outside-toplevel
+    from botocore.exceptions import (
+        ClientError,
+    )  # pylint: disable=import-outside-toplevel
 
-    exists = FileExistsError(f"refusing to overwrite s3://{bucket}/{key}: the bucket is append-only")
+    exists = FileExistsError(
+        f"refusing to overwrite s3://{bucket}/{key}: the bucket is append-only"
+    )
     if key_exists(client, bucket, key):
         raise exists
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **put_args)
+        client.put_object(
+            Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **put_args
+        )
     except ClientError as err:
         if (
             err.response.get("Error", {}).get("Code") == "PreconditionFailed"
-            or err.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412
+            or err.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            == 412
         ):
             raise exists from err
         raise
 
 
-def presign_put(client: Any, bucket: str, key: str, content_type: str, ttl_s: int) -> str:
+def presign_put(
+    client: Any, bucket: str, key: str, content_type: str, ttl_s: int
+) -> str:
     """Return a presigned PUT URL for `key` in `bucket` that refuses to overwrite.
 
     Signs `Content-Type` and `If-None-Match: *`, so S3 rejects uploads with a different type
@@ -241,7 +262,9 @@ def listing_error(bucket: str, prefix: str, region: str) -> Optional[Exception]:
     network.
     """
     try:
-        fresh_client("s3", region).list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=1)
+        fresh_client("s3", region).list_objects_v2(
+            Bucket=bucket, Prefix=prefix, MaxKeys=1
+        )
     except aws_errors() as err:
         return err
     return None
@@ -278,7 +301,11 @@ _ACCESS_DENIED_CODES = frozenset(
 def policy_document(
     bucket: str,
     *,
-    object_actions: Sequence[str] = ("s3:GetObject", "s3:PutObject", "s3:DeleteObject"),
+    object_actions: Sequence[str] = (
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+    ),
 ) -> dict:
     """Build the IAM policy document granting list and object access on ``bucket``.
 
@@ -380,7 +407,9 @@ def ensure_cache_bucket(uri: str, region: str) -> str:
                 f"account/region (HEAD -> {code}); pick another EC2_S3_MODEL_CACHE."
             ) from err
     kwargs: dict[str, Any] = {"Bucket": bucket}
-    if region != "us-east-1":  # us-east-1 rejects an explicit LocationConstraint
+    if (
+        region != "us-east-1"
+    ):  # us-east-1 rejects an explicit LocationConstraint
         kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
     client.create_bucket(**kwargs)
     logging.info(f"_ensure_bucket: created s3://{bucket} in {region}")
@@ -424,7 +453,11 @@ def ensure_policy(iam: Any, bucket: str, name: str) -> str:
 
 
 def provision_bucket(
-    bucket: str, region: str, policy_name: str, group_name: str, report: Callable[[str], None]
+    bucket: str,
+    region: str,
+    policy_name: str,
+    group_name: str,
+    report: Callable[[str], None],
 ) -> Optional[str]:
     """Create a private, versioned bucket and grant an IAM group read/write access to it.
 

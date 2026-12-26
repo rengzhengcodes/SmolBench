@@ -19,8 +19,20 @@ from typing import Any, Mapping, Optional
 from smolbench.common import Marks
 from smolbench.common.paths import parse_s3_uri, repo_root
 from smolbench.common.study_config import load_study_config
-from smolbench.io.result_files import marks_from_yaml, marks_to_yaml, read_marks, write_marks
-from smolbench.storage.results import Cell, Cells, S3RunLog, file_run, parse_seed_dir, survivors
+from smolbench.io.result_files import (
+    marks_from_yaml,
+    marks_to_yaml,
+    read_marks,
+    write_marks,
+)
+from smolbench.storage.results import (
+    Cell,
+    Cells,
+    S3RunLog,
+    file_run,
+    parse_seed_dir,
+    survivors,
+)
 
 
 def resolve_results_location() -> tuple[str, str]:
@@ -53,7 +65,11 @@ def resolve_results_location() -> tuple[str, str]:
 
 def results_region() -> Optional[str]:
     """Return ``SMOLBENCH_RESULTS_S3_REGION``, else ``AWS_REGION``, else ``None``, at call time."""
-    return os.environ.get("SMOLBENCH_RESULTS_S3_REGION") or os.environ.get("AWS_REGION") or None
+    return (
+        os.environ.get("SMOLBENCH_RESULTS_S3_REGION")
+        or os.environ.get("AWS_REGION")
+        or None
+    )
 
 
 def default_results_uri() -> str:
@@ -147,7 +163,9 @@ class ResultsStore(abc.ABC):
         """
 
     @abc.abstractmethod
-    def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
+    def list_seeds(
+        self, model: Optional[str], tag: str, info: str
+    ) -> list[int]:
         """List every seed with at least one surviving stored or logged replicate.
 
         Superseded-only seeds are omitted so a listing is always loadable; ``exists`` is the
@@ -210,7 +228,9 @@ class LocalResultsStore(ResultsStore):
         """Load local marks for ``addr``."""
         return read_marks(self.path(addr))
 
-    def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
+    def list_seeds(
+        self, model: Optional[str], tag: str, info: str
+    ) -> list[int]:
         """List local seeds, skipping malformed and superseded file names."""
         lane = self.path(ReplicateAddress(tag, info, seed=0)).parent
         seeds: set[int] = set()
@@ -234,7 +254,9 @@ class LocalResultsStore(ResultsStore):
         # Lean deduction runs were retired under a SUPERSEDED-<stamp> name too.
         retired = path.with_name(f"{path.stem}.SUPERSEDED-{stamp}.yaml")
         os.replace(path, retired)
-        logging.info(f"LocalResultsStore.supersede_all: {path} -> {retired} ({reason})")
+        logging.info(
+            f"LocalResultsStore.supersede_all: {path} -> {retired} ({reason})"
+        )
         return 1
 
     def describe(self) -> str:
@@ -261,7 +283,9 @@ def earliest_local_runs(model_dir: Path) -> dict[tuple[int, str], Path]:
     for seed_dir in sorted(model_dir.glob("seed=*")):
         seed = parse_seed_dir(seed_dir.name)
         if seed is None:
-            raise ValueError(f"{seed_dir}: seed directory name must be seed=<int>")
+            raise ValueError(
+                f"{seed_dir}: seed directory name must be seed=<int>"
+            )
         if seed_dir.is_dir():
             for path in seed_dir.iterdir():
                 file_run(cells, seed, path.name, path)
@@ -294,7 +318,9 @@ class S3ResultsStore(ResultsStore):
 
     @property
     def _log(self) -> S3RunLog:
-        return S3RunLog(self.bucket, self.base_prefix, self.experiment, self.region)
+        return S3RunLog(
+            self.bucket, self.base_prefix, self.experiment, self.region
+        )
 
     def exists(self, addr: ReplicateAddress) -> bool:
         """Return whether a run or marker is listed; a denied call raises."""
@@ -339,11 +365,15 @@ class S3ResultsStore(ResultsStore):
                     f"-- {len(markers)} logged run(s) there were superseded "
                     "and never replaced"
                 )
-            raise FileNotFoundError(f"no logged run under s3://{self.bucket}/{prefix}")
+            raise FileNotFoundError(
+                f"no logged run under s3://{self.bucket}/{prefix}"
+            )
         earliest_key, _etag = runs[stamps[0]]
         return marks_from_yaml(self._log.read(earliest_key).decode())
 
-    def supersede(self, addr: ReplicateAddress, run_ts: str, reason: str) -> str:
+    def supersede(
+        self, addr: ReplicateAddress, run_ts: str, reason: str
+    ) -> str:
         """Write a sibling marker to retire one immutable S3 run.
 
         The run stamp need not exist; a stray marker is harmless.
@@ -361,8 +391,12 @@ class S3ResultsStore(ResultsStore):
                 "is a READ-only address shape (see ReplicateAddress.model); "
                 "nothing is ever logged there to supersede."
             )
-        body = json.dumps({"superseded_at": utcnow().isoformat(), "reason": reason})
-        return self._log.write_marker(addr.model, addr.seed, addr.info, run_ts, body)
+        body = json.dumps(
+            {"superseded_at": utcnow().isoformat(), "reason": reason}
+        )
+        return self._log.write_marker(
+            addr.model, addr.seed, addr.info, run_ts, body
+        )
 
     def supersede_all(self, addr: ReplicateAddress, reason: str) -> int:
         """Retire every surviving S3 run; repeated calls return zero."""
@@ -371,7 +405,9 @@ class S3ResultsStore(ResultsStore):
             self.supersede(addr, run_ts, reason)
         return len(retiring)
 
-    def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
+    def list_seeds(
+        self, model: Optional[str], tag: str, info: str
+    ) -> list[int]:
         """List S3 seeds whose runs survive."""
         if model is None:
             raise ValueError(
@@ -414,14 +450,21 @@ def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
 
     # Use configured region only for the configured bucket.
     results_config = load_study_config().results
-    config_region = results_config.region if bucket == results_config.bucket else None
+    config_region = (
+        results_config.region if bucket == results_config.bucket else None
+    )
     region = results_region() or config_region
     return S3ResultsStore(
-        bucket=bucket, base_prefix=base_prefix, experiment=experiment, region=region
+        bucket=bucket,
+        base_prefix=base_prefix,
+        experiment=experiment,
+        region=region,
     )
 
 
-def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> int:
+def sync_down(
+    results_dir: Path, tags: Mapping[str, str], prefix: str = ""
+) -> int:
     """Copy earliest surviving S3 runs into the local analysis layout.
 
     Selects as ``load_marks`` does, from one listing per model. Skips only matching single-part
@@ -473,9 +516,13 @@ def sync_down(results_dir: Path, tags: Mapping[str, str], prefix: str = "") -> i
                 continue
             # A multipart ETag contains "-", so it never equals a digest. Cache check, not
             # security; FIPS permits this flag.
-            if local_path.exists() and (etag or "").strip('"') == hashlib.md5(
-                local_path.read_bytes(), usedforsecurity=False
-            ).hexdigest():
+            if (
+                local_path.exists()
+                and (etag or "").strip('"')
+                == hashlib.md5(
+                    local_path.read_bytes(), usedforsecurity=False
+                ).hexdigest()
+            ):
                 skipped += 1
                 continue
             local_path.parent.mkdir(parents=True, exist_ok=True)

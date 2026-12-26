@@ -44,7 +44,9 @@ class HFTokenizer:
         self._tokenizer = tokenizer
 
     @classmethod
-    def from_repo(cls, repo_id: str, revision: str | None = None) -> "HFTokenizer":
+    def from_repo(
+        cls, repo_id: str, revision: str | None = None
+    ) -> "HFTokenizer":
         """Load ``repo_id``'s tokenizer from HuggingFace Hub.
 
         Disables embedded truncation and padding because they would miscount
@@ -74,7 +76,9 @@ class HFTokenizer:
                 filename="tokenizer.json",
                 revision=revision,
             )
-        except Exception as exc:  # noqa: BLE001 -- hub raises a wide family here
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 -- hub raises a wide family here
             raise RuntimeError(
                 f"could not fetch tokenizer.json from {repo_id!r}: "
                 f"{type(exc).__name__}: {exc}"
@@ -95,7 +99,8 @@ class HFTokenizer:
             One decoded string per id, special tokens included.
         """
         return [
-            self._tokenizer.decode([int(i)], skip_special_tokens=False) for i in ids
+            self._tokenizer.decode([int(i)], skip_special_tokens=False)
+            for i in ids
         ]
 
     def encode_ids(self, text: str) -> "list[int]":
@@ -117,7 +122,9 @@ class HFTokenizer:
             One ``(start, end)`` pair per id of ``encode_ids(text)``, in the
             same order.
         """
-        return list(self._tokenizer.encode(text, add_special_tokens=False).offsets)
+        return list(
+            self._tokenizer.encode(text, add_special_tokens=False).offsets
+        )
 
     def token_to_id(self, token: str) -> "int | None":
         """Return the id of the vocabulary entry ``token``, or None if absent.
@@ -152,7 +159,9 @@ def _pinned_revision(spec: Mapping[str, Any]) -> str | None:
     Raises:
         ValueError: The flag has no value.
     """
-    flag = parse_vllm_flags(spec.get("vllm_args", ())).get("--tokenizer-revision")
+    flag = parse_vllm_flags(spec.get("vllm_args", ())).get(
+        "--tokenizer-revision"
+    )
     if flag is not None and not flag.value:
         raise ValueError("--tokenizer-revision has no value")
     return flag.value if flag else None
@@ -178,7 +187,9 @@ def for_model(model: str) -> Tokenizer:
             "Tokenizer explicitly for models outside the spec table"
         )
     repo_id: str = spec.get("tokenizer_hf_id") or spec["hf_model_id"]
-    revision = _pinned_revision(spec) if repo_id == spec["hf_model_id"] else None
+    revision = (
+        _pinned_revision(spec) if repo_id == spec["hf_model_id"] else None
+    )
     if revision is None:
         raise ValueError(f"{model!r} pins no tokenizer revision for {repo_id}")
     logging.info(
@@ -270,7 +281,9 @@ def token_matched_noise_prompt(
             "strictly shorter than target_tokens -- does not hold here."
         )
 
-    pad_unit: str = unit if unit is not None else choose_whitespace_unit(tokenizer)
+    pad_unit: str = (
+        unit if unit is not None else choose_whitespace_unit(tokenizer)
+    )
 
     # Re-measure each estimate and bracket it to prevent merge-driven oscillation.
     n: int = target_tokens - base_tokens

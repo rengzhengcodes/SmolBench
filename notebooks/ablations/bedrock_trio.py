@@ -42,7 +42,12 @@ import requests
 
 from smolbench.deduction.horn import sweep
 from smolbench.deduction.horn.render import ALL_ARMS
-from smolbench.deduction.horn.stats import model_key, parse_rows, row_key, row_lines
+from smolbench.deduction.horn.stats import (
+    model_key,
+    parse_rows,
+    row_key,
+    row_lines,
+)
 from smolbench.common import Marks
 from smolbench.common.paths import parse_s3_uri
 from smolbench.io import objects
@@ -65,7 +70,9 @@ RESULTS_DIR = ABLATIONS_DIR / "results"
 RUNGS_DIR = ABLATIONS_DIR / "rungs"
 # Per-cell verdicts of the paper's Bedrock Horn cells and of the ablation arms ``rep`` and
 # ``tjunk`` cells (Converse API, us-east-2, 131,072-token output cap).
-ABLATION_CELLS = REPO_ROOT / "notebooks" / "deduction" / "ablations" / "bedrock_cells.csv"
+ABLATION_CELLS = (
+    REPO_ROOT / "notebooks" / "deduction" / "ablations" / "bedrock_cells.csv"
+)
 
 DEFAULT_REGION = "us-east-1"
 #: The three induction arms of the ICLR table (``zero`` is left out, as there).
@@ -103,7 +110,9 @@ LISTING_START = "Position 1: "
 #: listing lines never contain it, as labels are lowercase letters.
 QUESTION_START = "\nQuestion:"
 #: One rule line of a prompt (real or added), without its newline.
-_RULE_LINE = re.compile(r"^Every (\d+) positions write ([a-z]+)\.$", re.MULTILINE)
+_RULE_LINE = re.compile(
+    r"^Every (\d+) positions write ([a-z]+)\.$", re.MULTILINE
+)
 #: Between the real rules and the question of a ``related_intens`` prompt: added rule
 #: lines, then the whitespace pad. The pad's characters are those of the generator's
 #: pad units, so the pattern follows them if a unit is added.
@@ -222,7 +231,11 @@ def resolve_ids(
             # The probe is the access check: it reports the HTTP error body (such as
             # a 401 for a model not enabled on the account), which says more than
             # an absence from a listing that may not cover every path.
-            logging.warning("%s: %r not in GET /models; the probe will check it", key, model.bedrock_id)
+            logging.warning(
+                "%s: %r not in GET /models; the probe will check it",
+                key,
+                model.bedrock_id,
+            )
     return dict(trio)
 
 
@@ -241,7 +254,9 @@ def _env(**env: str) -> Iterator[None]:
                 os.environ[k] = v
 
 
-def use_model(model: BedrockModel, region: str) -> contextlib.AbstractContextManager:
+def use_model(
+    model: BedrockModel, region: str
+) -> contextlib.AbstractContextManager:
     """Route ``smolbench.serving.provider`` calls to this model on bedrock-mantle.
 
     ``serving.bedrock`` reads these environment variables on each request, so the roster key
@@ -272,7 +287,9 @@ def reasoned(reasoning: Optional[str]) -> bool:
     return bool(reasoning and reasoning.strip())
 
 
-def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> dict:
+def probe(
+    model: BedrockModel, region: str, extra_args: dict, seed: int = 0
+) -> dict:
     """Send one short request and report whether it was reasoned.
 
     Args:
@@ -287,7 +304,9 @@ def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> 
     Raises:
         requests.exceptions.RequestException: If the request failed otherwise.
     """
-    from smolbench.serving import provider  # pylint: disable=import-outside-toplevel
+    from smolbench.serving import (
+        provider,
+    )  # pylint: disable=import-outside-toplevel
 
     with use_model(model, region):
         try:
@@ -295,7 +314,8 @@ def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> 
                 "What is 17 * 23? Answer with the integer only.",
                 model.key,
                 seed,
-                extra_args={"max_completion_tokens": PROBE_MAX_TOKENS} | extra_args,
+                extra_args={"max_completion_tokens": PROBE_MAX_TOKENS}
+                | extra_args,
                 request_timeout=600,
                 max_retries=2,
             )
@@ -304,7 +324,11 @@ def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> 
             # or a rejected token does not.
             if err.response.status_code not in (400, 422):
                 raise
-            return {"ok": False, "reasoned": False, "error": f"{type(err).__name__}: {err}"[:600]}
+            return {
+                "ok": False,
+                "reasoned": False,
+                "error": f"{type(err).__name__}: {err}"[:600],
+            }
     return {
         "ok": True,
         "reasoned": reasoned(result.reasoning),
@@ -315,7 +339,9 @@ def probe(model: BedrockModel, region: str, extra_args: dict, seed: int = 0) -> 
     }
 
 
-def pick_reasoning_args(model: BedrockModel, region: str) -> tuple[dict, list[dict]]:
+def pick_reasoning_args(
+    model: BedrockModel, region: str
+) -> tuple[dict, list[dict]]:
     """Return the first of the model's reasoning candidates that yields a reasoned answer.
 
     Returns:
@@ -352,7 +378,9 @@ def check_bucket(s3_uri: str) -> None:
         ValueError: If ``s3_uri`` is malformed.
     """
     bucket, base = parse_s3_uri(s3_uri)
-    err = objects.listing_error(bucket, f"{base}/" if base else "", RESULTS_S3_REGION)
+    err = objects.listing_error(
+        bucket, f"{base}/" if base else "", RESULTS_S3_REGION
+    )
     if err is not None:
         raise RuntimeError(
             f"cannot list {s3_uri} in {RESULTS_S3_REGION}: {type(err).__name__}: {err}. "
@@ -379,7 +407,12 @@ def push_file(path: Path, s3_uri: str, rel_key: str) -> str:
         raise ValueError("rel_key must not be empty")
     bucket, base = parse_s3_uri(s3_uri)
     key = posixpath.join(base, rel_key.strip("/"))
-    objects.put_new(objects.fresh_client(RESULTS_S3_REGION), bucket, key, Path(path).read_bytes())
+    objects.put_new(
+        objects.fresh_client(RESULTS_S3_REGION),
+        bucket,
+        key,
+        Path(path).read_bytes(),
+    )
     return key
 
 
@@ -403,15 +436,24 @@ class ReproLayoutStore(ResultsStore):
     def _runs(self, addr: ReplicateAddress) -> list[Path]:
         if addr.model is None:
             return []
-        return sorted(self._seed_dir(addr.model, addr.seed).glob(f"{addr.info}--*.yaml"))
+        return sorted(
+            self._seed_dir(addr.model, addr.seed).glob(f"{addr.info}--*.yaml")
+        )
 
     def exists(self, addr: ReplicateAddress) -> bool:
         return bool(self._runs(addr))
 
-    def dump_marks(self, marks: Marks, addr: ReplicateAddress, run_ts: datetime) -> None:
+    def dump_marks(
+        self, marks: Marks, addr: ReplicateAddress, run_ts: datetime
+    ) -> None:
         if addr.model is None:
-            raise ValueError(f"refusing to write {addr!r}: the layout is keyed by model")
-        path = self._seed_dir(addr.model, addr.seed) / f"{addr.info}--{format_run_ts(run_ts)}.yaml"
+            raise ValueError(
+                f"refusing to write {addr!r}: the layout is keyed by model"
+            )
+        path = (
+            self._seed_dir(addr.model, addr.seed)
+            / f"{addr.info}--{format_run_ts(run_ts)}.yaml"
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(marks_to_yaml(marks), encoding="utf-8")
 
@@ -421,7 +463,9 @@ class ReproLayoutStore(ResultsStore):
             raise FileNotFoundError(f"no run for {addr!r} under {self.root}")
         return marks_from_yaml(runs[0].read_text(encoding="utf-8"))
 
-    def list_seeds(self, model: Optional[str], tag: str, info: str) -> list[int]:
+    def list_seeds(
+        self, model: Optional[str], tag: str, info: str
+    ) -> list[int]:
         if model is None:
             return []
         base = self.root / "induction" / model
@@ -432,7 +476,9 @@ class ReproLayoutStore(ResultsStore):
         )
 
     def supersede_all(self, addr: ReplicateAddress, reason: str) -> int:
-        raise NotImplementedError("re-collection is not supported here; delete the files")
+        raise NotImplementedError(
+            "re-collection is not supported here; delete the files"
+        )
 
     def describe(self) -> str:
         return f"local {self.root}/induction"
@@ -475,7 +521,9 @@ def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
     )
 
     rs = load_run_study()
-    return rs.make_quizzes(seed, model, conditions={**rs.CONDITIONS, **ABLATION_CONDITIONS})
+    return rs.make_quizzes(
+        seed, model, conditions={**rs.CONDITIONS, **ABLATION_CONDITIONS}
+    )
 
 
 def induction_harness(
@@ -521,7 +569,10 @@ def induction_harness(
     else:
         bucket, base = parse_s3_uri(s3_uri)
         harness.__dict__["store"] = S3ResultsStore(
-            bucket, base_prefix=base, experiment="induction", region=RESULTS_S3_REGION
+            bucket,
+            base_prefix=base,
+            experiment="induction",
+            region=RESULTS_S3_REGION,
         )
     return harness
 
@@ -557,9 +608,15 @@ def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR) -> int:
 
     def dest_of(key: str) -> Optional[Path]:
         rest = key[len(root) :]
-        return results_dir / "induction" / "induction" / rest if _INDUCTION_KEY.fullmatch(rest) else None
+        return (
+            results_dir / "induction" / "induction" / rest
+            if _INDUCTION_KEY.fullmatch(rest)
+            else None
+        )
 
-    return objects.mirror_objects(objects.fresh_client(RESULTS_S3_REGION), bucket, root, dest_of)[0]
+    return objects.mirror_objects(
+        objects.fresh_client(RESULTS_S3_REGION), bucket, root, dest_of
+    )[0]
 
 
 def induction_budget(key: str) -> int:
@@ -574,7 +631,11 @@ def induction_budget(key: str) -> int:
 
 
 def run_induction(
-    harness, model: BedrockModel, region: str, reasoning_args: dict, max_parallel: int = 8
+    harness,
+    model: BedrockModel,
+    region: str,
+    reasoning_args: dict,
+    max_parallel: int = 8,
 ) -> None:
     """Collect every outstanding induction replicate of one model.
 
@@ -602,16 +663,28 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
     Returns:
         Mapping of arm name to its 9 ``marks[i].query`` strings (empty if absent).
     """
-    from smolbench.induction import repro  # pylint: disable=import-outside-toplevel
+    from smolbench.induction import (
+        repro,
+    )  # pylint: disable=import-outside-toplevel
 
     proto = repro.load_protocol()
     s3 = repro.s3_client(proto["bucket"], proto["region"])
     prefix = f"{proto['prefix']}/{key}/seed={seed}/"
-    keys = [o["Key"] for o in s3.list_objects_v2(Bucket=proto["bucket"], Prefix=prefix).get("Contents", [])]
+    keys = [
+        o["Key"]
+        for o in s3.list_objects_v2(Bucket=proto["bucket"], Prefix=prefix).get(
+            "Contents", []
+        )
+    ]
     out: dict[str, list[str]] = {}
     # The ablation arm has no released counterpart.
     for arm in INDUCTION_PAPER_ARMS:
-        runs = sorted(k for k in keys if k.rsplit("/", 1)[1].startswith(f"{arm}--") and k.endswith(".yaml"))
+        runs = sorted(
+            k
+            for k in keys
+            if k.rsplit("/", 1)[1].startswith(f"{arm}--")
+            and k.endswith(".yaml")
+        )
         if not runs:
             continue
         body = s3.get_object(Bucket=proto["bucket"], Key=runs[0])["Body"].read()
@@ -627,7 +700,9 @@ def _need(ok: object, problem: str) -> None:
 
 
 def check_induction_prompts(
-    mine: Mapping[str, Sequence[Any]], released: Mapping[str, Sequence[str]], tokenizer: Any
+    mine: Mapping[str, Sequence[Any]],
+    released: Mapping[str, Sequence[str]],
+    tokenizer: Any,
 ) -> list[dict]:
     """Check this branch's induction prompts against the released ICLR prompts.
 
@@ -663,11 +738,17 @@ def check_induction_prompts(
         if arm != "noise_intens":
             _need(released.get(arm), f"{arm}: the released file has no prompts")
             n_mine, n_released = len(mine[arm]), len(released[arm])
-            _need(n_mine == n_released, f"{arm}: {n_mine} prompts, released {n_released}")
+            _need(
+                n_mine == n_released,
+                f"{arm}: {n_mine} prompts, released {n_released}",
+            )
     for i, (intens, extens, noise) in enumerate(
         zip(mine["intens"], mine["extens"], mine["noise_intens"], strict=True)
     ):
-        _need(intens.prompt == released["intens"][i], f"intens[{i}]: differs from the released prompt")
+        _need(
+            intens.prompt == released["intens"][i],
+            f"intens[{i}]: differs from the released prompt",
+        )
         # ``intens`` is template head + rules + tail, the released ``extens``
         # head + listing + tail. Both ends of the rules are located by the
         # template's own text, not by comparing common prefix and suffix: rules
@@ -695,10 +776,20 @@ def check_induction_prompts(
             extens.prompt == expected,
             f"extens[{i}]: not the released prompt with the intens prompt's rules block inserted before the listing",
         )
-        same_count = tokenizer.count(noise.prompt) == tokenizer.count(extens.prompt)
-        _need(same_count, f"noise_intens[{i}]: token count differs from the extens prompt's")
-    _need(mine.get("related_intens"), "related_intens: no prompts of this branch to check")
-    return check_related_prompts(mine["intens"], mine["extens"], mine["related_intens"], tokenizer)
+        same_count = tokenizer.count(noise.prompt) == tokenizer.count(
+            extens.prompt
+        )
+        _need(
+            same_count,
+            f"noise_intens[{i}]: token count differs from the extens prompt's",
+        )
+    _need(
+        mine.get("related_intens"),
+        "related_intens: no prompts of this branch to check",
+    )
+    return check_related_prompts(
+        mine["intens"], mine["extens"], mine["related_intens"], tokenizer
+    )
 
 
 def _permitted_labels(length: int, real_labels: Sequence[str]) -> int:
@@ -716,7 +807,10 @@ def _permitted_labels(length: int, real_labels: Sequence[str]) -> int:
 
 
 def check_related_prompts(
-    intens: Sequence[Any], extens: Sequence[Any], related: Sequence[Any], tokenizer: Any
+    intens: Sequence[Any],
+    extens: Sequence[Any],
+    related: Sequence[Any],
+    tokenizer: Any,
 ) -> list[dict]:
     """Check the ``related_intens`` prompts of one replicate from their text alone.
 
@@ -766,29 +860,50 @@ def check_related_prompts(
         tag = f"related_intens[{i}]: "
         base_text, rel_text = base.prompt, rel.prompt
         q = base_text.find(QUESTION_START)
-        _need(q >= 0, f"{tag}the intens prompt has no question text ({QUESTION_START!r})")
+        _need(
+            q >= 0,
+            f"{tag}the intens prompt has no question text ({QUESTION_START!r})",
+        )
         head = base_text[:q]
         real = _RULE_LINE.findall(head)
         _need(real, f"{tag}no rules in the intens prompt's head")
         real_labels = [label for _k, label in real]
         real_periods = {int(k) for k, _label in real}
         base_len = len(real_labels[0])
-        _need(len(set(map(len, real_labels))) == 1, f"{tag}the real rules' labels differ in length")
-        _need(rel_text.startswith(head), f"{tag}does not start with the intens prompt's rules")
+        _need(
+            len(set(map(len, real_labels))) == 1,
+            f"{tag}the real rules' labels differ in length",
+        )
+        _need(
+            rel_text.startswith(head),
+            f"{tag}does not start with the intens prompt's rules",
+        )
         t = rel_text.rfind(QUESTION_START)
-        _need(t >= 0 and rel_text[t:] == base_text[q:], f"{tag}question text differs from the intens prompt's")
+        _need(
+            t >= 0 and rel_text[t:] == base_text[q:],
+            f"{tag}question text differs from the intens prompt's",
+        )
         middle = _RELATED_MIDDLE.fullmatch(rel_text, len(head), t)
-        _need(middle is not None, f"{tag}between the rules and the question is neither rule lines nor whitespace")
+        _need(
+            middle is not None,
+            f"{tag}between the rules and the question is neither rule lines nor whitespace",
+        )
         added = middle.group(1)
         pairs = [(int(k), label) for k, label in _RULE_LINE.findall(added)]
         for k, label in pairs:
-            _need(k in real_periods, f"{tag}period {k} is not a real period {sorted(real_periods)}")
             _need(
-                len(label) >= base_len and not any(r in label or label in r for r in real_labels),
+                k in real_periods,
+                f"{tag}period {k} is not a real period {sorted(real_periods)}",
+            )
+            _need(
+                len(label) >= base_len
+                and not any(r in label or label in r for r in real_labels),
                 f"{tag}label {label!r} is shorter than the real labels, or is a real "
                 "label, or contains or is contained in one",
             )
-        dup = next((p for p, n in collections.Counter(pairs).items() if n > 1), None)
+        dup = next(
+            (p for p, n in collections.Counter(pairs).items() if n > 1), None
+        )
         _need(dup is None, f"{tag}pair {dup} repeats")
         lengths = [len(label) for _k, label in pairs]
         for before, after in zip(lengths, lengths[1:]):
@@ -817,12 +932,19 @@ def check_related_prompts(
         )
     # Phase 3: token count of the extens prompt, and a pad that is under a few lines.
     report = []
-    for i, (ext, rel, (head, t, added, real)) in enumerate(zip(extens, related, parsed)):
+    for i, (ext, rel, (head, t, added, real)) in enumerate(
+        zip(extens, related, parsed)
+    ):
         tag = f"related_intens[{i}]: "
         rel_text = rel.prompt
         total, target = tokenizer.count(rel_text), tokenizer.count(ext.prompt)
-        _need(total == target, f"{tag}token count {total} differs from the extens prompt's {target}")
-        pad_tokens = total - tokenizer.count(rel_text[: len(head)] + added + rel_text[t:])
+        _need(
+            total == target,
+            f"{tag}token count {total} differs from the extens prompt's {target}",
+        )
+        pad_tokens = total - tokenizer.count(
+            rel_text[: len(head)] + added + rel_text[t:]
+        )
         lines = [f"Every {k} positions write {label}.\n" for k, label in real]
         lines += added.splitlines(keepends=True)
         line_tokens = max(tokenizer.count(line) for line in lines)
@@ -830,20 +952,28 @@ def check_related_prompts(
             pad_tokens <= _MAX_PAD_LINES * line_tokens,
             f"{tag}leftover whitespace of {pad_tokens} tokens exceeds {_MAX_PAD_LINES} lines of {line_tokens} tokens",
         )
-        report.append({"added_lines": len(added.splitlines()), "pad_tokens": pad_tokens})
+        report.append(
+            {"added_lines": len(added.splitlines()), "pad_tokens": pad_tokens}
+        )
     return report
 
 
-def induction_reasoning_report(results_dir: Path = RESULTS_DIR) -> dict[tuple[str, str], dict]:
+def induction_reasoning_report(
+    results_dir: Path = RESULTS_DIR,
+) -> dict[tuple[str, str], dict]:
     """Return per-(model, arm) counts of replicates, marks, reasoning, scores, and compliance.
 
     Reads ``results_dir/induction`` and counts ``replicates``, ``marks``, ``unreasoned``,
     ``null_score``, ``empty_response`` (reasoned but blank response), and
     ``compliance:<value>``.
     """
-    from smolbench.induction import repro  # pylint: disable=import-outside-toplevel
+    from smolbench.induction import (
+        repro,
+    )  # pylint: disable=import-outside-toplevel
 
-    out: dict[tuple[str, str], dict] = collections.defaultdict(collections.Counter)
+    out: dict[tuple[str, str], dict] = collections.defaultdict(
+        collections.Counter
+    )
     runs = repro.select_runs(results_dir / "induction", INDUCTION_ARMS)
     for (model, _seed, arm), path in sorted(runs.items()):
         marks = yaml_loads(path.read_text(encoding="utf-8"))["marks"]
@@ -854,7 +984,9 @@ def induction_reasoning_report(results_dir: Path = RESULTS_DIR) -> dict[tuple[st
         c["null_score"] += sum(m.get("score") is None for m in marks)
         # An answer left in the reasoning channel: reasoning came back, the response is empty.
         c["empty_response"] += sum(
-            reasoned(m.get("reasoning")) and not (m.get("response") or "").strip() for m in marks
+            reasoned(m.get("reasoning"))
+            and not (m.get("response") or "").strip()
+            for m in marks
         )
         for m in marks:
             c[f"compliance:{m.get('compliance')}"] += 1
@@ -866,13 +998,18 @@ def induction_reasoning_report(results_dir: Path = RESULTS_DIR) -> dict[tuple[st
 
 def horn_m(key: str) -> int:
     """Return the model's ICLR chain length."""
-    from smolbench.deduction.horn import repro  # pylint: disable=import-outside-toplevel
+    from smolbench.deduction.horn import (
+        repro,
+    )  # pylint: disable=import-outside-toplevel
 
     return int(repro.model_entry(key)["m"])
 
 
 def render_horn_rung(
-    m: int, seeds: Sequence[int], rungs_dir: Path = RUNGS_DIR, arms: Sequence[str] = HORN_ARMS
+    m: int,
+    seeds: Sequence[int],
+    rungs_dir: Path = RUNGS_DIR,
+    arms: Sequence[str] = HORN_ARMS,
 ) -> Path:
     """Render rung ``m<m>`` for ``seeds`` and ``arms`` and verify it against ICLR digests.
 
@@ -896,8 +1033,12 @@ def render_horn_rung(
         RuntimeError: If a seed differs from the ICLR rung (including an unpinned ``m``, as
             in ``repro.verify_rung``).
     """
-    from smolbench.deduction.horn import render as horn_render  # pylint: disable=import-outside-toplevel
-    from smolbench.deduction.horn import repro  # pylint: disable=import-outside-toplevel
+    from smolbench.deduction.horn import (
+        render as horn_render,
+    )  # pylint: disable=import-outside-toplevel
+    from smolbench.deduction.horn import (
+        repro,
+    )  # pylint: disable=import-outside-toplevel
 
     for arm in arms:
         horn_render.check_arm(arm)
@@ -907,7 +1048,9 @@ def render_horn_rung(
     repro.render_rung(rung, m, list(seeds), arms, keep_existing=True)
     problems = repro.verify_rung(rung, m, list(seeds))
     if problems:
-        raise RuntimeError(f"rung m{m} differs from the ICLR rung: {problems[:5]}")
+        raise RuntimeError(
+            f"rung m{m} differs from the ICLR rung: {problems[:5]}"
+        )
     return rung
 
 
@@ -915,7 +1058,9 @@ def render_horn_rung(
 HORN_LABEL = re.compile(r"[A-Za-z0-9._-]+")
 
 
-def horn_rows_path(key: str, results_dir: Path = RESULTS_DIR, label: Optional[str] = None) -> Path:
+def horn_rows_path(
+    key: str, results_dir: Path = RESULTS_DIR, label: Optional[str] = None
+) -> Path:
     """Return the rows file path for one model, or a labelled working copy of it.
 
     Reports read ``horn/<key>.jsonl``. With ``label``, returns ``horn/<key>--<label>.jsonl``
@@ -941,7 +1086,9 @@ def horn_rows_path(key: str, results_dir: Path = RESULTS_DIR, label: Optional[st
     if label is None:
         return results_dir / "horn" / f"{key}.jsonl"
     if not HORN_LABEL.fullmatch(label):
-        raise ValueError(f"rows label must be non-empty and use only A-Za-z0-9._-, got {label!r}")
+        raise ValueError(
+            f"rows label must be non-empty and use only A-Za-z0-9._-, got {label!r}"
+        )
     return results_dir / "horn" / f"{key}--{label}.jsonl"
 
 
@@ -969,13 +1116,21 @@ def _horn_parts(client: Any, bucket: str, prefix: str) -> list[str]:
 def _open_horn_prefix(s3_uri: str, key: str) -> tuple[Any, str, str]:
     """Return a new S3 client, the bucket and the key prefix of one model's row parts."""
     bucket, base = parse_s3_uri(s3_uri)
-    return objects.fresh_client(RESULTS_S3_REGION), bucket, posixpath.join(base, "deduction", "horn", key.strip("/"), "")
+    return (
+        objects.fresh_client(RESULTS_S3_REGION),
+        bucket,
+        posixpath.join(base, "deduction", "horn", key.strip("/"), ""),
+    )
 
 
 def _remote_horn_lines(client: Any, bucket: str, prefix: str) -> Iterator[str]:
     """Yield every row line under ``prefix``, in part-key and line order."""
     for part in _horn_parts(client, bucket, prefix):
-        yield from row_lines(client.get_object(Bucket=bucket, Key=part)["Body"].read().decode("utf-8"))
+        yield from row_lines(
+            client.get_object(Bucket=bucket, Key=part)["Body"]
+            .read()
+            .decode("utf-8")
+        )
 
 
 def _local_text(out: Path) -> str:
@@ -983,7 +1138,13 @@ def _local_text(out: Path) -> str:
     return out.read_bytes().decode("utf-8") if out.exists() else ""
 
 
-def pull_horn_rows(key: str, s3_uri: str, results_dir: Path = RESULTS_DIR, *, out: Optional[Path] = None) -> int:
+def pull_horn_rows(
+    key: str,
+    s3_uri: str,
+    results_dir: Path = RESULTS_DIR,
+    *,
+    out: Optional[Path] = None,
+) -> int:
     """Append the bucket's rows of one model to the local rows file.
 
     Downloads every part under ``<prefix>/deduction/horn/<key>/`` in key order (cost grows
@@ -1010,7 +1171,12 @@ def pull_horn_rows(key: str, s3_uri: str, results_dir: Path = RESULTS_DIR, *, ou
     if new:
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("ab") as fh:
-            fh.write((("\n" if text and not text.endswith("\n") else "") + "".join(f"{x}\n" for x in new)).encode())
+            fh.write(
+                (
+                    ("\n" if text and not text.endswith("\n") else "")
+                    + "".join(f"{x}\n" for x in new)
+                ).encode()
+            )
     return len(new)
 
 
@@ -1038,14 +1204,23 @@ def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
     # dict.fromkeys: each missing line once, in file order.
     text = out.read_bytes().decode("utf-8")
     whole = text if text.endswith("\n") else text[: text.rfind("\n") + 1]
-    new = [line for line in dict.fromkeys(row_lines(whole)) if line not in remote]
+    new = [
+        line for line in dict.fromkeys(row_lines(whole)) if line not in remote
+    ]
     if not new:
         return None
     when = utcnow()
-    while objects.key_exists(client, bucket, f"{prefix}rows--{format_run_ts(when)}.jsonl"):
+    while objects.key_exists(
+        client, bucket, f"{prefix}rows--{format_run_ts(when)}.jsonl"
+    ):
         when += timedelta(seconds=1)
     part = f"{prefix}rows--{format_run_ts(when)}.jsonl"
-    objects.put_new(client, bucket, part, "".join(f"{line}\n" for line in new).encode("utf-8"))
+    objects.put_new(
+        client,
+        bucket,
+        part,
+        "".join(f"{line}\n" for line in new).encode("utf-8"),
+    )
     return part
 
 
@@ -1121,9 +1296,15 @@ class _Ramp:
         """Return seconds until the limit next doubles, or ``None`` at ``ceiling``."""
         if self.limit() >= self.ceiling:
             return None
-        return self.interval_s - (_ramp_clock() - self._t0) % self.interval_s + self._SLACK_S
+        return (
+            self.interval_s
+            - (_ramp_clock() - self._t0) % self.interval_s
+            + self._SLACK_S
+        )
 
-    def acquire(self, stop: threading.Event, deadline: Optional[datetime]) -> bool:
+    def acquire(
+        self, stop: threading.Event, deadline: Optional[datetime]
+    ) -> bool:
         """Wait for a free slot and take it.
 
         Returns:
@@ -1132,12 +1313,18 @@ class _Ramp:
         """
         with self._cond:
             while True:
-                if stop.is_set() or (deadline is not None and utcnow() >= deadline):
+                if stop.is_set() or (
+                    deadline is not None and utcnow() >= deadline
+                ):
                     return False
                 if self._running < self.limit():
                     self._running += 1
                     return True
-                sleeps = [] if deadline is None else [(deadline - utcnow()).total_seconds()]
+                sleeps = (
+                    []
+                    if deadline is None
+                    else [(deadline - utcnow()).total_seconds()]
+                )
                 step = self._seconds_to_next_step()
                 if step is not None:
                     sleeps.append(step)
@@ -1234,26 +1421,35 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
     if push_every < 1:
         raise ValueError(f"push_every must be >= 1, got {push_every}")
     if max_consecutive_failures < 0:
-        raise ValueError(f"max_consecutive_failures must be >= 0, got {max_consecutive_failures}")
+        raise ValueError(
+            f"max_consecutive_failures must be >= 0, got {max_consecutive_failures}"
+        )
     if deadline is not None and deadline.utcoffset() is None:
         # A naive deadline would raise a TypeError in a worker thread at the first compare.
         raise ValueError(f"deadline must be timezone-aware, got {deadline!r}")
     wanted = None if rep_indices is None else set(rep_indices)
     if wanted is not None and not wanted <= set(range(reps)):
         outside = sorted(wanted - set(range(reps)))
-        raise ValueError(f"rep_indices must lie in range({reps}), got {outside} outside it")
+        raise ValueError(
+            f"rep_indices must lie in range({reps}), got {outside} outside it"
+        )
     if ramp_start is not None:
         if not 1 <= ramp_start <= concurrency:
-            raise ValueError(f"ramp_start must be between 1 and concurrency ({concurrency}), got {ramp_start}")
+            raise ValueError(
+                f"ramp_start must be between 1 and concurrency ({concurrency}), got {ramp_start}"
+            )
         if not 0 < ramp_minutes < float("inf"):
-            raise ValueError(f"ramp_minutes must be positive and finite, got {ramp_minutes}")
+            raise ValueError(
+                f"ramp_minutes must be positive and finite, got {ramp_minutes}"
+            )
     push_errors = objects.aws_errors()
     out = out or horn_rows_path(model.key)
     out.parent.mkdir(parents=True, exist_ok=True)
     st = sweep.Settings(
         model=model.bedrock_id,
         spec_key=model.key,
-        extra_args={"max_tokens": max_tokens, "temperature": HORN_TEMPERATURE} | reasoning_args,
+        extra_args={"max_tokens": max_tokens, "temperature": HORN_TEMPERATURE}
+        | reasoning_args,
         context_length=HORN_CONTEXT_LENGTH,
         scoring=HORN_SCORING,
         timeout=max(900, max_tokens // 10),
@@ -1279,7 +1475,9 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
             pull_horn_rows(model.key, s3_uri, out=out)
         done = sweep.done_keys(out)
         # Each arm once: a repeated arm would run and bill every cell twice.
-        cells = sweep.cells_in(rung, list(dict.fromkeys(arms)), list(seeds), reps)
+        cells = sweep.cells_in(
+            rung, list(dict.fromkeys(arms)), list(seeds), reps
+        )
         if wanted is not None:
             cells = [c for c in cells if c.rep in wanted]
         todo = [c for c in cells if (st.model,) + c.key not in done]
@@ -1314,7 +1512,9 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
             if ramp is None:
                 return sweep.run_cell(client, cell, st)
             if not ramp.acquire(stop, deadline):
-                return None  # the stop flag or the deadline came while it waited
+                return (
+                    None  # the stop flag or the deadline came while it waited
+                )
             try:
                 return sweep.run_cell(client, cell, st)
             finally:
@@ -1322,7 +1522,10 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
 
         stopped: Optional[str] = None
         missing: Optional[OSError] = None
-        with _env(HORN_STREAM_COMPLETIONS="1"), ThreadPoolExecutor(concurrency) as pool:
+        with (
+            _env(HORN_STREAM_COMPLETIONS="1"),
+            ThreadPoolExecutor(concurrency) as pool,
+        ):
             futs = [pool.submit(start_cell, c) for c in todo]
             kept: set = set()
             unpushed = 0
@@ -1350,7 +1553,10 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                         failures += 1
                     else:
                         failures = 0
-                    if max_consecutive_failures and failures >= max_consecutive_failures:
+                    if (
+                        max_consecutive_failures
+                        and failures >= max_consecutive_failures
+                    ):
                         # Workers may pick a cell before the cancel below; the flag stops them.
                         halt()
                         stopped = (
@@ -1364,7 +1570,9 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                             push_horn_rows(model.key, s3_uri, out=out)
                             unpushed = 0
                         except push_errors as err:
-                            print(f"{model.key}: periodic push failed, continuing: {err}")
+                            print(
+                                f"{model.key}: periodic push failed, continuing: {err}"
+                            )
             finally:
                 # Cells that have not started are dropped, so an interrupt does not bill
                 # the rest of the queue. Cells already running are billed either way, so
@@ -1378,8 +1586,12 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                         continue
                     try:
                         keep(fut)
-                    except Exception as err:  # pylint: disable=broad-exception-caught
-                        print(f"{model.key}: a running cell left no row: {err!r}")
+                    except (
+                        Exception
+                    ) as err:  # pylint: disable=broad-exception-caught
+                        print(
+                            f"{model.key}: a running cell left no row: {err!r}"
+                        )
                 if s3_uri is not None:
                     try:
                         push_horn_rows(model.key, s3_uri, out=out)
@@ -1388,7 +1600,9 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                         # push fails with them. The stop is the error to report.
                         if not stopped:
                             raise
-                        print(f"{model.key}: final push failed, the rows are in {out}: {err}")
+                        print(
+                            f"{model.key}: final push failed, the rows are in {out}: {err}"
+                        )
                     except OSError as err:
                         if err.filename != str(out) or out.exists():
                             raise
@@ -1408,10 +1622,20 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                 print(f"{model.key}: could not count duplicate rows: {err}")
         # Every future is done here (the pool has shut down); a cell that returned
         # ``None`` or was cancelled never started.
-        unstarted = sum(1 for f in futs if f.cancelled() or (not f.exception() and f.result() is None))
+        unstarted = sum(
+            1
+            for f in futs
+            if f.cancelled() or (not f.exception() and f.result() is None)
+        )
         if unstarted:
-            why = "stopped after consecutive failures" if stopped else "deadline passed"
-            print(f"{model.key}: {unstarted} of {len(todo)} cells left unstarted ({why})")
+            why = (
+                "stopped after consecutive failures"
+                if stopped
+                else "deadline passed"
+            )
+            print(
+                f"{model.key}: {unstarted} of {len(todo)} cells left unstarted ({why})"
+            )
         if stopped:
             raise HornRunStopped(stopped)
         if missing is not None:
@@ -1425,7 +1649,9 @@ def horn_breakdown(paths: Sequence[Path]) -> dict[tuple[str, str], dict]:
     Finish reasons and unreasoned counts exclude rows with verdict ``"exception"``.
     Malformed JSON lines are skipped.
     """
-    out: dict[tuple[str, str], dict] = collections.defaultdict(collections.Counter)
+    out: dict[tuple[str, str], dict] = collections.defaultdict(
+        collections.Counter
+    )
     for path in paths:
         for r in parse_rows(row_lines(Path(path).read_text(encoding="utf-8"))):
             c = out[(model_key(r), r["arm"])]
@@ -1455,12 +1681,18 @@ def horn_reference(
         ``tokens_median``, and ``tokens_max``.
     """
     wanted = set(keys)
-    cells: dict[tuple[str, str], list[tuple[bool, int, int]]] = collections.defaultdict(list)
+    cells: dict[tuple[str, str], list[tuple[bool, int, int]]] = (
+        collections.defaultdict(list)
+    )
     with Path(path).open(newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh):
             if r["model"] in wanted:
                 cells[(r["model"], r["arm"])].append(
-                    (r["verdict"] == "success", int(r["completion_tokens"]), int(r["m"]))
+                    (
+                        r["verdict"] == "success",
+                        int(r["completion_tokens"]),
+                        int(r["m"]),
+                    )
                 )
     out = {}
     for (key, arm), rows in cells.items():

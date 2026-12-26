@@ -61,6 +61,7 @@ WATCHDOG_PY: str = _asset("watchdog.py.txt")
 # to its delimiter, which keeps render_user_data's truncation guard simple.
 USER_DATA_TEMPLATE: str = _asset("user_data.sh")
 
+
 def render_user_data(
     control_token: str,
     vllm_api_key: str,
@@ -101,9 +102,14 @@ def render_user_data(
             script (truncating the heredoc early), or an ``@@...@@`` marker
             survives.
     """
-    for payload, delimiter in ((AGENT_PY, "AGENT_EOF"), (WATCHDOG_PY, "WATCHDOG_EOF")):
+    for payload, delimiter in (
+        (AGENT_PY, "AGENT_EOF"),
+        (WATCHDOG_PY, "WATCHDOG_EOF"),
+    ):
         # A heredoc terminates at its delimiter, so a script must not contain one.
-        assert delimiter not in payload, f"{delimiter} must not appear in the embedded script"
+        assert (
+            delimiter not in payload
+        ), f"{delimiter} must not appear in the embedded script"
     rendered = USER_DATA_TEMPLATE
     for marker, value in (
         ("@@MAX_LIFETIME_MIN@@", str(max_lifetime_min)),
@@ -139,7 +145,9 @@ def pack_user_data(rendered: str) -> bytes:
         AssertionError: The compressed result is >= 16 KB.
     """
     packed = gzip.compress(rendered.encode(), mtime=0)
-    assert len(packed) < 16384, f"compressed user-data too large: {len(packed)} bytes"
+    assert (
+        len(packed) < 16384
+    ), f"compressed user-data too large: {len(packed)} bytes"
     return packed
 
 

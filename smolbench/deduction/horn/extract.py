@@ -54,7 +54,9 @@ def final_proof_block(text: str, scoring: str = DEFAULT_SCORING) -> str:
         ValueError: If `scoring` is not in `SCORING_MODES`.
     """
     if scoring not in SCORING_MODES:
-        raise ValueError(f"unknown scoring mode {scoring!r}; expected one of {SCORING_MODES}")
+        raise ValueError(
+            f"unknown scoring mode {scoring!r}; expected one of {SCORING_MODES}"
+        )
     block: list[str] = []
     fences = 0
     lines = (line.strip() for line in reversed(text.rstrip().splitlines()))

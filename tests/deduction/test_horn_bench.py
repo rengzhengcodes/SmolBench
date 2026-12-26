@@ -1,13 +1,24 @@
 # pylint: disable=redefined-outer-name
 """Generator invariants, certificates, checker behaviour and arm matching."""
+
 import json
 import subprocess
 import sys
 
 import pytest
 
-from smolbench.deduction.horn.checker import certify, closure, designed_proof, parse, verify
-from smolbench.deduction.horn.cli import build_theory, main as cli_main, write_seed
+from smolbench.deduction.horn.checker import (
+    certify,
+    closure,
+    designed_proof,
+    parse,
+    verify,
+)
+from smolbench.deduction.horn.cli import (
+    build_theory,
+    main as cli_main,
+    write_seed,
+)
 from smolbench.deduction.horn.render import (
     ALL_ARMS,
     ARMS,
@@ -29,42 +40,67 @@ def tok() -> Tokenizer:
 
 
 def _step(rule: dict, c: str) -> str:
-    return f"derive {rule['head']}({c}) from " + ", ".join(f"{b}({c})" for b in rule["body"])
+    return f"derive {rule['head']}({c}) from " + ", ".join(
+        f"{b}({c})" for b in rule["body"]
+    )
 
 
 @pytest.mark.parametrize("seed", range(6))
 def test_theory_invariants(seed):
     th = generate(seed, m=3, height=3, n_extra=30)
     assert generate(seed, m=3, height=3, n_extra=30).to_json() == th.to_json()
-    assert generate(seed + 1, m=3, height=3, n_extra=30).to_json() != th.to_json()
+    assert (
+        generate(seed + 1, m=3, height=3, n_extra=30).to_json() != th.to_json()
+    )
     rules = list(th.rules.values())
-    assert th.constant not in {name for r in rules for name in (r.head, *r.body)}
+    assert th.constant not in {
+        name for r in rules for name in (r.head, *r.body)
+    }
     assert all(1 <= len(set(r.body)) == len(r.body) <= 2 for r in rules)
     assert len({(r.head, frozenset(r.body)) for r in rules}) == len(rules)
-    assert {r.kind for r in rules} == {"lemma", "axiom"} and sorted(th.order) == sorted(th.rules)
+    assert {r.kind for r in rules} == {"lemma", "axiom"} and sorted(
+        th.order
+    ) == sorted(th.rules)
     assert [lm.role for lm in th.library] == ["chain"] * 3 + ["open"] * 30
     heads = [lk.head for lk in th.links]
-    assert th.goal == heads[-1] and all(heads[i] in lk.body for i, lk in enumerate(th.links[1:]))
-    assert len(th.facts) == th.m + 1 and set(th.facts) <= {b for lk in th.links for b in lk.body}
+    assert th.goal == heads[-1] and all(
+        heads[i] in lk.body for i, lk in enumerate(th.links[1:])
+    )
+    assert len(th.facts) == th.m + 1 and set(th.facts) <= {
+        b for lk in th.links for b in lk.body
+    }
     derivable = closure(th.lemmas(), set(th.facts))
     for lm in th.library:
-        assert {pred for path, pred in lm.node_pred.items() if len(path) == lm.height} == set(lm.body)
+        assert {
+            pred
+            for path, pred in lm.node_pred.items()
+            if len(path) == lm.height
+        } == set(lm.body)
         assert set(lm.body) <= derivable
         tree = th.tree(lm.index)
-        assert len(tree) == 2**th.height - 1 and (tree[0].head, tree[0].depth) == (lm.head, 0)
+        assert len(tree) == 2**th.height - 1 and (
+            tree[0].head,
+            tree[0].depth,
+        ) == (lm.head, 0)
         assert lm.head in closure(tree, set(lm.body))
     # the chain alone proves the goal, and an alternative gives it a second route
-    assert th.goal in closure(th.lemmas()[:th.m], set(th.facts))
+    assert th.goal in closure(th.lemmas()[: th.m], set(th.facts))
     assert any(lm.role == "open" and lm.head == th.goal for lm in th.library)
 
 
 def test_the_alternative_count_is_exact_and_a_rung_follows_from_m(tok):
     for seed in range(4):
-        assert [generate(seed, m=4, n_extra=n).n_extra for n in (1, 5, 11, 60)] == [1, 5, 11, 60]
+        assert [
+            generate(seed, m=4, n_extra=n).n_extra for n in (1, 5, 11, 60)
+        ] == [1, 5, 11, 60]
     sizes = []
     for m in (3, 12, 48):
         th = build_theory(1, m=m)
-        assert th.n_extra == 5 * m and len(th.library) == 6 * m and len(th.tree_keys()) == 3 * 6 * m
+        assert (
+            th.n_extra == 5 * m
+            and len(th.library) == 6 * m
+            and len(th.tree_keys()) == 3 * 6 * m
+        )
         assert {lm.height for lm in th.library} == {2}
         sizes.append(render(th, "lem", tok).n_tokens)
     assert sizes == sorted(set(sizes))
@@ -83,7 +119,9 @@ def test_a_rung_with_a_fractional_alternative_count_is_refused():
         build_theory(1, m=3, alt_per_lemma=0.5)
 
 
-@pytest.mark.parametrize("seed,height,n_extra", [(0, 2, 8), (1, 2, 8), (2, 3, 6), (11, 2, 40)])
+@pytest.mark.parametrize(
+    "seed,height,n_extra", [(0, 2, 8), (1, 2, 8), (2, 3, 6), (11, 2, 40)]
+)
 def test_every_arm_certifies_and_matches_both(seed, height, n_extra, tok):
     """Every arm keeps the lemma route, ``both``'s lines and (``rep`` aside) its tokens and lemma positions."""
     th = generate(seed, m=4, height=height, n_extra=n_extra)
@@ -96,9 +134,18 @@ def test_every_arm_certifies_and_matches_both(seed, height, n_extra, tok):
         cert = certify(th, r)
         assert cert.ok, (arm, cert.reasons)
         assert cert.min_steps == cert.designed_steps == th.m
-        short, long = (verify(th, r, "\n".join(designed_proof(th, route))) for route in ("short", "long"))
-        assert (short.verdict, short.route, short.steps) == ("success", "short", th.m)
-        assert long.verdict == ("success" if arm in USABLE_TREE_ARMS else "invalid_step"), arm
+        short, long = (
+            verify(th, r, "\n".join(designed_proof(th, route)))
+            for route in ("short", "long")
+        )
+        assert (short.verdict, short.route, short.steps) == (
+            "success",
+            "short",
+            th.m,
+        )
+        assert long.verdict == (
+            "success" if arm in USABLE_TREE_ARMS else "invalid_step"
+        ), arm
         assert long.route == "long" or arm not in USABLE_TREE_ARMS
         if arm in ("lem", *USABLE_TREE_ARMS):
             continue
@@ -106,10 +153,15 @@ def test_every_arm_certifies_and_matches_both(seed, height, n_extra, tok):
         assert r.prompt.count("\n") == both.prompt.count("\n")
         assert list(r.ids.values()) == list(lem.ids.values())
         assert r.n_rules == (lem if arm == "pad" else both).n_rules
-        assert len(r.extra_rules) == (slots if arm in ("disc", "fwd", "tjunk") else 0)
+        assert len(r.extra_rules) == (
+            slots if arm in ("disc", "fwd", "tjunk") else 0
+        )
         if arm != "rep":
             assert abs(r.n_tokens - both.n_tokens) <= slots
-            assert all(abs(r.lemma_offsets[k] - off) <= slots for k, off in both.lemma_offsets.items())
+            assert all(
+                abs(r.lemma_offsets[k] - off) <= slots
+                for k, off in both.lemma_offsets.items()
+            )
         if arm == "pad":
             assert r.filler_tokens > 0
 
@@ -118,16 +170,34 @@ def test_renamed_arms_cut_one_end_each(tok):
     """disc renames the leaves, fwd the root head, tjunk both; the root rule's body stays."""
     th = generate(4, m=3, height=2, n_extra=5)
     shown = {arm: render(th, arm, tok) for arm in ("disc", "fwd", "tjunk")}
-    roots = {arm: {d["link"]: d for d in r.extra_rules if d["depth"] == 0} for arm, r in shown.items()}
+    roots = {
+        arm: {d["link"]: d for d in r.extra_rules if d["depth"] == 0}
+        for arm, r in shown.items()
+    }
     for lm in th.library:
         root = th.tree(lm.index)[0]
-        assert {tuple(roots[arm][lm.index]["body"]) for arm in roots} == {root.body}
+        assert {tuple(roots[arm][lm.index]["body"]) for arm in roots} == {
+            root.body
+        }
         assert roots["disc"][lm.index]["head"] == root.head == lm.head
-        assert lm.head not in (roots["fwd"][lm.index]["head"], roots["tjunk"][lm.index]["head"])
+        assert lm.head not in (
+            roots["fwd"][lm.index]["head"],
+            roots["tjunk"][lm.index]["head"],
+        )
     # a lemma body atom is a leaf of its tree in fwd only
-    keeps_leaves = {arm: {d["link"] for d in r.extra_rules if set(d["body"]) & set(th.library[d["link"] - 1].body)}
-                    for arm, r in shown.items()}
-    assert keeps_leaves == {"disc": set(), "fwd": {lm.index for lm in th.library}, "tjunk": set()}
+    keeps_leaves = {
+        arm: {
+            d["link"]
+            for d in r.extra_rules
+            if set(d["body"]) & set(th.library[d["link"] - 1].body)
+        }
+        for arm, r in shown.items()
+    }
+    assert keeps_leaves == {
+        "disc": set(),
+        "fwd": {lm.index for lm in th.library},
+        "tjunk": set(),
+    }
     # a step through a disc root rule fails on its underived premises and counts as entering a tree
     v = verify(th, shown["disc"], _step(roots["disc"][1], th.constant))
     assert "premise not derived" in v.reason and v.route == "long"
@@ -136,12 +206,22 @@ def test_renamed_arms_cut_one_end_each(tok):
 def test_rep_and_marked_lemma_text(tok):
     """rep repeats each lemma in its tree slots; marked-lemma only tags both's lemma lines."""
     th = generate(6, m=3, height=2, n_extra=4)
-    library = render(th, "rep", tok).prompt.split("## Library\n", 1)[1].split("\n\n## Goal", 1)[0].splitlines()
+    library = (
+        render(th, "rep", tok)
+        .prompt.split("## Library\n", 1)[1]
+        .split("\n\n## Goal", 1)[0]
+        .splitlines()
+    )
     assert {library.count(rule.text()) for rule in th.lemmas()} == {1 + 3}
     both, marked = render(th, "both", tok), render(th, "marked-lemma", tok)
     assert marked.ids == both.ids and MARKED_NOTE in marked.prompt
-    assert sum(line.startswith(LEMMA_TAG) for line in marked.prompt.splitlines()) == len(th.library)
-    assert marked.prompt.replace(MARKED_NOTE + "\n", "").replace(LEMMA_TAG, "") == both.prompt
+    assert sum(
+        line.startswith(LEMMA_TAG) for line in marked.prompt.splitlines()
+    ) == len(th.library)
+    assert (
+        marked.prompt.replace(MARKED_NOTE + "\n", "").replace(LEMMA_TAG, "")
+        == both.prompt
+    )
 
 
 def test_rendering_without_the_encoding_is_refused(monkeypatch):
@@ -157,7 +237,19 @@ def test_rendering_without_the_encoding_is_refused(monkeypatch):
 
 
 def test_unknown_arms_are_refused():
-    for bad in ("lem:1", "both:1", "pad:2", "ax", "unf:1", "bothm", "padm", "deep", "dpad", "junk", "nope"):
+    for bad in (
+        "lem:1",
+        "both:1",
+        "pad:2",
+        "ax",
+        "unf:1",
+        "bothm",
+        "padm",
+        "deep",
+        "dpad",
+        "junk",
+        "nope",
+    ):
         with pytest.raises(ValueError):
             render(generate(1), bad)
 
@@ -165,13 +257,22 @@ def test_unknown_arms_are_refused():
 def test_checker_rejects_bad_proofs():
     th = generate(5, m=2, height=2)
     r, good = render(th, "lem"), designed_proof(th)
-    assert verify(th, r, "\n".join(line + " by R1" for line in good)).verdict == "success"
-    invented = good[0].replace(f"derive {th.links[0].head}", "derive nonsense", 1)
-    axiom = _step(vars(th.tree(1)[0]), th.constant)  # a tree rule is not in the lem arm
-    for proof, verdict, reason in [("\n".join(reversed(good)), "invalid_step", "premise not derived"),
-                                   (invented, "invalid_step", "no library rule"),
-                                   (axiom, "invalid_step", "no library rule"),
-                                   (good[0], "incomplete", "goal not derived")]:
+    assert (
+        verify(th, r, "\n".join(line + " by R1" for line in good)).verdict
+        == "success"
+    )
+    invented = good[0].replace(
+        f"derive {th.links[0].head}", "derive nonsense", 1
+    )
+    axiom = _step(
+        vars(th.tree(1)[0]), th.constant
+    )  # a tree rule is not in the lem arm
+    for proof, verdict, reason in [
+        ("\n".join(reversed(good)), "invalid_step", "premise not derived"),
+        (invented, "invalid_step", "no library rule"),
+        (axiom, "invalid_step", "no library rule"),
+        (good[0], "incomplete", "goal not derived"),
+    ]:
         v = verify(th, r, proof)
         assert v.verdict == verdict and reason in v.reason
 
@@ -180,16 +281,33 @@ def test_from_json_loads_recorded_theories_and_rejects_retired_setups():
     th = generate(2, m=3, n_extra=2)
     assert sum(lm.role == "open" for lm in th.library) == th.n_extra == 2
     d = json.loads(th.to_json())
-    d.update(open_frac=1.0, fact_height=0, fact_chain=0, deep_facts=[], constants=[th.constant])
+    d.update(
+        open_frac=1.0,
+        fact_height=0,
+        fact_chain=0,
+        deep_facts=[],
+        constants=[th.constant],
+    )
     d["facts_by_const"] = {th.constant: list(th.facts)}
-    sublemma = {"key": "sub1.0", "head": "x", "body": ["y"], "kind": "sublemma", "link": 1, "depth": 1}
+    sublemma = {
+        "key": "sub1.0",
+        "head": "x",
+        "body": ["y"],
+        "kind": "sublemma",
+        "link": 1,
+        "depth": 1,
+    }
     d["rules"].append(sublemma)
     d["order"].append("sub1.0")
     assert Theory.from_json(json.dumps(d)).to_json() == th.to_json()
     blocked = json.loads(th.to_json())
     blocked["library"][-1]["role"] = "blocked"
-    retired = [{"fact_height": 2}, {"open_frac": 0.25}, {"deep_facts": ["q"]},
-               {"constants": [th.constant, "zz"]}]
+    retired = [
+        {"fact_height": 2},
+        {"open_frac": 0.25},
+        {"deep_facts": ["q"]},
+        {"constants": [th.constant, "zz"]},
+    ]
     for bad in [{**d, **change} for change in retired] + [blocked]:
         with pytest.raises(ValueError):
             Theory.from_json(json.dumps(bad))
@@ -208,8 +326,13 @@ def test_parse_tolerates_fences_numbering_and_prose():
     assert verify(th, r, "give up").verdict == "given_up"
     assert verify(th, r, "", finish_reason="length").verdict == "length"
     proof, const = designed_proof(th), f"({th.constant})"
-    assert verify(th, r, "\n".join(proof).replace(const, "")).verdict == "success"  # bare atoms
-    assert "unknown constant" in verify(th, r, proof[0].replace(const, "(zz)", 1)).reason
+    assert (
+        verify(th, r, "\n".join(proof).replace(const, "")).verdict == "success"
+    )  # bare atoms
+    assert (
+        "unknown constant"
+        in verify(th, r, proof[0].replace(const, "(zz)", 1)).reason
+    )
 
 
 def test_fwd_trees_fire_but_reach_nothing(tok):
@@ -217,7 +340,10 @@ def test_fwd_trees_fire_but_reach_nothing(tok):
     th = generate(5, m=3, height=2, n_extra=4)
     r = render(th, "fwd", tok)
     link = 1  # the first chain lemma's body atoms are facts
-    tree = sorted((d for d in r.extra_rules if d["link"] == link), key=lambda d: -d["depth"])
+    tree = sorted(
+        (d for d in r.extra_rules if d["link"] == link),
+        key=lambda d: -d["depth"],
+    )
     proof = [_step(d, th.constant) for d in tree]
     v = verify(th, r, "\n".join(proof))
     assert v.verdict != "invalid_step", v.reason  # every fwd step is valid
@@ -236,8 +362,12 @@ def test_certify_flags_broken_instances(tok):
     ids = {i: k for i, k in r.ids.items() if k not in goal_keys}
     reasons = certify(th, Rendered.from_meta({**vars(r), "ids": ids})).reasons
     assert any("goal not derivable" in s for s in reasons)
-    leaky = Rendered.from_meta({**vars(render(th, "pad", tok)), "ids": r.ids})  # a control arm with the trees
-    assert any("tree route is valid in pad" in s for s in certify(th, leaky).reasons)
+    leaky = Rendered.from_meta(
+        {**vars(render(th, "pad", tok)), "ids": r.ids}
+    )  # a control arm with the trees
+    assert any(
+        "tree route is valid in pad" in s for s in certify(th, leaky).reasons
+    )
 
 
 def test_cli_render_and_check(tmp_path, tok):
@@ -248,7 +378,13 @@ def test_cli_render_and_check(tmp_path, tok):
   both: {{command: check, arm_dir: {out}/s0001/both, answer: {answer}}}
   disc: {{command: check, arm_dir: {out}/s0001/disc, answer: {answer}}}
 """)
-    command = [sys.executable, "-m", "smolbench.deduction.horn.cli", str(config), "rung"]
+    command = [
+        sys.executable,
+        "-m",
+        "smolbench.deduction.horn.cli",
+        str(config),
+        "rung",
+    ]
     subprocess.run(command, check=True, cwd=REPO_ROOT, capture_output=True)
     sd = out / "s0001"
     assert sorted(p.name for p in sd.iterdir() if p.is_dir()) == sorted(ARMS)
@@ -260,5 +396,7 @@ def test_cli_render_and_check(tmp_path, tok):
         (sd / "both" / name).unlink()
     assert cli_main([str(config), "both"]) == 0
     assert cli_main([str(config), "disc"]) == 1
-    with pytest.raises(RuntimeError):  # a different theory may not be rendered into the same directory
+    with pytest.raises(
+        RuntimeError
+    ):  # a different theory may not be rendered into the same directory
         write_seed(out, generate(1, m=3, n_extra=1), ["lem"], tok=tok)

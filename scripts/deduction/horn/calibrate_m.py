@@ -45,7 +45,10 @@ from calibration_pick import (  # noqa: E402
     tally,
 )
 from smolbench.deduction.horn import bedrock_sweep, sweep  # noqa: E402
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import (
+    RunModel,
+    run_from_argv,
+)  # noqa: E402
 
 #: Sweep keys that a calibration run passes on as they are; a null one is left to the sweep's default.
 SWEEP_KEYS = {
@@ -65,7 +68,24 @@ class CalibrationRun(RunModel):
     out_dir: str
     model: str
     spec_key: str
-    ladder: list[int] = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 96, 192]
+    ladder: list[int] = [
+        1,
+        2,
+        3,
+        4,
+        6,
+        8,
+        10,
+        12,
+        16,
+        20,
+        24,
+        32,
+        48,
+        64,
+        96,
+        192,
+    ]
     #: The prior: the closest relative's pick.
     start: int = 12
     #: 7-8 passes in 10, that is 2-3 failures.
@@ -101,12 +121,19 @@ class CalibrationRun(RunModel):
     def _check(self) -> CalibrationRun:
         """Refuse a start off the ladder and anything the sweep would refuse, before a level runs."""
         if self.start not in self.ladder:
-            raise ValueError(f"start {self.start} is not on the ladder {self.ladder}")
+            raise ValueError(
+                f"start {self.start} is not on the ladder {self.ladder}"
+            )
         try:
             sweep_run(self, self.start)
         except ValidationError as err:
-            problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in err.errors())
-            raise ValueError(f"the {self.backend} sweep rejected its keys: {problems}") from None
+            problems = "; ".join(
+                f"{'.'.join(map(str, e['loc']))}: {e['msg']}"
+                for e in err.errors()
+            )
+            raise ValueError(
+                f"the {self.backend} sweep rejected its keys: {problems}"
+            ) from None
         return self
 
 
@@ -146,19 +173,29 @@ def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
         sweep.cells_in(Path(run.rung_dir), run.arms, run.seeds, run.replicates)
         for skip_file in run.skip_from:
             Path(skip_file).stat()
-        subprocess.run([sys.executable, str(HERE / script), str(config), f"m{m}"], check=False)
+        subprocess.run(
+            [sys.executable, str(HERE / script), str(config), f"m{m}"],
+            check=False,
+        )
         if out.exists():
-            counts = tally([r for r in read_rows(out) if r.get("model") == a.model])
+            counts = tally(
+                [r for r in read_rows(out) if r.get("model") == a.model]
+            )
         if counts[1] and not counts[3]:
             break
     passed, n, length, exceptions = counts
     if not n:
         raise SystemExit(f"{a.spec_key} m={m}: no scored rows")
-    print(f"[calibrate] {a.spec_key} m={m}: lem {100*passed/n:.1f}% (n={n}, length {length}, exc {exceptions})", flush=True)
+    print(
+        f"[calibrate] {a.spec_key} m={m}: lem {100*passed/n:.1f}% (n={n}, length {length}, exc {exceptions})",
+        flush=True,
+    )
     return counts
 
 
-def next_level(ladder: list[int], seen: dict[int, float], m: int, lo: float, hi: float) -> int | None:
+def next_level(
+    ladder: list[int], seen: dict[int, float], m: int, lo: float, hi: float
+) -> int | None:
     """Return the next level to run after `m`, or None when the search is done.
 
     Stops when `seen[m]` is inside `[lo, hi]`, when the nearest previously run level in the search
@@ -194,17 +231,27 @@ def main(argv: list[str] | None = None) -> int:
         i = ladder.index(a.start)
         first = [ladder[j] for j in (i - 1, i, i + 1) if 0 <= j < len(ladder)]
         with ThreadPoolExecutor(len(first)) as pool:
-            seen.update(zip(first, pool.map(lambda lv: run_level(a, lv), first)))
+            seen.update(
+                zip(first, pool.map(lambda lv: run_level(a, lv), first))
+            )
     m: int | None = a.start
     while m is not None:
         if m not in seen:
             seen[m] = run_level(a, m)
-        m = next_level(ladder, {k: v[0] / v[1] for k, v in seen.items()}, m, a.lo, a.hi)
+        m = next_level(
+            ladder, {k: v[0] / v[1] for k, v in seen.items()}, m, a.lo, a.hi
+        )
     res = pick(seen, a.target, min_cells=min(v[1] for v in seen.values()))
     result = {
-        "spec_key": a.spec_key, "model": a.model, "chosen_m": res["chosen_m"],
-        "target": a.target, "fitted_m": res["fitted_m"], "status": res["status"],
-        "levels": res["levels"], "start": a.start, "seeds": a.seeds,
+        "spec_key": a.spec_key,
+        "model": a.model,
+        "chosen_m": res["chosen_m"],
+        "target": a.target,
+        "fitted_m": res["fitted_m"],
+        "status": res["status"],
+        "levels": res["levels"],
+        "start": a.start,
+        "seeds": a.seeds,
         "extra_fields": a.extra_fields,
     }
     Path(a.out_dir, f"{a.spec_key}_calibration.json").write_text(

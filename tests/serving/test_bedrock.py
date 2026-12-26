@@ -1,4 +1,5 @@
 """The Bedrock adapter: Converse requests and answers, and calls bound to one bedrock-mantle path."""
+
 import functools
 
 import pytest
@@ -10,13 +11,29 @@ from tests.fakes import FakeAws
 def test_bedrock_converse_separates_reasoning_and_maps_stop_reasons():
     effort = {"reasoning_effort": "high"}
     args = {"max_tokens": 2048, "temperature": 0.7, "extra_fields": effort}
-    deltas = [{"reasoningContent": {"text": "thinking "}}, {"reasoningContent": {"text": "more"}},
-              {"text": "derive a(c) from b(c)\n"}, {"text": "derive g(c) from a(c)"}]
+    deltas = [
+        {"reasoningContent": {"text": "thinking "}},
+        {"reasoningContent": {"text": "more"}},
+        {"text": "derive a(c) from b(c)\n"},
+        {"text": "derive g(c) from a(c)"},
+    ]
     events = [{"contentBlockDelta": {"delta": delta}} for delta in deltas]
     events.append({"messageStop": {"stopReason": "max_tokens"}})
-    events.append({"metadata": {"usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}})
+    events.append(
+        {
+            "metadata": {
+                "usage": {
+                    "inputTokens": 5,
+                    "outputTokens": 100,
+                    "totalTokens": 105,
+                }
+            }
+        }
+    )
     fake = FakeAws(replies={"converse_stream": {"stream": events}})
-    result = bedrock.BedrockClient(fake, "us-east-2").complete("prompt", "m", 0, system="sys", extra_args=args)
+    result = bedrock.BedrockClient(fake, "us-east-2").complete(
+        "prompt", "m", 0, system="sys", extra_args=args
+    )
     assert result.reasoning == "thinking more"
     assert result.content == "derive a(c) from b(c)\nderive g(c) from a(c)"
     assert result.finish_reason == "length"
@@ -26,10 +43,14 @@ def test_bedrock_converse_separates_reasoning_and_maps_stop_reasons():
     assert request["inferenceConfig"] == {"maxTokens": 2048, "temperature": 0.7}
     assert request["system"] == [{"text": "sys"}]
     assert request["messages"][0]["content"] == [{"text": "prompt"}]
-    events = [{"contentBlockDelta": {"delta": {"text": "x"}}}, {"messageStop": {"stopReason": "end_turn"}}]
+    events = [
+        {"contentBlockDelta": {"delta": {"text": "x"}}},
+        {"messageStop": {"stopReason": "end_turn"}},
+    ]
     fake = FakeAws(replies={"converse_stream": {"stream": events}})
     result = bedrock.BedrockClient(fake, "r").complete(
-        "p", "m", 0, system="s", extra_args=args | {"extra_fields": None})
+        "p", "m", 0, system="s", extra_args=args | {"extra_fields": None}
+    )
     assert result.finish_reason == "stop" and result.reasoning is None
     assert "additionalModelRequestFields" not in fake.sent("converse_stream")[0]
 
@@ -38,7 +59,14 @@ def test_bedrock_converse_refuses_an_argument_it_does_not_know():
     """The three unused arguments are named; any other is an error."""
     fake = FakeAws(replies={"converse_stream": {"stream": []}})
     args = {"max_tokens": 1, "temperature": 0.7, "extra_fields": None}
-    call = functools.partial(bedrock.BedrockClient(fake, "r").complete, "p", "m", 0, system="s", extra_args=args)
+    call = functools.partial(
+        bedrock.BedrockClient(fake, "r").complete,
+        "p",
+        "m",
+        0,
+        system="s",
+        extra_args=args,
+    )
     call(context_length=1, request_timeout=1, max_retries=1)
     with pytest.raises(TypeError, match="top_p"):
         call(top_p=0.5)
@@ -55,21 +83,43 @@ def test_the_provider_client_names_the_missing_key(stub_server, monkeypatch):
     assert not stub_server.requests
 
 
-def test_a_bound_mantle_client_ignores_the_provider_overrides(stub_server, monkeypatch):
+def test_a_bound_mantle_client_ignores_the_provider_overrides(
+    stub_server, monkeypatch
+):
     """The Horn runs name their endpoint: a leftover override must not redirect or re-key them."""
-    monkeypatch.setattr(bedrock, "MANTLE_URL", stub_server.base_url.removesuffix("/v1") + "/{region}{path}")
-    for name in ("AWS_INFERENCE_BASE_URL", "AWS_INFERENCE_API_KEY", "AWS_INFERENCE_BODY_MODEL"):
+    monkeypatch.setattr(
+        bedrock,
+        "MANTLE_URL",
+        stub_server.base_url.removesuffix("/v1") + "/{region}{path}",
+    )
+    for name in (
+        "AWS_INFERENCE_BASE_URL",
+        "AWS_INFERENCE_API_KEY",
+        "AWS_INFERENCE_BODY_MODEL",
+    ):
         monkeypatch.setenv(name, "http://127.0.0.1:1/other")
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
-    client = bedrock.mantle_client(bedrock.mantle_url("us-east-2", "/openai/v1"), name="n", env_prefix="BOUND_TEST",
-                                   context_length=10, retry_backoff_s=0, read_timeout_s=5)
+    client = bedrock.mantle_client(
+        bedrock.mantle_url("us-east-2", "/openai/v1"),
+        name="n",
+        env_prefix="BOUND_TEST",
+        context_length=10,
+        retry_backoff_s=0,
+        read_timeout_s=5,
+    )
     client.complete("p", "served-id", 1)
     (request,) = stub_server.requests
-    assert request["path"] == "/us-east-2/openai/v1/chat/completions" and request["body"]["model"] == "served-id"
+    assert (
+        request["path"] == "/us-east-2/openai/v1/chat/completions"
+        and request["body"]["model"] == "served-id"
+    )
     assert request["headers"]["Authorization"] == "Bearer tok"
     # A missing token is an error, not an empty bearer, and no other key stands in for it.
     monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK")
-    for call in (lambda: client.complete("p", "m", 1), lambda: bedrock.list_mantle_models("us-east-2")):
+    for call in (
+        lambda: client.complete("p", "m", 1),
+        lambda: bedrock.list_mantle_models("us-east-2"),
+    ):
         with pytest.raises(KeyError, match="AWS_BEARER_TOKEN_BEDROCK"):
             call()
     assert len(stub_server.requests) == 1
@@ -82,21 +132,42 @@ def test_mantle_models_are_listed_on_the_named_path(monkeypatch):
         raise_for_status = staticmethod(lambda: calls.append("checked"))
         json = staticmethod(lambda: {"data": [{"id": "a"}, {"id": "b"}]})
 
-    monkeypatch.setattr("smolbench.serving.client.requests.get", lambda url, **kw: calls.append((url, kw)) or Response)
+    monkeypatch.setattr(
+        "smolbench.serving.client.requests.get",
+        lambda url, **kw: calls.append((url, kw)) or Response,
+    )
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
     assert bedrock.list_mantle_models("us-east-2", "/openai/v1") == ["a", "b"]
-    assert calls == [("https://bedrock-mantle.us-east-2.api.aws/openai/v1/models",
-                      {"headers": {"Authorization": "Bearer tok"}, "timeout": 60}), "checked"]
+    assert calls == [
+        (
+            "https://bedrock-mantle.us-east-2.api.aws/openai/v1/models",
+            {"headers": {"Authorization": "Bearer tok"}, "timeout": 60},
+        ),
+        "checked",
+    ]
 
 
-@pytest.mark.parametrize("list_models", [
-    bedrock.list_models, functools.partial(bedrock.list_mantle_models, "us-east-2"), ec2.list_models])
-def test_a_listing_without_data_is_an_error_and_an_empty_one_is_not(monkeypatch, list_models):
+@pytest.mark.parametrize(
+    "list_models",
+    [
+        bedrock.list_models,
+        functools.partial(bedrock.list_mantle_models, "us-east-2"),
+        ec2.list_models,
+    ],
+)
+def test_a_listing_without_data_is_an_error_and_an_empty_one_is_not(
+    monkeypatch, list_models
+):
     replies = [{"data": []}, {"error": {"message": "denied"}}]
-    monkeypatch.setattr("smolbench.serving.client.metadata_get", lambda url, key, **kw: replies.pop(0))
+    monkeypatch.setattr(
+        "smolbench.serving.client.metadata_get",
+        lambda url, key, **kw: replies.pop(0),
+    )
     for name in ("AWS_BEARER_TOKEN_BEDROCK", "EC2_VLLM_API_KEY"):
         monkeypatch.setenv(name, "tok")
     monkeypatch.setenv("EC2_INFERENCE_BASE_URL", "http://box/v1")
     assert list_models() == []
-    with pytest.raises(RuntimeError, match="/models returned no 'data' list: .*denied"):
+    with pytest.raises(
+        RuntimeError, match="/models returned no 'data' list: .*denied"
+    ):
         list_models()

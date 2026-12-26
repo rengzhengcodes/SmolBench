@@ -94,12 +94,16 @@ def _predicate(atom: str, c: str) -> str:
 
 def extra_rules(rendered: Rendered) -> list[Rule]:
     """Rules shown by ``rendered`` that are not in the theory (the disc arm)."""
-    return [Rule(**{**d, "body": tuple(d["body"])}) for d in rendered.extra_rules]
+    return [
+        Rule(**{**d, "body": tuple(d["body"])}) for d in rendered.extra_rules
+    ]
 
 
 def content_index(theory: Theory, rendered: Rendered) -> dict[Sig, Rule]:
     """Return ``(head, body set) -> rule`` over every rule shown in ``rendered``."""
-    rules = [theory.rules[k] for k in rendered.ids.values()] + extra_rules(rendered)
+    rules = [theory.rules[k] for k in rendered.ids.values()] + extra_rules(
+        rendered
+    )
     return {(r.head, frozenset(r.body)): r for r in rules}
 
 
@@ -114,7 +118,9 @@ def verify(  # pylint: disable=too-many-locals
         return Verdict("length", reason="finish_reason=length")
     steps, gave_up, ignored = parse(text)
     if not steps:
-        return Verdict("given_up" if gave_up else "no_answer", ignored_lines=ignored)
+        return Verdict(
+            "given_up" if gave_up else "no_answer", ignored_lines=ignored
+        )
     c = theory.constant
     known = set(theory.facts)
     content = content_index(theory, rendered)
@@ -126,17 +132,23 @@ def verify(  # pylint: disable=too-many-locals
             body = {_predicate(a, c) for a in st.body}
             rule = content.get((head, frozenset(body)))
             if rule is None:
-                raise ValueError(f"no library rule {' ∧ '.join(sorted(body))} → {head}")
+                raise ValueError(
+                    f"no library rule {' ∧ '.join(sorted(body))} → {head}"
+                )
             kinds.append(rule.kind)
             if missing := sorted(f"{p}({c})" for p in body - known):
                 raise ValueError(f"premise not derived: {missing}")
         except ValueError as err:
             route = route_of(kinds) if kinds else ""
-            return Verdict("invalid_step", i, route, f"step {i}: {err}", ignored, lines)
+            return Verdict(
+                "invalid_step", i, route, f"step {i}: {err}", ignored, lines
+            )
         known.add(head)
         lines.append(st.line)
     verdict, reason = (
-        ("success", "") if rendered.goal in known else ("incomplete", "goal not derived")
+        ("success", "")
+        if rendered.goal in known
+        else ("incomplete", "goal not derived")
     )
     return Verdict(verdict, len(steps), route_of(kinds), reason, ignored, lines)
 
@@ -183,7 +195,11 @@ def designed_proof(theory: Theory, route: str = "short") -> list[str]:
     c = theory.constant
     out: list[str] = []
     for i in range(1, theory.m + 1):
-        rules = [theory.rules[Theory.lemma_key(i)]] if route == "short" else theory.tree(i)
+        rules = (
+            [theory.rules[Theory.lemma_key(i)]]
+            if route == "short"
+            else theory.tree(i)
+        )
         for r in sorted(rules, key=lambda r: (-r.depth, r.key)):
             body = ", ".join(f"{b}({c})" for b in r.body)
             out.append(f"derive {r.head}({c}) from {body}")
@@ -205,7 +221,9 @@ class Certificate:
     reasons: list[str] = field(default_factory=list)
 
 
-def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disable=too-many-locals
+def certify(
+    theory: Theory, rendered: Rendered
+) -> Certificate:  # pylint: disable=too-many-locals
     """Check that ``rendered`` is a sound instance of its arm.
 
     Every arm: rule content is unique; the goal is derivable; every library
@@ -218,7 +236,9 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disab
     goal; the tree route is invalid. ``both`` and ``marked-lemma``: the tree route
     verifies as a ``long`` route.
     """
-    arm_keys(theory, rendered.arm)  # validates the arm; a missing rule is a KeyError
+    arm_keys(
+        theory, rendered.arm
+    )  # validates the arm; a missing rule is a KeyError
     rules = [theory.rules[k] for k in rendered.ids.values()]
     extra = extra_rules(rendered)
     facts = set(theory.facts)
@@ -231,18 +251,35 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disab
     seen: dict[Sig, str] = {}
     for r in rules + extra:
         sig: Sig = (r.head, frozenset(r.body))
-        expect(sig not in seen, f"duplicate rule content: {r.key} = {seen.get(sig)}")
+        expect(
+            sig not in seen,
+            f"duplicate rule content: {r.key} = {seen.get(sig)}",
+        )
         seen[sig] = r.key
     full = closure(rules, facts)
     expect(theory.goal in full, "goal not derivable")
     # Predicates on some path to the goal: close the goal under "head -> each premise".
-    back = [Rule("", b, (lm.head,), "") for lm in reversed(theory.library) for b in lm.body]
+    back = [
+        Rule("", b, (lm.head,), "")
+        for lm in reversed(theory.library)
+        for b in lm.body
+    ]
     anc = closure(back, {theory.goal})
     off = [lm.index for lm in theory.library if lm.head not in anc]
-    expect(not off, f"{len(off)} library lemmas are not on a path to the goal: {off[:5]}")
+    expect(
+        not off,
+        f"{len(off)} library lemmas are not on a path to the goal: {off[:5]}",
+    )
     lib_closure = closure(theory.lemmas(), facts)
-    dead = [lm.index for lm in theory.library if not all(b in lib_closure for b in lm.body)]
-    expect(not dead, f"{len(dead)} library lemmas do not fire for the constant: {dead[:5]}")
+    dead = [
+        lm.index
+        for lm in theory.library
+        if not all(b in lib_closure for b in lm.body)
+    ]
+    expect(
+        not dead,
+        f"{len(dead)} library lemmas do not fire for the constant: {dead[:5]}",
+    )
     idle = facts - {b for lm in theory.links for b in lm.body}
     expect(not idle, f"given facts no chain lemma uses: {sorted(idle)[:5]}")
     heads = [lk.head for lk in theory.links]
@@ -253,9 +290,15 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disab
         roots = {r.head for r in extra if r.depth == 0}
         expect(roots <= added, "a fwd root rule does not fire for the constant")
         used = added & ({b for r in rules for b in r.body} | {theory.goal})
-        expect(not used, f"fwd rules derive atoms other rules use: {sorted(used)[:5]}")
+        expect(
+            not used,
+            f"fwd rules derive atoms other rules use: {sorted(used)[:5]}",
+        )
         own_body = {b for r in extra for b in r.body}
-        expect(not roots & own_body, "a fwd root head is a premise of another fwd rule")
+        expect(
+            not roots & own_body,
+            "a fwd root head is a premise of another fwd rule",
+        )
     else:
         for r in extra:
             fires = all(b in full_all for b in r.body)
@@ -265,11 +308,15 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:  # pylint: disab
     if short.verdict != "success":
         reasons.append(f"lemma route fails: {short.reason}")
     elif short.steps != theory.m:
-        reasons.append(f"lemma route has {short.steps} steps, expected {theory.m}")
+        reasons.append(
+            f"lemma route has {short.steps} steps, expected {theory.m}"
+        )
     long = verify(theory, rendered, "\n".join(designed_proof(theory, "long")))
     if rendered.arm in USABLE_TREE_ARMS:
         if long.verdict != "success" or long.route != "long":
             reasons.append(f"tree route fails in {rendered.arm}: {long.reason}")
     elif long.verdict == "success":
         reasons.append(f"tree route is valid in {rendered.arm}")
-    return Certificate(rendered.arm, not reasons, theory.m, short.steps, reasons)
+    return Certificate(
+        rendered.arm, not reasons, theory.m, short.steps, reasons
+    )

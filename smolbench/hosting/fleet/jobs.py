@@ -38,7 +38,9 @@ class Job:
 
     def __post_init__(self) -> None:
         if self.run_name is not None and self.run_file is None:
-            raise ValueError(f"{self.key}: run_name {self.run_name!r} needs a run_file")
+            raise ValueError(
+                f"{self.key}: run_name {self.run_name!r} needs a run_file"
+            )
 
     @property
     def argv(self) -> list[str]:

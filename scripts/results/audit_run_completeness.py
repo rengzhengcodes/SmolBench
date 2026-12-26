@@ -10,9 +10,17 @@ from typing import Optional, Sequence
 
 from dotenv import load_dotenv
 
-from smolbench.io.results_store import S3ResultsStore, resolve_results_location, results_region
+from smolbench.io.results_store import (
+    S3ResultsStore,
+    resolve_results_location,
+    results_region,
+)
 from smolbench.experiments.run_config import RunModel, run_from_argv
-from smolbench.common.study_config import load_study_config, roster_keys, tag_for
+from smolbench.common.study_config import (
+    load_study_config,
+    roster_keys,
+    tag_for,
+)
 from smolbench.induction.periodic import CONDITIONS
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -51,8 +59,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     cells = [(model, arm) for model in roster_keys() for arm in CONDITIONS]
     print("\nINDUCTION seed coverage:")
     if not cells:
-        print("\n*** AUDITED NOTHING: the induction model/arm grid was empty ***")
-        print("An empty grid is not a pass. Check the configured induction roster.")
+        print(
+            "\n*** AUDITED NOTHING: the induction model/arm grid was empty ***"
+        )
+        print(
+            "An empty grid is not a pass. Check the configured induction roster."
+        )
         return 1
 
     expected = set(load_study_config().study.all_seeds)
@@ -68,7 +80,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
 
     if faults:
-        print(f"\n*** COMPLETENESS FAULTS in {faults} of {len(cells)} (model, arm) cells ***")
+        print(
+            f"\n*** COMPLETENESS FAULTS in {faults} of {len(cells)} (model, arm) cells ***"
+        )
         return 1
     print(
         f"  ok: every (model, arm) of the {len(cells)} examined has seeds "

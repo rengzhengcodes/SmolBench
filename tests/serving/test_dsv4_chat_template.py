@@ -38,16 +38,25 @@ def _render(messages, **kwargs):
 @pytest.mark.parametrize(
     "kwargs,mode",
     # The unset row is load-bearing: vLLM's deepseek_v4 parser defaults thinking=True.
-    [({"thinking": True}, "thinking"), ({}, "thinking"), ({"thinking": False}, "chat")],
+    [
+        ({"thinking": True}, "thinking"),
+        ({}, "thinking"),
+        ({"thinking": False}, "chat"),
+    ],
     ids=["thinking", "unset-defaults-thinking", "chat"],
 )
 @pytest.mark.parametrize(
     "messages",
     [
         [{"role": "user", "content": USER_PROMPT}],
-        [{"role": "system", "content": SYSTEM}, {"role": "user", "content": USER_PROMPT}],
+        [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": USER_PROMPT},
+        ],
     ],
     ids=["user-only", "system+user"],
 )
 def test_matches_shipped_encoding(messages, kwargs, mode):
-    assert _render(messages, **kwargs) == ENC.encode_messages(messages, thinking_mode=mode)
+    assert _render(messages, **kwargs) == ENC.encode_messages(
+        messages, thinking_mode=mode
+    )

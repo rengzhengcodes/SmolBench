@@ -1,4 +1,5 @@
 """Offline contract for fetch_arch_facts: injected fetches, no network."""
+
 import json
 from pathlib import Path
 
@@ -9,12 +10,20 @@ from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from tests._paths import SCRIPTS, load_by_path
 
 faf = load_by_path(SCRIPTS / "arch" / "fetch_arch_facts.py", "fetch_arch_facts")
-CONFIG = {"architectures": ["FakeForCausalLM"], "model_type": "fake", "num_hidden_layers": 4,
-          "hidden_size": 512, "num_attention_heads": 8, "num_key_value_heads": 2, "max_position_embeddings": 131072}
+CONFIG = {
+    "architectures": ["FakeForCausalLM"],
+    "model_type": "fake",
+    "num_hidden_layers": 4,
+    "hidden_size": 512,
+    "num_attention_heads": 8,
+    "num_key_value_heads": 2,
+    "max_position_embeddings": 131072,
+}
 
 
 def _fake_fetch(calls: list, resolved: str | None = None):
     """A recording fetch stub; ``resolved=None`` means the pin held."""
+
     def fetch(repo: str, filename: str, revision: str):
         calls.append((repo, filename, revision))
         return dict(CONFIG), resolved or revision, None
@@ -31,32 +40,60 @@ def test_every_fetch_uses_the_spec_pinned_sha_not_main() -> None:
     assert not any(revision == "main" for _repo, _filename, revision in calls)
     for key, spec in roster.items():
         pinned = faf.spec_revision(spec)
-        fetched = {(name, rev) for repo, name, rev in calls if repo == spec["hf_model_id"]}
-        assert fetched == {("config.json", pinned), ("generation_config.json", pinned)}
+        fetched = {
+            (name, rev)
+            for repo, name, rev in calls
+            if repo == spec["hf_model_id"]
+        }
+        assert fetched == {
+            ("config.json", pinned),
+            ("generation_config.json", pinned),
+        }
         assert bundle["facts"][key]["pinned_revision"] == pinned
         assert bundle["raw"][key]["pinned_revision"] == pinned
         assert bundle["facts"][key]["revision"] == pinned
-        assert {name: group for name, group in bundle["facts"][key]["derived"].items() if group} == {
-            "shape": {"model_type": "fake", "num_hidden_layers": 4, "hidden_size": 512},
+        assert {
+            name: group
+            for name, group in bundle["facts"][key]["derived"].items()
+            if group
+        } == {
+            "shape": {
+                "model_type": "fake",
+                "num_hidden_layers": 4,
+                "hidden_size": 512,
+            },
             "attention": {"num_attention_heads": 8, "num_key_value_heads": 2},
-            "positional": {"max_position_embeddings": 131072}}
+            "positional": {"max_position_embeddings": 131072},
+        }
 
 
-def test_fetch_reports_a_cache_miss_without_a_network_as_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_reports_a_cache_miss_without_a_network_as_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def offline(**_kwargs):
         raise LocalEntryNotFoundError("Please check your connection")
 
     monkeypatch.setattr(faf, "hf_hub_download", offline)
     assert faf._fetch("org/repo", "config.json", "a" * 40) == (
-        None, None, "LocalEntryNotFoundError: Please check your connection")
+        None,
+        None,
+        "LocalEntryNotFoundError: Please check your connection",
+    )
 
 
 def test_spec_revision_refuses_an_unpinned_spec() -> None:
-    assert faf.spec_revision({"hf_model_id": "r", "vllm_args": ["--revision", "abc123"]}) == "abc123"
+    assert (
+        faf.spec_revision(
+            {"hf_model_id": "r", "vllm_args": ["--revision", "abc123"]}
+        )
+        == "abc123"
+    )
     for unpinned in (["--tp", "8"], ["--revision"]):
         with pytest.raises(ValueError):
             faf.spec_revision({"hf_model_id": "r", "vllm_args": unpinned})
-    assert all(len(faf.spec_revision(spec)) == 40 for spec in EC2_DEPLOY_SPECS.values())
+    assert all(
+        len(faf.spec_revision(spec)) == 40 for spec in EC2_DEPLOY_SPECS.values()
+    )
 
 
 def test_cross_check_reports_a_moved_pin() -> None:
@@ -74,7 +111,11 @@ def test_cross_check_refuses_a_fixture_row_without_a_compared_field(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     facts = faf.collect(fetch=_fake_fetch([]))["facts"]
-    row = {"architecture": "FakeForCausalLM", "num_attention_heads": 8, "max_position_embeddings": 131072}
+    row = {
+        "architecture": "FakeForCausalLM",
+        "num_attention_heads": 8,
+        "max_position_embeddings": 131072,
+    }
     fixture = tmp_path / "roster_configs.json"
     fixture.write_text(json.dumps({key: row for key in facts}))
     monkeypatch.setattr(faf, "_FIXTURE_PATH", fixture)
@@ -85,29 +126,52 @@ def test_cross_check_refuses_a_fixture_row_without_a_compared_field(
 
 
 def test_a_failed_fetch_leaves_the_outputs_as_they_were(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    raw, facts = tmp_path / "arch_configs_raw.json", tmp_path / "arch_facts.json"
+    raw, facts = (
+        tmp_path / "arch_configs_raw.json",
+        tmp_path / "arch_facts.json",
+    )
     raw.write_text("prior raw")
     facts.write_text("prior facts")
     monkeypatch.setattr(faf, "_RAW_PATH", raw)
     monkeypatch.setattr(faf, "_FACTS_PATH", facts)
     lost, good = EC2_DEPLOY_SPECS["glm-4.7"]["hf_model_id"], _fake_fetch([])
     monkeypatch.setattr(
-        faf, "_fetch", lambda repo, *rest: (None, None, "OSError: down") if repo == lost else good(repo, *rest))
+        faf,
+        "_fetch",
+        lambda repo, *rest: (
+            (None, None, "OSError: down") if repo == lost else good(repo, *rest)
+        ),
+    )
     assert faf.main([]) == 1
     assert "FAILED to fetch: ['glm-4.7']" in capsys.readouterr().out
     assert (raw.read_text(), facts.read_text()) == ("prior raw", "prior facts")
 
 
 def test_check_runs_before_the_outputs_are_written(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    raw, facts = tmp_path / "arch_configs_raw.json", tmp_path / "arch_facts.json"
+    raw, facts = (
+        tmp_path / "arch_configs_raw.json",
+        tmp_path / "arch_facts.json",
+    )
     monkeypatch.setattr(faf, "_RAW_PATH", raw)
     monkeypatch.setattr(faf, "_FACTS_PATH", facts)
     monkeypatch.setattr(faf, "_fetch", _fake_fetch([], resolved="f" * 40))
-    assert faf.main([str(SCRIPTS / "arch" / "configs" / "fetch_arch_facts.yaml"), "check"]) == 1
+    assert (
+        faf.main(
+            [
+                str(SCRIPTS / "arch" / "configs" / "fetch_arch_facts.yaml"),
+                "check",
+            ]
+        )
+        == 1
+    )
     assert "CROSS-CHECK MISMATCHES" in capsys.readouterr().out
     assert not raw.exists() and not facts.exists()
 

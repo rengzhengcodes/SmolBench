@@ -16,7 +16,12 @@ from dataclasses import asdict, dataclass
 _CONSONANTS = "bdfgklmnprstvz"
 _VOWELS = "aeiou"
 
-_RETIRED_FIELDS = {"open_frac": 1.0, "fact_height": 0, "fact_chain": 0, "deep_facts": []}
+_RETIRED_FIELDS = {
+    "open_frac": 1.0,
+    "fact_height": 0,
+    "fact_chain": 0,
+    "deep_facts": [],
+}
 
 
 @dataclass(frozen=True)
@@ -42,7 +47,10 @@ class Rule:
 
     def text(self, var: str = "x") -> str:
         """Render as ``a(x) ∧ b(x) → c(x)``."""
-        return " ∧ ".join(f"{b}({var})" for b in self.body) + f" → {self.head}({var})"
+        return (
+            " ∧ ".join(f"{b}({var})" for b in self.body)
+            + f" → {self.head}({var})"
+        )
 
 
 @dataclass
@@ -101,11 +109,17 @@ class Theory:
     def tree(self, i: int) -> list[Rule]:
         """The axioms of lemma ``i``'s derivation tree, root first."""
         height = self.library[i - 1].height
-        return [self.rules[self.axiom_key(i, p)] for d in range(height) for p in _paths(d)]
+        return [
+            self.rules[self.axiom_key(i, p)]
+            for d in range(height)
+            for p in _paths(d)
+        ]
 
     def tree_keys(self) -> list[str]:
         """Keys of every axiom (all trees)."""
-        return [r.key for i in range(1, len(self.library) + 1) for r in self.tree(i)]
+        return [
+            r.key for i in range(1, len(self.library) + 1) for r in self.tree(i)
+        ]
 
     # -- io ---------------------------------------------------------------
     def to_json(self) -> str:
@@ -130,14 +144,20 @@ class Theory:
         for k, v in _RETIRED_FIELDS.items():
             got = d.pop(k, v)
             if got != v:
-                raise ValueError(f"theory.json uses a retired setup: {k}={got!r}")
+                raise ValueError(
+                    f"theory.json uses a retired setup: {k}={got!r}"
+                )
         constants = d.pop("constants", None)
         if constants and list(constants) != [d["constant"]]:
-            raise ValueError("theory.json uses a retired setup: several constants")
+            raise ValueError(
+                "theory.json uses a retired setup: several constants"
+            )
         d.pop("facts_by_const", None)
         for lm in d["library"]:
             if lm.get("role") not in ("chain", "open"):
-                raise ValueError("theory.json uses a retired setup: blocked lemmas")
+                raise ValueError(
+                    "theory.json uses a retired setup: blocked lemmas"
+                )
         d["library"] = [
             Lemma(**{**lm, "body": tuple(lm["body"])}) for lm in d["library"]
         ]
@@ -150,11 +170,14 @@ class Theory:
         return cls(**d)
 
 
-def fresh_words(rng: random.Random, used: set[str], syllables: int = 2) -> Iterator[str]:
+def fresh_words(
+    rng: random.Random, used: set[str], syllables: int = 2
+) -> Iterator[str]:
     """Yield CVCV(C) pseudo-words that are not in ``used``, adding each to it."""
     while True:
         w = "".join(
-            rng.choice(_CONSONANTS) + rng.choice(_VOWELS) for _ in range(syllables)
+            rng.choice(_CONSONANTS) + rng.choice(_VOWELS)
+            for _ in range(syllables)
         )
         if rng.random() < 0.5:
             w += rng.choice(_CONSONANTS)

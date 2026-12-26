@@ -22,7 +22,11 @@ NOTEBOOKS = REPO_ROOT / "notebooks"
 
 
 def load_by_path(
-    path: Path | str, name: str, *, snapshot_env: bool = False, on_path: bool = False
+    path: Path | str,
+    name: str,
+    *,
+    snapshot_env: bool = False,
+    on_path: bool = False,
 ) -> ModuleType:
     """Load `path` as module `name` and register it during execution.
 

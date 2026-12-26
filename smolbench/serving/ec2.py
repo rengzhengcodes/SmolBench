@@ -53,7 +53,9 @@ _CLIENT = ChatClient(
     context_length=get_model_context_length,
     # Injecting the spec-level prompt here keeps the notebook's user prompts
     # byte-identical across archetypes.
-    system_prompt=lambda model: EC2_DEPLOY_SPECS.get(model, {}).get("system_prompt"),
+    system_prompt=lambda model: EC2_DEPLOY_SPECS.get(model, {}).get(
+        "system_prompt"
+    ),
     # Per-request inference READ timeout, kept generous (and overridable per
     # eval) so long CoT generations finish on attempt 1. Retries never re-seed:
     # every attempt re-POSTs the byte-identical seeded body (serving.client
@@ -88,4 +90,6 @@ evaluate = _CLIENT.evaluate
 
 # What ``lifecycle.server_config`` records of this client; both read the environment per call.
 default_max_parallel: Callable[[], int] = _CLIENT._default_max_parallel
-streams: Callable[[], bool] = functools.partial(_CLIENT._flag, "STREAM_COMPLETIONS")
+streams: Callable[[], bool] = functools.partial(
+    _CLIENT._flag, "STREAM_COMPLETIONS"
+)

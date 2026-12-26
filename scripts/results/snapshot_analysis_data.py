@@ -59,7 +59,9 @@ def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, int]]:
     ]
 
 
-def copy_one(client: Any, bucket: str, src_key: str, dest_key: str, size: int) -> str:
+def copy_one(
+    client: Any, bucket: str, src_key: str, dest_key: str, size: int
+) -> str:
     """Copy one object server-side within ``bucket`` and verify its size.
 
     Skips an existing destination only when its size matches ``size``.

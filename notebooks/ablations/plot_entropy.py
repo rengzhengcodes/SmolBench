@@ -46,7 +46,10 @@ CONDITIONS: Tuple[Tuple[str, str, str], ...] = (
     ("low density", "extens", "both"),
 )
 #: Study key in the interval files, row title and index of its arm in ``CONDITIONS``.
-STUDIES: Tuple[Tuple[str, str, int], ...] = (("induction", "Induction", 1), ("horn", "Deduction", 2))
+STUDIES: Tuple[Tuple[str, str, int], ...] = (
+    ("induction", "Induction", 1),
+    ("horn", "Deduction", 2),
+)
 N_BOOT = 10_000
 
 
@@ -69,10 +72,17 @@ def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
         table = ar.read_entropy_table(key, RESULTS_DIR / ar.CAPTURE_FOLDER)
         out: Dict[str, Dict[str, object]] = {}
         for (study, arm), stats in table.items():
-            mean, lower, upper, n, n_seeds = ar.entropy_ci(stats, layers=layers, n_boot=N_BOOT, seed=0)
+            mean, lower, upper, n, n_seeds = ar.entropy_ci(
+                stats, layers=layers, n_boot=N_BOOT, seed=0
+            )
             out[f"{study}/{arm}"] = {
-                "mean": mean, "lower": lower, "upper": upper, "responses": n, "seeds": n_seeds,
-                "layers": layers, "n_boot": N_BOOT,
+                "mean": mean,
+                "lower": lower,
+                "upper": upper,
+                "responses": n,
+                "seeds": n_seeds,
+                "layers": layers,
+                "n_boot": N_BOOT,
             }
         path = RESULTS_DIR / f"attention_ci--{key}.json"
         path.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
@@ -98,10 +108,19 @@ def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     return interval_grid_figure(
         columns=[f"{name}\n({layers} layers)" for _key, name, layers in MODELS],
-        rows=[f"{study_name}\nprompt entropy (nats)" for _study, study_name, _arm_index in STUDIES],
+        rows=[
+            f"{study_name}\nprompt entropy (nats)"
+            for _study, study_name, _arm_index in STUDIES
+        ],
         conditions=[condition[0] for condition in CONDITIONS],
         cells=[
-            [[model[f"{study}/{condition[arm_index]}"] for condition in CONDITIONS] for model in intervals]
+            [
+                [
+                    model[f"{study}/{condition[arm_index]}"]
+                    for condition in CONDITIONS
+                ]
+                for model in intervals
+            ]
             for study, _study_name, arm_index in STUDIES
         ],
         title="Mean prompt entropy of response tokens (label: mean [95% bootstrap interval])",

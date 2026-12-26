@@ -64,8 +64,12 @@ class ShardPlan(RunModel):
     def _check_against_each_other(self) -> ShardPlan:
         if self.no_shard and (self.count != 1 or not self.state_file):
             raise ValueError("no_shard requires count: 1 and state_file")
-        if outside := [i for i in self.only_shards or () if not 0 <= i < self.count]:
-            raise ValueError(f"only_shards: {outside} outside 0..{self.count - 1}")
+        if outside := [
+            i for i in self.only_shards or () if not 0 <= i < self.count
+        ]:
+            raise ValueError(
+                f"only_shards: {outside} outside 0..{self.count - 1}"
+            )
         return self
 
 
@@ -108,7 +112,9 @@ def state_file_for(plan: ShardPlan, index: int) -> Path:
         return REPO_ROOT / plan.state_file
     # The driver reads an empty tag as the study's standalone tag.
     tag = plan.tag or FLEET.standalone_tag
-    return REPO_ROOT / f".ec2_state_{tag}-{plan.model}-s{index}of{plan.count}.json"
+    return (
+        REPO_ROOT / f".ec2_state_{tag}-{plan.model}-s{index}of{plan.count}.json"
+    )
 
 
 def shard_job(plan: ShardPlan, index: int) -> provider.ShardJob:
@@ -120,14 +126,20 @@ def shard_job(plan: ShardPlan, index: int) -> provider.ShardJob:
         index: Zero-based shard index.
     """
     return provider.ShardJob(
-        key=plan.model if plan.no_shard else f"{plan.model}-s{index}of{plan.count}",
+        key=(
+            plan.model
+            if plan.no_shard
+            else f"{plan.model}-s{index}of{plan.count}"
+        ),
         command=(str(provider.VENV_PYTHON), "-u", str(DRIVER)),
         env=shard_env(plan, index),
         state_file=state_file_for(plan, index),
         process_pattern="notebooks/induction/run_study.py",
         process_env={
             "INDUCTION_MODELS": plan.model,
-            "INDUCTION_SHARD": None if plan.no_shard else f"{index}/{plan.count}",
+            "INDUCTION_SHARD": (
+                None if plan.no_shard else f"{index}/{plan.count}"
+            ),
         },
         done_marker="INDUCTION STUDY RUN COMPLETE",
     )
@@ -167,7 +179,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     Raises:
         SystemExit: Invalid run file, or tag inside the fleet's blast radius.
     """
-    plan, given = run_from_argv(ShardPlan, argv, switches=("--allow-fleet-prefix",))
+    plan, given = run_from_argv(
+        ShardPlan, argv, switches=("--allow-fleet-prefix",)
+    )
     # Validate tags before any launch.
     refuse_fleet_prefix_tag(plan, allow="--allow-fleet-prefix" in given)
 

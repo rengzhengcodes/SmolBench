@@ -14,7 +14,9 @@ def argv(tmp_path):
 
 
 def run_snapshot(monkeypatch, argv, fake=None):
-    fake = fake or FakeAws({"induction/glm-4.7/seed=0/intens--x.yaml": b"x" * 10})
+    fake = fake or FakeAws(
+        {"induction/glm-4.7/seed=0/intens--x.yaml": b"x" * 10}
+    )
     monkeypatch.setattr(snap, "_s3", lambda: fake)
     assert snap.main(argv) == 0
     (key,) = [k for k in fake.objects if k.endswith("MANIFEST.json")]
@@ -36,11 +38,23 @@ def test_manifest_and_provenance(monkeypatch, argv):
         "provenance_keys": ["analysis/t/provenance/README.md"],
     }
     assert list(manifest.items()) == list(expected.items())
-    assert fake.puts == ["analysis/t/provenance/README.md", "analysis/t/MANIFEST.json"]
-    assert fake.objects["analysis/t/provenance/README.md"] == (NOTEBOOKS / "README.md").read_bytes()
-    assert fake.objects["analysis/t/induction/glm-4.7/seed=0/intens--x.yaml"] == b"x" * 10
+    assert fake.puts == [
+        "analysis/t/provenance/README.md",
+        "analysis/t/MANIFEST.json",
+    ]
+    assert (
+        fake.objects["analysis/t/provenance/README.md"]
+        == (NOTEBOOKS / "README.md").read_bytes()
+    )
+    assert (
+        fake.objects["analysis/t/induction/glm-4.7/seed=0/intens--x.yaml"]
+        == b"x" * 10
+    )
     # a rerun copies nothing; a missing document ends the run before the manifest
-    assert run_snapshot(monkeypatch, argv, fake)[1] == expected | {"copied": 0, "skipped_already_present": 1}
+    assert run_snapshot(monkeypatch, argv, fake)[1] == expected | {
+        "copied": 0,
+        "skipped_already_present": 1,
+    }
     monkeypatch.setattr(snap, "PROVENANCE_DOCS", ("notebooks/no-such-file.md",))
     puts = list(fake.puts)
     with pytest.raises(FileNotFoundError, match="no-such-file.md"):
@@ -62,17 +76,28 @@ def test_the_bucket_follows_smolbench_results_s3(monkeypatch, argv):
     fake, manifest = run_snapshot(monkeypatch, argv)
     assert manifest["source_bucket"] == "redirected-bucket"
     for operation in ("list_objects_v2", "put_object", "copy_object"):
-        assert {c["Bucket"] for c in fake.sent(operation)} == {"redirected-bucket"}
-    assert {c["CopySource"]["Bucket"] for c in fake.sent("copy_object")} == {"redirected-bucket"}
+        assert {c["Bucket"] for c in fake.sent(operation)} == {
+            "redirected-bucket"
+        }
+    assert {c["CopySource"]["Bucket"] for c in fake.sent("copy_object")} == {
+        "redirected-bucket"
+    }
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3")  # the documented fallback
-    assert run_snapshot(monkeypatch, argv)[1]["source_bucket"] == "smolbench-results-414266451290"
+    assert (
+        run_snapshot(monkeypatch, argv)[1]["source_bucket"]
+        == "smolbench-results-414266451290"
+    )
 
 
 def test_a_dry_run_writes_nothing(monkeypatch, argv):
     fake = FakeAws({"induction/glm-4.7/seed=0/intens--x.yaml": b"x" * 10})
     monkeypatch.setattr(snap, "_s3", lambda: fake)
     assert snap.main([*argv, "--dry-run"]) == 0
-    assert fake.sent("list_objects_v2") and not fake.puts and not fake.sent("copy_object")
+    assert (
+        fake.sent("list_objects_v2")
+        and not fake.puts
+        and not fake.sent("copy_object")
+    )
 
 
 def test_the_client_comes_from_the_shared_factory(fake_s3, argv):

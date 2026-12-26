@@ -63,7 +63,9 @@ class _StubHandler(BaseHTTPRequestHandler):
         def frame(chunk: Any) -> None:
             """Write one server-sent event frame."""
             # Raw UTF-8, as real servers send it; the header above names no charset.
-            self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode())
+            self.wfile.write(
+                f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode()
+            )
 
         model = obj.get("model", "stub-model")
         for key in ("reasoning_content", "reasoning", "content"):
@@ -117,7 +119,9 @@ class StubServer(ThreadingHTTPServer):
 
     def next_response(self) -> Any:
         """Return the queued response or the default."""
-        return self._responses.pop(0) if self._responses else self.default_response
+        return (
+            self._responses.pop(0) if self._responses else self.default_response
+        )
 
     @property
     def base_url(self) -> str:
@@ -198,7 +202,9 @@ class MergeEverythingTokenizer(StubTokenizer):
 
 
 @pytest.fixture(autouse=True)
-def no_results_bucket_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_results_bucket_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Keep every test on the local store unless it names a bucket itself.
 
     The operator's shell or a ``keys.env`` can name the append-only results
@@ -208,7 +214,9 @@ def no_results_bucket_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.fixture(autouse=True)
-def no_real_aws_in_ablation_tests(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def no_real_aws_in_ablation_tests(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fail a test under ``tests/ablations`` that would build a real AWS client.
 
     The ablation code writes to an append-only bucket, and a test run can happen while the
@@ -224,7 +232,9 @@ def no_real_aws_in_ablation_tests(request: pytest.FixtureRequest, monkeypatch: p
     from smolbench.storage import s3
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError(f"an ablation test tried to build a real AWS client: {args} {kwargs}")
+        raise AssertionError(
+            f"an ablation test tried to build a real AWS client: {args} {kwargs}"
+        )
 
     real_create = botocore.session.Session.create_client
 
@@ -236,14 +246,18 @@ def no_real_aws_in_ablation_tests(request: pytest.FixtureRequest, monkeypatch: p
 
     monkeypatch.setattr(s3, "fresh_client", refuse)
     monkeypatch.setattr(boto3, "client", refuse)
-    monkeypatch.setattr(botocore.session.Session, "create_client", create_client)
+    monkeypatch.setattr(
+        botocore.session.Session, "create_client", create_client
+    )
 
 
 @pytest.fixture
 def stub_server() -> Iterator[StubServer]:
     """Start and stop the shared stub server."""
     server = StubServer()
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     yield server
     server.shutdown()
@@ -268,7 +282,13 @@ def evaluated(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, dict]]:
     calls = []
 
     def evaluate(quiz, model, seed, **kwargs):
-        calls.append((seed, len(quiz), {k: v for k, v in kwargs.items() if v is not None}))
+        calls.append(
+            (
+                seed,
+                len(quiz),
+                {k: v for k, v in kwargs.items() if v is not None},
+            )
+        )
         return graded_marks(quiz, model)
 
     monkeypatch.setattr(provider, "evaluate", evaluate)
@@ -294,9 +314,18 @@ def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     from smolbench.hosting import lifecycle as ec2
 
-    refuse = raiser(AssertionError("audit_existing reached EC2 or built a real AWS client"))
-    for name in ("provision_spot_instance", "serve_model", "shutdown_instance", "attn_start", "attn_status",
-                 "attn_full_status", "agent_status"):
+    refuse = raiser(
+        AssertionError("audit_existing reached EC2 or built a real AWS client")
+    )
+    for name in (
+        "provision_spot_instance",
+        "serve_model",
+        "shutdown_instance",
+        "attn_start",
+        "attn_status",
+        "attn_full_status",
+        "agent_status",
+    ):
         monkeypatch.setattr(ec2, name, refuse)
     monkeypatch.setattr(attention_replay(), "_default_s3_factory", refuse)
     monkeypatch.setattr("boto3.session.Session", refuse)

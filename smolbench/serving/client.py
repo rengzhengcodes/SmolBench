@@ -22,7 +22,13 @@ from smolbench.common.quiz import COMPLIANT
 METADATA_TIMEOUT_S: int = 120
 
 
-def metadata_get(url: str, api_key: str, *, check_status: bool, timeout_s: int = METADATA_TIMEOUT_S) -> Any:
+def metadata_get(
+    url: str,
+    api_key: str,
+    *,
+    check_status: bool,
+    timeout_s: int = METADATA_TIMEOUT_S,
+) -> Any:
     """Return a bearer-authenticated metadata GET's parsed JSON response body.
 
     Args:
@@ -46,7 +52,9 @@ def metadata_get(url: str, api_key: str, *, check_status: bool, timeout_s: int =
     return response.json()
 
 
-def model_ids(base_url: str, api_key: str, *, timeout_s: int = METADATA_TIMEOUT_S) -> List[str]:
+def model_ids(
+    base_url: str, api_key: str, *, timeout_s: int = METADATA_TIMEOUT_S
+) -> List[str]:
     """Return the ``data[].id`` values of ``GET {base_url}/models``.
 
     Raises:
@@ -119,7 +127,9 @@ def collect_stream(response: requests.Response) -> Dict[str, Any]:
             delta = choice.get("delta") or {}
             if delta.get("content"):
                 content_parts.append(delta["content"])
-            reasoning_delta = delta.get("reasoning_content") or delta.get("reasoning")
+            reasoning_delta = delta.get("reasoning_content") or delta.get(
+                "reasoning"
+            )
             if reasoning_delta:
                 reasoning_parts.append(reasoning_delta)
             finish_reason = choice.get("finish_reason") or finish_reason
@@ -182,7 +192,9 @@ def grade(
                 compliance = COMPLIANT if compliance is None else compliance
                 score = int(q.score(value))
             elif log_invalid:
-                logging.info(f"unparseable response ({compliance}): {raw[:120]!r}")
+                logging.info(
+                    f"unparseable response ({compliance}): {raw[:120]!r}"
+                )
         mark_list.append(
             Mark(
                 query=q.prompt,
@@ -353,14 +365,21 @@ class ChatClient:
                         # Preserve seed and streamed usage over caller additions.
                         | {"seed": seed}
                         | (
-                            {"stream": True, "stream_options": {"include_usage": True}}
+                            {
+                                "stream": True,
+                                "stream_options": {"include_usage": True},
+                            }
                             if stream
                             else {}
                         )
                     ),
                     timeout=(
                         self.connect_timeout_s,
-                        self.read_timeout_s if request_timeout is None else request_timeout,
+                        (
+                            self.read_timeout_s
+                            if request_timeout is None
+                            else request_timeout
+                        ),
                     ),
                     stream=stream,
                 ) as response:
@@ -374,7 +393,9 @@ class ChatClient:
                             f"{response.url}: {response.text[:1000]}",
                             response=response,
                         )
-                    body = collect_stream(response) if stream else response.json()
+                    body = (
+                        collect_stream(response) if stream else response.json()
+                    )
                 if self._flag("INFO") and self._flag("INFO_RESPONSE"):
                     logging.info(body)
 
@@ -416,7 +437,9 @@ class ChatClient:
                     prompt_tokens=int(usage.get("prompt_tokens") or 0),
                     completion_tokens=int(usage.get("completion_tokens") or 0),
                     cached_prompt_tokens=int(
-                        (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                        (usage.get("prompt_tokens_details") or {}).get(
+                            "cached_tokens"
+                        )
                         or 0
                     ),
                     total_tokens=total_tokens,
@@ -432,7 +455,10 @@ class ChatClient:
                 raise  # No retry repairs a malformed URL.
             except requests.exceptions.RequestException as err:
                 # Retry 429, 5xx and non-HTTP failures; other HTTP errors are permanent.
-                if isinstance(err, requests.exceptions.HTTPError) and err.response is not None:
+                if (
+                    isinstance(err, requests.exceptions.HTTPError)
+                    and err.response is not None
+                ):
                     status = err.response.status_code
                     if status != 429 and not 500 <= status < 600:
                         raise
@@ -443,7 +469,9 @@ class ChatClient:
                 )
                 connection_failures += lost
                 unreachable = lost and connection_failures >= cap
-                if unreachable or (max_retries is not None and attempt >= max_retries):
+                if unreachable or (
+                    max_retries is not None and attempt >= max_retries
+                ):
                     # Diagnose first: the hook may raise a more exact error.
                     if lost and self.on_unreachable is not None:
                         self.on_unreachable(err)
@@ -492,7 +520,9 @@ class ChatClient:
         if max_parallel is None:
             max_parallel = self._default_max_parallel()
         elif max_parallel < 1:
-            raise ValueError(f"max_parallel must be at least 1, got {max_parallel}")
+            raise ValueError(
+                f"max_parallel must be at least 1, got {max_parallel}"
+            )
         max_workers: int = max(1, min(total, max_parallel))
 
         def ask(index: int, prompt: str) -> Tuple[int, ChatResult]:
@@ -510,7 +540,9 @@ class ChatClient:
         if show_progress:
             _render_progress(0, total, model)
         stream = Parallel(
-            n_jobs=max_workers, prefer="threads", return_as="generator_unordered"
+            n_jobs=max_workers,
+            prefer="threads",
+            return_as="generator_unordered",
         )(delayed(ask)(i, q.prompt) for i, q in enumerate(quiz))
         for completed, (index, result) in enumerate(stream, 1):
             responses[index] = (result.content, result.reasoning)

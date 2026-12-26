@@ -33,7 +33,13 @@ PAD_CLASS: int = 1
 #: The values every rank of one job must agree on; the joined job takes them from rank 0. Every
 #: other array holds the rank's own heads and is concatenated.
 _SHARED_FIELDS: Tuple[str, ...] = (
-    "kind", "rows", "classes", "query_start", "layers", "rows_answer", "sliding_window",
+    "kind",
+    "rows",
+    "classes",
+    "query_start",
+    "layers",
+    "rows_answer",
+    "sliding_window",
 )
 #: The 0-d arrays, read as ints; an error about one quotes both ranks' values.
 _SCALAR_FIELDS: Tuple[str, ...] = ("rows", "query_start", "rows_answer")
@@ -55,7 +61,9 @@ def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> Dict[str, Any]:
         names = [*SUMMARY_ARRAYS, *present]
     else:
         # Version-1 captures (and old fixtures) lack ``prompt_entropy`` and ``sliding_window``.
-        names = ["mass", "entropy", "sink"] + (["prompt_entropy"] if "prompt_entropy" in npz else [])
+        names = ["mass", "entropy", "sink"] + (
+            ["prompt_entropy"] if "prompt_entropy" in npz else []
+        )
     names += ["classes", "query_start", "layers"]
     names += ["sliding_window"] if "sliding_window" in npz else []
     arrays = {"kind": kind, **{name: npz[name] for name in names}}
@@ -127,13 +135,17 @@ def load_capture(
         first = ranks[0]
         # A different array set is another capture version; then the values.
         differing = sorted(arrays.keys() ^ first.keys()) or [
-            name for name in _SHARED_FIELDS
+            name
+            for name in _SHARED_FIELDS
             if name in first and not np.array_equal(arrays[name], first[name])
         ]
         if differing:
             details = ", ".join(
-                f"{name} ({arrays.get(name, 'absent')} != {first.get(name, 'absent')})"
-                if name in _SCALAR_FIELDS else name
+                (
+                    f"{name} ({arrays.get(name, 'absent')} != {first.get(name, 'absent')})"
+                    if name in _SCALAR_FIELDS
+                    else name
+                )
                 for name in differing
             )
             raise ValueError(
@@ -144,10 +156,15 @@ def load_capture(
     # Rank order is list order, so a plain concatenate reproduces the model's
     # own head numbering. Dtypes are preserved (no ``astype``) by design.
     is_mass = ranks[0]["kind"] == "mass"
-    head_axis = 2 if is_mass else 1  # ``[L, P, H, ...]`` rows or ``[L, H, ...]`` sums
+    head_axis = (
+        2 if is_mass else 1
+    )  # ``[L, P, H, ...]`` rows or ``[L, H, ...]`` sums
     joined = {
-        name: value if name in _SHARED_FIELDS
-        else np.concatenate([r[name] for r in ranks], axis=head_axis)
+        name: (
+            value
+            if name in _SHARED_FIELDS
+            else np.concatenate([r[name] for r in ranks], axis=head_axis)
+        )
         for name, value in ranks[0].items()
     }
     if is_mass:
@@ -156,7 +173,11 @@ def load_capture(
     return joined
 
 
-def safe_divide(total: np.ndarray, count: np.ndarray, dtype: np.typing.DTypeLike = np.float64) -> np.ndarray:
+def safe_divide(
+    total: np.ndarray,
+    count: np.ndarray,
+    dtype: np.typing.DTypeLike = np.float64,
+) -> np.ndarray:
     """Divide total by count as ``dtype``, with NaN where count is 0 or NaN.
 
     Raises:
@@ -170,7 +191,9 @@ def safe_divide(total: np.ndarray, count: np.ndarray, dtype: np.typing.DTypeLike
     return out
 
 
-def nan_sums(values: np.ndarray, axis: int | Tuple[int, ...]) -> Tuple[np.ndarray, np.ndarray]:
+def nan_sums(
+    values: np.ndarray, axis: int | Tuple[int, ...]
+) -> Tuple[np.ndarray, np.ndarray]:
     """Return the float64 sum and the int64 number of the non-NaN values along ``axis``.
 
     The sum of a float32 array and that of its float64 copy can differ in the last bit, so adding
@@ -214,7 +237,8 @@ def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
         ([2.0, 2.0], [0, 0])
     """
     sums = (
-        _summary_entropy_sums(job) if job.get("kind") == "summary"
+        _summary_entropy_sums(job)
+        if job.get("kind") == "summary"
         else _mass_entropy_sums(job)
     )
     out: Dict[str, np.ndarray] = {}
@@ -229,15 +253,20 @@ def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
 
 
 def _mass_entropy_sums(
-    job: Mapping[str, Any]
+    job: Mapping[str, Any],
 ) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """Return the per-layer (sum, count) of a mass job's entropies by name."""
     entropy = np.asarray(job["entropy"])
     if entropy.ndim != 3:
-        raise ValueError(f"entropy must be 3-d [L, P, H], got ndim {entropy.ndim}")
+        raise ValueError(
+            f"entropy must be 3-d [L, P, H], got ndim {entropy.ndim}"
+        )
     n_layers, n_rows, _ = entropy.shape
     sums = {
-        "prompt_entropy": (np.zeros(n_layers), np.zeros(n_layers, dtype=np.int64)),
+        "prompt_entropy": (
+            np.zeros(n_layers),
+            np.zeros(n_layers, dtype=np.int64),
+        ),
         "entropy": nan_sums(entropy.astype(np.float64), (1, 2)),
     }
     if job.get("prompt_entropy") is None:
@@ -252,7 +281,9 @@ def _mass_entropy_sums(
     # Answer rows (class 4): only for a job that labels them, so other jobs keep their key set.
     classes, query_start = job.get("classes"), job.get("query_start")
     if classes is not None and query_start is not None:
-        row_classes = np.asarray(classes)[int(query_start):int(query_start) + n_rows]
+        row_classes = np.asarray(classes)[
+            int(query_start) : int(query_start) + n_rows
+        ]
         answer_rows = row_classes == ANSWER_CLASS
         if answer_rows.any():
             answers = prompt_entropy[:, answer_rows, :].astype(np.float64)
@@ -261,12 +292,14 @@ def _mass_entropy_sums(
 
 
 def _summary_entropy_sums(
-    job: Mapping[str, Any]
+    job: Mapping[str, Any],
 ) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """Return the per-layer (sum, count) of a summary job's entropies by name."""
     shape = np.shape(job["sum_entropy"])
     if len(shape) != 2:
-        raise ValueError(f"sum_entropy must be 2-d [L, H], got ndim {len(shape)}")
+        raise ValueError(
+            f"sum_entropy must be 2-d [L, H], got ndim {len(shape)}"
+        )
 
     def over_heads(name: str) -> np.ndarray:
         """Return the float64 sum of a stored array over its heads."""
@@ -287,11 +320,17 @@ def _summary_entropy_sums(
         ),
     }
     if job.get(SUMMARY_BY_CLASS_ARRAY) is not None:
-        sums["prompt_entropy_by_class"] = over_heads(SUMMARY_BY_CLASS_ARRAY), count
+        sums["prompt_entropy_by_class"] = (
+            over_heads(SUMMARY_BY_CLASS_ARRAY),
+            count,
+        )
     if job.get("rows_answer"):
         # Version 4 with an answer row: the same sums over the answer rows only.
         count = count_of("n_prompt_entropy_answer")
-        sums["prompt_entropy_answer"] = over_heads("sum_prompt_entropy_answer"), count
+        sums["prompt_entropy_answer"] = (
+            over_heads("sum_prompt_entropy_answer"),
+            count,
+        )
         by_class = over_heads("sum_prompt_entropy_by_class_answer")
         sums["prompt_entropy_by_class_answer"] = by_class, count
     return sums
@@ -320,12 +359,16 @@ def pad_ratio_sums(job: Mapping[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
             np.asarray(job["n_pad_ratio"]).astype(np.int64),
         )
     ratio = whitespace_ratio(
-        np.asarray(job["mass"]).astype(np.float32), job["classes"], int(job["query_start"])
+        np.asarray(job["mass"]).astype(np.float32),
+        job["classes"],
+        int(job["query_start"]),
     )
     return nan_sums(ratio, axis=1)
 
 
-def whitespace_ratio(mass: np.ndarray, classes: np.ndarray, query_start: int) -> np.ndarray:
+def whitespace_ratio(
+    mass: np.ndarray, classes: np.ndarray, query_start: int
+) -> np.ndarray:
     """Divide observed whitespace-PAD mass by the uniform-dispersion baseline.
 
     For query ``p = query_start + i``, the baseline is ``n_pad(p) / (p + 1)``,
@@ -377,5 +420,7 @@ def whitespace_ratio(mass: np.ndarray, classes: np.ndarray, query_start: int) ->
     # float16 in -> float32 out: the ratio is what gets averaged, and nan (the
     # undefined-baseline marker) must be representable in the result dtype.
     out_dtype = np.result_type(mass.dtype, np.float32)
-    with np.errstate(divide="ignore", invalid="ignore"):  # no warning for a signalling nan in ``mass``
+    with np.errstate(
+        divide="ignore", invalid="ignore"
+    ):  # no warning for a signalling nan in ``mass``
         return safe_divide(mass[..., PAD_CLASS], baseline, out_dtype)

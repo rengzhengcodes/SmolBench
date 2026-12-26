@@ -71,7 +71,12 @@ if str(_HERE) not in sys.path:
 import attention_replay as ar  # noqa: E402 -- must follow the environment defaults above
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS  # noqa: E402
 from smolbench.io.results_store import format_run_ts, utcnow  # noqa: E402
-from smolbench.experiments.run_config import FilePath, RunModel, Seeds, run_from_argv  # noqa: E402
+from smolbench.experiments.run_config import (
+    FilePath,
+    RunModel,
+    Seeds,
+    run_from_argv,
+)  # noqa: E402
 
 EXIT_OK: int = 0
 EXIT_EXCEPTION: int = 1
@@ -125,7 +130,12 @@ def _expand_job_ids(raw: List[str]) -> List[str]:
 #: One or more names.
 _Names = Annotated[List[str], Field(min_length=1)]
 #: The keys that set up a capture serve, so an audit refuses them.
-_SERVE_KEYS = ("fill", "gate_tol", "execute_model_timeout_s", "gpu_memory_utilization")
+_SERVE_KEYS = (
+    "fill",
+    "gate_tol",
+    "execute_model_timeout_s",
+    "gpu_memory_utilization",
+)
 
 
 class AttentionRun(RunModel):
@@ -150,7 +160,9 @@ class AttentionRun(RunModel):
     #: Only these seeds, e.g. ``0-9`` or ``0,2,5-7`` (default: every seed).
     seeds: Optional[Seeds] = None
     #: Only these job ids; ``"@file"`` reads one id per line (default: every planned job).
-    job_ids: Optional[Annotated[List[str], AfterValidator(_expand_job_ids)]] = None
+    job_ids: Optional[Annotated[List[str], AfterValidator(_expand_job_ids)]] = (
+        None
+    )
     #: Horn only: these arms (default: every arm).
     arms: Optional[_Names] = None
     #: Horn only: these replicates, e.g. ``0-1`` or ``0,2`` (default: every replicate).
@@ -200,22 +212,38 @@ class AttentionRun(RunModel):
     @model_validator(mode="after")
     def _refuse_keys_without_effect(self) -> AttentionRun:
         """Name a key the run would ignore: a typo must not launch the wrong (billed) replay."""
-        defaults = {name: field.default for name, field in type(self).model_fields.items()}
+        defaults = {
+            name: field.default
+            for name, field in type(self).model_fields.items()
+        }
 
         def given(*names: str) -> str:
-            return ", ".join(name for name in names if getattr(self, name) != defaults[name])
+            return ", ".join(
+                name for name in names if getattr(self, name) != defaults[name]
+            )
 
-        if self.study == "induction" and (keys := given("arms", "reps", "horn_rows", "rungs_dir")):
+        if self.study == "induction" and (
+            keys := given("arms", "reps", "horn_rows", "rungs_dir")
+        ):
             raise ValueError(f"{keys}: only valid with study: horn")
         if self.fill and self.job_ids is None:
-            raise ValueError("fill requires job_ids (fill must never re-send a whole seed range)")
+            raise ValueError(
+                "fill requires job_ids (fill must never re-send a whole seed range)"
+            )
         if self.audit_only and (keys := given(*_SERVE_KEYS)):
-            raise ValueError(f"{keys}: no effect with audit_only (the audit launches nothing)")
+            raise ValueError(
+                f"{keys}: no effect with audit_only (the audit launches nothing)"
+            )
         return self
 
 
-def _print_plan(model: str, results_root: Path, s3_uri: str, serve: Dict[str, object],
-                **kwargs: object) -> None:
+def _print_plan(
+    model: str,
+    results_root: Path,
+    s3_uri: str,
+    serve: Dict[str, object],
+    **kwargs: object,
+) -> None:
     """Print the offline plan, its errors, and the serve settings without building an AWS client.
 
     A setting rejected by ``attention_replay.serve_settings`` raises ``ValueError`` before the
@@ -233,10 +261,14 @@ def _print_plan(model: str, results_root: Path, s3_uri: str, serve: Dict[str, ob
     if len(plan.errors) > _LIST_LIMIT:
         print(f"  ... and {len(plan.errors) - _LIST_LIMIT} more errors")
     settings = ar.serve_settings(
-        spec=EC2_DEPLOY_SPECS[model], capture_max_model_len=plan.capture_max_model_len, **serve,
+        spec=EC2_DEPLOY_SPECS[model],
+        capture_max_model_len=plan.capture_max_model_len,
+        **serve,
     )
     print("serve settings (what --approved would launch with):")
-    print(f"  capture context (max_model_len): {settings['max_model_len']} tokens")
+    print(
+        f"  capture context (max_model_len): {settings['max_model_len']} tokens"
+    )
     print(f"  execute timeout: {settings['execute_model_timeout_s']} s")
     print(f"  gate tolerance: {settings['gate_tol']}")
     print(f"  fill: {settings['fill']}")
@@ -260,18 +292,24 @@ def _print_report(report: "ar.ReplayReport") -> None:
         print(f"  {len(report.refilled)} job(s) completed by fill")
     if report.plan is not None:
         for arm, stats in report.plan.per_arm.items():
-            print(f"  arm {arm}: {stats['over_context']} over the "
-                  f"{report.plan.capture_max_model_len}-token capture context (excluded)")
+            print(
+                f"  arm {arm}: {stats['over_context']} over the "
+                f"{report.plan.capture_max_model_len}-token capture context (excluded)"
+            )
     failures = {**report.failed, **report.audit_failures}
     for job, why in list(failures.items())[:_LIST_LIMIT]:
         print(f"  {job}: {why}")
     if len(failures) > _LIST_LIMIT:
-        print(f"  ... and {len(failures) - _LIST_LIMIT} more (see the report file)")
+        print(
+            f"  ... and {len(failures) - _LIST_LIMIT} more (see the report file)"
+        )
     if report.manifest_error:
         print("  manifest error:", report.manifest_error)
 
 
-def _write_report(report: "ar.ReplayReport", report_dir: Path, kind: str) -> None:
+def _write_report(
+    report: "ar.ReplayReport", report_dir: Path, kind: str
+) -> None:
     """Write ``attention_<kind>--<model>--<stamp>.json`` and print its path.
 
     Creates the file in `report_dir` exclusively (mode ``"x"``) so a billed run's record is
@@ -285,7 +323,10 @@ def _write_report(report: "ar.ReplayReport", report_dir: Path, kind: str) -> Non
         FileExistsError: If the target file already exists.
     """
     report_dir.mkdir(parents=True, exist_ok=True)
-    path = report_dir / f"attention_{kind}--{report.model}--{format_run_ts(utcnow())}.json"
+    path = (
+        report_dir
+        / f"attention_{kind}--{report.model}--{format_run_ts(utcnow())}.json"
+    )
     with open(path, "x", encoding="utf-8") as handle:
         json.dump(dataclasses.asdict(report), handle, indent=2, sort_keys=True)
         handle.write("\n")
@@ -317,13 +358,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return {name: getattr(args, name) for name in names}
 
     # Keywords shared by plan, replay and audit.
-    select = options("seeds", "capture_max_model_len", "label_added_lines", "label_answer_tokens", "job_ids")
+    select = options(
+        "seeds",
+        "capture_max_model_len",
+        "label_added_lines",
+        "label_answer_tokens",
+        "job_ids",
+    )
     kind = "audit" if args.audit_only else "report"
     if args.study == "horn":
         kind += "--horn"
         select |= {
             "study": "horn",
-            "horn_rows": args.horn_rows or results_root.parent / "horn" / f"{args.model}.jsonl",
+            "horn_rows": args.horn_rows
+            or results_root.parent / "horn" / f"{args.model}.jsonl",
             "rungs_dir": args.rungs_dir or ar.bt.RUNGS_DIR,
             **options("arms", "reps"),
         }
@@ -333,28 +381,49 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # Design: checked before --approved so that the two together can never
             # launch a box; the audit path has no way to reach the EC2 provider.
             report = ar.audit_existing(
-                args.model, results_root, s3_uri,
-                arrays=args.audit_arrays, workers=args.audit_workers, **select,
+                args.model,
+                results_root,
+                s3_uri,
+                arrays=args.audit_arrays,
+                workers=args.audit_workers,
+                **select,
             )
             _print_report(report)
-            print(f"  {report.not_captured} planned job(s) have no capture in the bucket")
+            print(
+                f"  {report.not_captured} planned job(s) have no capture in the bucket"
+            )
             _write_report(report, report_dir, kind)
             # NOTE: as for a capture run, a manifest error or a partial job still exits 0 (both
             # are printed above and held in the report file); only a failed audit exits 3. After
             # a manifest error the audited jobs are not recorded: run the audit again.
             return EXIT_JOBS_FAILED if report.audit_failures else EXIT_OK
         if "--approved" not in given:
-            _print_plan(args.model, results_root, s3_uri, serve, mode=args.mode, **select)
+            _print_plan(
+                args.model,
+                results_root,
+                s3_uri,
+                serve,
+                mode=args.mode,
+                **select,
+            )
             return EXIT_OK
         try:
             report = ar.replay_model(
-                args.model, results_root, s3_uri,
+                args.model,
+                results_root,
+                s3_uri,
                 approved=True,
                 # The server log tail of a dead engine is saved next to the report.
                 engine_log_dir=report_dir,
                 **options(
-                    "allow_unverified_serve", "instance_types", "batch_timeout_s", "url_ttl_s",
-                    "audit_arrays", "audit_workers", "run_label", "mode",
+                    "allow_unverified_serve",
+                    "instance_types",
+                    "batch_timeout_s",
+                    "url_ttl_s",
+                    "audit_arrays",
+                    "audit_workers",
+                    "run_label",
+                    "mode",
                 ),
                 **serve,
                 **select,
@@ -368,7 +437,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             try:
                 _write_report(exc.report, report_dir, kind)
             except OSError as write_exc:
-                print(f"error: the report could not be written: {write_exc!r}", file=sys.stderr)
+                print(
+                    f"error: the report could not be written: {write_exc!r}",
+                    file=sys.stderr,
+                )
             return EXIT_SHUTDOWN_FAILED
         _print_report(report)
         _write_report(report, report_dir, kind)
@@ -376,8 +448,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # leaves the rest unsent, so they were not captured). A manifest error or a partial
         # job (a stored job missing a rank object) still exits 0; both are printed above and
         # held in the report file.
-        return EXIT_JOBS_FAILED if report.failed or report.audit_failures or report.not_sent else EXIT_OK
-    except Exception as exc:  # noqa: BLE001 -- any failure is an exit code, with its message
+        return (
+            EXIT_JOBS_FAILED
+            if report.failed or report.audit_failures or report.not_sent
+            else EXIT_OK
+        )
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 -- any failure is an exit code, with its message
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_EXCEPTION
 

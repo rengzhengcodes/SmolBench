@@ -53,7 +53,12 @@ from smolbench.deduction.horn.extract import (
     verdict_fields,
 )
 from smolbench.deduction.horn.render import ARMS, Rendered, load_arm
-from smolbench.deduction.horn.stats import KEY_FIELDS, parse_rows, row_key, row_lines
+from smolbench.deduction.horn.stats import (
+    KEY_FIELDS,
+    parse_rows,
+    row_key,
+    row_lines,
+)
 from smolbench.deduction.horn.theory import Theory
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from smolbench.serving.client import ChatClient, ChatResult
@@ -157,7 +162,9 @@ def lock_rows(out: Path) -> IO[str] | None:
     if data and not data.endswith(b"\n"):
         cut = data.rfind(b"\n") + 1
         os.ftruncate(fh.fileno(), cut)
-        logging.warning("%s: dropped a torn last line (%d bytes)", out, len(data) - cut)
+        logging.warning(
+            "%s: dropped a torn last line (%d bytes)", out, len(data) - cut
+        )
     return fh
 
 
@@ -257,7 +264,9 @@ def cell_fields(cell: Cell, st: Settings) -> dict:
 
 def _base_row(cell: Cell, st: Settings, rendered: Rendered | None) -> dict:
     return cell_fields(cell, st) | {
-        "prompt_sha256": hashlib.sha256(cell.prompt_path.read_bytes()).hexdigest()[:16],
+        "prompt_sha256": hashlib.sha256(
+            cell.prompt_path.read_bytes()
+        ).hexdigest()[:16],
         "sampling": st.extra_args,
         "provider_system_prompt": bool(st.system_prompt),
         "n_prompt_tokens_rendered": rendered.n_tokens if rendered else None,
@@ -285,14 +294,18 @@ def output_cap(st: Settings, prompt_tokens: int) -> int:
     return min(int(st.extra_args.get("max_tokens", room)), room)
 
 
-def score(theory: Theory, rendered: Rendered, result: ChatResult, scoring: str) -> dict:
+def score(
+    theory: Theory, rendered: Rendered, result: ChatResult, scoring: str
+) -> dict:
     """Return the verdict fields of one response.
 
     A finish reason other than ``stop`` or ``length``, or none, is an infrastructure
     failure and scores ``exception`` so the cell is retried.
     """
     if result.finish_reason in _FINAL_REASONS:
-        return verdict_fields(theory, rendered, result.content, result.finish_reason, scoring)
+        return verdict_fields(
+            theory, rendered, result.content, result.finish_reason, scoring
+        )
     return {
         "answer": "",
         "verdict": "exception",
@@ -336,7 +349,9 @@ def run_cell(
             request_timeout=st.timeout,
             max_retries=st.max_retries,
         )
-    except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+    except (
+        Exception
+    ) as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         return base_row(cell, st, rendered) | {
             "verdict": "exception",
             "reason": f"{type(err).__name__}: {str(err)[:500]}",
@@ -417,12 +432,18 @@ class SweepRun(RunModel):
     #: JSONL results file (appended; resumes).
     out: str
 
-    def settings(self, own_args: dict[str, Any], system_prompt: str | None = None) -> Settings:
+    def settings(
+        self, own_args: dict[str, Any], system_prompt: str | None = None
+    ) -> Settings:
         """Return the run's request settings; ``own_args`` are the transport's sampling arguments."""
         return Settings(
             model=self.model,
             spec_key=self.spec_key or self.model,
-            extra_args={"max_tokens": self.max_tokens, "temperature": self.temperature} | own_args,
+            extra_args={
+                "max_tokens": self.max_tokens,
+                "temperature": self.temperature,
+            }
+            | own_args,
             context_length=self.context_length,
             timeout=self.timeout,
             max_retries=self.max_retries,
@@ -462,7 +483,9 @@ def run_sweep(  # pylint: disable=too-many-locals
     out = Path(a.out)
     fh = None if dry_run else lock_rows(out)
     if fh is None and not dry_run:
-        logging.error("%s is locked by another sweep; refusing to run twice", out)
+        logging.error(
+            "%s is locked by another sweep; refusing to run twice", out
+        )
         return 1
     all_cells = cells_in(Path(a.rung_dir), a.arms, a.seeds, a.replicates)
     done = done_keys(out)
@@ -472,7 +495,11 @@ def run_sweep(  # pylint: disable=too-many-locals
     skip = SkipSet(a.skip_from or [])
     todo = [c for c in todo if (st.model,) + c.key not in skip]
     if a.skip_from:
-        logging.info("%s: %d cells found in skip_from files at start", st.model, len(skip))
+        logging.info(
+            "%s: %d cells found in skip_from files at start",
+            st.model,
+            len(skip),
+        )
     n_done_before = len(all_cells) - len(todo)
     logging.info(
         "%s: %d cells, %d done, %d to run (settings %s, provider system prompt: %s)",
@@ -540,7 +567,9 @@ def run(a: EndpointRun, dry_run: bool = False) -> int:
     spec_key = a.spec_key or a.model
     st = a.settings(
         thinking_args(spec_key, a.thinking),
-        system_prompt=provider_system_prompt(spec_key) if a.thinking != "off" else None,
+        system_prompt=(
+            provider_system_prompt(spec_key) if a.thinking != "off" else None
+        ),
     )
     endpoint = a.endpoint.rstrip("/")
     return run_sweep(

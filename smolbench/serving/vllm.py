@@ -136,8 +136,16 @@ def _spec(
     """
     flags = instances.parse_vllm_flags(args)
     if clash := _RESERVED_FLAGS.intersection(flags):
-        raise ValueError(f"{hf_model_id}: a deploy spec may not carry {sorted(clash)}")
-    vllm_args = [*args, "--revision", revision, "--tokenizer-revision", revision]
+        raise ValueError(
+            f"{hf_model_id}: a deploy spec may not carry {sorted(clash)}"
+        )
+    vllm_args = [
+        *args,
+        "--revision",
+        revision,
+        "--tokenizer-revision",
+        revision,
+    ]
     # Make the KV budget a function of the spec, not of free VRAM at
     # profiling time (which varies with whatever else the box was doing).
     # 0.92 equals vLLM's default AT THE PINNED BUILD
@@ -252,7 +260,9 @@ _ROSTER: Tuple[Tuple[str, Optional[int], DeploySpec], ...] = (
         *_DSV4, "--gpu-memory-utilization", "0.93")),
 )
 # fmt: on
-EC2_DEPLOY_SPECS: Dict[str, DeploySpec] = {key: spec for key, _, spec in _ROSTER}
+EC2_DEPLOY_SPECS: Dict[str, DeploySpec] = {
+    key: spec for key, _, spec in _ROSTER
+}
 MODEL_ATTENTION_HEADS: Dict[str, int] = {
     key: heads for key, heads, _ in _ROSTER if heads
 }
@@ -260,4 +270,6 @@ MODEL_ATTENTION_HEADS: Dict[str, int] = {
 
 def derive_tp(model: str, instance_type: str, spec: Mapping[str, Any]) -> int:
     """Return `instances.derive_tp` for a roster `model`, supplying its attention-head count."""
-    return instances.derive_tp(model, instance_type, spec, MODEL_ATTENTION_HEADS.get(model))
+    return instances.derive_tp(
+        model, instance_type, spec, MODEL_ATTENTION_HEADS.get(model)
+    )

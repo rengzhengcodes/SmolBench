@@ -126,13 +126,23 @@ class S3RunLog:
         return client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
     def _write(self, key: str, text: str) -> str:
-        self.client().put_object(Bucket=self.bucket, Key=key, Body=text.encode())
+        self.client().put_object(
+            Bucket=self.bucket, Key=key, Body=text.encode()
+        )
         return key
 
-    def write_run(self, model: str, seed: int, info: str, stamp: str, text: str) -> str:
+    def write_run(
+        self, model: str, seed: int, info: str, stamp: str, text: str
+    ) -> str:
         """Log one run under its stamped key and return the key."""
-        return self._write(f"{self.info_prefix(model, seed, info)}{stamp}.yaml", text)
+        return self._write(
+            f"{self.info_prefix(model, seed, info)}{stamp}.yaml", text
+        )
 
-    def write_marker(self, model: str, seed: int, info: str, stamp: str, text: str) -> str:
+    def write_marker(
+        self, model: str, seed: int, info: str, stamp: str, text: str
+    ) -> str:
         """Log the sibling marker that retires run ``stamp`` and return its key."""
-        return self._write(f"{self.info_prefix(model, seed, info)}{stamp}.superseded", text)
+        return self._write(
+            f"{self.info_prefix(model, seed, info)}{stamp}.superseded", text
+        )

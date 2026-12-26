@@ -33,7 +33,11 @@ import numpy as np
 import horn_results as hr
 
 from smolbench.io import tables
-from smolbench.io.figures import grouped_outcome_figure, outcome_figure, routes_figure
+from smolbench.io.figures import (
+    grouped_outcome_figure,
+    outcome_figure,
+    routes_figure,
+)
 
 ARMS = hr.ARMS
 NON_LEMMA = {"long", "mixed"}
@@ -78,7 +82,12 @@ def arm_stats(rows: list[dict], m: int, rng: np.random.Generator) -> dict:
     succ = [r for r in rows if r.get("verdict") == "success"]
     fail = [r for r in rows if r.get("verdict") != "success"]
     steps_m = np.array(
-        [r["steps"] / m for r in succ if isinstance(r.get("steps"), (int, float))], dtype=float
+        [
+            r["steps"] / m
+            for r in succ
+            if isinstance(r.get("steps"), (int, float))
+        ],
+        dtype=float,
     )
     mean, lo, hi = hr.mean_ci(steps_m, rng)
     routes = {k: sum(r.get("route") == k for r in succ) for k, _ in ROUTES}
@@ -98,13 +107,21 @@ def arm_stats(rows: list[dict], m: int, rng: np.random.Generator) -> dict:
         "success_routes": routes,
         "n_non_lemma_success": non_lemma_succ,
         "n_non_lemma_fail": non_lemma_fail,
-        "fail_breakdown": {k: sum(_fail_kind(r) == k for r in fail) for k, _ in FAIL_KINDS},
-        "success_routes_pct_attempts": {k: _pct(v, len(rows)) for k, v in routes.items()},
+        "fail_breakdown": {
+            k: sum(_fail_kind(r) == k for r in fail) for k, _ in FAIL_KINDS
+        },
+        "success_routes_pct_attempts": {
+            k: _pct(v, len(rows)) for k, v in routes.items()
+        },
         "steps_m_mean": mean,
         "steps_m_ci": [lo, hi] if steps_m.size else None,
         "steps_m_median": float(np.median(steps_m)) if steps_m.size else None,
-        "steps_m_p25": float(np.percentile(steps_m, 25)) if steps_m.size else None,
-        "steps_m_p75": float(np.percentile(steps_m, 75)) if steps_m.size else None,
+        "steps_m_p25": (
+            float(np.percentile(steps_m, 25)) if steps_m.size else None
+        ),
+        "steps_m_p75": (
+            float(np.percentile(steps_m, 75)) if steps_m.size else None
+        ),
         "steps_m_max": float(steps_m.max()) if steps_m.size else None,
         "steps_m": steps_m.tolist(),
     }
@@ -119,8 +136,14 @@ def route_stats(models: dict[str, hr.ModelRows]) -> dict[str, dict]:
     rng = np.random.default_rng(0)
     out: dict[str, dict] = {}
     for model, mr in models.items():
-        by_arm = {a: [r for r in mr.arms[a] if r.get("verdict") != "missing"] for a in ARMS}
-        out[model] = {"m": mr.m, "arms": {a: arm_stats(by_arm[a], mr.m, rng) for a in ARMS}}
+        by_arm = {
+            a: [r for r in mr.arms[a] if r.get("verdict") != "missing"]
+            for a in ARMS
+        }
+        out[model] = {
+            "m": mr.m,
+            "arms": {a: arm_stats(by_arm[a], mr.m, rng) for a in ARMS},
+        }
     return out
 
 
@@ -135,15 +158,42 @@ def _f(v: float | None, fmt: str = "{:.0f}") -> str:
 COLUMNS = (
     ("n", "$n$", lambda d: str(d["n"])),
     ("pass %", "pass \\%", lambda d: _f(d["pass_rate"])),
-    ("non-lemma % of attempts", "non-lemma \\% attempts", lambda d: _f(d["non_lemma_all"])),
-    ("non-lemma % of successes", "non-lemma \\% successes", lambda d: _f(d["non_lemma_success"])),
-    ("non-lemma % of failures", "non-lemma \\% failures", lambda d: _f(d["non_lemma_fail"])),
-    ("same, failures with a recognised rule (count)", None,
-     lambda d: f"{_f(d['non_lemma_fail_routed'])} ({d['n_fail_routed']})"),
-    ("success routes lemma/mixed/tree", None, lambda d: "/".join(str(d["success_routes"][k]) for k, _ in ROUTES)),
-    ("steps/m mean", "steps/$m$ mean", lambda d: _f(d["steps_m_mean"], "{:.2f}")),
+    (
+        "non-lemma % of attempts",
+        "non-lemma \\% attempts",
+        lambda d: _f(d["non_lemma_all"]),
+    ),
+    (
+        "non-lemma % of successes",
+        "non-lemma \\% successes",
+        lambda d: _f(d["non_lemma_success"]),
+    ),
+    (
+        "non-lemma % of failures",
+        "non-lemma \\% failures",
+        lambda d: _f(d["non_lemma_fail"]),
+    ),
+    (
+        "same, failures with a recognised rule (count)",
+        None,
+        lambda d: f"{_f(d['non_lemma_fail_routed'])} ({d['n_fail_routed']})",
+    ),
+    (
+        "success routes lemma/mixed/tree",
+        None,
+        lambda d: "/".join(str(d["success_routes"][k]) for k, _ in ROUTES),
+    ),
+    (
+        "steps/m mean",
+        "steps/$m$ mean",
+        lambda d: _f(d["steps_m_mean"], "{:.2f}"),
+    ),
     ("median", "steps/$m$ median", lambda d: _f(d["steps_m_median"], "{:.2f}")),
-    ("p25–p75", None, lambda d: f"{_f(d['steps_m_p25'], '{:.2f}')}–{_f(d['steps_m_p75'], '{:.2f}')}"),
+    (
+        "p25–p75",
+        None,
+        lambda d: f"{_f(d['steps_m_p25'], '{:.2f}')}–{_f(d['steps_m_p75'], '{:.2f}')}",
+    ),
     ("max", None, lambda d: _f(d["steps_m_max"], "{:.1f}")),
 )
 
@@ -165,17 +215,25 @@ LENGTH_COLUMNS = (
 
 def markdown_table(stats: dict[str, dict]) -> str:
     rows = [
-        [f"{hr.PAPER_NAME[model]} (m={s['m']})", arm, *(cell(s["arms"][arm]) for _, _, cell in COLUMNS)]
+        [
+            f"{hr.PAPER_NAME[model]} (m={s['m']})",
+            arm,
+            *(cell(s["arms"][arm]) for _, _, cell in COLUMNS),
+        ]
         for model, s in stats.items()
         for arm in ARMS
         if s["arms"][arm]["n"]
     ]
-    return tables.md_table(["Model", "arm", *(head for head, _, _ in COLUMNS)], rows)
+    return tables.md_table(
+        ["Model", "arm", *(head for head, _, _ in COLUMNS)], rows
+    )
 
 
 def length_table(stats: dict[str, dict]) -> str:
     """Format proof length on successes (lem vs both), one row per model."""
-    heads = [f"{arm} {head}" for arm in ("lem", "both") for head, _ in LENGTH_COLUMNS]
+    heads = [
+        f"{arm} {head}" for arm in ("lem", "both") for head, _ in LENGTH_COLUMNS
+    ]
     rows = []
     for model, s in stats.items():
         lem, both = s["arms"]["lem"], s["arms"]["both"]
@@ -183,7 +241,9 @@ def length_table(stats: dict[str, dict]) -> str:
             lem_m, both_m = lem["steps_m_mean"], both["steps_m_mean"]
             diff = None if lem_m is None or both_m is None else both_m - lem_m
             cells = (cell(d) for d in (lem, both) for _, cell in LENGTH_COLUMNS)
-            rows.append([hr.PAPER_NAME[model], str(s["m"]), *cells, _f(diff, "{:+.2f}")])
+            rows.append(
+                [hr.PAPER_NAME[model], str(s["m"]), *cells, _f(diff, "{:+.2f}")]
+            )
     return tables.md_table(["Model", "m", *heads, "both − lem (mean)"], rows)
 
 
@@ -200,16 +260,21 @@ def reading(stats: dict[str, dict]) -> str:
         return "No both-arm successes yet.\n"
     succ_share = [d["non_lemma_success"] for d in both]
     fail_share = [d["non_lemma_fail"] for d in both if d["n_fail"]]
-    disc_fail = [a["disc"]["non_lemma_fail"] for a in arms if a["disc"]["n_fail"]]
+    disc_fail = [
+        a["disc"]["non_lemma_fail"] for a in arms if a["disc"]["n_fail"]
+    ]
     below_pad = [
-        a["pad"]["pass_rate"] > a["both"]["success_routes_pct_attempts"]["short"]
+        a["pad"]["pass_rate"]
+        > a["both"]["success_routes_pct_attempts"]["short"]
         for a in arms
         if a["pad"]["n"] and a["both"]["n"]
     ]
     lens = [
         (a["lem"]["steps_m_mean"], a["both"]["steps_m_mean"])
         for s, a in zip(stats.values(), arms)
-        if a["lem"]["steps_m_mean"] is not None and a["both"]["steps_m_mean"] is not None and s["m"] > 1
+        if a["lem"]["steps_m_mean"] is not None
+        and a["both"]["steps_m_mean"] is not None
+        and s["m"] > 1
     ]
     n_longer = sum(b > l for l, b in lens)
     return (
@@ -243,21 +308,31 @@ def markdown(stats: dict[str, dict]) -> str:
         "length; 1 = the lemma route, about 3 = the full depth-2 tree route; a lemma-only proof above 1 applied "
         "redundant alternative lemmas. n counts cells on disk; imputed missing cells (flag d in the main table) "
         "are left out.\n\n"
-        "## Route by outcome, % of attempts, mean over models\n\n" + outcomes_markdown(stats, split=False) + "\n"
+        "## Route by outcome, % of attempts, mean over models\n\n"
+        + outcomes_markdown(stats, split=False)
+        + "\n"
         "Figure `horn_route_outcomes.png`. Lemma route = no non-lemma rule applied, which includes failures with "
         "no valid step (cap hit, no answer, invented first rule). Each model weighs equally at its own m.\n\n"
-        "### With no-proof failures split out\n\n" + outcomes_markdown(stats, split=True) + "\n"
+        "### With no-proof failures split out\n\n"
+        + outcomes_markdown(stats, split=True)
+        + "\n"
         f"Figure `horn_route_outcomes5.png`. 'no proof' = output-cap hit ({OUTPUT_CAP}), no answer, or no recognised "
         "step; 'lemma, failure' is then only a proof of valid lemma steps that broke.\n\n"
-        "### Per model\n\n" + outcomes_markdown(stats, split=True, per_model=True) + "\n"
+        "### Per model\n\n"
+        + outcomes_markdown(stats, split=True, per_model=True)
+        + "\n"
         "Figure `horn_route_outcomes5_models.png`. `mean` is the arithmetic mean of each segment over models.\n\n"
-        "### Failure kinds, % of attempts, pooled over all cells\n\n" + decomposition_markdown(stats) + "\n"
+        "### Failure kinds, % of attempts, pooled over all cells\n\n"
+        + decomposition_markdown(stats)
+        + "\n"
         f"The output cap is {OUTPUT_CAP} tokens; the largest prompts "
         "leave about 101k-126k). A cap hit has no derive lines. 'invalid step after valid lemma steps' is a "
         "lemma-only route that broke: an invented rule or a lemma whose premise was not yet derived. 'after "
         "entering a tree' exists only in both (dead-tree detours in disc count here too). Pooled, not "
         "model-averaged, so it differs slightly from the tables above.\n\n"
-        "## Proof length on successes, high (lem) vs low density (both)\n\n" + length_table(stats) + "\n"
+        "## Proof length on successes, high (lem) vs low density (both)\n\n"
+        + length_table(stats)
+        + "\n"
         "Mean steps/m with a 95% percentile-bootstrap CI over cells (5000 draws). The distribution is the right "
         "panel of `horn_routes.png`: boxes give the median and quartiles, whiskers 1.5 IQR, no outliers, and the "
         f"axis is clipped at {Y_CLIP}. Ministral 3B and 8B run at m = 1, where one extra step doubles the ratio.\n"
@@ -271,14 +346,20 @@ def latex(stats: dict[str, dict]) -> str:
     for model, s in stats.items():
         name = f"{hr.PAPER_NAME[model]} ($m={s['m']}$)"
         rows = [
-            [name if i == 0 else "", arm, *(cell(s["arms"][arm]) for _, cell in columns)]
+            [
+                name if i == 0 else "",
+                arm,
+                *(cell(s["arms"][arm]) for _, cell in columns),
+            ]
             for i, arm in enumerate(ARMS)
             if s["arms"][arm]["n"]
         ]
         if rows:
             groups.append(rows)
     note = "% Generated by notebooks/deduction/analysis/horn_routes.py. Needs booktabs.\n"
-    return note + tables.tabular("llrrrrrrr", ["Model", "arm", *(head for head, _ in columns)], groups)
+    return note + tables.tabular(
+        "llrrrrrrr", ["Model", "arm", *(head for head, _ in columns)], groups
+    )
 
 
 # --------------------------------------------------------------------------- figure
@@ -292,15 +373,30 @@ def figure(stats: dict[str, dict], out: Path) -> list[Path]:
     both as boxplots (median, quartiles, 1.5 IQR whiskers, no outliers) clipped
     at ``Y_CLIP``.
     """
-    models = [m for m, s in stats.items() if s["arms"]["both"]["n"] and s["arms"]["lem"]["n"]]
+    models = [
+        m
+        for m, s in stats.items()
+        if s["arms"]["both"]["n"] and s["arms"]["lem"]["n"]
+    ]
     arms = [stats[m]["arms"] for m in models]
     routes = [a["both"]["success_routes_pct_attempts"] for a in arms]
     return routes_figure(
         [hr.PAPER_NAME[m] for m in models],
-        {f"both: {label}": [r[key] or 0.0 for r in routes] for key, label in ROUTES},
-        ("pad: pass rate (all lemma only)", [a["pad"]["pass_rate"] if a["pad"]["n"] else np.nan for a in arms]),
-        {label: [a[arm]["steps_m"] for a in arms] for arm, label in LENGTH_ARMS},
-        Y_CLIP, out, "horn_routes",
+        {
+            f"both: {label}": [r[key] or 0.0 for r in routes]
+            for key, label in ROUTES
+        },
+        (
+            "pad: pass rate (all lemma only)",
+            [a["pad"]["pass_rate"] if a["pad"]["n"] else np.nan for a in arms],
+        ),
+        {
+            label: [a[arm]["steps_m"] for a in arms]
+            for arm, label in LENGTH_ARMS
+        },
+        Y_CLIP,
+        out,
+        "horn_routes",
     )
 
 
@@ -315,12 +411,18 @@ SEGMENTS = {
 #: Under each bar of the per-model figure: H = high density, H+I = high density + irrelevant, L = low density.
 BAR_LABEL = {"lem": "H", "pad": "H+I", "both": "L"}
 #: Arm labels on the outcome figures: the paper's names, never the arm codes.
-OUTCOME_ARM_LABEL = {"lem": "high density", "pad": "high density +\nirrelevant", "both": "low density"}
+OUTCOME_ARM_LABEL = {
+    "lem": "high density",
+    "pad": "high density +\nirrelevant",
+    "both": "low density",
+}
 
 
 def _segments(split: bool) -> dict[str, str]:
     """Return ``SEGMENTS``, omitting ``no_proof`` when ``split`` is false."""
-    return {k: label for k, label in SEGMENTS.items() if split or k != "no_proof"}
+    return {
+        k: label for k, label in SEGMENTS.items() if split or k != "no_proof"
+    }
 
 
 def _percentages(d: dict, split: bool) -> dict[str, float]:
@@ -334,24 +436,38 @@ def _percentages(d: dict, split: bool) -> dict[str, float]:
     ts = d["n_non_lemma_success"]
     if split:
         fb = d["fail_breakdown"]
-        counts = (d["n_success"] - ts, fb["lemma"], fb["cap"] + fb["no_route"] + fb["no_answer"], ts, fb["tree"])
+        counts = (
+            d["n_success"] - ts,
+            fb["lemma"],
+            fb["cap"] + fb["no_route"] + fb["no_answer"],
+            ts,
+            fb["tree"],
+        )
     else:
         tf = d["n_non_lemma_fail"]
         counts = (d["n_success"] - ts, d["n_fail"] - tf, ts, tf)
     return {k: 100.0 * c / d["n"] for k, c in zip(_segments(split), counts)}
 
 
-def model_shares(stats: dict[str, dict], split: bool) -> dict[str, dict[str, dict[str, float]]]:
+def model_shares(
+    stats: dict[str, dict], split: bool
+) -> dict[str, dict[str, dict[str, float]]]:
     """Return paper name -> arm -> segment -> % of that model's attempts."""
     out = {}
     for model, s in stats.items():
-        per_arm = {a: _percentages(s["arms"][a], split) for a in hr.PAPER_ARMS if s["arms"][a]["n"]}
+        per_arm = {
+            a: _percentages(s["arms"][a], split)
+            for a in hr.PAPER_ARMS
+            if s["arms"][a]["n"]
+        }
         if per_arm:
             out[hr.PAPER_NAME[model]] = per_arm
     return out
 
 
-def mean_shares(stats: dict[str, dict], split: bool) -> dict[str, dict[str, float]]:
+def mean_shares(
+    stats: dict[str, dict], split: bool
+) -> dict[str, dict[str, float]]:
     """Return arm -> segment -> % of attempts, averaged equally over models.
 
     "lemma route" means no non-lemma rule applied, which includes failures with
@@ -363,11 +479,16 @@ def mean_shares(stats: dict[str, dict], split: bool) -> dict[str, dict[str, floa
     out: dict[str, dict[str, float]] = {}
     for arm in hr.PAPER_ARMS:
         rows = [d[arm] for d in by_model if arm in d]
-        out[arm] = {k: float(np.mean([r[k] for r in rows])) if rows else 0.0 for k in _segments(split)}
+        out[arm] = {
+            k: float(np.mean([r[k] for r in rows])) if rows else 0.0
+            for k in _segments(split)
+        }
     return out
 
 
-def _with_mean(by_model: dict[str, dict[str, dict[str, float]]]) -> dict[str, dict[str, dict[str, float]]]:
+def _with_mean(
+    by_model: dict[str, dict[str, dict[str, float]]],
+) -> dict[str, dict[str, dict[str, float]]]:
     """Return ``by_model`` plus a ``mean`` group with per-segment arithmetic means."""
     mean = {}
     for arm in hr.PAPER_ARMS:
@@ -379,7 +500,9 @@ def _with_mean(by_model: dict[str, dict[str, dict[str, float]]]) -> dict[str, di
     return {**by_model, "mean": mean}
 
 
-def figure_outcomes(stats: dict[str, dict], out: Path, split: bool) -> list[Path]:
+def figure_outcomes(
+    stats: dict[str, dict], out: Path, split: bool
+) -> list[Path]:
     """Plot one stacked bar per arm comparing lemma route vs tree rule outcomes.
 
     Args:
@@ -388,8 +511,10 @@ def figure_outcomes(stats: dict[str, dict], out: Path, split: bool) -> list[Path
     shares = mean_shares(stats, split)
     n_models = sum(1 for s in stats.values() if s["arms"]["both"]["n"])
     return outcome_figure(
-        {OUTCOME_ARM_LABEL[a]: shares[a] for a in hr.PAPER_ARMS}, _segments(split),
-        f"% of attempts, mean over {n_models} models", out,
+        {OUTCOME_ARM_LABEL[a]: shares[a] for a in hr.PAPER_ARMS},
+        _segments(split),
+        f"% of attempts, mean over {n_models} models",
+        out,
         "horn_route_outcomes5" if split else "horn_route_outcomes",
     )
 
@@ -397,18 +522,34 @@ def figure_outcomes(stats: dict[str, dict], out: Path, split: bool) -> list[Path
 def figure_outcomes_models(stats: dict[str, dict], out: Path) -> list[Path]:
     """Plot per-model stacked bars (H, H+I, L) with five outcome segments and a mean group."""
     return grouped_outcome_figure(
-        _with_mean(model_shares(stats, split=True)), BAR_LABEL, SEGMENTS,
-        "H = high density, H+I = high density + irrelevant, L = low density", out, "horn_route_outcomes5_models",
+        _with_mean(model_shares(stats, split=True)),
+        BAR_LABEL,
+        SEGMENTS,
+        "H = high density, H+I = high density + irrelevant, L = low density",
+        out,
+        "horn_route_outcomes5_models",
     )
 
 
-def outcomes_markdown(stats: dict[str, dict], split: bool, per_model: bool = False) -> str:
+def outcomes_markdown(
+    stats: dict[str, dict], split: bool, per_model: bool = False
+) -> str:
     """Format the shares behind an outcome figure as a Markdown table."""
-    groups = _with_mean(model_shares(stats, split)) if per_model else {"mean": mean_shares(stats, split)}
-    heads = (["Model"] if per_model else []) + ["arm", *_segments(split).values()]
+    groups = (
+        _with_mean(model_shares(stats, split))
+        if per_model
+        else {"mean": mean_shares(stats, split)}
+    )
+    heads = (["Model"] if per_model else []) + [
+        "arm",
+        *_segments(split).values(),
+    ]
     rows = [
         ([name] if per_model else [])
-        + [OUTCOME_ARM_LABEL[arm].replace("\n", " "), *(f"{v:.1f}" for v in d[arm].values())]
+        + [
+            OUTCOME_ARM_LABEL[arm].replace("\n", " "),
+            *(f"{v:.1f}" for v in d[arm].values()),
+        ]
         for name, d in groups.items()
         for arm in hr.PAPER_ARMS
         if arm in d
@@ -420,10 +561,19 @@ def decomposition_markdown(stats: dict[str, dict]) -> str:
     """Format failure kinds per arm as % of attempts, pooled over all models."""
     arms = {a: [s["arms"][a] for s in stats.values()] for a in ARMS}
     n = {a: sum(d["n"] for d in arms[a]) for a in ARMS}
-    counts = {label: {a: sum(d["fail_breakdown"][key] for d in arms[a]) for a in ARMS} for key, label in FAIL_KINDS}
+    counts = {
+        label: {a: sum(d["fail_breakdown"][key] for d in arms[a]) for a in ARMS}
+        for key, label in FAIL_KINDS
+    }
     counts["success"] = {a: sum(d["n_success"] for d in arms[a]) for a in ARMS}
-    rows = [[label, *(_f(_pct(k[a], n[a]), "{:.1f}") for a in ARMS)] for label, k in counts.items()]
-    return tables.md_table(["failure kind", *ARMS], [*rows, ["n attempts", *(str(n[a]) for a in ARMS)]])
+    rows = [
+        [label, *(_f(_pct(k[a], n[a]), "{:.1f}") for a in ARMS)]
+        for label, k in counts.items()
+    ]
+    return tables.md_table(
+        ["failure kind", *ARMS],
+        [*rows, ["n attempts", *(str(n[a]) for a in ARMS)]],
+    )
 
 
 # --------------------------------------------------------------------------- driver
@@ -434,7 +584,13 @@ def run(data: Path, scoring: str, out: Path) -> None:
     stats = route_stats(hr.run_pipeline(data, scoring)[0])
     out.mkdir(parents=True, exist_ok=True)
     slim = {
-        m: {"m": s["m"], "arms": {arm: {k: v for k, v in d.items() if k != "steps_m"} for arm, d in s["arms"].items()}}
+        m: {
+            "m": s["m"],
+            "arms": {
+                arm: {k: v for k, v in d.items() if k != "steps_m"}
+                for arm, d in s["arms"].items()
+            },
+        }
         for m, s in stats.items()
     }
     texts = {
@@ -443,7 +599,9 @@ def run(data: Path, scoring: str, out: Path) -> None:
         "horn_routes.json": json.dumps(slim, indent=1),
     }
     written = tables.write_texts(out, texts) + figure(stats, out)
-    written += figure_outcomes(stats, out, split=False) + figure_outcomes(stats, out, split=True)
+    written += figure_outcomes(stats, out, split=False) + figure_outcomes(
+        stats, out, split=True
+    )
     written += figure_outcomes_models(stats, out)
     print(texts["horn_routes.md"])
     print("Wrote " + ", ".join(str(p) for p in written))

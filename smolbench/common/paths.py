@@ -20,7 +20,9 @@ def parse_s3_uri(uri: str) -> tuple[str, str]:
         ValueError: On a missing ``"s3://"`` scheme or an empty or whitespace-bearing segment.
     """
     if not uri.startswith("s3://"):
-        raise ValueError(f"S3 URI {uri!r} is malformed: must start with 's3://'")
+        raise ValueError(
+            f"S3 URI {uri!r} is malformed: must start with 's3://'"
+        )
     rest = uri[len("s3://") :].removesuffix("/")
     segments = rest.split("/")
     for i, seg in enumerate(segments):

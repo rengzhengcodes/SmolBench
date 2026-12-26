@@ -102,7 +102,9 @@ def spread_of(sd: float, n: int, spread: str) -> float:
     return round(float(t.ppf(0.975, n - 1)), 3) * sd / n**0.5
 
 
-def summarise(cells: dict[tuple[str, str], dict[int, float]]) -> dict[str, dict]:
+def summarise(
+    cells: dict[tuple[str, str], dict[int, float]],
+) -> dict[str, dict]:
     """Compute per-model cell statistics and deltas in ladder order.
 
     Models outside the roster follow the roster, in name order.
@@ -153,7 +155,9 @@ def latex_tables(summary: dict[str, dict]) -> str:
     parts = [f"% {CAPTION_NOTE}\n"]
     for key, (heading, text, label) in SPREADS.items():
         caption = CAPTION.format(n=seeds, spread=text)
-        table = accuracy_table(summary.values(), ARMS, deltas, key, caption, label)
+        table = accuracy_table(
+            summary.values(), ARMS, deltas, key, caption, label
+        )
         parts.append(f"% ---- ± = {heading} ----\n{table}")
     return "\n".join(parts)
 
@@ -220,7 +224,10 @@ def published_mismatches(summary: dict[str, dict]) -> tuple[int, list[str]]:
             for arm in ARMS
             for field in ("mean", "sd")
         ]
-        pairs += [(name, 1, points, ref[name]) for name, points in got["deltas"].items()]
+        pairs += [
+            (name, 1, points, ref[name])
+            for name, points in got["deltas"].items()
+        ]
         compared += len(pairs)
         for name, digits, have, want in pairs:
             have, want = f"{have:.{digits}f}", f"{want:.{digits}f}"
@@ -254,23 +261,34 @@ def main(argv: list[str] | None = None) -> int:
         if problems:
             for p in problems[:20]:
                 print(f"data: {p}")
-            print(f"data: {len(problems)} problems; set skip_check: true for your own run")
+            print(
+                f"data: {len(problems)} problems; set skip_check: true for your own run"
+            )
             return 1
         print(f"data: {a.data} matches the published runs")
     summary = summarise(load_cells(a.data))
     a.out.mkdir(parents=True, exist_ok=True)
-    record = {"note": CAPTION_NOTE, "spreads": {k: v[0] for k, v in SPREADS.items()}, "models": summary}
+    record = {
+        "note": CAPTION_NOTE,
+        "spreads": {k: v[0] for k, v in SPREADS.items()},
+        "models": summary,
+    }
     texts = {
         "induction_table.tex": latex_tables(summary),
         "induction_table.md": markdown_tables(summary),
-        "induction_summary.json": json.dumps(record, indent=1, ensure_ascii=False) + "\n",
+        "induction_summary.json": json.dumps(
+            record, indent=1, ensure_ascii=False
+        )
+        + "\n",
     }
     written = write_texts(a.out, texts)
     print(texts["induction_table.md"])
     compared, diffs = published_mismatches(summary)
     for line in diffs:
         print(f"- {line}")
-    print(f"{compared - len(diffs)} of {compared} cells match the published table")
+    print(
+        f"{compared - len(diffs)} of {compared} cells match the published table"
+    )
     print("Wrote " + ", ".join(str(p) for p in written))
     return 0
 

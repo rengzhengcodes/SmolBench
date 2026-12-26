@@ -31,7 +31,9 @@ class FiguresRun(RunModel):
     #: The released results folder.
     data: FilePath
     out: FilePath = horn_results.OUT
-    scoring: Annotated[list[Literal[SCORING_MODES]], Field(min_length=1)] = list(SCORING_MODES)
+    scoring: Annotated[list[Literal[SCORING_MODES]], Field(min_length=1)] = (
+        list(SCORING_MODES)
+    )
     #: Do not verify the MANIFEST checksums.
     skip_check: bool = False
 

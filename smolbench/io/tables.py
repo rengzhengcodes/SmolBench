@@ -10,7 +10,9 @@ from pathlib import Path
 # ------------------------------------------------------------------------------ shared
 
 
-def tabular(align: str, heads: Sequence[str], groups: Iterable[Iterable[Sequence[str]]]) -> str:
+def tabular(
+    align: str, heads: Sequence[str], groups: Iterable[Iterable[Sequence[str]]]
+) -> str:
     """Return a newline-terminated booktabs ``tabular`` with ``\\addlinespace`` between groups.
 
     Args:
@@ -21,7 +23,12 @@ def tabular(align: str, heads: Sequence[str], groups: Iterable[Iterable[Sequence
     def line(cells: Sequence[str]) -> str:
         return " & ".join(cells) + " \\\\"
 
-    lines = [f"\\begin{{tabular}}{{{align}}}", "\\toprule", line(heads), "\\midrule"]
+    lines = [
+        f"\\begin{{tabular}}{{{align}}}",
+        "\\toprule",
+        line(heads),
+        "\\midrule",
+    ]
     for i, group in enumerate(groups):
         if i:
             lines.append("\\addlinespace")
@@ -32,8 +39,13 @@ def tabular(align: str, heads: Sequence[str], groups: Iterable[Iterable[Sequence
 
 def md_table(heads: list[str], rows: list[list[str]]) -> str:
     """Format a newline-terminated markdown table; empty cells render as one space."""
-    lines = ["| " + " | ".join(heads) + " |", "|" + "|".join(["---"] * len(heads)) + "|"]
-    lines += ["|" + "".join(f" {c} |" if c else " |" for c in row) for row in rows]
+    lines = [
+        "| " + " | ".join(heads) + " |",
+        "|" + "|".join(["---"] * len(heads)) + "|",
+    ]
+    lines += [
+        "|" + "".join(f" {c} |" if c else " |" for c in row) for row in rows
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -107,7 +119,11 @@ def pass_rate_table(
     not_run = f"\\multicolumn{{{ncol - 1}}}{{l}}{{\\textit{{not run}}}}"
     groups: list[list[list[str]]] = []
     for family, models in families:
-        rows = [] if plain else [[f"\\multicolumn{{{ncol}}}{{l}}{{\\emph{{{family}}}}}"]]
+        rows = (
+            []
+            if plain
+            else [[f"\\multicolumn{{{ncol}}}{{l}}{{\\emph{{{family}}}}}"]]
+        )
         for model in models:
             s = summary.get(model)
             name = names[model]
@@ -142,7 +158,9 @@ def pass_rate_table(
                 else:
                     mark = stars(d["p"]) + ("\\dagger" if d.get("holm") else "")
                     sup = f"^{{{mark}}}" if mark else ""
-                    row.append(f"${d['mean']:+.1f}{sup}$ {{\\scriptsize $[{d['lo']:+.1f}, {d['hi']:+.1f}]$}}")
+                    row.append(
+                        f"${d['mean']:+.1f}{sup}$ {{\\scriptsize $[{d['lo']:+.1f}, {d['hi']:+.1f}]$}}"
+                    )
             rows.append(row)
         groups.append(rows)
     if plain:
@@ -173,7 +191,12 @@ def fmt_delta(points: float) -> str:
 
 
 def accuracy_table(
-    models: Iterable[dict], arms: Sequence[str], deltas: Sequence[str], spread: str, caption: str, label: str
+    models: Iterable[dict],
+    arms: Sequence[str],
+    deltas: Sequence[str],
+    spread: str,
+    caption: str,
+    label: str,
 ) -> str:
     """Render the induction paper table as a LaTeX ``table`` environment.
 
@@ -196,7 +219,9 @@ def accuracy_table(
         for arm in arms:
             a = s["arms"][arm]
             body = f"{a['mean']:.3f} \\pm {a[spread]:.3f}"
-            cells.append(f"$\\mathbf{{{body}}}$" if a["mean"] == best else f"${body}$")
+            cells.append(
+                f"$\\mathbf{{{body}}}$" if a["mean"] == best else f"${body}$"
+            )
         rows.append(cells + [fmt_delta(s["deltas"][key]) for key in deltas])
         if len(rows[-1]) > 6:
             raise ValueError(f"{len(rows[-1]) - 1} numbers under five headings")

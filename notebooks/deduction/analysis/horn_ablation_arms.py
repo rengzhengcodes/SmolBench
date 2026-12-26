@@ -30,8 +30,22 @@ from smolbench.io.tables import md_table
 
 ABLATIONS = Path(__file__).resolve().parents[1] / "ablations"
 BEDROCK_ARMS = ("lem", "pad", "disc", "both", "rep", "tjunk")
-HAIKU_ARMS = ("lem", "pad", "disc", "both", "fwd", "tjunk", "rep", "marked-lemma")
-CONTRASTS = (("rep", "lem"), ("rep", "pad"), ("tjunk", "pad"), ("both", "tjunk"))
+HAIKU_ARMS = (
+    "lem",
+    "pad",
+    "disc",
+    "both",
+    "fwd",
+    "tjunk",
+    "rep",
+    "marked-lemma",
+)
+CONTRASTS = (
+    ("rep", "lem"),
+    ("rep", "pad"),
+    ("tjunk", "pad"),
+    ("both", "tjunk"),
+)
 BELOW_FLOOR = {"ministral-3-8b", "ministral-3-3b"}
 
 
@@ -43,7 +57,9 @@ def bedrock_table(path: Path, rng: random.Random) -> str:
     m_of: dict[str, int] = {}
     with path.open(newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh):
-            cells[r["model"]][r["arm"]][int(r["seed"])].append(r["verdict"] == "success")
+            cells[r["model"]][r["arm"]][int(r["seed"])].append(
+                r["verdict"] == "success"
+            )
             m_of[r["model"]] = int(r["m"])
     heads = ["model", "m", *BEDROCK_ARMS, *(f"{a} − {b}" for a, b in CONTRASTS)]
     rows = []
@@ -53,7 +69,9 @@ def bedrock_table(path: Path, rng: random.Random) -> str:
         deltas = []
         for a, b in CONTRASTS:
             mean, lo, hi, p, n = contrast(arms[a], arms[b], rng)
-            deltas.append(f"{mean:+.1f} [{lo:+.1f}, {hi:+.1f}] {format_p(p, n)}")
+            deltas.append(
+                f"{mean:+.1f} [{lo:+.1f}, {hi:+.1f}] {format_p(p, n)}"
+            )
         rows.append([model + flag, str(m_of[model]), *rates, *deltas])
     # Joined by hand: md_table writes an empty cell as one space, here two.
     return md_table(heads, []) + "".join(f"| {' | '.join(r)} |\n" for r in rows)
@@ -74,7 +92,11 @@ def haiku_tables(cells_path: Path, calib_path: Path) -> str:
         for r in csv.DictReader(fh):
             ladder[int(r["m"])].append(r["verdict"] == "success")
     steps = [[str(m), f"{sum(v)}/{len(v)}"] for m, v in sorted(ladder.items())]
-    return md_table(["arm", "pass", "n"], arms) + "\n" + md_table(["m", "lem pass"], steps)
+    return (
+        md_table(["arm", "pass", "n"], arms)
+        + "\n"
+        + md_table(["m", "lem pass"], steps)
+    )
 
 
 class AblationRun(RunModel):
@@ -92,7 +114,10 @@ def main(argv: list[str] | None = None) -> None:
         + bedrock_table(a.ablations / "bedrock_cells.csv", random.Random(0))
         + "\n† below the calibration floor (lem < 60% at m = 1).\n\n"
         + "## Haiku 4.5, m = 160 (completed cells, 1 replicate)\n\n"
-        + haiku_tables(a.ablations / "haiku_m160_cells.csv", a.ablations / "haiku_calibration.csv")
+        + haiku_tables(
+            a.ablations / "haiku_m160_cells.csv",
+            a.ablations / "haiku_calibration.csv",
+        )
     )
     (a.ablations / "ablation_table.md").write_text(text, encoding="utf-8")
     print(text, end="")

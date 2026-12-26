@@ -39,7 +39,11 @@ def capture_rank_records(entry: Any) -> Dict[str, Mapping[str, Any]]:
     """
     if not isinstance(entry, Mapping):
         return {}
-    return {k: v for k, v in entry.items() if k != "error" and isinstance(v, Mapping)}
+    return {
+        k: v
+        for k, v in entry.items()
+        if k != "error" and isinstance(v, Mapping)
+    }
 
 
 def capture_job_failure(entry: Any, tp: int) -> Optional[str]:
@@ -126,7 +130,9 @@ def trailing_engine_errors(
     for job_id in reversed(list(sent)):
         entry = results.get(job_id)
         error = entry.get("error") if isinstance(entry, Mapping) else None
-        if not isinstance(error, str) or not any(m in error for m in ENGINE_GONE_MARKERS):
+        if not isinstance(error, str) or not any(
+            m in error for m in ENGINE_GONE_MARKERS
+        ):
             break
         run.append((job_id, error))
     run.reverse()

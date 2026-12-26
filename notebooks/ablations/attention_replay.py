@@ -91,7 +91,20 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -149,7 +162,7 @@ SERVE_UNVERIFIED: Dict[str, str] = {
         "on 2026-09-19, on the vLLM image pinned as EC2_VLLM_IMAGE in the EC2 provider "
         "(digest sha256:26354b5e...), this model died at engine start on every attempt with "
         "transformers' error \"Couldn't instantiate the backend tokenizer ... You need to have "
-        "sentencepiece or tiktoken installed to convert a slow tokenizer\"; the root cause was "
+        'sentencepiece or tiktoken installed to convert a slow tokenizer"; the root cause was '
         "never diagnosed. The model served on EC2 before only on other (nightly) vLLM images. "
         "The capture plugin's multi-head latent attention path has never run live."
     ),
@@ -161,7 +174,9 @@ SERVE_UNVERIFIED: Dict[str, str] = {
 CAPTURE_MAX_MODEL_LEN: Dict[str, int] = {"deepseek-v3.1": 49152}
 
 
-def capture_max_model_len(model: str, spec: Mapping[str, Any], override: Optional[int] = None) -> int:
+def capture_max_model_len(
+    model: str, spec: Mapping[str, Any], override: Optional[int] = None
+) -> int:
     """Return the context length capture serves `model` with and plans against.
 
     Args:
@@ -186,7 +201,11 @@ def capture_max_model_len(model: str, spec: Mapping[str, Any], override: Optiona
     if override is None:
         return int(CAPTURE_MAX_MODEL_LEN.get(model) or spec["max_model_len"])
     ceiling = int(spec["max_model_len"])
-    if isinstance(override, bool) or not isinstance(override, numbers.Integral) or not 0 < override <= ceiling:
+    if (
+        isinstance(override, bool)
+        or not isinstance(override, numbers.Integral)
+        or not 0 < override <= ceiling
+    ):
         raise ValueError(
             f"capture_max_model_len must be an integer with 0 < value <= {ceiling} (the max_model_len "
             f"of the {model} deploy spec), got {override!r}"
@@ -239,7 +258,9 @@ _HORN_BEDROCK_COUNTS_NOTE: str = (
 #: Wire-safe job-id characters; ``attention.mass_job`` accepts exactly these.
 _UNSAFE_ID_CHAR = re.compile(r"[^A-Za-z0-9._=+-]")
 #: Where the repository vendors each checkpoint's ``config.json`` at its pinned revision.
-_ARCH_CONFIGS_PATH: Path = _HERE.parents[1] / "scripts" / "arch" / "arch_configs_raw.json"
+_ARCH_CONFIGS_PATH: Path = (
+    _HERE.parents[1] / "scripts" / "arch" / "arch_configs_raw.json"
+)
 #: A special-token string, e.g. ``<think>``, ``<|channel>`` or ``<channel|>``.
 _SPECIAL_TOKEN_RE = re.compile(r"<[^<>\s]*>")
 #: Allowed deviation of ``mass.sum(-1) + sink`` from 1 in the content audit.
@@ -295,7 +316,11 @@ ACCEPTED_VERSIONS = {"mass": (1, 2), "summary": (3, 4)}
 #: Number of eight-byte values (float64 or int64) a version-4 summary npz, what the plugin
 #: writes, holds per (layer, head): 26, as the ``est_basis`` text of ``_estimate_bytes`` says.
 _SUMMARY_VALUES_PER_HEAD: int = sum(
-    math.prod(tail) for tail in (*attention.SUMMARY_V3_ARRAYS.values(), *attention.SUMMARY_V4_ARRAYS.values())
+    math.prod(tail)
+    for tail in (
+        *attention.SUMMARY_V3_ARRAYS.values(),
+        *attention.SUMMARY_V4_ARRAYS.values(),
+    )
 )
 #: Relative part of the tolerance of the version-4 identity
 #: ``sum_prompt_entropy_by_class.sum(-1) == sum_prompt_entropy``. Both sides are float64 sums
@@ -450,7 +475,9 @@ def _reasoning_format(model: str) -> ReasoningFormat:
     return REASONING_FORMATS[model]
 
 
-def check_reasoning_format(model: str, tokenizer: Any, prompt_text: str) -> None:
+def check_reasoning_format(
+    model: str, tokenizer: Any, prompt_text: str
+) -> None:
     """Validate a model's thinking delimiters against its tokenizer and a rendered prompt.
 
     Checks that: (a) the leading ``<...>`` token of every delimiter is a single vocabulary entry
@@ -473,12 +500,16 @@ def check_reasoning_format(model: str, tokenizer: Any, prompt_text: str) -> None
     for name in ("think_open", "think_close", "end_of_turn"):
         match = _SPECIAL_TOKEN_RE.match(getattr(fmt, name).strip())
         if match and tokenizer.token_to_id(match.group()) is None:
-            failures.append(f"{name} {match.group()!r} is not a vocabulary entry")
+            failures.append(
+                f"{name} {match.group()!r} is not a vocabulary entry"
+            )
 
     # Phase 2: the rendered prompt must show the template switched thinking on.
     for marker in fmt.prompt_markers:
         if marker not in prompt_text:
-            failures.append(f"prompt marker {marker!r} is absent from the rendered prompt")
+            failures.append(
+                f"prompt marker {marker!r} is absent from the rendered prompt"
+            )
 
     if failures:
         raise ReasoningFormatError(f"{model}: " + "; ".join(failures))
@@ -510,7 +541,9 @@ class ChatTemplate:
         '<s>[hi]'
     """
 
-    def __init__(self, source: str, bos_token: str = "", eos_token: str = "") -> None:
+    def __init__(
+        self, source: str, bos_token: str = "", eos_token: str = ""
+    ) -> None:
         import jinja2.sandbox
 
         def raise_exception(message: str) -> None:
@@ -528,12 +561,17 @@ class ChatTemplate:
             sort_keys: bool = False,
         ) -> str:
             return json.dumps(
-                value, ensure_ascii=ensure_ascii, indent=indent,
-                separators=separators, sort_keys=sort_keys,
+                value,
+                ensure_ascii=ensure_ascii,
+                indent=indent,
+                separators=separators,
+                sort_keys=sort_keys,
             )
 
         env = jinja2.sandbox.ImmutableSandboxedEnvironment(
-            trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols"]
+            trim_blocks=True,
+            lstrip_blocks=True,
+            extensions=["jinja2.ext.loopcontrols"],
         )
         env.globals["raise_exception"] = raise_exception
         env.globals["strftime_now"] = strftime_now
@@ -587,7 +625,11 @@ def _spec_repo_revision(model: str) -> Tuple[Dict[str, Any], str, str]:
     if spec is None:
         raise KeyError(f"no EC2_DEPLOY_SPECS entry for model {model!r}")
     repo = spec.get("tokenizer_hf_id") or spec["hf_model_id"]
-    revision = tokenization._pinned_revision(spec) if repo == spec["hf_model_id"] else None
+    revision = (
+        tokenization._pinned_revision(spec)
+        if repo == spec["hf_model_id"]
+        else None
+    )
     if revision is None:
         raise TemplateUnavailable(
             f"{model}: the deploy spec pins no tokenizer revision for {repo}; "
@@ -596,11 +638,15 @@ def _spec_repo_revision(model: str) -> Tuple[Dict[str, Any], str, str]:
     return spec, repo, revision
 
 
-def _hub_json(repo: str, filename: str, revision: Optional[str], local_files_only: bool) -> Any:
+def _hub_json(
+    repo: str, filename: str, revision: Optional[str], local_files_only: bool
+) -> Any:
     """Download one JSON file from the hub (cache-aware) and parse it."""
     from huggingface_hub import hf_hub_download
 
-    path = hf_hub_download(repo, filename, revision=revision, local_files_only=local_files_only)
+    path = hf_hub_download(
+        repo, filename, revision=revision, local_files_only=local_files_only
+    )
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
@@ -621,7 +667,9 @@ def _token_text(model: str, config: Mapping[str, Any], name: str) -> str:
     return value
 
 
-def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTemplate:
+def load_chat_template(
+    model: str, *, local_files_only: bool = False
+) -> ChatTemplate:
     """Load the pinned chat template of `model`'s checkpoint.
 
     Reads the repository and revision from the deploy spec (the revision the box serves). Uses
@@ -646,14 +694,25 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
             (including, with `local_files_only`, a file that is simply not cached rather than
             marked ``_CACHED_NO_EXIST``).
     """
-    from huggingface_hub import _CACHED_NO_EXIST, hf_hub_download, try_to_load_from_cache
-    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+    from huggingface_hub import (
+        _CACHED_NO_EXIST,
+        hf_hub_download,
+        try_to_load_from_cache,
+    )
+    from huggingface_hub.errors import (
+        EntryNotFoundError,
+        LocalEntryNotFoundError,
+    )
 
     _spec, repo, revision = _spec_repo_revision(model)
     where = f"{repo}@{revision}"
     try:
-        config = _hub_json(repo, "tokenizer_config.json", revision, local_files_only)
-    except Exception as exc:  # noqa: BLE001 -- the hub raises a wide family here
+        config = _hub_json(
+            repo, "tokenizer_config.json", revision, local_files_only
+        )
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 -- the hub raises a wide family here
         raise TemplateUnavailable(
             f"{model}: cannot load tokenizer_config.json of {where}: {type(exc).__name__}: {exc}"
         ) from exc
@@ -662,7 +721,10 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
     source: Optional[str] = None
     try:
         path = hf_hub_download(
-            repo, "chat_template.jinja", revision=revision, local_files_only=local_files_only
+            repo,
+            "chat_template.jinja",
+            revision=revision,
+            local_files_only=local_files_only,
         )
         source = Path(path).read_text(encoding="utf-8")
     except LocalEntryNotFoundError as exc:
@@ -672,7 +734,9 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
         # (recorded as a .no_exist marker). Only the second is a real absence;
         # falling back on the first could pick a different template than the
         # repository's own file.
-        marker = try_to_load_from_cache(repo, "chat_template.jinja", revision=revision)
+        marker = try_to_load_from_cache(
+            repo, "chat_template.jinja", revision=revision
+        )
         if marker is not _CACHED_NO_EXIST:
             raise TemplateUnavailable(
                 f"{model}: cannot fetch chat_template.jinja of {where}: it is not in the local "
@@ -690,7 +754,11 @@ def load_chat_template(model: str, *, local_files_only: bool = False) -> ChatTem
         if isinstance(entry, str):
             source = entry
         elif isinstance(entry, list):
-            named = {e.get("name"): e.get("template") for e in entry if isinstance(e, Mapping)}
+            named = {
+                e.get("name"): e.get("template")
+                for e in entry
+                if isinstance(e, Mapping)
+            }
             source = named.get("default")
     if not isinstance(source, str) or not source:
         raise TemplateUnavailable(
@@ -721,11 +789,18 @@ def load_model_config(model: str) -> Tuple[Dict[str, Any], str]:
             vendored copy does not apply and the download fails.
     """
     _spec, repo, revision = _spec_repo_revision(model)
-    entry = json.loads(_ARCH_CONFIGS_PATH.read_text(encoding="utf-8")).get(model)
-    if isinstance(entry, Mapping) and entry.get("revision") == revision and isinstance(
-        entry.get("config"), dict
+    entry = json.loads(_ARCH_CONFIGS_PATH.read_text(encoding="utf-8")).get(
+        model
+    )
+    if (
+        isinstance(entry, Mapping)
+        and entry.get("revision") == revision
+        and isinstance(entry.get("config"), dict)
     ):
-        return dict(entry["config"]), f"vendored scripts/arch/arch_configs_raw.json @{revision}"
+        return (
+            dict(entry["config"]),
+            f"vendored scripts/arch/arch_configs_raw.json @{revision}",
+        )
     try:
         config = _hub_json(repo, "config.json", revision, False)
     except Exception as exc:  # noqa: BLE001
@@ -772,7 +847,9 @@ def attention_shape(config: Mapping[str, Any]) -> Tuple[int, int]:
     else:
         layers = cfg.get("num_hidden_layers")
     if not isinstance(layers, int) or layers < 1:
-        raise ValueError("config has no attention layer count (hybrid_override_pattern / num_hidden_layers)")
+        raise ValueError(
+            "config has no attention layer count (hybrid_override_pattern / num_hidden_layers)"
+        )
     return layers, heads
 
 
@@ -852,14 +929,20 @@ def _pad_span_in_pieces(
 
     # The pieces concatenate to the prompt text from the first overlapping token on
     # only while those tokens tile it without gaps or overlaps.
-    kept = [(start, end) for (start, end), piece in zip(offsets, pieces) if piece]
-    if any(a_end != b_start for (_s, a_end), (b_start, _e) in zip(kept, kept[1:])):
+    kept = [
+        (start, end) for (start, end), piece in zip(offsets, pieces) if piece
+    ]
+    if any(
+        a_end != b_start for (_s, a_end), (b_start, _e) in zip(kept, kept[1:])
+    ):
         raise ValueError(
             "the tokens that overlap the query are not adjacent in the prompt text; "
             "the pad span cannot be mapped to piece coordinates"
         )
     origin = kept[0][0] if kept else 0
-    straddling = sum(1 for start, end in kept if start < low < end or start < high < end)
+    straddling = sum(
+        1 for start, end in kept if start < low < end or start < high < end
+    )
     return (low - origin, high - origin), straddling
 
 
@@ -897,13 +980,18 @@ def _pad_spans_in_pieces(
     # Prompt coordinates, joined where they touch, so a token crossing the
     # shared edge of two adjacent ranges lies inside the union.
     union = attention.union_of_spans(
-        [_range_in_prompt(span, query, located, q_start) for span in pad_query_spans],
+        [
+            _range_in_prompt(span, query, located, q_start)
+            for span in pad_query_spans
+        ],
         q_start + len(located),
     )
 
     members: List[int] = []
     straddling = 0
-    cursor = 0  # first range that can still hold a token (tokens come in text order)
+    cursor = (
+        0  # first range that can still hold a token (tokens come in text order)
+    )
     for index, ((start, end), piece) in enumerate(zip(offsets, pieces)):
         if not piece:
             continue
@@ -911,9 +999,15 @@ def _pad_spans_in_pieces(
             cursor += 1
         # Ranges are disjoint and do not touch, so only the current one can contain the token;
         # the next one may still overlap it (a token that spans a gap between two ranges).
-        if cursor < len(union) and union[cursor][0] <= start and end <= union[cursor][1]:
+        if (
+            cursor < len(union)
+            and union[cursor][0] <= start
+            and end <= union[cursor][1]
+        ):
             members.append(index)
-        elif any(lo < end and start < hi for lo, hi in union[cursor:cursor + 2]):
+        elif any(
+            lo < end and start < hi for lo, hi in union[cursor : cursor + 2]
+        ):
             straddling += 1
 
     # Piece coordinates: cumulative piece lengths, one span per run of consecutive members.
@@ -1000,7 +1094,9 @@ def rebuild_sequence(
         AssertionError: When the tokenizer returns a different number of offsets than ids.
     """
     notes: List[str] = []
-    if pad_query_span is not None and not 0 <= pad_query_span[0] <= pad_query_span[1] <= len(query):
+    if pad_query_span is not None and not 0 <= pad_query_span[
+        0
+    ] <= pad_query_span[1] <= len(query):
         raise ValueError(
             f"pad_query_span {tuple(pad_query_span)} must satisfy 0 <= start <= end <= "
             f"{len(query)} (the length of the query)"
@@ -1019,12 +1115,18 @@ def rebuild_sequence(
     messages: List[Dict[str, str]] = [{"role": "user", "content": query}]
     if system is not None:
         messages.insert(0, {"role": "system", "content": system})
-    prompt_text = template.render(messages=messages, add_generation_prompt=True, **fmt.template_kwargs)
+    prompt_text = template.render(
+        messages=messages, add_generation_prompt=True, **fmt.template_kwargs
+    )
     if not query.strip():
         raise TemplateMismatch("the stored query is empty or whitespace-only")
     # A template may drop system messages without complaint; the rebuilt prompt would then
     # lack the text the model was given, so refuse instead of measuring another sequence.
-    if system is not None and system not in prompt_text and system.strip() not in prompt_text:
+    if (
+        system is not None
+        and system not in prompt_text
+        and system.strip() not in prompt_text
+    ):
         raise TemplateMismatch(
             "the rendered prompt does not contain the system message; the chat template "
             "dropped or rewrote it"
@@ -1035,7 +1137,9 @@ def rebuild_sequence(
         located = query.strip()
         q_start = prompt_text.find(located)
         if q_start < 0:
-            raise TemplateMismatch("the rendered prompt does not contain the stored query")
+            raise TemplateMismatch(
+                "the rendered prompt does not contain the stored query"
+            )
         notes.append("template stripped the query")
     q_end = q_start + len(located)
     if prompt_text.count(located) != 1:
@@ -1053,33 +1157,50 @@ def rebuild_sequence(
         notes.append("thinking opened by the template")
         completion_text = body + fmt.think_close + response + fmt.end_of_turn
     else:
-        completion_text = fmt.think_open + body + fmt.think_close + response + fmt.end_of_turn
+        completion_text = (
+            fmt.think_open + body + fmt.think_close + response + fmt.end_of_turn
+        )
 
     # Phase 3: encode the two halves separately. Generation never merges a token
     # across the prompt/completion boundary (the prompt was fixed before the
     # first token was sampled), whereas encoding the concatenation could. The
     # template already emits its own BOS, so no special tokens are added.
     prompt_ids = tuple(int(t) for t in tokenizer.encode_ids(prompt_text))
-    completion_ids = tuple(int(t) for t in tokenizer.encode_ids(completion_text))
+    completion_ids = tuple(
+        int(t) for t in tokenizer.encode_ids(completion_text)
+    )
 
     # Phase 3b: the first answer token, with `label_answer`. The response starts right after
     # the closer (nothing is inserted), so its offset in the completion text is known exactly.
     answer_start: Optional[int] = None
     if label_answer:
         if not reasoning:
-            answer_start = 0  # no stored reasoning: the whole completion is the answer
-            notes.append(f"answer tokens: all {len(completion_ids)} completion tokens class 4 (no reasoning)")
+            answer_start = (
+                0  # no stored reasoning: the whole completion is the answer
+            )
+            notes.append(
+                f"answer tokens: all {len(completion_ids)} completion tokens class 4 (no reasoning)"
+            )
         else:
-            boundary = len(completion_text) - len(fmt.end_of_turn) - len(response)
+            boundary = (
+                len(completion_text) - len(fmt.end_of_turn) - len(response)
+            )
             c_offsets = tokenizer.encode_offsets(completion_text)
             if len(c_offsets) != len(completion_ids):
                 raise AssertionError(
                     f"tokenizer returned {len(c_offsets)} offsets for {len(completion_ids)} completion ids"
                 )
             answer_start = next(
-                (i for i, (start, _end) in enumerate(c_offsets) if start >= boundary), len(c_offsets)
+                (
+                    i
+                    for i, (start, _end) in enumerate(c_offsets)
+                    if start >= boundary
+                ),
+                len(c_offsets),
             )
-            straddle = sum(1 for start, end in c_offsets if start < boundary < end)
+            straddle = sum(
+                1 for start, end in c_offsets if start < boundary < end
+            )
             notes.append(
                 f"answer tokens: {len(completion_ids) - answer_start} class 4, "
                 f"{straddle} straddle the reasoning/answer boundary"
@@ -1103,13 +1224,18 @@ def rebuild_sequence(
             offsets, pieces, pad_query_spans, query, located, q_start
         )
         classes = attention.token_classes(
-            prompt_ids, completion_ids, lambda ids: pieces, pad_spans=piece_spans,
+            prompt_ids,
+            completion_ids,
+            lambda ids: pieces,
+            pad_spans=piece_spans,
             answer_start=answer_start,
         )
         # The member set was decided in prompt coordinates; the classes come from piece
         # coordinates. They must name the same tokens, or the mapping went wrong somewhere
         # (non-monotone offsets, say), and the job would carry a pad it does not have.
-        labelled = frozenset(i for i, c in enumerate(classes[: len(prompt_ids)]) if c == 1)
+        labelled = frozenset(
+            i for i, c in enumerate(classes[: len(prompt_ids)]) if c == 1
+        )
         if labelled != members:
             raise ValueError(
                 f"the class-1 tokens ({len(labelled)}) differ from the tokens inside the pad "
@@ -1134,9 +1260,16 @@ def rebuild_sequence(
                 offsets, pieces, pad_query_span, query, located, q_start
             )
         classes = attention.token_classes(
-            prompt_ids, completion_ids, lambda ids: pieces, pad_span=pad_span, answer_start=answer_start
+            prompt_ids,
+            completion_ids,
+            lambda ids: pieces,
+            pad_span=pad_span,
+            answer_start=answer_start,
         )
-        if pad_query_span is not None and pad_query_span[0] != pad_query_span[1]:
+        if (
+            pad_query_span is not None
+            and pad_query_span[0] != pad_query_span[1]
+        ):
             n_pad = classes[: len(prompt_ids)].count(1)
             notes.append(
                 f"pad span by construction: {n_pad} tokens class 1, "
@@ -1198,14 +1331,21 @@ def find_runs(results_root: Path, model: str) -> List[Run]:
     found = earliest_local_runs(Path(results_root) / "induction" / model)
     return [
         Run(
-            arm, path, f"induction/{model}/seed={seed}/{path.stem}",
-            seed=seed, stamp=path.stem.removeprefix(f"{arm}--"),
+            arm,
+            path,
+            f"induction/{model}/seed={seed}/{path.stem}",
+            seed=seed,
+            stamp=path.stem.removeprefix(f"{arm}--"),
         )
-        for seed in sorted({seed for seed, _ in found}) for arm in ARMS if (path := found.get((seed, arm)))
+        for seed in sorted({seed for seed, _ in found})
+        for arm in ARMS
+        if (path := found.get((seed, arm)))
     ]
 
 
-def _int_set(values: Optional[Sequence[int]], name: str) -> Optional[FrozenSet[int]]:
+def _int_set(
+    values: Optional[Sequence[int]], name: str
+) -> Optional[FrozenSet[int]]:
     """Return `values` as a frozen set, or ``None`` (select all) when `values` is ``None``.
 
     Preserves empty sequences as an empty set (select nothing). Rejects strings and bools so
@@ -1243,7 +1383,10 @@ def run_prefix(s3_prefix: str, run: Run) -> str:
         >>> run_prefix("a/b/", Run("lem", Path("m.jsonl"), "deduction/horn/m/m64/lem"))
         'a/b/deduction/horn/m/m64/lem/'
     """
-    return "/".join(part for part in (s3_prefix.strip("/"), run.key_dir) if part) + "/"
+    return (
+        "/".join(part for part in (s3_prefix.strip("/"), run.key_dir) if part)
+        + "/"
+    )
 
 
 @dataclass(frozen=True)
@@ -1311,7 +1454,9 @@ RELATED_BASE_ARM: str = "intens"
 EXTENS_ARM: str = "extens"
 
 
-def _related_pad_span(intens_query: str, related_query: str, arm: str = RELATED_ARM) -> Tuple[int, int]:
+def _related_pad_span(
+    intens_query: str, related_query: str, arm: str = RELATED_ARM
+) -> Tuple[int, int]:
     """Return the range a query adds after the rules, by comparison with its ``intens`` query.
 
     Both arms located this way match the ``intens`` query up to the end of the real rule lines
@@ -1335,19 +1480,29 @@ def _related_pad_span(intens_query: str, related_query: str, arm: str = RELATED_
     """
     cut = intens_query.find(bt.QUESTION_START)
     if cut < 0:
-        raise ValueError(f"the intens query has no {bt.QUESTION_START!r}; cannot find the head")
+        raise ValueError(
+            f"the intens query has no {bt.QUESTION_START!r}; cannot find the head"
+        )
     head = intens_query[:cut]
     if not related_query.startswith(head):
-        raise ValueError(f"the {arm} query does not start with the intens query's rules")
+        raise ValueError(
+            f"the {arm} query does not start with the intens query's rules"
+        )
     end = related_query.rfind(bt.QUESTION_START)
     if end < len(head):
-        raise ValueError(f"the {arm} query has no {bt.QUESTION_START!r} after the rules")
+        raise ValueError(
+            f"the {arm} query has no {bt.QUESTION_START!r} after the rules"
+        )
     if end == len(head):
-        raise ValueError(f"the {arm} query has an empty pad (nothing between rules and question)")
+        raise ValueError(
+            f"the {arm} query has an empty pad (nothing between rules and question)"
+        )
     return len(head), end
 
 
-def _extens_listing_span(intens_query: str, extens_query: str) -> Tuple[int, int]:
+def _extens_listing_span(
+    intens_query: str, extens_query: str
+) -> Tuple[int, int]:
     """Return the range of the position listing in an ``extens`` query (the class-1 lines).
 
     An ``extens`` prompt places the listing between the ``intens`` rules and the question
@@ -1366,7 +1521,10 @@ def _extens_listing_span(intens_query: str, extens_query: str) -> Tuple[int, int
             differs from `intens_query`.
     """
     start, end = _related_pad_span(intens_query, extens_query, EXTENS_ARM)
-    if extens_query[end:] != intens_query[intens_query.find(bt.QUESTION_START):]:
+    if (
+        extens_query[end:]
+        != intens_query[intens_query.find(bt.QUESTION_START) :]
+    ):
         raise ValueError(
             "the extens query's question differs from the intens query's; cannot locate the listing"
         )
@@ -1404,7 +1562,11 @@ _HORN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 def _horn_name_ok(name: Any) -> bool:
     """Return whether `name` matches ``[A-Za-z0-9._-]+`` and is not ``.`` or ``..``."""
-    return isinstance(name, str) and bool(_HORN_NAME_RE.match(name)) and name not in (".", "..")
+    return (
+        isinstance(name, str)
+        and bool(_HORN_NAME_RE.match(name))
+        and name not in (".", "..")
+    )
 
 
 def _natural_key(text: str) -> List[Union[int, str]]:
@@ -1413,10 +1575,14 @@ def _natural_key(text: str) -> List[Union[int, str]]:
     Even positions are strings and odd ones integers for every input, so two keys always
     compare.
     """
-    return [int(tok) if tok.isdigit() else tok for tok in re.split(r"(\d+)", text)]
+    return [
+        int(tok) if tok.isdigit() else tok for tok in re.split(r"(\d+)", text)
+    ]
 
 
-def _horn_arm_order(seen: Iterable[str], wanted: Optional[Sequence[str]]) -> List[str]:
+def _horn_arm_order(
+    seen: Iterable[str], wanted: Optional[Sequence[str]]
+) -> List[str]:
     """Return the arms of a deduction plan, in plan order.
 
     With an ``arms`` filter: its order, every arm present (also with no rows). Without: every
@@ -1440,21 +1606,33 @@ def _horn_cell_key(row: Any) -> Tuple[str, str, int, int]:
             row has no string ``ts``.
     """
     if not isinstance(row, dict):
-        raise ValueError(f"the line is JSON but not an object ({type(row).__name__})")
+        raise ValueError(
+            f"the line is JSON but not an object ({type(row).__name__})"
+        )
     for name in ("rung", "arm", "seed", "rep", "verdict"):
         if name not in row:
             raise ValueError(f"the row has no {name!r}")
     rung, arm, seed, rep = row["rung"], row["arm"], row["seed"], row["rep"]
     for label, name in (("rung", rung), ("arm", arm)):
         if not _horn_name_ok(name):
-            raise ValueError(f"{label} {name!r} is not a folder name made of [A-Za-z0-9._-]")
+            raise ValueError(
+                f"{label} {name!r} is not a folder name made of [A-Za-z0-9._-]"
+            )
     for label, number in (("seed", seed), ("rep", rep)):
-        if isinstance(number, bool) or not isinstance(number, int) or number < 0:
-            raise ValueError(f"{label} {number!r} is not a non-negative integer")
+        if (
+            isinstance(number, bool)
+            or not isinstance(number, int)
+            or number < 0
+        ):
+            raise ValueError(
+                f"{label} {number!r} is not a non-negative integer"
+            )
     if not isinstance(row["verdict"], str):
         raise ValueError(f"verdict {row['verdict']!r} is not a string")
     if row["verdict"] != "exception" and not isinstance(row.get("ts"), str):
-        raise ValueError("the row has no 'ts' string to order the cell's rows by")
+        raise ValueError(
+            "the row has no 'ts' string to order the cell's rows by"
+        )
     return rung, arm, seed, rep
 
 
@@ -1490,7 +1668,9 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         built.errors.append(f"{rows_path}: the rows file does not exist")
         return built
     except OSError as exc:
-        built.errors.append(f"{rows_path}: cannot read the rows file: {type(exc).__name__}: {exc}")
+        built.errors.append(
+            f"{rows_path}: cannot read the rows file: {type(exc).__name__}: {exc}"
+        )
         return built
 
     best: Dict[Tuple[str, str, int, int], Tuple[int, Dict[str, Any]]] = {}
@@ -1500,11 +1680,15 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         try:
             row = json.loads(chunk.decode("utf-8"))
             key = rung, arm, seed, rep = _horn_cell_key(row)
-        except ValueError as exc:  # UnicodeDecodeError and JSONDecodeError are ValueErrors too
+        except (
+            ValueError
+        ) as exc:  # UnicodeDecodeError and JSONDecodeError are ValueErrors too
             # Skipping a damaged row could make a later row of its cell the
             # earliest one.
             if index < len(chunks) - 1:
-                raise ValueError(f"{rows_path}: line {index + 1}: {exc}") from exc
+                raise ValueError(
+                    f"{rows_path}: line {index + 1}: {exc}"
+                ) from exc
             # Torn: the last line, cut off before its newline (after a newline the last piece is
             # empty), so it does not parse. A last line that parses but has a
             # bad shape is reported with that reason.
@@ -1519,7 +1703,11 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         # Filters first: a filtered-out row takes no part in the cells or the counts.
         if any(
             wanted is not None and value not in wanted
-            for value, wanted in ((arm, sel.arms), (seed, sel.seeds), (rep, sel.reps))
+            for value, wanted in (
+                (arm, sel.arms),
+                (seed, sel.seeds),
+                (rep, sel.reps),
+            )
         ):
             continue
         if row["verdict"] == "exception":
@@ -1527,20 +1715,37 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         elif key not in best or row["ts"] < best[key][1]["ts"]:
             best[key] = index, row  # equal stamps: the earlier line stays
 
-    built.arm_order = _horn_arm_order({key[1] for key in best} | set(built.exception_rows), sel.arms)
-    order = sorted(best, key=lambda key: (_natural_key(key[0]), built.arm_order.index(key[1]), key[2:]))
+    built.arm_order = _horn_arm_order(
+        {key[1] for key in best} | set(built.exception_rows), sel.arms
+    )
+    order = sorted(
+        best,
+        key=lambda key: (
+            _natural_key(key[0]),
+            built.arm_order.index(key[1]),
+            key[2:],
+        ),
+    )
     # (rung, seed) -> theory and lem lines, read once.
     theories: Dict[Tuple[str, int], Any] = {}
     items = []
     for rung, arm, seed, rep in order:
         index, row = best[rung, arm, seed, rep]
-        run = Run(arm, rows_path, f"deduction/horn/{model}/{rung}/{arm}", rung=rung)
+        run = Run(
+            arm, rows_path, f"deduction/horn/{model}/{rung}/{arm}", rung=rung
+        )
         stem = f"s{seed}.rep{rep}"  # ``_horn_stem`` takes it back out of the job id
-        items.append(_Item(
-            f"{rows_path} line {index + 1} ({rung}/{arm} seed {seed} rep {rep})", run, index,
-            _UNSAFE_ID_CHAR.sub("-", f"horn.{rung}.{arm}.{stem}"), stem, row["reasoning"],
-            functools.partial(_horn_cell_inputs, model, row, sel, theories),
-        ))
+        items.append(
+            _Item(
+                f"{rows_path} line {index + 1} ({rung}/{arm} seed {seed} rep {rep})",
+                run,
+                index,
+                _UNSAFE_ID_CHAR.sub("-", f"horn.{rung}.{arm}.{stem}"),
+                stem,
+                row["reasoning"],
+                functools.partial(_horn_cell_inputs, model, row, sel, theories),
+            )
+        )
     built.items = items
     built.runs = list(dict.fromkeys(item.run for item in items))
     return built
@@ -1618,22 +1823,42 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
     def __post_init__(self) -> None:
         _check_study(self.study)
         clean: Dict[str, Any] = {
-            "results_root": Path(self.results_root), "mode": _resolve_mode(self.mode, self.study),
+            "results_root": Path(self.results_root),
+            "mode": _resolve_mode(self.mode, self.study),
         }
         for name in ("label_added_lines", "label_answer_tokens"):
             if not isinstance(getattr(self, name), bool):
-                raise ValueError(f"{name} must be a bool, got {getattr(self, name)!r}")
+                raise ValueError(
+                    f"{name} must be a bool, got {getattr(self, name)!r}"
+                )
         if self.study == "induction":
-            extras = [n for n in ("horn_rows", "rungs_dir", "arms", "reps") if getattr(self, n) is not None]
+            extras = [
+                n
+                for n in ("horn_rows", "rungs_dir", "arms", "reps")
+                if getattr(self, n) is not None
+            ]
             if extras:
-                raise ValueError(f"{', '.join(extras)} apply only to study='horn'")
+                raise ValueError(
+                    f"{', '.join(extras)} apply only to study='horn'"
+                )
         else:
-            clean["rungs_dir"] = Path(bt.RUNGS_DIR if self.rungs_dir is None else self.rungs_dir)
+            clean["rungs_dir"] = Path(
+                bt.RUNGS_DIR if self.rungs_dir is None else self.rungs_dir
+            )
         if self.arms is not None:
-            if isinstance(self.arms, str) or not all(isinstance(arm, str) for arm in self.arms):
-                raise ValueError(f"arms must be a sequence of arm names, got {self.arms!r}")
-            clean["arms"] = tuple(dict.fromkeys(self.arms))  # drop duplicates, keep the order given
-        clean |= {name: _int_set(getattr(self, name), name) for name in ("reps", "seeds")}
+            if isinstance(self.arms, str) or not all(
+                isinstance(arm, str) for arm in self.arms
+            ):
+                raise ValueError(
+                    f"arms must be a sequence of arm names, got {self.arms!r}"
+                )
+            clean["arms"] = tuple(
+                dict.fromkeys(self.arms)
+            )  # drop duplicates, keep the order given
+        clean |= {
+            name: _int_set(getattr(self, name), name)
+            for name in ("reps", "seeds")
+        }
         clean["job_ids"] = _job_id_set(self.job_ids)
         for name, value in clean.items():
             object.__setattr__(self, name, value)
@@ -1660,7 +1885,9 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
         try:
             return tokenization.for_model(model)
         except RuntimeError as exc:
-            raise TemplateUnavailable(f"{model}: cannot load the tokenizer: {exc}") from exc
+            raise TemplateUnavailable(
+                f"{model}: cannot load the tokenizer: {exc}"
+            ) from exc
 
     def config(self, model: str) -> Tuple[Mapping[str, Any], str]:
         """Return ``(config.json of `model`, where it came from)``."""
@@ -1678,7 +1905,9 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
             config = self.config(model)[0]
             attention_shape(config)
         except (TemplateUnavailable, ValueError, OSError) as exc:
-            raise RuntimeError(f"{model}: cannot audit captures without the model config: {exc}") from exc
+            raise RuntimeError(
+                f"{model}: cannot audit captures without the model config: {exc}"
+            ) from exc
         return config
 
 
@@ -1713,10 +1942,14 @@ def _refuse_misdecoded(**fields: Optional[str]) -> None:
     """
     bad = [name for name, value in fields.items() if looks_misdecoded(value)]
     if bad:
-        raise ValueError(f"mis-decoded text (UTF-8 read as ISO-8859-1) in {', '.join(bad)}; not planned")
+        raise ValueError(
+            f"mis-decoded text (UTF-8 read as ISO-8859-1) in {', '.join(bad)}; not planned"
+        )
 
 
-def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Item]:
+def _induction_items(
+    sel: ReplaySelection, runs: Sequence[Run]
+) -> Iterator[_Item]:
     """Yield every mark of `runs`.
 
     A ``related_intens`` run looks up its ``intens`` run of the SAME seed among `runs` (the one
@@ -1732,13 +1965,19 @@ def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Ite
         return marks_from_yaml(run.path.read_text(encoding="utf-8")).marks
 
     def prepare(run: Run, idx: int, mark: Any) -> _Inputs:
-        _refuse_misdecoded(query=mark.query, reasoning=mark.reasoning, response=mark.response)
+        _refuse_misdecoded(
+            query=mark.query, reasoning=mark.reasoning, response=mark.response
+        )
         # By construction, from the intens query of the same seed and question: always for
         # related_intens; for extens only with the flag (else its pad is found by rule).
         pad_span: Optional[Tuple[int, int]] = None
         listing = run.arm == EXTENS_ARM and sel.label_added_lines
         if run.arm == RELATED_ARM or listing:
-            what = "the listing of an extens" if listing else "the pad of a related_intens"
+            what = (
+                "the listing of an extens"
+                if listing
+                else "the pad of a related_intens"
+            )
             base_run = run_of.get((run.seed, RELATED_BASE_ARM))
             if base_run is None:
                 raise ValueError(
@@ -1748,22 +1987,41 @@ def _induction_items(sel: ReplaySelection, runs: Sequence[Run]) -> Iterator[_Ite
             if idx >= len(base):
                 raise ValueError(
                     f"question {idx} is missing from the {RELATED_BASE_ARM} run "
-                    f"({len(base)} questions); cannot locate the " + ("listing" if listing else "pad")
+                    f"({len(base)} questions); cannot locate the "
+                    + ("listing" if listing else "pad")
                 )
-            pad_span = (_extens_listing_span if listing else _related_pad_span)(base[idx].query, mark.query)
+            pad_span = (_extens_listing_span if listing else _related_pad_span)(
+                base[idx].query, mark.query
+            )
         return (
-            {"query": mark.query, "reasoning": mark.reasoning, "response": mark.response, "pad_query_span": pad_span},
+            {
+                "query": mark.query,
+                "reasoning": mark.reasoning,
+                "response": mark.response,
+                "pad_query_span": pad_span,
+            },
             # A labelled extens job without a class-1 token would read as unpadded.
-            "the extens listing was located but no token is class 1 after the rebuild; not planned "
-            "unlabelled" if listing else None,
+            (
+                "the extens listing was located but no token is class 1 after the rebuild; not planned "
+                "unlabelled"
+                if listing
+                else None
+            ),
             {},
         )
 
     for run in runs:
         id_stamp = _UNSAFE_ID_CHAR.sub("-", run.stamp)  # a stamp holds ":"
-        for idx, mark in enumerate(marks_from_yaml(run.path.read_text(encoding="utf-8")).marks):
+        for idx, mark in enumerate(
+            marks_from_yaml(run.path.read_text(encoding="utf-8")).marks
+        ):
             yield _Item(
-                f"{run.path}#q{idx}", run, idx, f"s{run.seed}.{run.arm}.{id_stamp}.q{idx}", f"q{idx}", mark.reasoning,
+                f"{run.path}#q{idx}",
+                run,
+                idx,
+                f"s{run.seed}.{run.arm}.{id_stamp}.q{idx}",
+                f"q{idx}",
+                mark.reasoning,
                 functools.partial(prepare, run, idx, mark),
             )
 
@@ -1774,8 +2032,14 @@ def _check_answer_labelled(rebuilt: Rebuilt, label_answer_tokens: bool) -> None:
     Raises:
         ValueError: When `label_answer_tokens` is true and no completion token is class 4.
     """
-    if label_answer_tokens and attention.ANSWER_CLASS not in rebuilt.classes[len(rebuilt.prompt_ids):]:
-        raise ValueError("label_answer_tokens: no completion token is class 4 after the rebuild; not planned")
+    if (
+        label_answer_tokens
+        and attention.ANSWER_CLASS
+        not in rebuilt.classes[len(rebuilt.prompt_ids) :]
+    ):
+        raise ValueError(
+            "label_answer_tokens: no completion token is class 4 after the rebuild; not planned"
+        )
 
 
 class _HornRowError(ValueError):
@@ -1783,7 +2047,10 @@ class _HornRowError(ValueError):
 
 
 def _horn_cell_inputs(
-    model: str, row: Mapping[str, Any], sel: ReplaySelection, theories: Dict[Tuple[str, int], Any]
+    model: str,
+    row: Mapping[str, Any],
+    sel: ReplaySelection,
+    theories: Dict[Tuple[str, int], Any],
 ) -> _Inputs:
     """Check one selected deduction row against its rendered cell and return rebuild inputs.
 
@@ -1805,7 +2072,9 @@ def _horn_cell_inputs(
     """
     rung, arm, seed, rep = _horn_cell_key(row)
     if row.get("spec_key") != model:
-        raise _HornRowError(f"spec_key {row.get('spec_key')!r} is not {model!r}")
+        raise _HornRowError(
+            f"spec_key {row.get('spec_key')!r} is not {model!r}"
+        )
     if row.get("provider_system_prompt"):
         raise _HornRowError(
             "the collection added a provider system prompt (provider_system_prompt is true); "
@@ -1828,23 +2097,42 @@ def _horn_cell_inputs(
         if value is not None and not isinstance(value, str):
             raise _HornRowError(f"{name} is {type(value).__name__}, not text")
     _refuse_misdecoded(**text)
-    counts = {name: row.get(name) for name in ("prompt_tokens", "completion_tokens")}
+    counts = {
+        name: row.get(name) for name in ("prompt_tokens", "completion_tokens")
+    }
     for name, value in counts.items():
         if isinstance(value, bool) or not isinstance(value, int):
-            raise _HornRowError(f"{name} {value!r} is not an integer (the usage the collection counted)")
-    query, system = (path.read_text(encoding="utf-8") for path in paths.values())
+            raise _HornRowError(
+                f"{name} {value!r} is not an integer (the usage the collection counted)"
+            )
+    query, system = (
+        path.read_text(encoding="utf-8") for path in paths.values()
+    )
     pad: Dict[str, Any] = {"pad_query_span": (0, 0)}
     must_label = None
     if sel.label_added_lines:
-        spans = _horn_added_line_spans(rungs_dir, rung, seed, arm, query, theories)
+        spans = _horn_added_line_spans(
+            rungs_dir, rung, seed, arm, query, theories
+        )
         pad = {"pad_query_spans": spans}
         if arm != "lem":
             # A padded arm that labels nothing would read as an arm without a pad.
             must_label = f"{len(spans)} added lines but no class-1 token after the rebuild; not planned unlabelled"
     return (
-        {"query": query, "reasoning": text["reasoning"], "response": text["content"] or "", "system": system, **pad},
+        {
+            "query": query,
+            "reasoning": text["reasoning"],
+            "response": text["content"] or "",
+            "system": system,
+            **pad,
+        },
         must_label,
-        {"bedrock_token_counts": counts, "seed": seed, "rep": rep, "prompt_sha256": digest},
+        {
+            "bedrock_token_counts": counts,
+            "seed": seed,
+            "rep": rep,
+            "prompt_sha256": digest,
+        },
     )
 
 
@@ -1870,7 +2158,12 @@ def _library_lines(text: str, where: Path) -> Tuple[int, List[Tuple[int, str]]]:
 
 
 def _horn_added_line_spans(
-    rungs_dir: Path, rung: str, seed: int, arm: str, query: str, cache: Dict[Tuple[str, int], Any]
+    rungs_dir: Path,
+    rung: str,
+    seed: int,
+    arm: str,
+    query: str,
+    cache: Dict[Tuple[str, int], Any],
 ) -> List[Tuple[int, int]]:
     """Return character ranges of the added lines in a deduction prompt (empty for ``lem``).
 
@@ -1906,23 +2199,36 @@ def _horn_added_line_spans(
     seed_dir = rungs_dir / rung / f"s{seed:04d}"
     key = (rung, seed)
     if key not in cache:
-        theory_path, lem_path = seed_dir / "theory.json", seed_dir / "lem" / "prompt.md"
+        theory_path, lem_path = (
+            seed_dir / "theory.json",
+            seed_dir / "lem" / "prompt.md",
+        )
         for path in (theory_path, lem_path):
             if not path.is_file():
-                raise _HornRowError(f"{path.name} not found at {path}; the added lines cannot be located")
+                raise _HornRowError(
+                    f"{path.name} not found at {path}; the added lines cannot be located"
+                )
         try:
             theory = Theory.from_json(theory_path.read_text(encoding="utf-8"))
         except (ValueError, KeyError, TypeError) as exc:
-            raise _HornRowError(f"{theory_path}: cannot read the theory: {type(exc).__name__}: {exc}") from exc
+            raise _HornRowError(
+                f"{theory_path}: cannot read the theory: {type(exc).__name__}: {exc}"
+            ) from exc
         lem_text = lem_path.read_text(encoding="utf-8")
         head, lines = _library_lines(lem_text, lem_path)
         n_lemmas = len(theory.lemmas())
-        if len(lines) <= head + 1 + n_lemmas or lines[head + 1 + n_lemmas][1] != "":
+        if (
+            len(lines) <= head + 1 + n_lemmas
+            or lines[head + 1 + n_lemmas][1] != ""
+        ):
             raise _HornRowError(
                 f"{lem_path}: the theory has {n_lemmas} lemmas, but the lem arm's library is not "
                 f"{n_lemmas} lines followed by a blank line; the prompt and the theory disagree"
             )
-        cache[key] = (theory, [line for _o, line in lines[head + 1:head + 1 + n_lemmas]])
+        cache[key] = (
+            theory,
+            [line for _o, line in lines[head + 1 : head + 1 + n_lemmas]],
+        )
     theory, lem_lines = cache[key]
     try:
         shown, _padded = horn_render.arm_keys(theory, arm)
@@ -1933,7 +2239,7 @@ def _horn_added_line_spans(
     where = seed_dir / arm / "prompt.md"
     head, lines = _library_lines(query, where)
     first, after = head + 1, head + 1 + len(shown)
-    tail = [line for _o, line in lines[after:after + 2]]
+    tail = [line for _o, line in lines[after : after + 2]]
     if len(lines) < after + 2 or tail[0] != "" or not tail[1].startswith("## "):
         raise _HornRowError(
             f"{where}: the theory shows {len(shown)} library lines for arm {arm!r}, but line "
@@ -1941,11 +2247,16 @@ def _horn_added_line_spans(
             "prompt and the theory disagree"
         )
     tag = horn_render.LEMMA_TAG if arm == "marked-lemma" else ""
-    kept = [line for (_o, line), k in zip(lines[first:after], shown) if k in lemma_keys]
+    kept = [
+        line
+        for (_o, line), k in zip(lines[first:after], shown)
+        if k in lemma_keys
+    ]
     wanted = [tag + line for line in lem_lines]
     if kept != wanted:
         mismatch = next(
-            (i for i, (a, b) in enumerate(zip(kept, wanted)) if a != b), min(len(kept), len(wanted))
+            (i for i, (a, b) in enumerate(zip(kept, wanted)) if a != b),
+            min(len(kept), len(wanted)),
         )
         raise _HornRowError(
             f"{where}: {len(kept)} lemma lines, the lem arm has {len(lem_lines)}; first "
@@ -1954,7 +2265,8 @@ def _horn_added_line_spans(
         )
     spans = [
         (offset, offset + len(line) + 1)
-        for (offset, line), k in zip(lines[first:after], shown) if k not in lemma_keys
+        for (offset, line), k in zip(lines[first:after], shown)
+        if k not in lemma_keys
     ]
     expected = 0 if arm == "lem" else len(theory.tree_keys())
     if len(spans) != expected:
@@ -1968,11 +2280,19 @@ def _select(model: str, sel: ReplaySelection) -> _Built:
     """Read which runs or cells of `model` the selection covers; nothing is rebuilt yet."""
     if sel.study == "horn":
         return _horn_select(model, sel)
-    runs = [r for r in find_runs(sel.results_root, model) if sel.seeds is None or r.seed in sel.seeds]
-    return _Built(runs=runs, arm_order=list(ARMS), items=_induction_items(sel, runs))
+    runs = [
+        r
+        for r in find_runs(sel.results_root, model)
+        if sel.seeds is None or r.seed in sel.seeds
+    ]
+    return _Built(
+        runs=runs, arm_order=list(ARMS), items=_induction_items(sel, runs)
+    )
 
 
-def _rebuild(model: str, sel: ReplaySelection, s3_prefix: str, built: _Built) -> None:
+def _rebuild(
+    model: str, sel: ReplaySelection, s3_prefix: str, built: _Built
+) -> None:
     """Rebuild every mark or cell in `built` into a planned job, mutating `built` in place.
 
     Fetches the tokenizer and template only when `built.runs` is non-empty, so a model with no
@@ -2000,17 +2320,28 @@ def _rebuild(model: str, sel: ReplaySelection, s3_prefix: str, built: _Built) ->
         try:
             stored, must_label, extra = item.prepare()
             rebuilt = rebuild_sequence(
-                **stored, tokenizer=tokenizer, template=template, fmt=fmt, label_answer=sel.label_answer_tokens,
+                **stored,
+                tokenizer=tokenizer,
+                template=template,
+                fmt=fmt,
+                label_answer=sel.label_answer_tokens,
             )
-            if must_label and 1 not in rebuilt.classes[: len(rebuilt.prompt_ids)]:
+            if (
+                must_label
+                and 1 not in rebuilt.classes[: len(rebuilt.prompt_ids)]
+            ):
                 raise ValueError(must_label)
             _check_answer_labelled(rebuilt, sel.label_answer_tokens)
             if not checked:
                 check_reasoning_format(model, tokenizer, rebuilt.prompt_text)
                 checked = True
             job = attention.mass_job(
-                item.job_id, rebuilt.prompt_ids, rebuilt.completion_ids, rebuilt.classes,
-                f"{run_prefix(s3_prefix, item.run)}{item.stem}.npz", mode=sel.mode,
+                item.job_id,
+                rebuilt.prompt_ids,
+                rebuilt.completion_ids,
+                rebuilt.classes,
+                f"{run_prefix(s3_prefix, item.run)}{item.stem}.npz",
+                mode=sel.mode,
             )
         except ReasoningFormatError:
             raise
@@ -2018,7 +2349,9 @@ def _rebuild(model: str, sel: ReplaySelection, s3_prefix: str, built: _Built) ->
             built.errors.append(f"{item.where}: {exc}")
             built.errors_by_arm[item.run.arm] += 1
             continue
-        built.planned.append(PlannedJob(job, item.run, item.index, rebuilt.notes, **extra))
+        built.planned.append(
+            PlannedJob(job, item.run, item.index, rebuilt.notes, **extra)
+        )
 
 
 # ------------------------------------------------------------------------- the plan
@@ -2069,7 +2402,9 @@ class ReplayPlan:
     #: Formula, config source and caveats; always starts with ``"ESTIMATE:"``.
     est_basis: str
     bedrock_token_counts: str = _BEDROCK_COUNTS_NOTE
-    approximations: List[str] = field(default_factory=lambda: list(APPROXIMATIONS))
+    approximations: List[str] = field(
+        default_factory=lambda: list(APPROXIMATIONS)
+    )
     #: Capture mode the plan sizes (an element of ``MODES``); it sets the storage estimate.
     mode: str = "mass"
     #: The study planned: ``"induction"`` or ``"horn"``.
@@ -2101,13 +2436,15 @@ class ReplayPlan:
         """
         horn = self.study == "horn"
         lines = [
-            f"{self.model}: " + (
+            f"{self.model}: "
+            + (
                 f"deduction (horn), {self.runs} rung/arm folders, {self.marks} cells -> {self.jobs} jobs "
                 f"({self.unreasoned_marks} cells without stored reasoning)"
-                if horn else
-                f"{self.runs} runs, {self.marks} marks -> {self.jobs} jobs "
+                if horn
+                else f"{self.runs} runs, {self.marks} marks -> {self.jobs} jobs "
                 f"({self.unreasoned_marks} marks without stored reasoning)"
-            ) + f", {len(self.errors)} errors",
+            )
+            + f", {len(self.errors)} errors",
             f"  capture mode: {self.mode}",
             f"  tokens: total {self.total_tokens}, longest {self.max_tokens}; "
             f"{self.over_context} job(s) over the {self.capture_max_model_len}-token capture "
@@ -2117,8 +2454,8 @@ class ReplayPlan:
             lines.append(
                 "  label_added_lines: the added lines of every padded arm are class 1 "
                 "(lem has none); the pad ratio is defined for those arms"
-                if horn else
-                "  label_added_lines: the extens listing is class 1 (intens, noise_intens and "
+                if horn
+                else "  label_added_lines: the extens listing is class 1 (intens, noise_intens and "
                 "related_intens keep their classes); the pad ratio is defined for extens"
             )
         if self.label_answer_tokens:
@@ -2153,19 +2490,26 @@ class ReplayPlan:
                     f"    {item['job_id']}: {item['n_tokens']} tokens"
                     + (
                         f", over the {self.capture_max_model_len}-token capture context (excluded)"
-                        if item["over_context"] else ""
+                        if item["over_context"]
+                        else ""
                     )
                 )
         lines.append("  capture: supported")
         if self.serve_verified:
             lines.append("  serving: no known blocker")
         else:
-            lines.append(f"  serving: UNVERIFIED: {self.serve_unverified_reason}")
+            lines.append(
+                f"  serving: UNVERIFIED: {self.serve_unverified_reason}"
+            )
         lines.append(
             f"  instance types: {', '.join(self.instance_types) or 'none'}; "
             f"tp estimate: {self.tp_estimate}"
         )
-        size = "unknown" if self.est_capture_bytes is None else f"{self.est_capture_bytes / 1e9:.2f} GB"
+        size = (
+            "unknown"
+            if self.est_capture_bytes is None
+            else f"{self.est_capture_bytes / 1e9:.2f} GB"
+        )
         lines.append(f"  storage {size}; {self.est_basis}")
         lines.append(f"  bedrock_token_counts: {self.bedrock_token_counts}")
         return "\n".join(lines)
@@ -2204,7 +2548,10 @@ def _estimate_bytes(
     if config is None:
         return None, f"{formula}; not computed: {source}"
     if tp is None:
-        return None, f"{formula}; not computed: no instance type to derive tp from"
+        return (
+            None,
+            f"{formula}; not computed: no instance type to derive tp from",
+        )
     try:
         layers, heads = attention_shape(config)
     except ValueError as exc:
@@ -2216,7 +2563,10 @@ def _estimate_bytes(
         queries = sum(job.n_tokens - int(job.query_start) for job in jobs)  # type: ignore[arg-type]
         per_head = queries * (4 + 1 + 1 + 1) * 2
     total = layers * heads * per_head + tp * sum(job.n_tokens for job in jobs)
-    return total, f"{formula}; layers={layers}, heads={heads}, tp={tp}; config: {source}"
+    return (
+        total,
+        f"{formula}; layers={layers}, heads={heads}, tp={tp}; config: {source}",
+    )
 
 
 def _job_id_set(job_ids: Optional[Sequence[str]]) -> Optional[FrozenSet[str]]:
@@ -2237,8 +2587,12 @@ def _job_id_set(job_ids: Optional[Sequence[str]]) -> Optional[FrozenSet[str]]:
     """
     if job_ids is None:
         return None
-    if isinstance(job_ids, (str, bytes)) or not isinstance(job_ids, (Sequence, set, frozenset)):
-        raise ValueError(f"job_ids must be a sequence of job id strings or None, got {job_ids!r}")
+    if isinstance(job_ids, (str, bytes)) or not isinstance(
+        job_ids, (Sequence, set, frozenset)
+    ):
+        raise ValueError(
+            f"job_ids must be a sequence of job id strings or None, got {job_ids!r}"
+        )
     ids = list(job_ids)
     if not ids:
         raise ValueError(
@@ -2298,7 +2652,9 @@ def serve_settings(
     """
     # Phase 1: the serve's own validation, then the tighter cap of a certified capture.
     provider.check_capture_settings(
-        execute_model_timeout_s=execute_model_timeout_s, gate_tol=gate_tol, fill=fill,
+        execute_model_timeout_s=execute_model_timeout_s,
+        gate_tol=gate_tol,
+        fill=fill,
         gpu_memory_utilization=gpu_memory_utilization,
     )
     if gate_tol is not None and gate_tol > MAX_GATE_TOL:
@@ -2310,22 +2666,29 @@ def serve_settings(
     if gpu_memory_utilization is None:
         args = list(spec.get("vllm_args") or ())
         flag = "--gpu-memory-utilization"
-        share: Optional[float] = float(args[args.index(flag) + 1]) if flag in args else None
+        share: Optional[float] = (
+            float(args[args.index(flag) + 1]) if flag in args else None
+        )
     else:
         share = float(gpu_memory_utilization)
     return {
         "execute_model_timeout_s": (
-            provider.default_capture_execute_timeout_s() if execute_model_timeout_s is None
+            provider.default_capture_execute_timeout_s()
+            if execute_model_timeout_s is None
             else int(execute_model_timeout_s)
         ),
-        "gate_tol": PLUGIN_DEFAULT_GATE_TOL if gate_tol is None else float(gate_tol),
+        "gate_tol": (
+            PLUGIN_DEFAULT_GATE_TOL if gate_tol is None else float(gate_tol)
+        ),
         "fill": fill,
         "gpu_memory_utilization": share,
         "max_model_len": int(capture_max_model_len),
     }
 
 
-def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayPlan, List[PlannedJob]]:
+def _plan_one(
+    model: str, sel: ReplaySelection, s3_prefix: str
+) -> Tuple[ReplayPlan, List[PlannedJob]]:
     """Build one model's plan and its planned jobs without AWS access.
 
     Raises:
@@ -2348,8 +2711,11 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
         # The errors found before are kept, after this one: callers quote the
         # first.
         built = _Built(
-            built.runs, built.arm_order, errors=[f"{model}: {exc} (marks not counted)", *built.errors],
-            errors_by_arm=built.errors_by_arm, exception_rows=built.exception_rows,
+            built.runs,
+            built.arm_order,
+            errors=[f"{model}: {exc} (marks not counted)", *built.errors],
+            errors_by_arm=built.errors_by_arm,
+            exception_rows=built.exception_rows,
         )
 
     # The allow-list applies AFTER the build, to the jobs that exist: an id that was excluded by
@@ -2361,26 +2727,41 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
     if sel.job_ids is not None:
         unknown = sorted(sel.job_ids - {p.job.job_id for p in all_planned})  # type: ignore[operator]
         if unknown:
-            first_error = f" First plan error: {built.errors[0]}" if built.errors else ""
+            first_error = (
+                f" First plan error: {built.errors[0]}" if built.errors else ""
+            )
             raise ValueError(
                 f"{model}: job_ids names {len(unknown)} job(s) that are unknown, excluded by the "
                 f"seeds/arms/reps filters, or failed to rebuild: {', '.join(unknown)}.{first_error}"
             )
         all_planned = [p for p in all_planned if p.job.job_id in sel.job_ids]
         selected = [
-            {"job_id": p.job.job_id, "n_tokens": p.job.n_tokens, "over_context": p.job.n_tokens > max_len}
+            {
+                "job_id": p.job.job_id,
+                "n_tokens": p.job.n_tokens,
+                "over_context": p.job.n_tokens > max_len,
+            }
             for p in all_planned
         ]
 
     instance_types = tuple(INSTANCE_TYPES.get(model, ()))
-    tp = specs.derive_tp(model, instance_types[0], spec) if instance_types else None
+    tp = (
+        specs.derive_tp(model, instance_types[0], spec)
+        if instance_types
+        else None
+    )
     config: Optional[Mapping[str, Any]]
     try:
         config, source_text = sel.config(model)
     except (TemplateUnavailable, OSError, ValueError) as exc:
         config, source_text = None, f"config unavailable: {exc}"
     estimate = functools.partial(
-        _estimate_bytes, max_len=max_len, config=config, tp=tp, source=source_text, mode=sel.mode
+        _estimate_bytes,
+        max_len=max_len,
+        config=config,
+        tp=tp,
+        source=source_text,
+        mode=sel.mode,
     )
     est_bytes, est_basis = estimate(all_planned)
 
@@ -2389,24 +2770,41 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
         jobs_of_arm = [p for p in all_planned if p.run.arm == arm]
         sizes = [p.job.n_tokens for p in jobs_of_arm]
         stats = per_arm[arm] = {
-            "marks": len(sizes), "total_tokens": sum(sizes), "max_tokens": max(sizes, default=0),
+            "marks": len(sizes),
+            "total_tokens": sum(sizes),
+            "max_tokens": max(sizes, default=0),
             "over_context": sum(1 for size in sizes if size > max_len),
         }
         if horn:
-            stats.update({
-                "errors": built.errors_by_arm[arm],
-                "exception_rows": built.exception_rows[arm],
-                "prompt_tokens": sum(int(p.job.query_start) for p in jobs_of_arm),  # type: ignore[arg-type]
-                "bedrock_prompt_tokens": sum(p.bedrock_token_counts["prompt_tokens"] for p in jobs_of_arm),
-                "bedrock_completion_tokens": sum(p.bedrock_token_counts["completion_tokens"] for p in jobs_of_arm),
-                "est_capture_bytes": estimate(jobs_of_arm)[0],  # the arm values add up to the total exactly
-            })
+            stats.update(
+                {
+                    "errors": built.errors_by_arm[arm],
+                    "exception_rows": built.exception_rows[arm],
+                    "prompt_tokens": sum(int(p.job.query_start) for p in jobs_of_arm),  # type: ignore[arg-type]
+                    "bedrock_prompt_tokens": sum(
+                        p.bedrock_token_counts["prompt_tokens"]
+                        for p in jobs_of_arm
+                    ),
+                    "bedrock_completion_tokens": sum(
+                        p.bedrock_token_counts["completion_tokens"]
+                        for p in jobs_of_arm
+                    ),
+                    "est_capture_bytes": estimate(jobs_of_arm)[
+                        0
+                    ],  # the arm values add up to the total exactly
+                }
+            )
         # Only with the labels (both studies): the per-arm dict of a default plan keeps its keys.
-        for labelled, class_id in ((sel.label_added_lines, 1), (sel.label_answer_tokens, attention.ANSWER_CLASS)):
+        for labelled, class_id in (
+            (sel.label_added_lines, 1),
+            (sel.label_answer_tokens, attention.ANSWER_CLASS),
+        ):
             if labelled:
                 counts = [p.job.classes.count(class_id) for p in jobs_of_arm]
                 stats[f"class{class_id}_tokens"] = sum(counts)
-                stats[f"class{class_id}_tokens_mean"] = sum(counts) / len(counts) if counts else 0.0
+                stats[f"class{class_id}_tokens_mean"] = (
+                    sum(counts) / len(counts) if counts else 0.0
+                )
 
     sizes_all = [p.job.n_tokens for p in all_planned]
     plan = ReplayPlan(
@@ -2429,7 +2827,9 @@ def _plan_one(model: str, sel: ReplaySelection, s3_prefix: str) -> Tuple[ReplayP
         est_basis=est_basis,
         mode=sel.mode,
         study=sel.study,
-        bedrock_token_counts=_HORN_BEDROCK_COUNTS_NOTE if horn else _BEDROCK_COUNTS_NOTE,
+        bedrock_token_counts=(
+            _HORN_BEDROCK_COUNTS_NOTE if horn else _BEDROCK_COUNTS_NOTE
+        ),
         selected=selected,
         label_added_lines=sel.label_added_lines,
         label_answer_tokens=sel.label_answer_tokens,
@@ -2527,7 +2927,11 @@ def _row_text(cell: Sequence[int]) -> str:
 
 
 def _prompt_entropy_checks(
-    arrays: Any, job: attention.Job, entropy: np.ndarray, mass: np.ndarray, n_layers: int
+    arrays: Any,
+    job: attention.Job,
+    entropy: np.ndarray,
+    mass: np.ndarray,
+    n_layers: int,
 ) -> Iterator[_Check]:
     """Yield the content checks of the ``prompt_entropy`` array of a version-2 rank.
 
@@ -2555,7 +2959,9 @@ def _prompt_entropy_checks(
 
     # Phase 1: range of the values. NaN is legitimate here, so it is judged in phase 2.
     # Comparisons with NaN are False, so a NaN never trips these masks.
-    yield np.isinf(pe), lambda cell: f"prompt_entropy holds inf at {_row_text(cell)}"
+    yield np.isinf(
+        pe
+    ), lambda cell: f"prompt_entropy holds inf at {_row_text(cell)}"
     yield pe < _ROUNDING_FLOOR, lambda cell: f"{value(cell)} is below {_ROUNDING_FLOOR}"
     # The renormalised distribution lives on the prompt keys a row can attend, with the
     # sink excluded: at most query_start, and on a windowed layer (window w, row i) at
@@ -2566,7 +2972,9 @@ def _prompt_entropy_checks(
     # slack) so that phase 2, not this check, reports a finite value there.
     rows = np.arange(mass.shape[1], dtype=np.int64)[None, :]
     win = window.astype(np.int64)[:, None]
-    count = np.where(win > 0, np.minimum(query_start, win - 1 - rows), query_start)  # [L, P]
+    count = np.where(
+        win > 0, np.minimum(query_start, win - 1 - rows), query_start
+    )  # [L, P]
     if query_start > 0:
         ceiling = np.log(np.maximum(count, 1)) + _ENTROPY_CEIL_TOL
         yield pe > ceiling[:, :, None], lambda cell: (
@@ -2578,7 +2986,9 @@ def _prompt_entropy_checks(
     # and the row has moved past the window (row i is at absolute position
     # query_start + i, and a window w admits keys j >= pos - (w - 1), i.e. a prompt key
     # iff i < w - 1), or there is no prompt at all.
-    no_prompt = (((win > 0) & (rows >= win - 1)) | (query_start == 0))[:, :, None]
+    no_prompt = (((win > 0) & (rows >= win - 1)) | (query_start == 0))[
+        :, :, None
+    ]
     # Masked keys get -inf logits, so softmax gives them EXACTLY 0 and the one-hot class
     # reduction sums exact zeros: where no prompt key is attendable the stored prompt
     # mass is exactly 0, and that is what makes a NaN there trustworthy. The converse is
@@ -2656,11 +3066,17 @@ def _mass_checks(
             versions >= 2 also run ``_prompt_entropy_checks``, and a version-1
             rank must hold no ``prompt_entropy``.
     """
-    if not np.array_equal(np.asarray(arrays["classes"]), np.asarray(job.classes)):
+    if not np.array_equal(
+        np.asarray(arrays["classes"]), np.asarray(job.classes)
+    ):
         yield "classes differ from the job's"
     mass = arrays["mass"]
     expected_p = job.n_tokens - int(job.query_start)  # type: ignore[arg-type]
-    if mass.ndim != 4 or mass.shape[1] != expected_p or mass.shape[3] != attention.N_TOKEN_CLASSES:
+    if (
+        mass.ndim != 4
+        or mass.shape[1] != expected_p
+        or mass.shape[3] != attention.N_TOKEN_CLASSES
+    ):
         yield f"mass shape {mass.shape} is not (L, {expected_p}, H_local, {attention.N_TOKEN_CLASSES})"
     if mass.shape[0] != n_layers or mass.shape[2] != heads_local:
         yield (
@@ -2672,7 +3088,9 @@ def _mass_checks(
         yield f"entropy {entropy.shape} / sink {sink.shape} differ from mass[:3] {mass.shape[:3]}"
     if "layers" in arrays and len(arrays["layers"]) != mass.shape[0]:
         yield f"{len(arrays['layers'])} layer ids for {mass.shape[0]} mass layers"
-    mass32, entropy32, sink32 = (np.asarray(a, dtype=np.float32) for a in (mass, entropy, sink))
+    mass32, entropy32, sink32 = (
+        np.asarray(a, dtype=np.float32) for a in (mass, entropy, sink)
+    )
     if not all(np.isfinite(a).all() for a in (mass32, entropy32, sink32)):
         yield "non-finite values in mass, entropy or sink"
     # Probabilities are non-negative: the row-sum check alone passes [1.5, -0.5, 0, 0].
@@ -2700,7 +3118,9 @@ def _mass_checks(
         sink_cols = has_sink.astype(np.int64)
     else:
         sink_cols = np.ones(n_layers, dtype=np.int64)
-    attended = np.arange(int(job.query_start), job.n_tokens) + 1 + sink_cols[:, None]
+    attended = (
+        np.arange(int(job.query_start), job.n_tokens) + 1 + sink_cols[:, None]
+    )
     ceiling = np.log(attended) + _ENTROPY_CEIL_TOL  # [L, P]
     excess = entropy32.astype(np.float64) - ceiling[:, :, None]
     if excess.max(initial=0.0) > 0.0:
@@ -2724,29 +3144,44 @@ def _cell_text(cell: Sequence[int]) -> str:
     return text + (f", class {cell[2]})" if len(cell) > 2 else ")")
 
 
-def _value_text(values: Mapping[str, np.ndarray], name: str, cell: Tuple[int, ...]) -> str:
+def _value_text(
+    values: Mapping[str, np.ndarray], name: str, cell: Tuple[int, ...]
+) -> str:
     """Return ``<name> <value> at <cell>`` for one entry of a summary array."""
     return f"{name} {float(values[name][cell]):.4g} at {_cell_text(cell)}"
 
 
-def _floor_checks(values: Mapping[str, np.ndarray], floors: Sequence[Tuple[str, Any]]) -> Iterator[_Check]:
+def _floor_checks(
+    values: Mapping[str, np.ndarray], floors: Sequence[Tuple[str, Any]]
+) -> Iterator[_Check]:
     """Yield the check that each named array is at least its floor (a scalar or one per cell)."""
     for name, low in floors:
         bound = np.broadcast_to(low, values[name].shape)
-        yield values[name] < bound, lambda cell: f"{_value_text(values, name, cell)} is below {float(bound[cell]):.4g}"
+        yield values[
+            name
+        ] < bound, lambda cell: f"{_value_text(values, name, cell)} is below {float(bound[cell]):.4g}"
 
 
 def _zero_checks(
-    values: Mapping[str, np.ndarray], names: Sequence[str], undefined: np.ndarray, why: str
+    values: Mapping[str, np.ndarray],
+    names: Sequence[str],
+    undefined: np.ndarray,
+    why: str,
 ) -> Iterator[_Check]:
     """Yield the check that each named array is exactly 0 on the ``[L, H]`` mask `undefined`."""
     for name in names:
         mask = undefined if values[name].ndim == 2 else undefined[..., None]
-        yield mask & (values[name] != 0.0), lambda cell: f"{_value_text(values, name, cell)} is not 0 although {why}"
+        yield mask & (
+            values[name] != 0.0
+        ), lambda cell: f"{_value_text(values, name, cell)} is not 0 although {why}"
 
 
 def _summary_checks(
-    arrays: Any, job: attention.Job, n_layers: int, heads_local: int, capture_version: int
+    arrays: Any,
+    job: attention.Job,
+    n_layers: int,
+    heads_local: int,
+    capture_version: int,
 ) -> Iterator[_Check]:
     """Yield the content checks of one rank's summary npz against the job and config.
 
@@ -2778,11 +3213,17 @@ def _summary_checks(
     by_class = attention.SUMMARY_BY_CLASS_ARRAY
     v4 = capture_version >= 4
     v4_names = (*attention.SUMMARY_V4_ARRAYS, "rows_answer") if v4 else ()
-    required = (*attention.SUMMARY_ARRAYS, "sliding_window", "has_sink") + v4_names
+    required = (
+        *attention.SUMMARY_ARRAYS,
+        "sliding_window",
+        "has_sink",
+    ) + v4_names
     for name in required:
         if name not in arrays:
             yield f"summary npz has no {name}" + (
-                f" (capture_version {capture_version})" if name in v4_names else ""
+                f" (capture_version {capture_version})"
+                if name in v4_names
+                else ""
             )
     stored = {name: np.asarray(arrays[name]) for name in required}
     rows = stored["rows"]
@@ -2796,7 +3237,9 @@ def _summary_checks(
     tails["sum_mass"] = tails.pop("sum_mass")
     if v4:
         tails.update(attention.SUMMARY_V4_ARRAYS)
-    expected_shapes = {name: (n_layers, heads_local) + tail for name, tail in tails.items()}
+    expected_shapes = {
+        name: (n_layers, heads_local) + tail for name, tail in tails.items()
+    }
     if v4:
         expected_shapes["rows_answer"] = ()
     expected_shapes["sliding_window"] = (n_layers,)
@@ -2810,7 +3253,9 @@ def _summary_checks(
             yield f"layers has shape {layers_ids.shape}, expected ({n_layers},)"
     values = {name: stored[name].astype(np.float64) for name in tails}
     for name in tails:
-        yield ~np.isfinite(values[name]), lambda cell: f"{name} holds a non-finite value at {_cell_text(cell)}"
+        yield ~np.isfinite(
+            values[name]
+        ), lambda cell: f"{name} holds a non-finite value at {_cell_text(cell)}"
 
     window = stored["sliding_window"].astype(np.int64)
     has_sink = stored["has_sink"].astype(bool)
@@ -2832,7 +3277,9 @@ def _summary_checks(
     # The pad ratio is defined on a row once its causal prefix holds a class-1 token, which
     # holds for every row from the first pad token on (the prefix only grows).
     pads = np.flatnonzero(classes == 1)
-    expected_pad = p - min(max(int(pads[0]) - query_start, 0), p) if pads.size else 0
+    expected_pad = (
+        p - min(max(int(pads[0]) - query_start, 0), p) if pads.size else 0
+    )
     yield n_pad != expected_pad, lambda cell: (
         f"n_pad_ratio {n_pad[cell].item()} at {_cell_text(cell)} != {expected_pad}, the number "
         f"of rows whose causal prefix holds a pad token"
@@ -2841,29 +3288,45 @@ def _summary_checks(
     # Phase 4: floors. A sum of per-row quantities each at least the per-row floor is at
     # least the floor times the row count; the per-row floors are the mass audit's.
     n_pe_f = n_pe.astype(np.float64)
-    yield from _floor_checks(values, (
-        ("sum_mass", _ROUNDING_FLOOR * p),
-        ("sum_sink", _ROUNDING_FLOOR * p),
-        ("sum_entropy", _ROUNDING_FLOOR * p),
-        ("sum_prompt_entropy", _ROUNDING_FLOOR * n_pe_f),
-    ))
+    yield from _floor_checks(
+        values,
+        (
+            ("sum_mass", _ROUNDING_FLOOR * p),
+            ("sum_sink", _ROUNDING_FLOOR * p),
+            ("sum_entropy", _ROUNDING_FLOOR * p),
+            ("sum_prompt_entropy", _ROUNDING_FLOOR * n_pe_f),
+        ),
+    )
     if v4:
         # No floor below 0: every per-row class contribution is -sum p ln p over keys with
         # 0 < p <= 1, a sum of terms that are each >= 0 in float32 too, and float64 sums of
         # non-negative values stay non-negative. A negative value is not rounding.
         for name in (by_class, "sum_prompt_entropy_by_class_answer"):
-            yield values[name] < 0.0, lambda cell: f"{_value_text(values, name, cell)} is negative"
+            yield values[
+                name
+            ] < 0.0, lambda cell: f"{_value_text(values, name, cell)} is negative"
 
     # Phase 5: sums that must be exactly 0 where no row has a prompt entropy.
-    zero_names = ("sum_prompt_entropy", "sum_m_hp", "sum_chain_hi", "sum_chain_lo") + ((by_class,) if v4 else ())
-    yield from _zero_checks(values, zero_names, n_pe == 0, "n_prompt_entropy is 0 there")
+    zero_names = (
+        "sum_prompt_entropy",
+        "sum_m_hp",
+        "sum_chain_hi",
+        "sum_chain_lo",
+    ) + ((by_class,) if v4 else ())
+    yield from _zero_checks(
+        values, zero_names, n_pe == 0, "n_prompt_entropy is 0 there"
+    )
     if v4:
         # Phase 5b: the class split adds up to the prompt entropy. Per row Hp_0 + Hp_1 + Hp_2
         # = Hp exactly; the stored sums differ only by float32 summation order (and TF32, if
         # enabled), so the tolerance is relative to sum_prompt_entropy plus a tiny absolute part
         # per defined row (see _BY_CLASS_IDENTITY_RTOL).
-        yield _by_class_identity(values, by_class, "sum_prompt_entropy", n_pe_f, show_tolerance=True)
-        yield from _answer_checks(values, stored, classes[query_start:query_start + p], expected_pe)
+        yield _by_class_identity(
+            values, by_class, "sum_prompt_entropy", n_pe_f, show_tolerance=True
+        )
+        yield from _answer_checks(
+            values, stored, classes[query_start : query_start + p], expected_pe
+        )
 
     # Phase 6: the masses of a row sum to 1 with the sink, so the sums add up to P.
     # Tolerance: the mass audit allows _ROW_SUM_TOL per row, and the sum over P rows of a
@@ -2903,7 +3366,9 @@ def _summary_checks(
         if n == 0:
             continue
         if window[layer] > 0:
-            counts = np.minimum(query_start, window[layer] - 1 - np.arange(n, dtype=np.int64))
+            counts = np.minimum(
+                query_start, window[layer] - 1 - np.arange(n, dtype=np.int64)
+            )
             log_sum = float(np.log(counts.astype(np.float64)).sum())
         else:
             log_sum = n * float(np.log(query_start))
@@ -2928,9 +3393,9 @@ def _summary_checks(
     # audit is kept, not tightened to float32 accumulation error. sum_entropy is clamped
     # at 0 so a legitimately tiny negative float rounding cannot shrink the tolerance
     # below 0 (it would then fail the comparison on a cell where all three sums are 0).
-    tolerance = n_pe_f * (_PE_CHAIN_ABS_TOL + _PE_CHAIN_REL_TOL) + _PE_CHAIN_REL_TOL * np.maximum(
-        values["sum_entropy"], 0.0
-    )
+    tolerance = n_pe_f * (
+        _PE_CHAIN_ABS_TOL + _PE_CHAIN_REL_TOL
+    ) + _PE_CHAIN_REL_TOL * np.maximum(values["sum_entropy"], 0.0)
     m_hp = values["sum_m_hp"]
     upper = values["sum_chain_hi"] + tolerance
     lower = values["sum_chain_lo"] - tolerance
@@ -2974,7 +3439,8 @@ def _by_class_identity(
     )
     detail = (
         f": {_BY_CLASS_IDENTITY_RTOL} relative + {_BY_CLASS_IDENTITY_ATOL_PER_ROW} per defined row"
-        if show_tolerance else ""
+        if show_tolerance
+        else ""
     )
     return np.abs(split_total - total) > allowed, lambda cell: (
         f"{split_name} sums to {float(split_total[cell]):.8g} at {_cell_text(cell)}, but "
@@ -3015,29 +3481,44 @@ def _answer_checks(
         f"{int(expected_ans[cell[0]])}, the answer rows with an attendable prompt key"
     )
     n_ans_f = n_ans.astype(np.float64)
-    yield from _floor_checks(values, (
-        ("sum_prompt_entropy_answer", _ROUNDING_FLOOR * n_ans_f),
-        ("sum_entropy_answer", _ROUNDING_FLOOR * rows_answer),
-        ("sum_mass_answer", _ROUNDING_FLOOR * rows_answer),
-    ))
+    yield from _floor_checks(
+        values,
+        (
+            ("sum_prompt_entropy_answer", _ROUNDING_FLOOR * n_ans_f),
+            ("sum_entropy_answer", _ROUNDING_FLOOR * rows_answer),
+            ("sum_mass_answer", _ROUNDING_FLOOR * rows_answer),
+        ),
+    )
     names = ("sum_prompt_entropy_answer", "sum_prompt_entropy_by_class_answer")
-    yield from _zero_checks(values, names, n_ans == 0, "n_prompt_entropy_answer is 0 there")
+    yield from _zero_checks(
+        values, names, n_ans == 0, "n_prompt_entropy_answer is 0 there"
+    )
     if rows_answer == 0:
         names = ("sum_entropy_answer", "sum_mass_answer")
-        yield from _zero_checks(values, names, np.ones_like(n_ans, dtype=bool), "rows_answer is 0")
+        yield from _zero_checks(
+            values, names, np.ones_like(n_ans, dtype=bool), "rows_answer is 0"
+        )
     for name, whole in (
         ("sum_prompt_entropy_answer", "sum_prompt_entropy"),
-        ("sum_prompt_entropy_by_class_answer", attention.SUMMARY_BY_CLASS_ARRAY),
+        (
+            "sum_prompt_entropy_by_class_answer",
+            attention.SUMMARY_BY_CLASS_ARRAY,
+        ),
         ("sum_entropy_answer", "sum_entropy"),
         ("sum_mass_answer", "sum_mass"),
     ):
-        over = values[name] > values[whole] + 1e-9 * np.maximum(np.abs(values[whole]), 1.0)
+        over = values[name] > values[whole] + 1e-9 * np.maximum(
+            np.abs(values[whole]), 1.0
+        )
         yield over, lambda cell: (
             f"{name} {float(values[name][cell]):.8g} at {_cell_text(cell)} exceeds its all-rows "
             f"counterpart {whole} {float(values[whole][cell]):.8g}"
         )
     yield _by_class_identity(
-        values, "sum_prompt_entropy_by_class_answer", "sum_prompt_entropy_answer", n_ans_f
+        values,
+        "sum_prompt_entropy_by_class_answer",
+        "sum_prompt_entropy_answer",
+        n_ans_f,
     )
 
 
@@ -3078,9 +3559,16 @@ def _audit_job(
     job_mode: Optional[str] = None
     for rank in range(tp):
         npz_key, meta_key = attention.rank_keys(job.key, rank)
-        meta = json.loads(client.get_object(Bucket=bucket, Key=meta_key)["Body"].read().decode())
+        meta = json.loads(
+            client.get_object(Bucket=bucket, Key=meta_key)["Body"]
+            .read()
+            .decode()
+        )
         for name, want, whose in (
-            ("job_id", job.job_id, "job's "), ("rank", rank, ""), ("tp", tp, ""), ("model", model, ""),
+            ("job_id", job.job_id, "job's "),
+            ("rank", rank, ""),
+            ("tp", tp, ""),
+            ("model", model, ""),
         ):
             if meta.get(name) != want:
                 return f"rank {rank}: meta {name} {meta.get(name)!r} != {whose}{want!r}"
@@ -3114,14 +3602,23 @@ def _audit_job(
             return f"rank {rank}: meta query_start {meta['query_start']} != job's {job.query_start}"
         layers_meta = meta.get("layers")
         if not isinstance(layers_meta, list) or len(layers_meta) != n_layers:
-            count = len(layers_meta) if isinstance(layers_meta, list) else layers_meta
+            count = (
+                len(layers_meta)
+                if isinstance(layers_meta, list)
+                else layers_meta
+            )
             return f"rank {rank}: meta has {count} layers, the config has {n_layers} attention layers"
         if meta.get("num_heads_local") != heads_local:
             return (
                 f"rank {rank}: meta num_heads_local {meta.get('num_heads_local')!r} != "
                 f"{heads_local} (config heads {n_heads} / tp {tp})"
             )
-        expected_shape = [n_layers, expected_p, heads_local, attention.N_TOKEN_CLASSES]
+        expected_shape = [
+            n_layers,
+            expected_p,
+            heads_local,
+            attention.N_TOKEN_CLASSES,
+        ]
         rows_shape = meta.get("rows_shape")
         if not isinstance(rows_shape, list) or rows_shape != expected_shape:
             return f"rank {rank}: meta rows_shape {rows_shape!r} != {expected_shape}"
@@ -3137,7 +3634,9 @@ def _audit_job(
                 f"rank {rank}: meta gate_tol {tol} exceeds the cap {MAX_GATE_TOL} "
                 "(no capture may certify itself with a looser tolerance)"
             )
-        size = int(client.head_object(Bucket=bucket, Key=npz_key)["ContentLength"])
+        size = int(
+            client.head_object(Bucket=bucket, Key=npz_key)["ContentLength"]
+        )
         # Design: a rank whose meta says ``npz_put: "existing"`` was uploaded by a fill run whose
         # npz put was refused because the object already existed (the append-only store keeps
         # the first one). Its meta ``bytes`` is the size of the blob THAT run built, which can
@@ -3150,9 +3649,13 @@ def _audit_job(
             body = client.get_object(Bucket=bucket, Key=npz_key)["Body"].read()
             loaded = np.load(io.BytesIO(body))
             checks_of, mass_name = (
-                (_summary_checks, "sum_mass") if rank_mode == "summary" else (_mass_checks, "mass")
+                (_summary_checks, "sum_mass")
+                if rank_mode == "summary"
+                else (_mass_checks, "mass")
             )
-            failure = _first_failure(checks_of(loaded, job, n_layers, heads_local, rank_version))
+            failure = _first_failure(
+                checks_of(loaded, job, n_layers, heads_local, rank_version)
+            )
             if failure:
                 # Deferred, not returned: every rank's arrays are examined, so a
                 # defect that sits in one rank only is not hidden behind the first
@@ -3165,7 +3668,9 @@ def _audit_job(
                 mass = np.asarray(loaded[mass_name])
                 if mass.any():
                     digest = hashlib.sha256(
-                        str(mass.shape).encode() + str(mass.dtype).encode() + mass.tobytes()
+                        str(mass.shape).encode()
+                        + str(mass.dtype).encode()
+                        + mass.tobytes()
                     ).digest()
                     first = digests.setdefault(digest, rank)
                     if first != rank and duplicate is None:
@@ -3233,7 +3738,9 @@ def audit_captures(
     if arrays not in ("sample", "all"):
         raise ValueError(f"arrays must be 'sample' or 'all', got {arrays!r}")
     if mode is not None:
-        _resolve_mode(mode)  # refuse an unknown mode here, not as one failure per job
+        _resolve_mode(
+            mode
+        )  # refuse an unknown mode here, not as one failure per job
     _check_workers(workers, "workers")
     n_layers, n_heads = attention_shape(config)
 
@@ -3248,9 +3755,20 @@ def audit_captures(
             local.client = client_factory()
         try:
             return _audit_job(
-                local.client, bucket, job, tp, sampled, model, n_layers, n_heads, capture_version, mode
+                local.client,
+                bucket,
+                job,
+                tp,
+                sampled,
+                model,
+                n_layers,
+                n_heads,
+                capture_version,
+                mode,
             )
-        except Exception as exc:  # noqa: BLE001 -- recorded per job, none hidden
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 -- recorded per job, none hidden
             if objects.is_access_failure(exc):
                 # Not a verdict on the capture: the store could not be read (expired
                 # session, no network). Manifests are append-only, so recording this
@@ -3267,12 +3785,21 @@ def audit_captures(
         futures = []
         for job in jobs:
             prefix = job.key.rsplit("/", 1)[0]
-            futures.append((job, pool.submit(audit_one, job, arrays == "all" or prefix not in seen)))
+            futures.append(
+                (
+                    job,
+                    pool.submit(
+                        audit_one, job, arrays == "all" or prefix not in seen
+                    ),
+                )
+            )
             seen.add(prefix)
         for job, future in futures:
             reason = future.result()
             if reason:
-                logging.warning(f"attention_replay: audit failed for {job.job_id}: {reason}")
+                logging.warning(
+                    f"attention_replay: audit failed for {job.job_id}: {reason}"
+                )
             results[job.job_id] = reason
     finally:
         # An error or interrupt: drop the jobs not started; the running ones finish.
@@ -3280,7 +3807,9 @@ def audit_captures(
     return results
 
 
-def write_manifest(client: Any, bucket: str, run_prefix: str, payload: Mapping[str, Any]) -> str:
+def write_manifest(
+    client: Any, bucket: str, run_prefix: str, payload: Mapping[str, Any]
+) -> str:
     """Write one run's manifest, never overwriting.
 
     Writes to ``<run_prefix>manifest--<utc stamp with microseconds>.json``. Confirms the key is
@@ -3361,9 +3890,15 @@ class ReplayReport:
             return f"failed: {self.failed[job_id]}"
         if job_id in self.skipped_existing:
             return "skipped_existing"
-        return "excluded_over_context" if job_id in self.over_context else "not_sent"
+        return (
+            "excluded_over_context"
+            if job_id in self.over_context
+            else "not_sent"
+        )
 
-    def record_audit(self, outcome: Iterable[Tuple[str, Optional[str]]]) -> None:
+    def record_audit(
+        self, outcome: Iterable[Tuple[str, Optional[str]]]
+    ) -> None:
         """File each ``(job id, failure reason or None)``, in order, as audit failure or verified."""
         for job_id, reason in outcome:
             if reason is None:
@@ -3372,7 +3907,9 @@ class ReplayReport:
                 self.audit_failures[job_id] = reason
 
 
-def run_tag(model_key: str, run_label: Optional[str] = None, study: str = "induction") -> str:
+def run_tag(
+    model_key: str, run_label: Optional[str] = None, study: str = "induction"
+) -> str:
     """Return the EC2 experiment tag of one replay run.
 
     Names the study (deduction only), the model, and an optional label so concurrent runs or
@@ -3400,31 +3937,45 @@ def run_tag(model_key: str, run_label: Optional[str] = None, study: str = "induc
         'smolbench-rebuttal-attention-horn-gemma-4-31b'
     """
     _check_study(study)
-    parts = [EC2_TAG] + (["horn"] if study == "horn" else []) + [model_key] + ([run_label] if run_label else [])
+    parts = (
+        [EC2_TAG]
+        + (["horn"] if study == "horn" else [])
+        + [model_key]
+        + ([run_label] if run_label else [])
+    )
     return re.sub(r"[^A-Za-z0-9._-]", "-", "-".join(parts))
 
 
-def _launch_summary(plan: ReplayPlan, instance_types: Sequence[str], regions: Sequence[str]) -> str:
+def _launch_summary(
+    plan: ReplayPlan, instance_types: Sequence[str], regions: Sequence[str]
+) -> str:
     """Return the text shown before the approval gate: what would be launched and its size."""
-    return "\n".join([
-        "attention replay launch summary",
-        f"  model: {plan.model}",
-        f"  instance types to hunt: {', '.join(instance_types)}; count: 1",
-        f"  regions: {', '.join(regions)}",
-        "  spot price: looked up by the provider at launch; not known offline",
-        f"  jobs: {plan.jobs} (over-context jobs excluded: {plan.over_context})",
-        f"  tokens: total {plan.total_tokens}, longest {plan.max_tokens}",
-        plan.summary(),
-    ])
+    return "\n".join(
+        [
+            "attention replay launch summary",
+            f"  model: {plan.model}",
+            f"  instance types to hunt: {', '.join(instance_types)}; count: 1",
+            f"  regions: {', '.join(regions)}",
+            "  spot price: looked up by the provider at launch; not known offline",
+            f"  jobs: {plan.jobs} (over-context jobs excluded: {plan.over_context})",
+            f"  tokens: total {plan.total_tokens}, longest {plan.max_tokens}",
+            plan.summary(),
+        ]
+    )
 
 
 def _record_partial(
-    report: ReplayReport, job: attention.Job, present: Sequence[str], missing: Sequence[str], tp: Optional[int]
+    report: ReplayReport,
+    job: attention.Job,
+    present: Sequence[str],
+    missing: Sequence[str],
+    tp: Optional[int],
 ) -> None:
     """Record and log a job missing some rank objects; `tp` is ``None`` when unknown."""
     report.partial.append(job.job_id)
     scope = (
-        f"ranks 0..{tp - 1}" if tp is not None
+        f"ranks 0..{tp - 1}"
+        if tp is not None
         else "rank 0 only (tp is unknown, so the higher ranks were not checked)"
     )
     logging.warning(
@@ -3552,12 +4103,16 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     # The serve gets these raw settings (an unset one keeps the serve's own
     # default); ``serve`` holds the effective values, for the record only.
     capture_settings: Dict[str, Any] = {
-        "fill": fill, "gate_tol": gate_tol, "execute_model_timeout_s": execute_model_timeout_s,
+        "fill": fill,
+        "gate_tol": gate_tol,
+        "execute_model_timeout_s": execute_model_timeout_s,
         "gpu_memory_utilization": gpu_memory_utilization,
     }
     serve = serve_settings(
         spec=spec,
-        capture_max_model_len=capture_max_model_len(model_key, spec, sel.capture_max_model_len),
+        capture_max_model_len=capture_max_model_len(
+            model_key, spec, sel.capture_max_model_len
+        ),
         **capture_settings,
     )
 
@@ -3579,9 +4134,14 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     # Each override follows the gate's rule: only the True singleton lifts its
     # refusal. The mass refusal sits directly after the gate, before any client,
     # so a refused run costs nothing.
-    if sel.study == "horn" and sel.mode == "mass" and allow_horn_mass is not True:
+    if (
+        sel.study == "horn"
+        and sel.mode == "mass"
+        and allow_horn_mass is not True
+    ):
         size = (
-            "unknown (the config or the tp is not available)" if plan.est_capture_bytes is None
+            "unknown (the config or the tp is not available)"
+            if plan.est_capture_bytes is None
             else f"{plan.est_capture_bytes} bytes (about {plan.est_capture_bytes / 1e9:.1f} GB)"
         )
         raise ValueError(
@@ -3592,17 +4152,25 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     if model_key in SERVE_UNVERIFIED and allow_unverified_serve is not True:
         raise ServeUnverified(f"{model_key}: {SERVE_UNVERIFIED[model_key]}")
     if not types:
-        raise ValueError(f"no instance types known for {model_key!r}; pass instance_types=")
+        raise ValueError(
+            f"no instance types known for {model_key!r}; pass instance_types="
+        )
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     if url_ttl_s <= batch_timeout_s:
-        raise ValueError(f"url_ttl_s={url_ttl_s} must exceed batch_timeout_s={batch_timeout_s}")
+        raise ValueError(
+            f"url_ttl_s={url_ttl_s} must exceed batch_timeout_s={batch_timeout_s}"
+        )
     if audit_arrays not in ("sample", "all"):
-        raise ValueError(f"audit_arrays must be 'sample' or 'all', got {audit_arrays!r}")
+        raise ValueError(
+            f"audit_arrays must be 'sample' or 'all', got {audit_arrays!r}"
+        )
     # Checked here, not at the audit: a bad value must not be found after the box is billed.
     _check_workers(audit_workers, "audit_workers")
     if not planned and plan.errors:
-        raise RuntimeError(f"{model_key}: nothing to capture, the plan failed: {plan.errors[0]}")
+        raise RuntimeError(
+            f"{model_key}: nothing to capture, the plan failed: {plan.errors[0]}"
+        )
 
     # The content audit needs the model's attention shape, and it only runs after
     # the box has been paid for. Load and validate the config now so a missing or
@@ -3624,7 +4192,9 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     make_s3 = s3_client_factory or _default_s3_factory
     max_len = plan.capture_max_model_len
     report = ReplayReport(model_key, plan=plan, serve_settings=serve)
-    report.over_context = [p.job.job_id for p in planned if p.job.n_tokens > max_len]
+    report.over_context = [
+        p.job.job_id for p in planned if p.job.n_tokens > max_len
+    ]
     candidates = [p.job for p in planned if p.job.n_tokens <= max_len]
 
     # Phase 4: resume. Append-only: a job with any existing key is never sent.
@@ -3671,7 +4241,9 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     if refusals:
         raise ValueError(
             f"{model_key}: fill refused {len(refusals)} job(s), nothing was provisioned:\n"
-            + "\n".join(f"  {job_id}: {reason}" for job_id, reason in refusals.items())
+            + "\n".join(
+                f"  {job_id}: {reason}" for job_id, reason in refusals.items()
+            )
         )
     if not remaining:
         return report
@@ -3687,9 +4259,14 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
 
     def save_engine_log(status: Mapping[str, Any]) -> None:
         """Write the box's log tail to a new file while the box is still up."""
-        directory = Path(engine_log_dir) if engine_log_dir is not None else STATE_DIR
+        directory = (
+            Path(engine_log_dir) if engine_log_dir is not None else STATE_DIR
+        )
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"attention_engine_log--{tag}--{format_run_ts(datetime.now(timezone.utc))}.log"
+        path = (
+            directory
+            / f"attention_engine_log--{tag}--{format_run_ts(datetime.now(timezone.utc))}.log"
+        )
         tail, serve_tail = status.get("log_tail"), status.get("serve_log_tail")
         if isinstance(tail, str):
             text = tail
@@ -3705,7 +4282,8 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         report.engine_log = str(path)
 
     with bt._env(
-        EC2_EXPERIMENT_TAG=tag, EC2_STATE_FILE=str(STATE_DIR / f".ec2_state--{tag}.json")
+        EC2_EXPERIMENT_TAG=tag,
+        EC2_STATE_FILE=str(STATE_DIR / f".ec2_state--{tag}.json"),
     ):
         try:
             state = ec2.provision_spot_instance(instance_types=types)
@@ -3713,17 +4291,30 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             tp = ec2.derive_tp(model_key, state["instance_type"], spec)
             report.tp = tp
             with ec2.serve_model(
-                model_key, capture=capture_settings,
+                model_key,
+                capture=capture_settings,
                 max_model_len=(
-                    max_len if sel.capture_max_model_len is not None
+                    max_len
+                    if sel.capture_max_model_len is not None
                     else CAPTURE_MAX_MODEL_LEN.get(model_key)
                 ),
             ) as served:
                 report.served_model_name = served
                 result = attention.run_capture_batches(
-                    ec2, state, served, remaining, tp, make_s3, bucket, mode=sel.mode,
-                    batch_size=batch_size, url_ttl_s=url_ttl_s, poll_s=poll_s,
-                    batch_timeout_s=batch_timeout_s, fill=fill, on_engine_death=save_engine_log,
+                    ec2,
+                    state,
+                    served,
+                    remaining,
+                    tp,
+                    make_s3,
+                    bucket,
+                    mode=sel.mode,
+                    batch_size=batch_size,
+                    url_ttl_s=url_ttl_s,
+                    poll_s=poll_s,
+                    batch_timeout_s=batch_timeout_s,
+                    fill=fill,
+                    on_engine_death=save_engine_log,
                 )
         except BaseException as exc:
             primary = exc
@@ -3739,7 +4330,11 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             except Exception as exc:  # noqa: BLE001
                 logging.error(
                     "attention_replay: shutdown_instance FAILED"
-                    + (" while another error was propagating" if primary is not None else "")
+                    + (
+                        " while another error was propagating"
+                        if primary is not None
+                        else ""
+                    )
                     + f"; a billed instance may still be running: {exc!r}"
                 )
                 # On the success path the failure is kept and raised after the audit,
@@ -3765,7 +4360,11 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
         logging.warning(
             f"attention_replay: the serving engine died ({result.engine_died}); "
             f"{len(result.not_sent)} job(s) were not sent"
-            + (f"; the log tail is in {report.engine_log}" if report.engine_log else "")
+            + (
+                f"; the log tail is in {report.engine_log}"
+                if report.engine_log
+                else ""
+            )
         )
     try:
         report.failed.update(result.failed)
@@ -3773,10 +4372,18 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             report.skipped_existing[job_id] = keys
         verified_set = set(result.verified)
         audit = audit_captures(
-            make_s3, bucket, [j for j in remaining if j.job_id in verified_set], tp,
-            model=model_key, config=config, arrays=audit_arrays, mode=sel.mode,
+            make_s3,
+            bucket,
+            [j for j in remaining if j.job_id in verified_set],
+            tp,
+            model=model_key,
+            config=config,
+            arrays=audit_arrays,
+            mode=sel.mode,
             # Compared, not looked up: a 0-d array of a mode name has no hash.
-            capture_version=attention.CAPTURE_VERSIONS["summary" if sel.mode == "summary" else "mass"],
+            capture_version=attention.CAPTURE_VERSIONS[
+                "summary" if sel.mode == "summary" else "mass"
+            ],
             workers=audit_workers,
         )
         report.record_audit(audit.items())
@@ -3790,10 +4397,23 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             for items in _group_by_run(planned).values():
                 if any(item.job.job_id in sent for item in items):
                     _write_run_manifest(
-                        client, bucket, prefix, spec, items, report, sel, gates=result.gates, tp=tp, mode=sel.mode
+                        client,
+                        bucket,
+                        prefix,
+                        spec,
+                        items,
+                        report,
+                        sel,
+                        gates=result.gates,
+                        tp=tp,
+                        mode=sel.mode,
                     )
-        except Exception as manifest_exc:  # noqa: BLE001 -- recorded, not hidden
-            report.manifest_error = f"{type(manifest_exc).__name__}: {manifest_exc}"
+        except (
+            Exception
+        ) as manifest_exc:  # noqa: BLE001 -- recorded, not hidden
+            report.manifest_error = (
+                f"{type(manifest_exc).__name__}: {manifest_exc}"
+            )
             logging.error(
                 f"attention_replay: writing the manifests failed after {len(report.manifests)} "
                 f"were written; the capture results are kept on the report: "
@@ -3840,12 +4460,17 @@ def _retry_shutdown_after_interrupt(ec2: Any) -> None:
     """
     logging.warning("attention_replay: retrying termination after an interrupt")
     previous = signal.getsignal(signal.SIGINT)
-    can_defer = threading.current_thread() is threading.main_thread() and previous is not None
+    can_defer = (
+        threading.current_thread() is threading.main_thread()
+        and previous is not None
+    )
     if can_defer:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         ec2.shutdown_instance(wait=False)
-    except Exception as retry_exc:  # noqa: BLE001 -- must not replace the interrupt
+    except (
+        Exception
+    ) as retry_exc:  # noqa: BLE001 -- must not replace the interrupt
         logging.error(
             "attention_replay: the termination retry after an interrupt FAILED; a billed "
             f"instance may still be running: {retry_exc!r}"
@@ -3907,7 +4532,11 @@ def _write_run_manifest(
         "run": {
             "arm": run.arm,
             "source_file": run.path.name,
-            **({"study": "horn", "rung": run.rung} if horn else {"seed": run.seed, "stamp": run.stamp}),
+            **(
+                {"study": "horn", "rung": run.rung}
+                if horn
+                else {"seed": run.seed, "stamp": run.stamp}
+            ),
         },
         "tp": tp,
         "instance_type": report.instance_type,
@@ -3924,10 +4553,16 @@ def _write_run_manifest(
                 "status": report.status_of(item.job.job_id),
                 "gate_max_rel": gates.get(item.job.job_id),
                 "notes": list(item.notes),
-                **({
-                    "row_index": item.mark_index, "seed": item.seed, "rep": item.rep,
-                    "prompt_sha256": item.prompt_sha256,
-                } if horn else {"mark_index": item.mark_index}),
+                **(
+                    {
+                        "row_index": item.mark_index,
+                        "seed": item.seed,
+                        "rep": item.rep,
+                        "prompt_sha256": item.prompt_sha256,
+                    }
+                    if horn
+                    else {"mark_index": item.mark_index}
+                ),
             }
             for item in items
         ],
@@ -3936,13 +4571,16 @@ def _write_run_manifest(
         "bedrock_token_counts": _HORN_BEDROCK_COUNTS_NOTE if horn else None,
     }
     flags = {
-        "post_hoc_audit": post_hoc_audit, "label_added_lines": sel.label_added_lines,
+        "post_hoc_audit": post_hoc_audit,
+        "label_added_lines": sel.label_added_lines,
         "label_answer_tokens": sel.label_answer_tokens,
     }
     payload.update({name: True for name, on in flags.items() if on})
     if report.serve_settings is not None:
         payload["serve"] = report.serve_settings
-    report.manifests.append(write_manifest(client, bucket, run_prefix(prefix, run), payload))
+    report.manifests.append(
+        write_manifest(client, bucket, run_prefix(prefix, run), payload)
+    )
 
 
 # ------------------------------------------------------------ audit of stored captures
@@ -3961,10 +4599,14 @@ def _is_audit_outcome(status: Any) -> bool:
     # ``skipped_existing`` (its keys existed, its audit never ran), so only the two audit
     # outcomes count as recorded here. To follow the spec literally, return ``True`` for
     # every string status.
-    return isinstance(status, str) and (status == "verified" or status.startswith("audit_failed"))
+    return isinstance(status, str) and (
+        status == "verified" or status.startswith("audit_failed")
+    )
 
 
-def _audited_job_ids(client: Any, bucket: str, manifest_keys: Sequence[str]) -> set:
+def _audited_job_ids(
+    client: Any, bucket: str, manifest_keys: Sequence[str]
+) -> set:
     """Return the job ids that some manifest in `manifest_keys` records with an audit outcome.
 
     Raises:
@@ -3974,16 +4616,24 @@ def _audited_job_ids(client: Any, bucket: str, manifest_keys: Sequence[str]) -> 
     audited: set = set()
     for key in manifest_keys:
         try:
-            entries = json.loads(client.get_object(Bucket=bucket, Key=key)["Body"].read().decode())["jobs"]
+            entries = json.loads(
+                client.get_object(Bucket=bucket, Key=key)["Body"]
+                .read()
+                .decode()
+            )["jobs"]
             for entry in entries:
                 if _is_audit_outcome(entry["status"]):
                     audited.add(entry["job_id"])
         except (ValueError, KeyError, TypeError) as exc:
-            raise ValueError(f"s3://{bucket}/{key}: unreadable manifest: {exc!r}") from exc
+            raise ValueError(
+                f"s3://{bucket}/{key}: unreadable manifest: {exc!r}"
+            ) from exc
     return audited
 
 
-def _rank0_tp_and_version(client: Any, bucket: str, job: attention.Job) -> Tuple[int, int, str]:
+def _rank0_tp_and_version(
+    client: Any, bucket: str, job: attention.Job
+) -> Tuple[int, int, str]:
     """Return ``(tp, capture_version, mode)`` from the job's rank-0 meta JSON.
 
     A missing ``capture_version`` defaults to 1; a missing ``mode`` defaults to ``"mass"``.
@@ -3994,7 +4644,11 @@ def _rank0_tp_and_version(client: Any, bucket: str, job: attention.Job) -> Tuple
     """
     meta_key = attention.rank_keys(job.key, 0)[1]
     try:
-        meta = json.loads(client.get_object(Bucket=bucket, Key=meta_key)["Body"].read().decode())
+        meta = json.loads(
+            client.get_object(Bucket=bucket, Key=meta_key)["Body"]
+            .read()
+            .decode()
+        )
         tp = meta["tp"]
         version = meta.get("capture_version", 1)
         mode = meta.get("mode", "mass")
@@ -4002,11 +4656,15 @@ def _rank0_tp_and_version(client: Any, bucket: str, job: attention.Job) -> Tuple
         raise ValueError(f"unreadable rank-0 meta {meta_key}: {exc!r}") from exc
     for name, value in (("tp", tp), ("capture_version", version)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"rank-0 meta {meta_key}: {name} {value!r} is not an integer >= 1")
+            raise ValueError(
+                f"rank-0 meta {meta_key}: {name} {value!r} is not an integer >= 1"
+            )
     # A mode outside MODES is refused here, as a failure of this one job: handed on to
     # audit_captures it would raise for the whole group of jobs sharing its tp and version.
     if mode not in MODES:
-        raise ValueError(f"rank-0 meta {meta_key}: mode {mode!r} is not one of {MODES}")
+        raise ValueError(
+            f"rank-0 meta {meta_key}: mode {mode!r} is not one of {MODES}"
+        )
     return tp, version, mode
 
 
@@ -4073,7 +4731,9 @@ def audit_existing(
     sel = ReplaySelection(results_root=results_root, mode=None, **select)
     plan, planned = _plan_one(model_key, sel, prefix)
     if not planned and plan.errors:
-        raise RuntimeError(f"{model_key}: nothing to audit, the plan failed: {plan.errors[0]}")
+        raise RuntimeError(
+            f"{model_key}: nothing to audit, the plan failed: {plan.errors[0]}"
+        )
     config = sel.audit_config(model_key)
     spec = specs.EC2_DEPLOY_SPECS[model_key]
     report = ReplayReport(model_key, plan=plan)
@@ -4090,11 +4750,22 @@ def audit_existing(
     work: List[Tuple[str, List[PlannedJob], dict, dict]] = []
     for run, items in _group_by_run(planned).items():
         run_keys_prefix = run_prefix(prefix, run)
-        keys = [key for key, _size in objects.list_objects(client, bucket, run_keys_prefix)]
-        audited = _audited_job_ids(client, bucket, [
-            key for key in keys
-            if key.startswith(run_keys_prefix + "manifest--") and key.endswith(".json")
-        ])
+        keys = [
+            key
+            for key, _size in objects.list_objects(
+                client, bucket, run_keys_prefix
+            )
+        ]
+        audited = _audited_job_ids(
+            client,
+            bucket,
+            [
+                key
+                for key in keys
+                if key.startswith(run_keys_prefix + "manifest--")
+                and key.endswith(".json")
+            ],
+        )
         candidates: List[PlannedJob] = []
         outcome: Dict[str, Optional[str]] = {}
         # audit_captures takes one tp, one capture version and one mode per call, so group by
@@ -4146,12 +4817,24 @@ def audit_existing(
     # keeps everything finished, and a rerun finds those jobs recorded and skips them.
     for run_keys_prefix, candidates, outcome, groups in work:
         for (tp, version, group_mode), jobs in groups.items():
-            outcome.update(audit_captures(
-                make_s3, bucket, jobs, tp, model=model_key, config=config, arrays=arrays,
-                mode=group_mode, capture_version=version, workers=workers,
-            ))
+            outcome.update(
+                audit_captures(
+                    make_s3,
+                    bucket,
+                    jobs,
+                    tp,
+                    model=model_key,
+                    config=config,
+                    arrays=arrays,
+                    mode=group_mode,
+                    capture_version=version,
+                    workers=workers,
+                )
+            )
         # ``candidates`` fixes the order of verified and audit_failures.
-        report.record_audit((item.job.job_id, outcome[item.job.job_id]) for item in candidates)
+        report.record_audit(
+            (item.job.job_id, outcome[item.job.job_id]) for item in candidates
+        )
         # The manifest's mode is the mode of the audited jobs when they share one. NOTE: a run
         # directory with no readable meta at all has no known mode (every job there was audited
         # as failed), so it is written as "mixed" like a directory that holds both modes; the
@@ -4161,12 +4844,24 @@ def audit_existing(
             # The box's gate figure is not known afterwards (the audit only checks that it
             # is within tolerance), so it is recorded as null.
             _write_run_manifest(
-                make_s3(), bucket, prefix, spec, candidates, report, sel, gates={},
+                make_s3(),
+                bucket,
+                prefix,
+                spec,
+                candidates,
+                report,
+                sel,
+                gates={},
                 tp=tps.pop() if len(tps) == 1 else None,
-                mode=modes.pop() if len(modes) == 1 else "mixed", post_hoc_audit=True,
+                mode=modes.pop() if len(modes) == 1 else "mixed",
+                post_hoc_audit=True,
             )
-        except Exception as manifest_exc:  # noqa: BLE001 -- recorded, not hidden
-            report.manifest_error = f"{type(manifest_exc).__name__}: {manifest_exc}"
+        except (
+            Exception
+        ) as manifest_exc:  # noqa: BLE001 -- recorded, not hidden
+            report.manifest_error = (
+                f"{type(manifest_exc).__name__}: {manifest_exc}"
+            )
             logging.error(
                 f"attention_replay: writing the manifest of {run_keys_prefix} failed after "
                 f"{len(report.manifests)} were written; no further run is audited: "
@@ -4181,6 +4876,7 @@ def audit_existing(
 
 
 # --------------------------------------------------------------- offline reader
+
 
 @dataclass(frozen=True)
 class _StudyFiles:
@@ -4205,7 +4901,10 @@ def _horn_stem(entry: Mapping[str, Any], run_dir: Path) -> str:
         ValueError: When the id lacks the folder's ``horn.<rung>.<arm>.``
             prefix.
     """
-    job_id, prefix = str(entry["job_id"]), f"horn.{run_dir.parent.name}.{run_dir.name}."
+    job_id, prefix = (
+        str(entry["job_id"]),
+        f"horn.{run_dir.parent.name}.{run_dir.name}.",
+    )
     if not job_id.startswith(prefix):
         raise ValueError(
             f"job id {job_id!r} does not start with {prefix!r}, the prefix of "
@@ -4218,7 +4917,9 @@ _STUDY_FILES: Dict[str, _StudyFiles] = {
     # Inside ``seed=<s>/<arm>--<stamp>/``; one capture per mark.
     "induction": _StudyFiles(
         ("induction",),
-        re.compile(r"^seed=\d+/[^/]+--[^/]+/(?:q\d+\.r\d+\.(?:npz|json)|manifest--[^/]+\.json)$"),
+        re.compile(
+            r"^seed=\d+/[^/]+--[^/]+/(?:q\d+\.r\d+\.(?:npz|json)|manifest--[^/]+\.json)$"
+        ),
         re.compile(r"^(q(\d+))\.r(\d+)\.npz$"),
         lambda entry, _run_dir: f"q{int(entry['mark_index'])}",
     ),
@@ -4277,23 +4978,34 @@ def pull_captures(
     root = Path(local_root)
     for model in models or ():
         if not model or model in (".", "..") or "/" in model:
-            raise ValueError(f"model name {model!r} must be a non-empty name without '/'")
+            raise ValueError(
+                f"model name {model!r} must be a non-empty name without '/'"
+            )
     client = (s3_client_factory or _default_s3_factory)()
     study_dirs = _STUDY_FILES[study].dirs
     study_root = "/".join(part for part in (prefix, *study_dirs) if part) + "/"
 
     def dest_of(key: str) -> Optional[Path]:
-        below_root = key[len(study_root):]
+        below_root = key[len(study_root) :]
         model, _, rest = below_root.partition("/")
-        if model in ("", ".", "..") or not _STUDY_FILES[study].pulled_key.match(rest):
+        if model in ("", ".", "..") or not _STUDY_FILES[study].pulled_key.match(
+            rest
+        ):
             return None
         # Every component is regex-limited or checked above, so none can climb out of `root`.
         return root.joinpath(*study_dirs, *below_root.split("/"))
 
     # With explicit models, one listing per model prefix; otherwise one
     # listing of the whole study folder, grouped by the model folder in the key.
-    listings = [study_root + model + "/" for model in models] if models is not None else [study_root]
-    return sum(objects.mirror_objects(client, bucket, listing, dest_of)[0] for listing in listings)
+    listings = (
+        [study_root + model + "/" for model in models]
+        if models is not None
+        else [study_root]
+    )
+    return sum(
+        objects.mirror_objects(client, bucket, listing, dest_of)[0]
+        for listing in listings
+    )
 
 
 #: The two entropy statistics ``read_captures`` summarises, in output order.
@@ -4337,7 +5049,9 @@ def _mean_sd_over_jobs(values: Sequence[float]) -> Tuple[float, int, float]:
     Mean is NaN when no value is defined; sample sd (``ddof=1``) is NaN with fewer than two defined
     values. Filters NaN first to avoid all-NaN reduction warnings.
     """
-    defined = np.asarray([v for v in values if not np.isnan(v)], dtype=np.float64)
+    defined = np.asarray(
+        [v for v in values if not np.isnan(v)], dtype=np.float64
+    )
     if defined.size == 0:
         return float("nan"), 0, float("nan")
     sd = float(defined.std(ddof=1)) if defined.size >= 2 else float("nan")
@@ -4349,10 +5063,14 @@ def _nanmean_columns(rows: Sequence[np.ndarray]) -> np.ndarray:
 
     Columns with no non-NaN value become NaN without emitting a divide warning.
     """
-    return attention_analysis.safe_divide(*attention_analysis.nan_sums(np.vstack(rows), axis=0))
+    return attention_analysis.safe_divide(
+        *attention_analysis.nan_sums(np.vstack(rows), axis=0)
+    )
 
 
-def _job_stats(job: Mapping[str, Any], label: str, sums: np.ndarray, counts: np.ndarray) -> Dict[str, Any]:
+def _job_stats(
+    job: Mapping[str, Any], label: str, sums: np.ndarray, counts: np.ndarray
+) -> Dict[str, Any]:
     """Reduce one loaded job to a flat record of its own means, plus what ``_arm_stats`` sums.
 
     A mean's key is a statistic with a layer suffix: ``""`` (all layers), ``"_global"`` (global
@@ -4377,11 +5095,16 @@ def _job_stats(job: Mapping[str, Any], label: str, sums: np.ndarray, counts: np.
     every, no_layer = slice(None), np.zeros(n_layers, bool)
     layers = {"": every, "_global": no_layer, "_window": no_layer}
     if window is not None:
-        layers |= {"_global": np.asarray(window) == 0, "_window": np.asarray(window) > 0}
+        layers |= {
+            "_global": np.asarray(window) == 0,
+            "_window": np.asarray(window) > 0,
+        }
     by_class = job.get(attention.SUMMARY_BY_CLASS_ARRAY)
     record: Dict[str, Any] = {
         "label": label,
-        "pad_tokens": int((np.asarray(job["classes"]) == attention_analysis.PAD_CLASS).sum()),
+        "pad_tokens": int(
+            (np.asarray(job["classes"]) == attention_analysis.PAD_CLASS).sum()
+        ),
         "is_summary": job["kind"] == "summary",
         "is_v1": job["kind"] == "mass" and job.get("prompt_entropy") is None,
         "has_split": by_class is not None,
@@ -4406,14 +5129,25 @@ def _job_stats(job: Mapping[str, Any], label: str, sums: np.ndarray, counts: np.
 
     layer_mass = _job_layer_mass(job)
     # Here every layer of a job without a stored window counts as global.
-    for name, select in (("", every), ("_global", ~no_layer if window is None else layers["_global"])):
+    for name, select in (
+        ("", every),
+        ("_global", ~no_layer if window is None else layers["_global"]),
+    ):
         chosen, n_rows = layer_mass[select], int(counts[select].sum())
-        record["mass" + name] = chosen.mean(axis=0) if chosen.shape[0] else np.full(4, np.nan)
-        record["ratio" + name] = sums[select].sum() / n_rows if n_rows else np.nan
+        record["mass" + name] = (
+            chosen.mean(axis=0) if chosen.shape[0] else np.full(4, np.nan)
+        )
+        record["ratio" + name] = (
+            sums[select].sum() / n_rows if n_rows else np.nan
+        )
     return record
 
 
-def _arm_stats(records: Sequence[Mapping[str, Any]], totals: Sequence[np.ndarray], n_skipped: int) -> Dict[str, Any]:
+def _arm_stats(
+    records: Sequence[Mapping[str, Any]],
+    totals: Sequence[np.ndarray],
+    n_skipped: int,
+) -> Dict[str, Any]:
     """Return the ``read_captures`` entry of an arm, for both studies.
 
     Args:
@@ -4447,24 +5181,37 @@ def _arm_stats(records: Sequence[Mapping[str, Any]], totals: Sequence[np.ndarray
     n_split, n_answer = sum(column("has_split")), sum(column("has_answer"))
     answer = ("prompt_entropy_answer",) if n_answer else ()
     for stat in _ENTROPY_STATS + answer:
-        out[f"{stat}_mean"], out[f"{stat}_jobs"], sd = _mean_sd_over_jobs(column(stat))
-        out[f"{stat}_global_mean"] = _mean_sd_over_jobs(column(f"{stat}_global"))[0]
+        out[f"{stat}_mean"], out[f"{stat}_jobs"], sd = _mean_sd_over_jobs(
+            column(stat)
+        )
+        out[f"{stat}_global_mean"] = _mean_sd_over_jobs(
+            column(f"{stat}_global")
+        )[0]
         if stat in _ENTROPY_STATS:
             out[f"{stat}_sd"] = sd
-            out[f"{stat}_window_mean"] = _mean_sd_over_jobs(column(f"{stat}_window"))[0]
+            out[f"{stat}_window_mean"] = _mean_sd_over_jobs(
+                column(f"{stat}_window")
+            )[0]
             out[f"{stat}_layer"] = _nanmean_columns(column(f"{stat}_layer"))
     # Per key class: each job's own mean first, then the mean over the jobs defined there.
-    splits = [("prompt_entropy_by_class", n_split), ("prompt_entropy_by_class_answer", n_answer)]
+    splits = [
+        ("prompt_entropy_by_class", n_split),
+        ("prompt_entropy_by_class_answer", n_answer),
+    ]
     for name in ("", "_global"):
         out[f"mass{name}_mean"] = _nanmean_columns(column("mass" + name))
         # The per-job values (NaN where undefined), for resampling (see ``entropy_ci``).
         for stat in (*_ENTROPY_STATS, "ratio", *answer):
-            out[f"{stat}{name}_per_job"] = [float(v) for v in column(stat + name)]
+            out[f"{stat}{name}_per_job"] = [
+                float(v) for v in column(stat + name)
+            ]
         for stat, n_jobs in splits:
             if n_jobs:
                 values = column(stat + name)
                 out[f"{stat}{name}_mean"] = _nanmean_columns(values)
-                out[f"{stat}{name}_per_job"] = [[float(v) for v in row] for row in values]
+                out[f"{stat}{name}_per_job"] = [
+                    [float(v) for v in row] for row in values
+                ]
     if n_split:
         out["prompt_entropy_by_class_jobs"] = n_split
     return out
@@ -4548,9 +5295,18 @@ def entropy_ci(
     if layers not in ("all", "global"):
         raise ValueError(f"layers={layers!r}: expected 'all' or 'global'")
     if n_boot < 1 or not 0.0 < level < 1.0:
-        raise ValueError(f"n_boot={n_boot}, level={level}: need n_boot >= 1 and 0 < level < 1")
-    values = np.asarray(stats[f"{stat}_per_job" if layers == "all" else f"{stat}_global_per_job"], dtype=np.float64)
-    seeds = np.asarray([job_seed(label) for label in stats["job_labels"]], dtype=np.int64)
+        raise ValueError(
+            f"n_boot={n_boot}, level={level}: need n_boot >= 1 and 0 < level < 1"
+        )
+    values = np.asarray(
+        stats[
+            f"{stat}_per_job" if layers == "all" else f"{stat}_global_per_job"
+        ],
+        dtype=np.float64,
+    )
+    seeds = np.asarray(
+        [job_seed(label) for label in stats["job_labels"]], dtype=np.int64
+    )
     keep = ~np.isnan(values)
     values, seeds = values[keep], seeds[keep]
     if values.size == 0:
@@ -4560,11 +5316,19 @@ def entropy_ci(
     _unique, index = np.unique(seeds, return_inverse=True)
     sums = np.bincount(index, weights=values)
     counts = np.bincount(index).astype(np.float64)
-    draws = np.random.default_rng(seed).integers(0, sums.size, size=(n_boot, sums.size))
+    draws = np.random.default_rng(seed).integers(
+        0, sums.size, size=(n_boot, sums.size)
+    )
     means = sums[draws].sum(axis=1) / counts[draws].sum(axis=1)
     tail = (1.0 - level) / 2.0
     lower, upper = np.quantile(means, [tail, 1.0 - tail])
-    return float(values.mean()), float(lower), float(upper), int(values.size), int(sums.size)
+    return (
+        float(values.mean()),
+        float(lower),
+        float(upper),
+        int(values.size),
+        int(sums.size),
+    )
 
 
 def _earliest_run_dirs(base: Path, arm: str) -> Iterator[Path]:
@@ -4576,7 +5340,7 @@ def _earliest_run_dirs(base: Path, arm: str) -> Iterator[Path]:
     """
     prefix = f"{arm}--"
     found = (d for d in base.glob(f"seed=*/{prefix}*") if d.is_dir())
-    run_dirs = sorted(found, key=lambda d: (d.parent, d.name[len(prefix):]))
+    run_dirs = sorted(found, key=lambda d: (d.parent, d.name[len(prefix) :]))
     for seed_dir, group in itertools.groupby(run_dirs, key=lambda d: d.parent):
         earliest, *later_runs = group
         for later in later_runs:
@@ -4612,22 +5376,36 @@ def _read_folder(
             missing), or its ``(layers, heads)`` shape differs from the arm's earlier jobs.
     """
     files = _STUDY_FILES[study]
-    ranks: Dict[Tuple[int, ...], Tuple[str, set]] = {}  # the numbers of a stem -> (stem, its ranks)
+    ranks: Dict[Tuple[int, ...], Tuple[str, set]] = (
+        {}
+    )  # the numbers of a stem -> (stem, its ranks)
     for path in run_dir.iterdir():
         match = files.capture_file.match(path.name)
         if match:
             stem, *numbers, rank = match.groups()
-            ranks.setdefault(tuple(map(int, numbers)), (stem, set()))[1].add(int(rank))
+            ranks.setdefault(tuple(map(int, numbers)), (stem, set()))[1].add(
+                int(rank)
+            )
     verified: set = set()
     if require_verified:
         for path in sorted(run_dir.glob("manifest--*.json")):
             try:
                 entries = json.loads(path.read_text())["jobs"]
-                verified |= {files.stem_of(e, run_dir) for e in entries if e["status"] == "verified"}
+                verified |= {
+                    files.stem_of(e, run_dir)
+                    for e in entries
+                    if e["status"] == "verified"
+                }
             except (ValueError, KeyError, TypeError) as exc:
-                raise ValueError(f"{path}: unreadable manifest: {exc!r}") from exc
+                raise ValueError(
+                    f"{path}: unreadable manifest: {exc!r}"
+                ) from exc
     units = [ranks[numbers] for numbers in sorted(ranks)]
-    unverified = [stem for stem, _ranks in units if require_verified and stem not in verified]
+    unverified = [
+        stem
+        for stem, _ranks in units
+        if require_verified and stem not in verified
+    ]
     if unverified:
         logging.warning(
             f"attention_replay: {run_dir}: skipping {len(unverified)} job(s) no manifest "
@@ -4639,11 +5417,17 @@ def _read_folder(
             continue
         tp = len(rank_set)
         if rank_set != set(range(tp)):
-            raise ValueError(f"{run_dir}/{stem}: ranks {sorted(rank_set)} are not exactly 0..{tp - 1}")
+            raise ValueError(
+                f"{run_dir}/{stem}: ranks {sorted(rank_set)} are not exactly 0..{tp - 1}"
+            )
         job = attention_analysis.load_capture(
             lambda key: (mirror_root / key).read_bytes(), rel, stem, tp
         )
-        heads_read = np.shape(job["sum_entropy"])[1] if job["kind"] == "summary" else job["mass"].shape[2]
+        heads_read = (
+            np.shape(job["sum_entropy"])[1]
+            if job["kind"] == "summary"
+            else job["mass"].shape[2]
+        )
         if heads_read != expected_heads:
             raise ValueError(
                 f"{run_dir}/{stem}: the {tp} rank(s) hold {heads_read} heads in "
@@ -4753,36 +5537,58 @@ def read_captures(
     if study == "induction" and rung is not None:
         raise ValueError("rung applies only to study='horn'")
     if rung is not None and not _horn_name_ok(rung):
-        raise ValueError(f"rung {rung!r} is not a folder name made of [A-Za-z0-9._-]")
+        raise ValueError(
+            f"rung {rung!r} is not a folder name made of [A-Za-z0-9._-]"
+        )
     if study == "horn" and arms is not None:
         # An arm name becomes a path component below, so a name that could climb out is refused.
         bad_arms = [arm for arm in arms if not _horn_name_ok(arm)]
         if bad_arms:
-            raise ValueError(f"arms {bad_arms!r} are not folder names made of [A-Za-z0-9._-]")
+            raise ValueError(
+                f"arms {bad_arms!r} are not folder names made of [A-Za-z0-9._-]"
+            )
     if config is None:
         config = load_model_config(model_key)[0]
     expected_heads = attention_shape(config)[1]
 
     if isinstance(arms, str):
-        raise ValueError(f"arms must be a sequence of arm names, got the string {arms!r}")
+        raise ValueError(
+            f"arms must be a sequence of arm names, got the string {arms!r}"
+        )
 
     # Phase 1: find what to read. Only the discovery differs by study; the reduction below is shared.
     base = mirror.joinpath(*_STUDY_FILES[study].dirs, model_key)
     if study == "induction":
-        run_dirs = {arm: list(_earliest_run_dirs(base, arm)) for arm in (ARMS if arms is None else arms)}
+        run_dirs = {
+            arm: list(_earliest_run_dirs(base, arm))
+            for arm in (ARMS if arms is None else arms)
+        }
     else:
         if rung is None:
-            rungs = sorted((d.name for d in base.iterdir() if d.is_dir()), key=_natural_key) if base.is_dir() else []
+            rungs = (
+                sorted(
+                    (d.name for d in base.iterdir() if d.is_dir()),
+                    key=_natural_key,
+                )
+                if base.is_dir()
+                else []
+            )
             if len(rungs) > 1:
-                raise ValueError(f"{base} holds several rung folders {rungs}; pass rung= to choose one")
+                raise ValueError(
+                    f"{base} holds several rung folders {rungs}; pass rung= to choose one"
+                )
             rung = rungs[0] if rungs else None
         if rung is None or not (base / rung).is_dir():
             return {}
         rung_dir = base / rung
         if arms is None:
             found = {d.name for d in rung_dir.iterdir() if d.is_dir()}
-            arms = [a for a in bt.HORN_ARMS if a in found] + sorted(found - set(bt.HORN_ARMS))
-        run_dirs = {arm: [rung_dir / arm] for arm in arms if (rung_dir / arm).is_dir()}
+            arms = [a for a in bt.HORN_ARMS if a in found] + sorted(
+                found - set(bt.HORN_ARMS)
+            )
+        run_dirs = {
+            arm: [rung_dir / arm] for arm in arms if (rung_dir / arm).is_dir()
+        }
 
     # Phase 2: reduce every arm's verified jobs.
     out: Dict[str, Dict[str, Any]] = {}
@@ -4791,7 +5597,15 @@ def read_captures(
         totals: List[np.ndarray] = []
         n_skipped = 0
         for run_dir in folders:
-            n_skipped += _read_folder(records, totals, mirror, run_dir, study, require_verified, expected_heads)
+            n_skipped += _read_folder(
+                records,
+                totals,
+                mirror,
+                run_dir,
+                study,
+                require_verified,
+                expected_heads,
+            )
         if records:  # any skips were already logged per folder
             out[arm] = _arm_stats(records, totals, n_skipped)
     return out
@@ -4827,5 +5641,7 @@ def read_entropy_table(
     return {
         (study, arm): stats
         for study in STUDIES
-        for arm, stats in read_captures(model_key, mirror_root, study=study, config=config).items()
+        for arm, stats in read_captures(
+            model_key, mirror_root, study=study, config=config
+        ).items()
     }

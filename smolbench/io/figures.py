@@ -38,7 +38,9 @@ def use_agg() -> None:
     matplotlib.use("Agg")
 
 
-def save_fig(fig, out: Path, stem: str, dpi: int | None = None, **options) -> list[Path]:
+def save_fig(
+    fig, out: Path, stem: str, dpi: int | None = None, **options
+) -> list[Path]:
     """Save ``<out>/<stem>.pdf`` and ``.png`` and close ``fig``.
 
     Args:
@@ -83,7 +85,13 @@ def _draw_ladder(ax, lines: Mapping[str, Sequence[Point]], bands: bool) -> None:
             continue
         x, y, lo, hi = map(list, zip(*points))
         color = SERIES_COLOR[k]
-        line = {"color": color, "marker": SERIES_MARKER[k], "markersize": 5, "linewidth": 1.5, "label": label}
+        line = {
+            "color": color,
+            "marker": SERIES_MARKER[k],
+            "markersize": 5,
+            "linewidth": 1.5,
+            "label": label,
+        }
         caps = {"capsize": 2, "elinewidth": 1}
         if bands and len(points) > 1:
             ax.fill_between(x, lo, hi, color=color, alpha=0.15, linewidth=0)
@@ -128,7 +136,7 @@ def ladder_figure(
 
     fig, axes = plt.subplots(2, 4, figsize=(11, 5.4), sharey=True)
     axes = axes.ravel()
-    for ax in axes[len(panels):]:
+    for ax in axes[len(panels) :]:
         ax.axis("off")
     for ax, (family, (ticks, lines)) in zip(axes, panels.items()):
         _style(ax)
@@ -150,8 +158,15 @@ def ladder_figure(
                 handles.append(handle)
                 labels.append(label)
     if labels or source is not None:
-        axes[-1].legend(handles, labels, loc="center", frameon=False, fontsize=9,
-                        title=legend_title, title_fontsize=9)
+        axes[-1].legend(
+            handles,
+            labels,
+            loc="center",
+            frameon=False,
+            fontsize=9,
+            title=legend_title,
+            title_fontsize=9,
+        )
     fig.suptitle(title, fontsize=11, color=INK, x=0.01, ha="left")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     return save_fig(fig, out, stem, dpi=200)
@@ -190,11 +205,26 @@ def routes_figure(
         ax1.bar(xs, vals, bottom=bottom, label=label)
         bottom += vals
     label, marks = reference
-    ax1.plot(xs, marks, linestyle="none", marker="_", markersize=14, markeredgewidth=2, color="black", label=label)
+    ax1.plot(
+        xs,
+        marks,
+        linestyle="none",
+        marker="_",
+        markersize=14,
+        markeredgewidth=2,
+        color="black",
+        label=label,
+    )
     ax1.set_xticks(xs, names, rotation=45, ha="right")
     ax1.set_ylabel("% of attempts, low density (both)")
     ax1.set_ylim(0, 100)
-    ax1.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2, fontsize=8, frameon=False)
+    ax1.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.0),
+        ncol=2,
+        fontsize=8,
+        frameon=False,
+    )
 
     width = 0.38
     for k, (label, per_model) in enumerate(lengths.items()):
@@ -221,8 +251,15 @@ def routes_figure(
     return save_fig(fig, out, stem, dpi=150, bbox_inches="tight")
 
 
-def _stack(ax, xs: np.ndarray, bars: Sequence[Mapping[str, float]], segments: Mapping[str, str],
-           labelled: bool = True, annotate: bool = False, **style) -> None:
+def _stack(
+    ax,
+    xs: np.ndarray,
+    bars: Sequence[Mapping[str, float]],
+    segments: Mapping[str, str],
+    labelled: bool = True,
+    annotate: bool = False,
+    **style,
+) -> None:
     """Stack the ``segments`` (``OUTCOME_STYLE`` key -> label) of ``bars[i]`` at ``xs[i]``.
 
     Args:
@@ -238,17 +275,37 @@ def _stack(ax, xs: np.ndarray, bars: Sequence[Mapping[str, float]], segments: Ma
         if any(bar.get(key) is None and len(bar) for bar in bars):
             raise KeyError(key)
         vals = np.array([bar.get(key, 0.0) for bar in bars])
-        ax.bar(xs, vals, bottom=bottom, color=color, hatch=hatch, edgecolor="white", alpha=alpha,
-               label=label if labelled else None, **style)
+        ax.bar(
+            xs,
+            vals,
+            bottom=bottom,
+            color=color,
+            hatch=hatch,
+            edgecolor="white",
+            alpha=alpha,
+            label=label if labelled else None,
+            **style,
+        )
         if annotate:
             for x, v, b in zip(xs, vals, bottom):
                 if v >= 4:
-                    ax.text(x, b + v / 2, f"{v:.0f}", ha="center", va="center", fontsize=9)
+                    ax.text(
+                        x,
+                        b + v / 2,
+                        f"{v:.0f}",
+                        ha="center",
+                        va="center",
+                        fontsize=9,
+                    )
         bottom += vals
 
 
 def outcome_figure(
-    bars: Mapping[str, Mapping[str, float]], segments: Mapping[str, str], ylabel: str, out: Path, stem: str
+    bars: Mapping[str, Mapping[str, float]],
+    segments: Mapping[str, str],
+    ylabel: str,
+    out: Path,
+    stem: str,
 ) -> list[Path]:
     """Draw one stacked bar per entry of ``bars``.
 
@@ -264,8 +321,13 @@ def outcome_figure(
     ax.set_xticks(xs, list(bars), fontsize=9)
     ax.set_ylabel(ylabel)
     ax.set_ylim(0, 100)
-    ax.legend(fontsize=8, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3 if len(segments) > 4 else 2,
-              frameon=False)
+    ax.legend(
+        fontsize=8,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.0),
+        ncol=3 if len(segments) > 4 else 2,
+        frameon=False,
+    )
     fig.tight_layout()
     return save_fig(fig, out, stem, dpi=150, bbox_inches="tight")
 
@@ -293,7 +355,15 @@ def grouped_outcome_figure(
     fig, ax = plt.subplots(figsize=(12, 4))
     for k, (arm, short) in enumerate(arms.items()):
         at = xs + (k - 1) * width
-        _stack(ax, at, [groups[n].get(arm, {}) for n in names], segments, labelled=k == 0, width=width, linewidth=0.5)
+        _stack(
+            ax,
+            at,
+            [groups[n].get(arm, {}) for n in names],
+            segments,
+            labelled=k == 0,
+            width=width,
+            linewidth=0.5,
+        )
         for x in at:
             ax.text(x, -1.5, short, ha="center", va="top", fontsize=6)
     ax.axvline(len(names) - 1.5, color="black", linewidth=0.8, linestyle=":")
@@ -302,8 +372,15 @@ def grouped_outcome_figure(
     ax.set_ylabel("% of attempts")
     ax.set_ylim(0, 100)
     ax.set_xlim(-0.6, len(names) - 0.4)
-    ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=5, fontsize=8, frameon=False,
-              title=legend_title, title_fontsize=8)
+    ax.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.0),
+        ncol=5,
+        fontsize=8,
+        frameon=False,
+        title=legend_title,
+        title_fontsize=8,
+    )
     fig.tight_layout()
     return save_fig(fig, out, stem, dpi=150, bbox_inches="tight")
 
@@ -312,7 +389,12 @@ def grouped_outcome_figure(
 
 
 def ratio_figure(
-    names: Sequence[str], ratios: Mapping[str, Sequence[float]], baseline: str, ylabel: str, out: Path, stem: str
+    names: Sequence[str],
+    ratios: Mapping[str, Sequence[float]],
+    baseline: str,
+    ylabel: str,
+    out: Path,
+    stem: str,
 ) -> list[Path]:
     """Draw two bars per name, with a dotted line at 1.
 
@@ -363,23 +445,49 @@ def interval_grid_figure(
     # because most intervals are too narrow to read off the error bar.
     colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     fig, axes = plt.subplots(
-        len(rows), len(columns), figsize=(12.0, 6.4), sharex=True, constrained_layout=True
+        len(rows),
+        len(columns),
+        figsize=(12.0, 6.4),
+        sharex=True,
+        constrained_layout=True,
     )
     for col, column in enumerate(columns):
         for row, ylabel in enumerate(rows):
             ax = axes[row][col]
             top = 0.0
             for x, cell in enumerate(cells[row][col]):
-                lower, upper = cell["mean"] - cell["lower"], cell["upper"] - cell["mean"]
-                ax.bar(x, cell["mean"], width=0.72, color=colors[x], edgecolor="white", linewidth=1.0)
+                lower, upper = (
+                    cell["mean"] - cell["lower"],
+                    cell["upper"] - cell["mean"],
+                )
+                ax.bar(
+                    x,
+                    cell["mean"],
+                    width=0.72,
+                    color=colors[x],
+                    edgecolor="white",
+                    linewidth=1.0,
+                )
                 ax.errorbar(
-                    x, cell["mean"], yerr=[[lower], [upper]], fmt="none", ecolor="black",
-                    capsize=4, elinewidth=1.2, capthick=1.2,
+                    x,
+                    cell["mean"],
+                    yerr=[[lower], [upper]],
+                    fmt="none",
+                    ecolor="black",
+                    capsize=4,
+                    elinewidth=1.2,
+                    capthick=1.2,
                 )
                 ax.annotate(
                     f"{cell['mean']:.3f}\n[{cell['lower']:.3f}, {cell['upper']:.3f}]",
-                    (x, cell["upper"]), textcoords="offset points", xytext=(0, 3),
-                    ha="center", va="bottom", fontsize=7, color="0.15", linespacing=1.15,
+                    (x, cell["upper"]),
+                    textcoords="offset points",
+                    xytext=(0, 3),
+                    ha="center",
+                    va="bottom",
+                    fontsize=7,
+                    color="0.15",
+                    linespacing=1.15,
                 )
                 top = max(top, cell["upper"])
             ax.set_xlim(-0.6, len(conditions) - 0.4)

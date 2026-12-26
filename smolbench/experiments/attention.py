@@ -89,7 +89,10 @@ SUMMARY_ANSWER_ARRAYS: Dict[str, Tuple[int, ...]] = {
 #: ``rows_answer``. Kept out of ``SUMMARY_ARRAYS`` on purpose: version-3
 #: captures (stored, still valid) lack them, and the consumers of
 #: ``SUMMARY_ARRAYS`` treat every name there as required.
-SUMMARY_V4_ARRAYS: Dict[str, Tuple[int, ...]] = {SUMMARY_BY_CLASS_ARRAY: (3,), **SUMMARY_ANSWER_ARRAYS}
+SUMMARY_V4_ARRAYS: Dict[str, Tuple[int, ...]] = {
+    SUMMARY_BY_CLASS_ARRAY: (3,),
+    **SUMMARY_ANSWER_ARRAYS,
+}
 #: Number of key classes in mass mode; the plugin's ``N_CLASSES`` and the last
 #: axis of its ``mass`` array. Kept as a name so the verification check reads
 #: as "the contract's class count", not as a bare 4.
@@ -289,13 +292,21 @@ def token_classes(
                 "(the length of the prompt text)"
             )
         pad_start, pad_end = int(pad_span[0]), int(pad_span[1])
-        union: List[Tuple[int, int]] = [(pad_start, pad_end)] if pad_start < pad_end else []
+        union: List[Tuple[int, int]] = (
+            [(pad_start, pad_end)] if pad_start < pad_end else []
+        )
     elif pad_spans is not None:
         union = union_of_spans(pad_spans, len(text))
     else:
         # ``max`` keeps the leftmost of equal runs, so the labels do not depend on the tokenizer.
-        run = max(re.finditer(r"\s+", text), key=lambda m: len(m[0]), default=None)
-        union = [run.span()] if run is not None and len(run[0]) >= MIN_PAD_RUN_CHARS else []
+        run = max(
+            re.finditer(r"\s+", text), key=lambda m: len(m[0]), default=None
+        )
+        union = (
+            [run.span()]
+            if run is not None and len(run[0]) >= MIN_PAD_RUN_CHARS
+            else []
+        )
 
     # Phase 3: classify the prompt, then append the completion wholesale. By rule
     # only whitespace-only pieces may be pad; by construction the span decides.
@@ -303,7 +314,9 @@ def token_classes(
     classes: List[int] = []
     for piece, (start, end) in zip(pieces, spans):
         whitespace_only = bool(piece) and all(ch.isspace() for ch in piece)
-        at = bisect_right(union, start, key=lambda span: span[0])  # union[at - 1] may hold the token
+        at = bisect_right(
+            union, start, key=lambda span: span[0]
+        )  # union[at - 1] may hold the token
         in_span = at > 0 and end <= union[at - 1][1]
         if piece and in_span and (whitespace_only or by_construction):
             classes.append(1)
@@ -314,11 +327,15 @@ def token_classes(
     if answer_start is None:
         classes.extend([3] * n_completion)
     else:
-        classes.extend([3] * answer_start + [ANSWER_CLASS] * (n_completion - answer_start))
+        classes.extend(
+            [3] * answer_start + [ANSWER_CLASS] * (n_completion - answer_start)
+        )
     return classes
 
 
-def union_of_spans(pad_spans: Sequence[Tuple[int, int]], text_len: int) -> List[Tuple[int, int]]:
+def union_of_spans(
+    pad_spans: Sequence[Tuple[int, int]], text_len: int
+) -> List[Tuple[int, int]]:
     """Return sorted, disjoint, non-touching `[start, end)` ranges for `pad_spans`.
 
     Drops empty spans and merges touching spans (`a_end == b_start`) so a token crossing their
@@ -425,25 +442,37 @@ def mass_job(
     prompt = tuple(int(t) for t in prompt_token_ids)
     completion = tuple(int(t) for t in completion_token_ids)
     if not completion:
-        raise ValueError(f"job {job_id}: empty completion; a mass job needs a response row to capture")
+        raise ValueError(
+            f"job {job_id}: empty completion; a mass job needs a response row to capture"
+        )
     cls = tuple(int(c) for c in classes)
     n_tokens = len(prompt) + len(completion)
     if len(cls) != n_tokens:
-        raise ValueError(f"job {job_id}: {len(cls)} classes for {n_tokens} tokens")
+        raise ValueError(
+            f"job {job_id}: {len(cls)} classes for {n_tokens} tokens"
+        )
     bad = sorted({c for c in cls if not 0 <= c <= ANSWER_CLASS})
     if bad:
-        raise ValueError(f"job {job_id}: classes {bad} outside 0..{ANSWER_CLASS}")
+        raise ValueError(
+            f"job {job_id}: classes {bad} outside 0..{ANSWER_CLASS}"
+        )
     # Classes 3 and 4 are exactly "completion token" in the contract: a prompt token
     # carrying one would be reduced as a response key, and a completion token
     # without one would be mislabelled in the uniform baseline.
     if any(c in (3, ANSWER_CLASS) for c in cls[: len(prompt)]):
-        raise ValueError(f"job {job_id}: a prompt token has class 3 or 4 (reserved for completion tokens)")
-    tail = cls[len(prompt):]
+        raise ValueError(
+            f"job {job_id}: a prompt token has class 3 or 4 (reserved for completion tokens)"
+        )
+    tail = cls[len(prompt) :]
     if any(c not in (3, ANSWER_CLASS) for c in tail):
-        raise ValueError(f"job {job_id}: a completion token has a class other than 3 or 4")
+        raise ValueError(
+            f"job {job_id}: a completion token has a class other than 3 or 4"
+        )
     # The answer is the end of the completion: once a token is class 4, every later one is.
-    if ANSWER_CLASS in tail and 3 in tail[tail.index(ANSWER_CLASS):]:
-        raise ValueError(f"job {job_id}: a class-3 completion token follows a class-4 one")
+    if ANSWER_CLASS in tail and 3 in tail[tail.index(ANSWER_CLASS) :]:
+        raise ValueError(
+            f"job {job_id}: a class-3 completion token follows a class-4 one"
+        )
     return Job(
         job_id=job_id,
         prompt_token_ids=prompt,
@@ -592,11 +621,15 @@ def verify_capture_uploads(
                 npz_key, meta_key = rank_keys(job.key, rank)
                 head = client.head_object(Bucket=bucket, Key=npz_key)
                 meta = json.loads(
-                    client.get_object(Bucket=bucket, Key=meta_key)["Body"].read().decode()
+                    client.get_object(Bucket=bucket, Key=meta_key)["Body"]
+                    .read()
+                    .decode()
                 )
                 # ``bytes`` / ``n_tokens`` are the PLUGIN's meta key names; the
                 # HF replay path writes ``npz_bytes`` / ``shape`` instead.
-                if meta.get("npz_put") != "existing" and int(head["ContentLength"]) != int(meta["bytes"]):
+                if meta.get("npz_put") != "existing" and int(
+                    head["ContentLength"]
+                ) != int(meta["bytes"]):
                     raise ValueError(
                         f"rank {rank} size {head['ContentLength']} != meta bytes {meta['bytes']}"
                     )
@@ -607,11 +640,17 @@ def verify_capture_uploads(
             # Phase 2: for the sampled jobs, open rank 0's array itself.
             if n < sample:
                 npz_key, _ = rank_keys(job.key, 0)
-                body = client.get_object(Bucket=bucket, Key=npz_key)["Body"].read()
+                body = client.get_object(Bucket=bucket, Key=npz_key)[
+                    "Body"
+                ].read()
                 _check_arrays(np.load(io.BytesIO(body)), job, mode)
             ok.append(job.job_id)
-        except Exception as exc:  # noqa: BLE001 -- every failure is reported, none hidden
-            logging.warning(f"attention: {job.key} failed capture verification: {exc!r}")
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 -- every failure is reported, none hidden
+            logging.warning(
+                f"attention: {job.key} failed capture verification: {exc!r}"
+            )
             bad.append(job.job_id)
     return ok, bad
 
@@ -631,7 +670,12 @@ def job_keys_present(client: Any, bucket: str, job: Job) -> List[str]:
 
 def missing_keys(job: Job, tp: int, present: Sequence[str]) -> List[str]:
     """Return the `rank_keys` of ranks `0 .. tp - 1` absent from `present`, in rank order."""
-    return [key for rank in range(tp) for key in rank_keys(job.key, rank) if key not in present]
+    return [
+        key
+        for rank in range(tp)
+        for key in rank_keys(job.key, rank)
+        if key not in present
+    ]
 
 
 def fill_refusal(
@@ -666,7 +710,9 @@ def fill_refusal(
     # Design: the expected set is built from rank_keys, the one place that
     # knows the object names, so this check cannot drift from the uploader.
     expected = [rank_keys(job.key, rank) for rank in range(tp)]
-    unexpected = sorted(k for k in present if not any(k in pair for pair in expected))
+    unexpected = sorted(
+        k for k in present if not any(k in pair for pair in expected)
+    )
     if unexpected:
         return (
             f"fill refused: unexpected key(s) {unexpected} outside ranks 0..{tp - 1} "
@@ -676,8 +722,14 @@ def fill_refusal(
     if meta_key is None:
         return "fill refused: no meta (.json) among the existing objects, so the capture mode cannot be read"
     try:
-        meta = json.loads(client.get_object(Bucket=bucket, Key=meta_key)["Body"].read().decode())
-    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError are both ValueErrors
+        meta = json.loads(
+            client.get_object(Bucket=bucket, Key=meta_key)["Body"]
+            .read()
+            .decode()
+        )
+    except (
+        ValueError
+    ) as exc:  # JSONDecodeError and UnicodeDecodeError are both ValueErrors
         return f"fill refused: meta {meta_key} is not valid JSON ({exc})"
     if not isinstance(meta, dict):
         return f"fill refused: meta {meta_key} is not a JSON object"
@@ -806,7 +858,9 @@ def run_capture_batches(
             raise ValueError(f"duplicate job id {job.job_id!r}")
         seen.add(job.job_id)
         if job.mode != mode:
-            raise ValueError(f"job {job.job_id!r} has mode {job.mode!r}, run is {mode!r}")
+            raise ValueError(
+                f"job {job.job_id!r} has mode {job.mode!r}, run is {mode!r}"
+            )
 
     result = CaptureResult()
     # Phase 2: longest first. The sort is stable, so equal lengths keep the
@@ -814,7 +868,7 @@ def run_capture_batches(
     ordered = sorted(jobs, key=lambda j: j.n_tokens, reverse=True)
 
     for start in range(0, len(ordered), batch_size):
-        batch = ordered[start:start + batch_size]
+        batch = ordered[start : start + batch_size]
         label = f"jobs {start}..{start + len(batch) - 1} of {len(ordered)}"
         # A fresh client per batch: credentials rotate, and a long run must not
         # sign its later URLs with an expired session. Never reused across batches.
@@ -835,12 +889,20 @@ def run_capture_batches(
                 # when every expected object is also there.
                 refusal = fill_refusal(client, bucket, job, tp, mode, present)
                 if refusal is not None:
-                    logging.warning(f"attention: {job.job_id} not sent: {refusal}")
+                    logging.warning(
+                        f"attention: {job.job_id} not sent: {refusal}"
+                    )
                     result.failed[job.job_id] = refusal
                     continue
             if present and not (fill and missing_keys(job, tp, present)):
-                what = f"all {len(present)} object(s)" if fill else f"{len(present)} key(s)"
-                logging.warning("attention: %s not sent, %s already exist", job.job_id, what)
+                what = (
+                    f"all {len(present)} object(s)"
+                    if fill
+                    else f"{len(present)} key(s)"
+                )
+                logging.warning(
+                    "attention: %s not sent, %s already exist", job.job_id, what
+                )
                 result.skipped_existing[job.job_id] = present
                 continue
             if present:
@@ -862,28 +924,37 @@ def run_capture_batches(
             # box's done files and the agent's results line up with the caller's
             # ids directly.
             sent[job.job_id] = job
-            lines.append({
-                "job_id": job.job_id,
-                "prompt_token_ids": list(job.prompt_token_ids),
-                "completion_token_ids": list(job.completion_token_ids),
-                "positions": list(job.positions),
-                "put_urls": [npz for npz, _ in urls],
-                "meta_put_urls": [meta for _, meta in urls],
-                # The agent copies these into ``current.json`` verbatim and the
-                # plugin validates them against ``n_tokens``.
-                **job.mass_keys(),
-            })
+            lines.append(
+                {
+                    "job_id": job.job_id,
+                    "prompt_token_ids": list(job.prompt_token_ids),
+                    "completion_token_ids": list(job.completion_token_ids),
+                    "positions": list(job.positions),
+                    "put_urls": [npz for npz, _ in urls],
+                    "meta_put_urls": [meta for _, meta in urls],
+                    # The agent copies these into ``current.json`` verbatim and the
+                    # plugin validates them against ``n_tokens``.
+                    **job.mass_keys(),
+                }
+            )
         if not lines:
             # Everything in this batch already exists: no ``/attn`` call to pay for.
             continue
 
         # Phase 4: run the batch on the box.
-        ec2.attn_start(state, {"served_model_name": served_model_name, "tp": tp, "jobs": lines})
-        status = capture.poll_attn(ec2, state, poll_s=poll_s, timeout_s=batch_timeout_s, label=label)
+        ec2.attn_start(
+            state,
+            {"served_model_name": served_model_name, "tp": tp, "jobs": lines},
+        )
+        status = capture.poll_attn(
+            ec2, state, poll_s=poll_s, timeout_s=batch_timeout_s, label=label
+        )
         if status.get("error"):
             # The capture thread itself died; every job below will be absent
             # from ``results``, but the cause must not be lost.
-            logging.warning(f"attention: capture batch ({label}) reported: {status['error']!r}")
+            logging.warning(
+                f"attention: capture batch ({label}) reported: {status['error']!r}"
+            )
         results = status.get("results") or {}
 
         # Phase 5a: engine death. Only a non-empty trailing run of engine-gone
@@ -898,21 +969,34 @@ def run_capture_batches(
             try:
                 full_status = ec2.attn_full_status(state)
                 if not isinstance(full_status, Mapping):
-                    full_status = {"error": f"unreadable status: {full_status!r}"}
-                gone = full_status.get("healthy") is not True or full_status.get("container") != "running"
-            except Exception as exc:  # noqa: BLE001 -- an unreadable box is treated as a dead one
+                    full_status = {
+                        "error": f"unreadable status: {full_status!r}"
+                    }
+                gone = (
+                    full_status.get("healthy") is not True
+                    or full_status.get("container") != "running"
+                )
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 -- an unreadable box is treated as a dead one
                 full_status = {"error": f"{type(exc).__name__}: {exc}"}
                 gone = True
             if gone:
                 dead = [job_id for job_id, _ in trailing]
                 first_id, first_error = trailing[0]
                 result.engine_died = f"{first_id}: {first_error}"
-                logging.warning(f"attention: engine died ({result.engine_died}); no further batch is sent")
+                logging.warning(
+                    f"attention: engine died ({result.engine_died}); no further batch is sent"
+                )
                 if on_engine_death is not None:
                     try:
                         on_engine_death(full_status)
-                    except Exception as exc:  # noqa: BLE001 -- a hook must never lose the result
-                        logging.warning(f"attention: on_engine_death hook raised {exc!r}; ignored")
+                    except (
+                        Exception
+                    ) as exc:  # noqa: BLE001 -- a hook must never lose the result
+                        logging.warning(
+                            f"attention: on_engine_death hook raised {exc!r}; ignored"
+                        )
 
         # Phase 5, gate 1: what the box itself reported, per rank.
         ok_jobs: List[Job] = []
@@ -920,19 +1004,28 @@ def run_capture_batches(
             if job_id in dead:
                 # The agent attempted these jobs, so they failed (they are not
                 # "not sent"); the first one is the job in flight at the death.
-                when = "died during this job" if job_id == dead[0] else "already dead"
+                when = (
+                    "died during this job"
+                    if job_id == dead[0]
+                    else "already dead"
+                )
                 reason = f"engine {when}: {results[job_id]['error']!r}"
             else:
                 entry = results.get(job_id)
                 reported = capture.capture_rank_records(entry)
                 if reported:
                     # A failed rank's gate number is evidence too.
-                    result.gates[job_id] = {r: rec.get("gate_max_rel") for r, rec in reported.items()}
+                    result.gates[job_id] = {
+                        r: rec.get("gate_max_rel")
+                        for r, rec in reported.items()
+                    }
                 reason = capture.capture_job_failure(entry, tp)
             if reason is None:
                 ok_jobs.append(job)
             else:
-                logging.warning(f"attention: {job.key} ({job_id}) failed: {reason}")
+                logging.warning(
+                    f"attention: {job.key} ({job_id}) failed: {reason}"
+                )
                 result.failed[job_id] = reason
 
         # Phase 6, gate 2: what actually landed in the bucket. A second fresh
@@ -948,7 +1041,7 @@ def run_capture_batches(
         # Phase 7: a dead engine ends the run. Later batches are recorded, not
         # sent: no key listing, no presigned URL, so they can be re-sent as is.
         if dead:
-            remaining = [j.job_id for j in ordered[start + batch_size:]]
+            remaining = [j.job_id for j in ordered[start + batch_size :]]
             result.not_sent.extend(remaining)
             logging.warning(
                 "attention: engine dead: %s job(s) failed in this batch, "

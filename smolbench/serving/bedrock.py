@@ -51,7 +51,9 @@ def _base_url() -> str:
     surface ``https://bedrock-runtime.<region>.amazonaws.com/openai/v1``,
     gpt-oss only); otherwise bedrock-mantle's ``/v1`` path in ``_region()``.
     """
-    return os.getenv("AWS_INFERENCE_BASE_URL", mantle_url(_region(), "/v1")).rstrip("/")
+    return os.getenv(
+        "AWS_INFERENCE_BASE_URL", mantle_url(_region(), "/v1")
+    ).rstrip("/")
 
 
 def _api_key() -> str:
@@ -62,7 +64,10 @@ def _api_key() -> str:
     Raises:
         KeyError: If neither variable is set.
     """
-    return os.getenv("AWS_INFERENCE_API_KEY") or os.environ["AWS_BEARER_TOKEN_BEDROCK"]
+    return (
+        os.getenv("AWS_INFERENCE_API_KEY")
+        or os.environ["AWS_BEARER_TOKEN_BEDROCK"]
+    )
 
 
 def _connection(model: str) -> Tuple[str, str]:
@@ -125,11 +130,21 @@ def list_mantle_models(region: str, path: str = "/v1") -> list[str]:
 
     Reads ``AWS_BEARER_TOKEN_BEDROCK`` for the bearer token.
     """
-    return model_ids(mantle_url(region, path), os.environ["AWS_BEARER_TOKEN_BEDROCK"], timeout_s=60)
+    return model_ids(
+        mantle_url(region, path),
+        os.environ["AWS_BEARER_TOKEN_BEDROCK"],
+        timeout_s=60,
+    )
 
 
 def mantle_client(
-    base_url: str, *, name: str, env_prefix: str, context_length: int, retry_backoff_s: int, read_timeout_s: int
+    base_url: str,
+    *,
+    name: str,
+    env_prefix: str,
+    context_length: int,
+    retry_backoff_s: int,
+    read_timeout_s: int,
 ) -> ChatClient:
     """Return a chat client bound to one bedrock-mantle base URL (see ``mantle_url``).
 
@@ -149,7 +164,11 @@ def mantle_client(
 
 # ------------------------------------------------- Converse API (bedrock-runtime)
 
-_STOP_TO_FINISH = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length"}
+_STOP_TO_FINISH = {
+    "end_turn": "stop",
+    "stop_sequence": "stop",
+    "max_tokens": "length",
+}
 
 
 class BedrockClient:
@@ -223,18 +242,25 @@ class BedrockClient:
         )
 
 
-def converse_client(region: str, read_timeout_s: int, max_attempts: int) -> BedrockClient:
+def converse_client(
+    region: str, read_timeout_s: int, max_attempts: int
+) -> BedrockClient:
     """Build a `BedrockClient` for `region`; the SDK retries, in adaptive mode.
 
     Authenticates with `AWS_BEARER_TOKEN_BEDROCK` when it is set, otherwise with the standard
     AWS credential chain (such as an `aws login` session).
     """
     import boto3  # pylint: disable=import-outside-toplevel
-    from botocore.config import Config  # pylint: disable=import-outside-toplevel
+    from botocore.config import (
+        Config,
+    )  # pylint: disable=import-outside-toplevel
 
     config = Config(
         read_timeout=read_timeout_s,
         connect_timeout=30,
         retries={"max_attempts": max_attempts, "mode": "adaptive"},
     )
-    return BedrockClient(boto3.client("bedrock-runtime", region_name=region, config=config), region)
+    return BedrockClient(
+        boto3.client("bedrock-runtime", region_name=region, config=config),
+        region,
+    )

@@ -67,7 +67,8 @@ def reasoning_fraction(store: Any, lane: lane_env.Lane) -> Optional[float]:
     return sum(
         1
         for mark in marks
-        if mark.reasoning or len(mark.response or "") > COT_CONTENT_REASONING_MIN_CHARS
+        if mark.reasoning
+        or len(mark.response or "") > COT_CONTENT_REASONING_MIN_CHARS
     ) / len(marks)
 
 
@@ -109,14 +110,18 @@ def check_cot(keys: Sequence[str]) -> dict[str, Optional[str]]:
     try:
         store = build_results_store()  # once per tick, not once per lane
     except Exception as exc:  # noqa: BLE001 -- must not crash the monitor
-        logging.warning(f"run_fleet: reasoning_fraction store unavailable: {exc}")
+        logging.warning(
+            f"run_fleet: reasoning_fraction store unavailable: {exc}"
+        )
         return {}
     verdicts: dict[str, Optional[str]] = {}
     for key in keys:
         try:
             fraction = reasoning_fraction(store, lane_env.LANES[key])
         except Exception as exc:  # noqa: BLE001 -- must not crash the monitor
-            logging.warning(f"run_fleet[{key}]: reasoning_fraction check failed: {exc}")
+            logging.warning(
+                f"run_fleet[{key}]: reasoning_fraction check failed: {exc}"
+            )
             continue
         if fraction is None:
             continue  # nothing landed yet -- check again next tick
@@ -173,8 +178,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         ``0`` when all lanes reach a terminal state; individual lanes may still be
         halted as the printed summary reports.
     """
-    plan, given = run_from_argv(FleetPlan, argv, switches=("--dry-run", "--no-gate"))
-    lanes = {key: lane for key, lane in lane_env.LANES.items() if key in plan.lanes}
+    plan, given = run_from_argv(
+        FleetPlan, argv, switches=("--dry-run", "--no-gate")
+    )
+    lanes = {
+        key: lane for key, lane in lane_env.LANES.items() if key in plan.lanes
+    }
 
     if "--dry-run" in given:
         _print_dry_run_plan(lanes)

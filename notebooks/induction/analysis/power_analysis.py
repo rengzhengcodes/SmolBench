@@ -92,7 +92,10 @@ def load_outcomes(results_dir: Path = RESULTS_DIR) -> CellVectors:
         SystemExit: If a pilot replicate is missing or does not have `N_HARMONICS` marks.
     """
     pilot = load_marks(results_dir, only_seed=BASE_SEED)
-    return {cell: reps[BASE_SEED].astype(float) for cell, reps in pilot.correct.items()}
+    return {
+        cell: reps[BASE_SEED].astype(float)
+        for cell, reps in pilot.correct.items()
+    }
 
 
 def shrunk_rates(y: np.ndarray) -> np.ndarray:
@@ -113,7 +116,10 @@ def _cumulative_successes(
     Returns:
         Cumulative successes shaped ``(n_sims, MAX_REPLICATES, rates.size)``.
     """
-    trials = rng.random((n_sims, MAX_REPLICATES, rates.size), dtype=np.float32) < rates
+    trials = (
+        rng.random((n_sims, MAX_REPLICATES, rates.size), dtype=np.float32)
+        < rates
+    )
     return np.cumsum(trials, axis=1, dtype=np.int16)
 
 
@@ -156,10 +162,14 @@ def replicates_needed(
             n_reps,
         )
         curve[n_reps] = reject_rate(stat, alpha, 1)
-    return MappingProxyType({t: _sustained_crossing(curve, t) for t in POWER_TARGETS})
+    return MappingProxyType(
+        {t: _sustained_crossing(curve, t) for t in POWER_TARGETS}
+    )
 
 
-def _sustained_crossing(curve: dict[int, float], target: float) -> Optional[int]:
+def _sustained_crossing(
+    curve: dict[int, float], target: float
+) -> Optional[int]:
     """Return the smallest R from which `curve` stays at or above `target`.
 
     A first noisy crossing could dip back below the target at a larger R set by
@@ -177,7 +187,10 @@ def _sustained_crossing(curve: dict[int, float], target: float) -> Optional[int]
 
 
 def fisher_check(
-    rates_a: np.ndarray, rates_b: np.ndarray, n_reps: int, rng: np.random.Generator
+    rates_a: np.ndarray,
+    rates_b: np.ndarray,
+    n_reps: int,
+    rng: np.random.Generator,
 ) -> float:
     """Cross-check power with pooled two-sided Fisher tests.
 
@@ -190,8 +203,12 @@ def fisher_check(
         Fraction of `N_SIMS` simulations rejecting at `ALPHA_PRIMARY`.
     """
     total = n_reps * N_HARMONICS
-    succ_a = rng.binomial(n_reps, rates_a, size=(N_SIMS, rates_a.size)).sum(axis=1)
-    succ_b = rng.binomial(n_reps, rates_b, size=(N_SIMS, rates_b.size)).sum(axis=1)
+    succ_a = rng.binomial(n_reps, rates_a, size=(N_SIMS, rates_a.size)).sum(
+        axis=1
+    )
+    succ_b = rng.binomial(n_reps, rates_b, size=(N_SIMS, rates_b.size)).sum(
+        axis=1
+    )
     pairs, counts = np.unique(
         np.column_stack([succ_a, succ_b]), axis=0, return_counts=True
     )
@@ -279,7 +296,10 @@ def omnibus_power(
     rungs = FAMILIES[family]
     # (N_RUNGS, K) with the K strata ordered info-major, harmonic-minor.
     cell_rates = np.array(
-        [np.concatenate([rates[(rung, info)] for info in INFOS]) for rung in rungs]
+        [
+            np.concatenate([rates[(rung, info)] for info in INFOS])
+            for rung in rungs
+        ]
     )
     succ = rng.binomial(n_reps, cell_rates, size=(N_SIMS, *cell_rates.shape))
     return reject_rate(gcmh_stat(succ, n_reps), ALPHA_OMNIBUS, N_RUNGS - 1)
@@ -304,13 +324,19 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
     rng = np.random.default_rng(SEED + 1)
     # Dummy-coded designs, fixed across simulations: one row per cell, model-major
     # and harmonic-minor; dropping column 0 of each block makes level 0 the reference.
-    cells = [(m, i, k) for m in MODELS for i in INFOS for k in range(N_HARMONICS)]
-    m_idx, i_idx, k_idx = np.array([(MODELS.index(m), INFOS.index(i), k) for m, i, k in cells]).T
+    cells = [
+        (m, i, k) for m in MODELS for i in INFOS for k in range(N_HARMONICS)
+    ]
+    m_idx, i_idx, k_idx = np.array(
+        [(MODELS.index(m), INFOS.index(i), k) for m, i, k in cells]
+    ).T
     model = np.eye(len(MODELS))[m_idx, 1:]
     info = np.eye(N_INFOS)[i_idx, 1:]
     harmonic = np.eye(N_HARMONICS)[k_idx, 1:]
     x_null = np.column_stack([np.ones(m_idx.size), model, info, harmonic])
-    model_by_info = (model[:, :, None] * info[:, None, :]).reshape(m_idx.size, -1)
+    model_by_info = (model[:, :, None] * info[:, None, :]).reshape(
+        m_idx.size, -1
+    )
     x_full = np.column_stack([x_null, model_by_info])
     df_extra = x_full.shape[1] - x_null.shape[1]
     if df_extra != DF_INTERACTION:
@@ -341,7 +367,10 @@ _SizingResult = tuple[str, CellKey, CellKey, _Needed, _Needed]
 
 
 def _compute_sizing_results(
-    contrasts: list[Contrast], rates: CellVectors, pooled: CellVectors, alpha: float
+    contrasts: list[Contrast],
+    rates: CellVectors,
+    pooled: CellVectors,
+    alpha: float,
 ) -> list[_SizingResult]:
     """Return per-contrast sizes under shrunk and pooled rates, in input order.
 
@@ -356,7 +385,9 @@ def _compute_sizing_results(
             key_a,
             key_b,
             replicates_needed(tuple(rates[key_a]), tuple(rates[key_b]), alpha),
-            replicates_needed(tuple(pooled[key_a]), tuple(pooled[key_b]), alpha),
+            replicates_needed(
+                tuple(pooled[key_a]), tuple(pooled[key_b]), alpha
+            ),
         )
         for name, key_a, key_b in contrasts
     ]
@@ -368,7 +399,9 @@ def fmt_r(r: Optional[int]) -> str:
 
 
 def _print_sizing_table(
-    rows: list[_SizingResult], outcomes: CellVectors, captions: Mapping[int, str]
+    rows: list[_SizingResult],
+    outcomes: CellVectors,
+    captions: Mapping[int, str],
 ) -> None:
     """Print the sizing column header, then one line per contrast.
 
@@ -503,7 +536,9 @@ def render_omnibus_gates(rates: CellVectors, r_star: int) -> None:
         "says isn't there."
     )
     for family in FAMILIES:
-        power_star = omnibus_power(rates, family, r_star, np.random.default_rng(SEED))
+        power_star = omnibus_power(
+            rates, family, r_star, np.random.default_rng(SEED)
+        )
         power_1 = omnibus_power(rates, family, 1, np.random.default_rng(SEED))
         print(
             f"  {family:8s} power(R={r_star}) = {power_star:.3f}   "
@@ -628,7 +663,9 @@ def render_equivalence_checks(
             )
             for delta in EQUIVALENCE_DELTAS
         ]
-        print(f"{name:{label_w}s} " + " ".join(f"{fmt_r(c):>10s}" for c in cells))
+        print(
+            f"{name:{label_w}s} " + " ".join(f"{fmt_r(c):>10s}" for c in cells)
+        )
 
 
 def render_interaction_diagnostic(rates: CellVectors, r_star: int) -> None:
@@ -650,7 +687,9 @@ def main(results_dir: Path = RESULTS_DIR) -> None:
     """
     outcomes = load_outcomes(results_dir)
     rates = {key: shrunk_rates(y) for key, y in outcomes.items()}
-    pooled = {key: np.full(N_HARMONICS, y.mean()) for key, y in outcomes.items()}
+    pooled = {
+        key: np.full(N_HARMONICS, y.mean()) for key, y in outcomes.items()
+    }
 
     render_observed_accuracy(outcomes)
     render_design_banner()

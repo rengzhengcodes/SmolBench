@@ -72,7 +72,10 @@ def gpu_info(instance_type: str) -> Optional[Tuple[str, int]]:
 
 
 def derive_tp(
-    model: str, instance_type: str, spec: Mapping[str, Any], heads: Optional[int]
+    model: str,
+    instance_type: str,
+    spec: Mapping[str, Any],
+    heads: Optional[int],
 ) -> int:
     """Return the tensor-parallel degree (>= 1) for `model` on the landed box.
 

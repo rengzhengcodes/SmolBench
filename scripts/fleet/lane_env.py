@@ -41,7 +41,9 @@ LANE_IMAGE_OVERRIDES = {
     "deepseek-v4-pro": "vllm/vllm-openai@sha256:0e1ee52750c67718a596ba63176034aa18b439c4a69896ac5a0a8393919aa4df",
 }
 MAX_LIFETIME_MIN = "2160"  # 36h absolute backstop, as a string (env value)
-REQUEST_TIMEOUT_SECONDS = "3600"  # long CoT generations, as a string (env value)
+REQUEST_TIMEOUT_SECONDS = (
+    "3600"  # long CoT generations, as a string (env value)
+)
 # Eager Pro can take >1h for 87k tokens, so 14400s avoids retry loops. The box
 # watchdog keys on vLLM metrics, so long generations cannot trip it; every other lane fits 3600s at in-flight count 1.
 LANE_REQUEST_TIMEOUT_OVERRIDES = {

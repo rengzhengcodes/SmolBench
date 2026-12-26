@@ -43,10 +43,14 @@ def live_tagged_instances(client: Any, tag_value: str) -> List[Dict[str, Any]]:
             {"Name": "instance-state-name", "Values": ["pending", "running"]},
         ]
     ).get("Reservations", [])
-    return [instance for r in reservations for instance in r.get("Instances", [])]
+    return [
+        instance for r in reservations for instance in r.get("Instances", [])
+    ]
 
 
-def ensure_instance_profile(role_name: str, bucket: str, propagation_sleep_s: int) -> str:
+def ensure_instance_profile(
+    role_name: str, bucket: str, propagation_sleep_s: int
+) -> str:
     """Return the EC2 instance-profile name for the S3 model cache, creating it if absent.
 
     Grants the role S3 list on ``bucket``, get/put on its objects, and
@@ -87,7 +91,9 @@ def ensure_instance_profile(role_name: str, bucket: str, propagation_sleep_s: in
     }
     created = False
     try:
-        iam.create_role(RoleName=name, AssumeRolePolicyDocument=_json.dumps(trust))
+        iam.create_role(
+            RoleName=name, AssumeRolePolicyDocument=_json.dumps(trust)
+        )
         created = True
     except ClientError as err:
         if s3.error_code(err) == "AccessDenied":
@@ -105,7 +111,9 @@ def ensure_instance_profile(role_name: str, bucket: str, propagation_sleep_s: in
         if s3.error_code(err) != "EntityAlreadyExists":
             raise
     # The instance role gets no DeleteObject, which policy_document's default would add.
-    cache_policy = s3.policy_document(bucket, object_actions=["s3:GetObject", "s3:PutObject"])
+    cache_policy = s3.policy_document(
+        bucket, object_actions=["s3:GetObject", "s3:PutObject"]
+    )
     # put_role_policy overwrites idempotently, so the grant tracks the bucket.
     iam.put_role_policy(
         RoleName=name,
@@ -123,12 +131,16 @@ def ensure_instance_profile(role_name: str, bucket: str, propagation_sleep_s: in
         if s3.error_code(err) != "EntityAlreadyExists":
             raise
     try:
-        iam.add_role_to_instance_profile(InstanceProfileName=name, RoleName=name)
+        iam.add_role_to_instance_profile(
+            InstanceProfileName=name, RoleName=name
+        )
     except ClientError as err:
         if s3.error_code(err) != "LimitExceeded":  # role already attached
             raise
     if created:
-        time.sleep(propagation_sleep_s)  # let IAM propagate before RunInstances references it
+        time.sleep(
+            propagation_sleep_s
+        )  # let IAM propagate before RunInstances references it
     return name
 
 

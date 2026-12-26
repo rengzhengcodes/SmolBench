@@ -41,7 +41,9 @@ class BucketRun(RunModel):
     @model_validator(mode="after")
     def _another_bucket_has_its_own_policy(self) -> BucketRun:
         # ensure_policy reuses by name, so the new bucket would get no grant.
-        if self.policy_name == POLICY_NAME and self.bucket != (results_bucket := resolve_results_location()[0]):
+        if self.policy_name == POLICY_NAME and self.bucket != (
+            results_bucket := resolve_results_location()[0]
+        ):
             raise ValueError(
                 f"bucket {self.bucket} needs its own policy_name: {POLICY_NAME} "
                 f"grants access to {results_bucket} and would be reused unchanged"
@@ -55,7 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     bucket, policy_name = run.bucket, run.policy_name
 
     print(f"Provisioning {bucket!r} in {REGION} (policy {policy_name!r})...")
-    denied = objects.provision_bucket(bucket, REGION, policy_name, GROUP_NAME, report=print)
+    denied = objects.provision_bucket(
+        bucket, REGION, policy_name, GROUP_NAME, report=print
+    )
     if denied:
         print(
             f"ACCESS DENIED on {denied}.\n"

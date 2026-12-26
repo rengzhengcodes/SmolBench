@@ -29,7 +29,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from smolbench.experiments.run_config import RunModel, run_from_argv  # noqa: E402  pylint: disable=wrong-import-position
+from smolbench.experiments.run_config import (
+    RunModel,
+    run_from_argv,
+)  # noqa: E402  pylint: disable=wrong-import-position
 
 _NAME = re.compile(r"^(?P<model>.+)_m(?P<m>\d+)\.jsonl$")
 
@@ -39,7 +42,11 @@ def read_rows(path: Path) -> list[dict]:
 
     Splits on ``\\n`` only: a row's text may hold U+0085, U+2028 or U+2029.
     """
-    return [json.loads(l) for l in path.read_text(encoding="utf-8").split("\n") if l.strip()]
+    return [
+        json.loads(l)
+        for l in path.read_text(encoding="utf-8").split("\n")
+        if l.strip()
+    ]
 
 
 def tally(rows: list[dict]) -> tuple[int, int, int, int]:
@@ -70,7 +77,9 @@ def _sigmoid(z: float) -> float:
     return e / (1.0 + e)
 
 
-def _loglik(a: float, b: float, points: list[tuple[float, int, int]], ridge: float) -> float:
+def _loglik(
+    a: float, b: float, points: list[tuple[float, int, int]], ridge: float
+) -> float:
     ll = -0.5 * ridge * (a * a + b * b)
     for x, k, n in points:
         p = min(max(_sigmoid(a + b * x), 1e-12), 1 - 1e-12)
@@ -78,7 +87,9 @@ def _loglik(a: float, b: float, points: list[tuple[float, int, int]], ridge: flo
     return ll
 
 
-def fit_logistic(points: list[tuple[float, int, int]], ridge: float = 0.05) -> tuple[float, float]:
+def fit_logistic(
+    points: list[tuple[float, int, int]], ridge: float = 0.05
+) -> tuple[float, float]:
     """Fit penalized MLE (a, b) for P(pass) = sigmoid(a + b * x).
 
     Uses damped Newton steps with backtracking and a small ridge so separable data
@@ -116,7 +127,9 @@ def fit_logistic(points: list[tuple[float, int, int]], ridge: float = 0.05) -> t
     return a, b
 
 
-def pick(levels: dict[int, tuple[int, ...]], target: float, min_cells: int) -> dict:
+def pick(
+    levels: dict[int, tuple[int, ...]], target: float, min_cells: int
+) -> dict:
     """Select the chain length and logistic fit for one model.
 
     Args:
@@ -131,7 +144,9 @@ def pick(levels: dict[int, tuple[int, ...]], target: float, min_cells: int) -> d
     a, b = fit_logistic(pts)
     logit_t = math.log(target / (1 - target))
     rates = {m: v[0] / v[1] for m, v in full.items()}
-    if b >= 0 or abs(b) < 1e-6:  # no decreasing trend: fall back to the closest level
+    if (
+        b >= 0 or abs(b) < 1e-6
+    ):  # no decreasing trend: fall back to the closest level
         best = min(full, key=lambda m: (abs(rates[m] - target), -m))
         m_fit = None
     else:
@@ -150,7 +165,14 @@ def pick(levels: dict[int, tuple[int, ...]], target: float, min_cells: int) -> d
         "target": target,
         "fitted_m": None if m_fit is None else round(m_fit, 1),
         "fit": {"a": round(a, 3), "b": round(b, 3)},
-        "levels": {str(m): {"pass": round(rates[m], 3), "n": full[m][1], "length": full[m][2]} for m in sorted(full)},
+        "levels": {
+            str(m): {
+                "pass": round(rates[m], 3),
+                "n": full[m][1],
+                "length": full[m][2],
+            }
+            for m in sorted(full)
+        },
     }
 
 
@@ -169,18 +191,37 @@ def main(argv: list[str] | None = None) -> int:
     """Print the calibration pick table and optionally write picks to JSON."""
     a = run_from_argv(PickRun, argv)
     levels = load_levels([Path(d) for d in a.dirs])
-    picks = {model: pick(lv, a.target, a.min_cells) for model, lv in sorted(levels.items())}
+    picks = {
+        model: pick(lv, a.target, a.min_cells)
+        for model, lv in sorted(levels.items())
+    }
     ms = sorted({m for lv in levels.values() for m in lv})
-    print(f"{'model':28s}" + "".join(f"{'m'+str(m):>7s}" for m in ms) + "   chosen    fitted m  status")
+    print(
+        f"{'model':28s}"
+        + "".join(f"{'m'+str(m):>7s}" for m in ms)
+        + "   chosen    fitted m  status"
+    )
     for model, p in picks.items():
         cells = []
         for m in ms:
             v = levels[model].get(m)
-            cells.append(f"{100*v[0]/v[1]:4.0f}{'L' if v[2] else ' '}{'' if v[1] >= a.min_cells else '?'}" if v else "-")
-        print(f"{model:28s}" + "".join(f"{c:>7s}" for c in cells) + f"   {p.get('chosen_m', '-'):>6}  {p.get('fitted_m', '-')!s:>10}  {p['status']}")
-    print("(pass %; L = cap hits; ? = fewer than the minimum cells, not used in the fit)")
+            cells.append(
+                f"{100*v[0]/v[1]:4.0f}{'L' if v[2] else ' '}{'' if v[1] >= a.min_cells else '?'}"
+                if v
+                else "-"
+            )
+        print(
+            f"{model:28s}"
+            + "".join(f"{c:>7s}" for c in cells)
+            + f"   {p.get('chosen_m', '-'):>6}  {p.get('fitted_m', '-')!s:>10}  {p['status']}"
+        )
+    print(
+        "(pass %; L = cap hits; ? = fewer than the minimum cells, not used in the fit)"
+    )
     if a.json_out:
-        Path(a.json_out).write_text(json.dumps(picks, indent=1), encoding="utf-8")
+        Path(a.json_out).write_text(
+            json.dumps(picks, indent=1), encoding="utf-8"
+        )
     return 0
 
 

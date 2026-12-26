@@ -81,7 +81,13 @@ def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
                 dropped["exception"] += 1
                 continue
             # Not ``row_key``: merges a model's ids by spec_key and requires integer seeds.
-            key = (model_key(r), r["rung"], r["arm"], int(r["seed"]), int(r["rep"]))
+            key = (
+                model_key(r),
+                r["rung"],
+                r["arm"],
+                int(r["seed"]),
+                int(r["rep"]),
+            )
             if key in seen:
                 dropped["duplicate"] += 1
                 continue

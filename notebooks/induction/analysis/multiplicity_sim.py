@@ -66,7 +66,10 @@ _EQ_R_DEPTHS = (
 )  # fmt: skip
 #: Start at study depth so "pairing bought nothing" stays reachable, then
 #: ascend through the depths beyond it (none when the study is at the ceiling).
-EQ_R_GRID = (N_REPLICATES, *(depth for depth in _EQ_R_DEPTHS if depth > N_REPLICATES))
+EQ_R_GRID = (
+    N_REPLICATES,
+    *(depth for depth in _EQ_R_DEPTHS if depth > N_REPLICATES),
+)
 
 #: PART 4's planted ladders and PART 5's rate triples are written per rung.
 SCENARIO_RUNGS = 3
@@ -195,7 +198,9 @@ def paired_marks(
     return z1 < norm.ppf(p_a), zb < norm.ppf(p_b)
 
 
-def part1(rng: np.random.Generator, n_sims: int = 20000, step: float = 0.0025) -> dict:
+def part1(
+    rng: np.random.Generator, n_sims: int = 20000, step: float = 0.0025
+) -> dict:
     """Find minimum detectable differences at each ceiling at ``POWER_TARGETS[0]`` power.
 
     Args:
@@ -224,7 +229,9 @@ def part1(rng: np.random.Generator, n_sims: int = 20000, step: float = 0.0025) -
             d += step
         row = {"p_a": p_a}
         for a_lab, _ in _MDD_ALPHAS:
-            row[f"mdd_{a_lab}"], row[f"pow_{a_lab}"] = found.get(a_lab, (None, None))
+            row[f"mdd_{a_lab}"], row[f"pow_{a_lab}"] = found.get(
+                a_lab, (None, None)
+            )
         mdd_bonf, mdd_naive = row["mdd_bonf"], row["mdd_naive"]
         row["ratio"] = mdd_bonf / mdd_naive if mdd_bonf and mdd_naive else None
         rows.append(row)
@@ -235,7 +242,9 @@ def part1(rng: np.random.Generator, n_sims: int = 20000, step: float = 0.0025) -
     return {"n_sims": n_sims, "grid_step": step, "rows": rows}
 
 
-def part3(rng: np.random.Generator, n_sims: int = 200000, chunk: int = 20000) -> dict:
+def part3(
+    rng: np.random.Generator, n_sims: int = 200000, chunk: int = 20000
+) -> dict:
     """Measure Type I error under within-replicate clustering.
 
     Args:
@@ -330,7 +339,10 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
     ):
         label = f"{kind} " + "/".join(f"{r:.2f}" for r in rates)
         succ = np.stack(
-            [rng.binomial(N_REPLICATES, r, (n_sims, N_HARMONICS)) for r in rates],
+            [
+                rng.binomial(N_REPLICATES, r, (n_sims, N_HARMONICS))
+                for r in rates
+            ],
             axis=1,
         )
         tr = trend_stat(succ, N_REPLICATES)
@@ -352,7 +364,9 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
             # Family-local alphas: Bonferroni over the pairwise tests only.
             "trend_local05": reject_rate(tr, ALPHA, 1),
             "gcmh_local05": reject_rate(gc, ALPHA, N_RUNGS - 1),
-            "pairwise_any_local": reject_rate(pair_max, ALPHA / len(pair_stats), 1),
+            "pairwise_any_local": reject_rate(
+                pair_max, ALPHA / len(pair_stats), 1
+            ),
         }
         rows.append(res)
         _log(
@@ -404,7 +418,9 @@ def _paired_powers(
         ``(power_unpaired, power_paired, phi_binary, agreement)``.
     """
     ma, mb = paired_marks(p_a, p_a - delta, rho, n_sims, reps, rng, icc=icc)
-    unp = reject_rate(cmh_stat(ma.sum(axis=1), mb.sum(axis=1), reps), ALPHA_PRIMARY, 1)
+    unp = reject_rate(
+        cmh_stat(ma.sum(axis=1), mb.sum(axis=1), reps), ALPHA_PRIMARY, 1
+    )
     b = (ma & ~mb).sum(axis=(1, 2))
     c = (~ma & mb).sum(axis=(1, 2))
     pv = mcnemar_exact_p(b, c)
@@ -435,7 +451,9 @@ def study_design_effect(results_dir: Path) -> Optional[float]:
     """
     store = LocalResultsStore(results_dir)
     if not any(
-        store.list_seeds(None, model, info) for model in MODELS for info in INFOS
+        store.list_seeds(None, model, info)
+        for model in MODELS
+        for info in INFOS
     ):
         return None
     rows = labeled_rows(load_marks(results_dir), build_primary_contrasts())
@@ -564,12 +582,23 @@ def part2(
         nulls = {}
         for rho in (0.0, 0.5, 0.9):
             u, p, *_ = _paired_powers(
-                0.90, 0.0, rho, N_REPLICATES, null_sims, rng, stats=False, icc=icc
+                0.90,
+                0.0,
+                rho,
+                N_REPLICATES,
+                null_sims,
+                rng,
+                stats=False,
+                icc=icc,
             )
             nulls[rho] = {"unpaired_t1": u, "mcnemar_t1": p}
-            _log(f"  icc={icc} NULL rho={rho}: unpaired T1={u:.6f} mcnemar T1={p:.6f}")
+            _log(
+                f"  icc={icc} NULL rho={rho}: unpaired T1={u:.6f} mcnemar T1={p:.6f}"
+            )
         # The median design effect of the same null at rho = 0.5.
-        ma, mb = paired_marks(0.90, 0.90, 0.5, n_sims, N_REPLICATES, rng, icc=icc)
+        ma, mb = paired_marks(
+            0.90, 0.90, 0.5, n_sims, N_REPLICATES, rng, icc=icc
+        )
         deffs = [
             design_effect(a.ravel(), b.ravel(), seed_idx, harm_idx)
             for a, b in zip(ma, mb)
@@ -649,12 +678,16 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     # are also true effects (12); the remaining 180 contrasts are null.
     rates = np.empty((N_FAMILIES, N_RUNGS, N_INFOS))
     # Broadcasting raises if the family count ever disagrees with these rates.
-    rates[:] = np.array([0.99, 0.97, 0.95, 0.92, 0.85, 0.75, 0.62])[:, None, None]
+    rates[:] = np.array([0.99, 0.97, 0.95, 0.92, 0.85, 0.75, 0.62])[
+        :, None, None
+    ]
     rates[0] = np.array([0.99, 0.96, 0.925])[:, None]
     rates[1, :, 1] = [0.97, 0.91, 0.83]
     rates[2, :, 1] = [0.95, 0.86, 0.74]
     # MODELS is family-major, so the cells enumerate in the index order of `rates`.
-    index = dict(zip(product(MODELS, INFOS), np.ndindex(rates.shape), strict=True))
+    index = dict(
+        zip(product(MODELS, INFOS), np.ndindex(rates.shape), strict=True)
+    )
     contrasts = [(index[a], index[b]) for _, a, b in build_primary_contrasts()]
     true_diff = np.array([abs(rates[a] - rates[b]) for a, b in contrasts])
     is_null = true_diff == 0.0
@@ -668,13 +701,18 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
         f"  true-effect deltas: {np.sort(true_diff[~is_null])}"
     )
 
-    succ = np.empty((n_sims, N_FAMILIES, N_RUNGS, N_INFOS, N_HARMONICS), dtype=np.int32)
+    succ = np.empty(
+        (n_sims, N_FAMILIES, N_RUNGS, N_INFOS, N_HARMONICS), dtype=np.int32
+    )
     for f, r, i in np.ndindex(N_FAMILIES, N_RUNGS, N_INFOS):
         succ[:, f, r, i, :] = rng.binomial(
             N_REPLICATES, rates[f, r, i], (n_sims, N_HARMONICS)
         )
     pv = np.column_stack(
-        [cmh_p(succ[:, *a, :], succ[:, *b, :], N_REPLICATES) for a, b in contrasts]
+        [
+            cmh_p(succ[:, *a, :], succ[:, *b, :], N_REPLICATES)
+            for a, b in contrasts
+        ]
     )
     # trend_stat reads (rung, harmonic) last; one column per (family, info).
     trend = trend_stat(succ.swapaxes(2, 3), N_REPLICATES).reshape(n_sims, -1)
@@ -692,7 +730,12 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     summaries = {}
     for key, name, rejmap, nullmask in (
         ("full", f"m={N_PRIMARY}", apply_corrections(pv, ALPHA), is_null),
-        ("reduced", f"m={N_REDUCED}", apply_corrections(pv_red, ALPHA), null_red),
+        (
+            "reduced",
+            f"m={N_REDUCED}",
+            apply_corrections(pv_red, ALPHA),
+            null_red,
+        ),
         # Fixed size isolates test choice from correction size.
         (
             "test_swap_fixed_alpha",

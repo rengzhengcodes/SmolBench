@@ -16,26 +16,44 @@ from tests._paths import SCRIPTS, load_by_path
 from tests.fakes import FakeAws
 
 laneenv, shards = (
-    load_by_path(SCRIPTS / "fleet" / f"{stem}.py", f"_shutdown_{stem}", snapshot_env=True, on_path=True)
-    for stem in ("lane_env", "run_shards"))
+    load_by_path(
+        SCRIPTS / "fleet" / f"{stem}.py",
+        f"_shutdown_{stem}",
+        snapshot_env=True,
+        on_path=True,
+    )
+    for stem in ("lane_env", "run_shards")
+)
 
 
-def test_a_shard_terminates_the_instance_of_its_state_file(monkeypatch, tmp_path):
+def test_a_shard_terminates_the_instance_of_its_state_file(
+    monkeypatch, tmp_path
+):
     client = FakeAws(replies={"terminate_instances": None})
     monkeypatch.setattr(s3, "fresh_client", client.fresh)
     plan = shards.ShardPlan(model="m", count=1, types="t", regions="r")
     monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
     state = tmp_path / ".ec2_state_induction-scaling-m-s0of1.json"
-    state.write_text(json.dumps({"instance_id": "i-ours", "region": "us-east-2"}))
+    state.write_text(
+        json.dumps({"instance_id": "i-ours", "region": "us-east-2"})
+    )
     ShardRun(job=shards.shard_job(plan, 0), log_dir=tmp_path).shutdown()
-    assert client.calls == [("fresh_client", {"service": "ec2", "region": "us-east-2"}),
-                            ("terminate_instances", {"InstanceIds": ["i-ours"]})]
+    assert client.calls == [
+        ("fresh_client", {"service": "ec2", "region": "us-east-2"}),
+        ("terminate_instances", {"InstanceIds": ["i-ours"]}),
+    ]
     assert not state.exists()
 
 
-def test_the_lane_shutdown_snippet_runs_and_names_the_lanes_state_file(monkeypatch):
+def test_the_lane_shutdown_snippet_runs_and_names_the_lanes_state_file(
+    monkeypatch,
+):
     seen = []
-    monkeypatch.setattr(lifecycle, "shutdown_instance", lambda: seen.append(os.environ["EC2_STATE_FILE"]))
+    monkeypatch.setattr(
+        lifecycle,
+        "shutdown_instance",
+        lambda: seen.append(os.environ["EC2_STATE_FILE"]),
+    )
     job = laneenv.lane_job(laneenv.LANES["glm-4.7"])
     monkeypatch.setenv("INDUCTION_STATE_FILE", job.env["INDUCTION_STATE_FILE"])
     monkeypatch.setenv("EC2_STATE_FILE", "overwritten by the snippet")

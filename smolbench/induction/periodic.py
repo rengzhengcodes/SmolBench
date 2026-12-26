@@ -12,7 +12,15 @@ import string
 from dataclasses import dataclass
 from math import gcd, lcm
 from types import MappingProxyType
-from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Optional,
+)
 
 import numpy as np
 
@@ -82,7 +90,9 @@ def quizzes_from_prompts(
     """
     rendered = tuple(prompts)
     return {
-        name: tuple(qna_cls(prompt=q.prompts[name], answer=q.answer) for q in rendered)
+        name: tuple(
+            qna_cls(prompt=q.prompts[name], answer=q.answer) for q in rendered
+        )
         for name in conditions
     }
 
@@ -109,7 +119,8 @@ def random_labels(
     length: int = max(
         min_length,
         1,
-        int(np.ceil(np.emath.logn(len(charset), count))) * LABEL_LENGTH_SAFETY_FACTOR,
+        int(np.ceil(np.emath.logn(len(charset), count)))
+        * LABEL_LENGTH_SAFETY_FACTOR,
     )
     if len(charset) ** length > np.iinfo(np.int64).max:
         # ``rng.choice`` requires an int64 population.
@@ -156,7 +167,9 @@ class PeriodicConfig:
             )
             # Multi-character even at small n, where the information-theoretic
             # minimum allows one letter.
-            labels = random_labels(labels, self.seed, _LABEL_CHARSET, min_length=2)
+            labels = random_labels(
+                labels, self.seed, _LABEL_CHARSET, min_length=2
+            )
         labels = tuple(labels)
         if self.periods is None:
             periods = range(1, self.n + 1)
@@ -179,7 +192,10 @@ class PeriodicConfig:
                 len(values) == self.n,
                 f"Number of {name} ({len(values)}) must equal n ({self.n}).",
             )
-            check(len(set(values)) == self.n, f"{name} must be distinct, got {values}.")
+            check(
+                len(set(values)) == self.n,
+                f"{name} must be distinct, got {values}.",
+            )
         check(min(periods) >= 1, f"Periods must be positive, got {periods}.")
         for lbl in labels:
             check(
@@ -189,7 +205,10 @@ class PeriodicConfig:
             # Precondition of ``_verify_no_range_leak``: the rendered
             # range-free prompt is scanned for the sequence length's
             # digits, so no substitution may carry digits of its own.
-            check(not any(map(str.isdigit, lbl)), f"Label '{lbl}' contains a digit.")
+            check(
+                not any(map(str.isdigit, lbl)),
+                f"Label '{lbl}' contains a digit.",
+            )
         if self.expect_seq_len is not None:
             check(
                 self.periods is not None,
@@ -210,7 +229,10 @@ class PeriodicConfig:
             )
         elif self.periods is not None:
             check(
-                all(gcd(a, b) == 1 for a, b in itertools.combinations(periods, 2)),
+                all(
+                    gcd(a, b) == 1
+                    for a, b in itertools.combinations(periods, 2)
+                ),
                 f"Periods must be pairwise coprime, got {periods}. "
                 "Pass expect_seq_len=<length> to use a non-coprime "
                 "set on purpose (the divisor pathway).",
@@ -224,7 +246,9 @@ class PeriodicConfig:
         periods = range(1, self.n + 1) if self.periods is None else self.periods
         period_to_label = dict(zip(sorted(periods), self.labels))
         pos_to_compound = {
-            pos: self.sep.join(x for k, x in period_to_label.items() if pos % k == 0)
+            pos: self.sep.join(
+                x for k, x in period_to_label.items() if pos % k == 0
+            )
             for pos in range(1, lcm(*period_to_label) + 1)
         }
         return period_to_label, pos_to_compound
@@ -288,7 +312,9 @@ class Condition:
             )
 
 
-def related_rule_lines(period_to_label: PeriodToLabel, seed: int) -> Iterator[str]:
+def related_rule_lines(
+    period_to_label: PeriodToLabel, seed: int
+) -> Iterator[str]:
     """Yield endless irrelevant rule lines in the form of the real rules.
 
     Each line is ``Every {k} positions write {label}.\\n`` for a real period ``k`` and a label that
@@ -324,7 +350,9 @@ def related_rule_lines(period_to_label: PeriodToLabel, seed: int) -> Iterator[st
         True
     """
     real = tuple(period_to_label.values())
-    if len(set(map(len, real))) != 1 or not set("".join(real)) <= set(_LABEL_CHARSET):
+    if len(set(map(len, real))) != 1 or not set("".join(real)) <= set(
+        _LABEL_CHARSET
+    ):
         raise ValueError(
             f"real labels must be non-empty, of one length and drawn from "
             f"{_LABEL_CHARSET!r}, got {real}."
@@ -338,7 +366,9 @@ def related_rule_lines(period_to_label: PeriodToLabel, seed: int) -> Iterator[st
         # continuing rng: the order is fixed by the seed alone.
         pairs = [
             (k, x)
-            for x in map("".join, itertools.product(_LABEL_CHARSET, repeat=length))
+            for x in map(
+                "".join, itertools.product(_LABEL_CHARSET, repeat=length)
+            )
             if all(r not in x for r in real)
             for k in sorted(period_to_label)
         ]
@@ -448,7 +478,9 @@ class _FillerState:
 
     def ensure(self, n: int) -> int:
         """Pull lines until ``n`` are cached; return how many exist, at most ``n``."""
-        self.lines += itertools.islice(self._stream, max(n - len(self.lines), 0))
+        self.lines += itertools.islice(
+            self._stream, max(n - len(self.lines), 0)
+        )
         return min(n, len(self.lines))
 
 
@@ -592,7 +624,9 @@ def get_periodic_prompts(
             if a range leak is detected, or if a template has a ``$`` that
             starts no placeholder.
     """
-    padded = {n: c for n, c in conditions.items() if c.match_tokens_to is not None}
+    padded = {
+        n: c for n, c in conditions.items() if c.match_tokens_to is not None
+    }
     for name, condition in padded.items():
         # A padded arm's own count only exists after its pad search, so a
         # chain of padded arms has nothing to bottom out on.
@@ -681,8 +715,12 @@ def tof_membership_query_gen(
     pools: dict[bool, list[dict[str, str]]] = {True: [], False: []}
     for pos in sorted(pos_to_compound):
         for period, label in sorted(period_to_label.items()):
-            if period != 1:  # true for every position -- skip this trivial query
-                pools[pos % period == 0].append({"pos": str(pos), "label": label})
+            if (
+                period != 1
+            ):  # true for every position -- skip this trivial query
+                pools[pos % period == 0].append(
+                    {"pos": str(pos), "label": label}
+                )
 
     n = min(*map(len, pools.values()), MAX_QUERIES_PER_POLARITY)
 

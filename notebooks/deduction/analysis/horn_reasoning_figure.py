@@ -58,13 +58,18 @@ def seed_tokens(rows: list[dict]) -> dict[int, list[float]]:
     return by_seed
 
 
-def combined_ratios(models: dict[str, hr.ModelRows]) -> dict[str, dict[str, tuple[float, float, float]]]:
+def combined_ratios(
+    models: dict[str, hr.ModelRows],
+) -> dict[str, dict[str, tuple[float, float, float]]]:
     """Return paper name -> arm -> (induction ratio, deduction ratio, geometric mean).
 
     A ratio is mean output tokens over those of lem; in deduction, over the
     seeds both arms have. Entries follow ladder order.
     """
-    tokens = {model: [seed_tokens(mr.arms[arm]) for arm in ("lem", "pad", "both")] for model, mr in models.items()}
+    tokens = {
+        model: [seed_tokens(mr.arms[arm]) for arm in ("lem", "pad", "both")]
+        for model, mr in models.items()
+    }
     out = {}
     for model in hr.MODELS:
         if model not in tokens:
@@ -82,14 +87,25 @@ def combined_ratios(models: dict[str, hr.ModelRows]) -> dict[str, dict[str, tupl
     return out
 
 
-def figure(detail: dict[str, dict[str, tuple[float, float, float]]], out: Path) -> None:
+def figure(
+    detail: dict[str, dict[str, tuple[float, float, float]]], out: Path
+) -> None:
     """Save the figure of the combined ratios under out."""
     ratios = {}
-    for arm, label in (("pad", "high density + irrelevant"), ("both", "low density")):
+    for arm, label in (
+        ("pad", "high density + irrelevant"),
+        ("both", "low density"),
+    ):
         ys = [v[arm][2] if arm in v else np.nan for v in detail.values()]
         ratios[label] = [*ys, float(np.exp(np.nanmean(np.log(ys))))]
-    ratio_figure([*detail, "geomean"], ratios, "high density", "normalized reasoning tokens", out,
-                 "reasoning_length_increase")
+    ratio_figure(
+        [*detail, "geomean"],
+        ratios,
+        "high density",
+        "normalized reasoning tokens",
+        out,
+        "reasoning_length_increase",
+    )
 
 
 def run(data: Path, scoring: str, out: Path) -> None:
@@ -97,10 +113,24 @@ def run(data: Path, scoring: str, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     detail = combined_ratios(hr.run_pipeline(data, scoring)[0])
     figure(detail, out)
-    heads = ["Model", "+ irrelevant: induction", "deduction", "average",
-             "low density: induction", "deduction", "average"]
+    heads = [
+        "Model",
+        "+ irrelevant: induction",
+        "deduction",
+        "average",
+        "low density: induction",
+        "deduction",
+        "average",
+    ]
     rows = [
-        [name, *(f"{(x - 1) * 100:+,.0f}%" for arm in ("pad", "both") for x in v.get(arm, (float("nan"),) * 3))]
+        [
+            name,
+            *(
+                f"{(x - 1) * 100:+,.0f}%"
+                for arm in ("pad", "both")
+                for x in v.get(arm, (float("nan"),) * 3)
+            ),
+        ]
         for name, v in detail.items()
     ]
     print(tables.md_table(heads, rows), end="")
