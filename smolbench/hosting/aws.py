@@ -14,7 +14,8 @@ require AWS credentials or the SDK.
 
 import logging
 import time
-from typing import Any, Callable, Dict, List, Optional, TypeVar
+from collections.abc import Callable
+from typing import Any, Optional, TypeVar
 
 from smolbench.storage import s3
 
@@ -27,7 +28,7 @@ def ec2_client(region: str) -> Any:
     return s3.fresh_client("ec2", region)
 
 
-def live_tagged_instances(client: Any, tag_value: str) -> List[Dict[str, Any]]:
+def live_tagged_instances(client: Any, tag_value: str) -> list[dict[str, Any]]:
     """Return the pending and running instances one EC2 client's region holds for a tag.
 
     Args:

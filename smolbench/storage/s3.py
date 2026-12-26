@@ -12,9 +12,10 @@ import json
 import logging
 import shutil
 import uuid
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Optional
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -115,7 +116,7 @@ def list_objects(
         token = {"ContinuationToken": page["NextContinuationToken"]}
 
 
-def list_keys(client: Any, bucket: str, prefix: str) -> List[str]:
+def list_keys(client: Any, bucket: str, prefix: str) -> list[str]:
     """Return every key under `prefix` in listing order, following pagination. Read-only."""
     return [key for key, _size in list_objects(client, bucket, prefix)]
 
@@ -126,7 +127,7 @@ def mirror_objects(
     prefix: str,
     dest_of: Callable[[str], Optional[Path]],
     workers: int = 1,
-) -> Tuple[int, int]:
+) -> tuple[int, int]:
     """Copy objects under ``prefix`` to local files; return ``(files written, files kept)``.
 
     A local file matching the listed size is kept. Other files are written to
@@ -147,7 +148,7 @@ def mirror_objects(
         else:
             todo.append((key, dest))
 
-    def get(job: Tuple[str, Path]) -> None:
+    def get(job: tuple[str, Path]) -> None:
         key, dest = job
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.part")

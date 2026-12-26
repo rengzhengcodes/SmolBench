@@ -31,7 +31,7 @@ Request errors reach the caller unchanged, as ``botocore`` or ``requests`` raise
 """
 
 import os
-from typing import Any, Optional, Tuple
+from typing import Any, Optional
 
 from smolbench.serving.client import ChatClient, ChatResult, model_ids
 
@@ -70,7 +70,7 @@ def _api_key() -> str:
     )
 
 
-def _connection(model: str) -> Tuple[str, str]:
+def _connection(model: str) -> tuple[str, str]:
     """Return ``(chat-completions URL, bearer token)``; the model is selected in the body."""
     return f"{_base_url()}/chat/completions", _api_key()
 

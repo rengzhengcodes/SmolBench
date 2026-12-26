@@ -10,8 +10,9 @@ layer mix, shared and latent KV), and at the deployment spec's tp.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Optional
 
 from smolbench.experiments.run_config import RunModel, run_from_argv
 
@@ -38,7 +39,7 @@ _LAYER_TYPES = {
 }
 
 
-def _text_config(raw: Dict[str, Any]) -> Dict[str, Any]:
+def _text_config(raw: dict[str, Any]) -> dict[str, Any]:
     """Return the attention-relevant config block (multimodal wrappers nest it)."""
     config = raw["config"]
     inner = config.get("text_config")
@@ -46,7 +47,7 @@ def _text_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {**config, **inner} if isinstance(inner, dict) else config
 
 
-def _layer_mix(cfg: Dict[str, Any]) -> List[str]:
+def _layer_mix(cfg: dict[str, Any]) -> list[str]:
     """Return each layer's mixer kind: ``'full'``, ``'sliding'``, ``'linear'``, or ``'none'``.
 
     Raises:
@@ -83,7 +84,7 @@ def _layer_mix(cfg: Dict[str, Any]) -> List[str]:
     return ["full"] * n_layers
 
 
-def _kv_layers(cfg: Dict[str, Any]) -> List[str]:
+def _kv_layers(cfg: dict[str, Any]) -> list[str]:
     """Return ``_layer_mix`` restricted to layers that allocate a KV cache.
 
     The last ``num_kv_shared_layers`` layers read an earlier layer's cache and
@@ -96,8 +97,8 @@ def _kv_layers(cfg: Dict[str, Any]) -> List[str]:
 
 
 def _layer_kv_shape(
-    cfg: Dict[str, Any], kind: Optional[str] = None
-) -> Tuple[int, int]:
+    cfg: dict[str, Any], kind: Optional[str] = None
+) -> tuple[int, int]:
     """Return ``(kv_heads, head_dim)`` for one layer of mixer ``kind``.
 
     Global layers use their own head geometry; null global heads fall back to
@@ -115,7 +116,7 @@ def _layer_kv_shape(
     return n_kv, head_dim
 
 
-def _latent(cfg: Dict[str, Any]) -> Optional[Tuple[str, int]]:
+def _latent(cfg: dict[str, Any]) -> Optional[tuple[str, int]]:
     """Return ``(note, width)`` for a one-row-per-token KV cache, else ``None``.
 
     Both forms cache one ``width``-wide row per token per layer with no per-head
@@ -140,7 +141,7 @@ def _latent(cfg: Dict[str, Any]) -> Optional[Tuple[str, int]]:
 
 
 def kv_bytes(
-    cfg: Dict[str, Any], ctx: int, tp: int = 1, naive: bool = False
+    cfg: dict[str, Any], ctx: int, tp: int = 1, naive: bool = False
 ) -> int:
     """Return total KV-cache bytes for one sequence of ``ctx`` tokens.
 
@@ -176,7 +177,7 @@ def kv_bytes(
     return int(total)
 
 
-def _replication(cfg: Dict[str, Any], tp: int) -> float:
+def _replication(cfg: dict[str, Any], tp: int) -> float:
     """Return the largest per-layer KV-head replication factor at ``tp``.
 
     Returns ``1.0`` if there is no replication, including MLA and shared-latent

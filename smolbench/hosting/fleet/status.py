@@ -6,8 +6,9 @@ Needs no AWS SDK on import because `boto3` is loaded only when a client is creat
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Optional
 
 from smolbench.hosting import aws as _aws
 from smolbench.common.study_config import load_study_config

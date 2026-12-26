@@ -21,20 +21,10 @@ import numbers
 import os
 import secrets
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import (
-    Any,
-    Callable,
-    Dict,
-    List,
-    NamedTuple,
-    NoReturn,
-    Optional,
-    Tuple,
-    TypeVar,
-)
+from typing import Any, NamedTuple, NoReturn, Optional, TypeVar
 
 import requests
 
@@ -49,21 +39,21 @@ from smolbench.common.study_config import load_study_config
 _T = TypeVar("_T")
 
 
-def _csv(text: str) -> Tuple[str, ...]:
+def _csv(text: str) -> tuple[str, ...]:
     """Split a comma-separated setting, dropping blanks and repeats."""
     return tuple(dict.fromkeys(t.strip() for t in text.split(",") if t.strip()))
 
 
 AWS_REGION: str = os.getenv("AWS_REGION", "us-east-1")
 # Hunt each type across regions before trying the next; unavailable offerings are filtered.
-EC2_INSTANCE_TYPES: Tuple[str, ...] = _csv(
+EC2_INSTANCE_TYPES: tuple[str, ...] = _csv(
     os.getenv("EC2_INSTANCE_TYPES", "p5e.48xlarge,p5.48xlarge")
 )
 # Share the study region list to prevent roster/config drift.
 _DEFAULT_REGIONS: str = ",".join(
     dict.fromkeys((AWS_REGION, *load_study_config().fleet.regions))
 )
-EC2_REGIONS: Tuple[str, ...] = _csv(os.getenv("EC2_REGIONS", _DEFAULT_REGIONS))
+EC2_REGIONS: tuple[str, ...] = _csv(os.getenv("EC2_REGIONS", _DEFAULT_REGIONS))
 # Cache weights on instance-store NVMe to avoid gp3's 1000 MB/s ceiling. Root
 # holds OS and image only; on a type with no instance store the cache falls
 # back here and 300 GB is too small (deepseek-v4-pro is ~865 GB).
@@ -182,7 +172,7 @@ EC2_INSTANCE_ROLE_NAME: str = os.getenv(
 EC2_REQUIRE_GPU: str = os.getenv("EC2_REQUIRE_GPU", "")
 
 
-def _assert_required_gpu(state: Dict[str, Any], model: str) -> None:
+def _assert_required_gpu(state: dict[str, Any], model: str) -> None:
     """Check that the landed box's GPU matches ``EC2_REQUIRE_GPU``.
 
     Runs before swapping so mismatched hardware produces no rows.
@@ -251,7 +241,7 @@ def _fetch_vllm_version(ip: str, vllm_api_key: str) -> Optional[str]:
     )
 
 
-def _fetch_vllm_cache_config(ip: str, vllm_api_key: str) -> Optional[List[str]]:
+def _fetch_vllm_cache_config(ip: str, vllm_api_key: str) -> Optional[list[str]]:
     """Return the raw Prometheus line(s) mentioning ``cache_config_info``, or None.
 
     Raw lines survive changing vLLM metric labels.
@@ -269,8 +259,8 @@ def _fetch_vllm_cache_config(ip: str, vllm_api_key: str) -> Optional[List[str]]:
 
 
 def _fetch_agent_fingerprint(
-    state: Dict[str, Any],
-) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]]]:
+    state: dict[str, Any],
+) -> tuple[Optional[dict[str, Any]], Optional[list[str]]]:
     """Return ``/status``'s ``"fingerprint"`` and attention-backend log lines.
 
     Best-effort probes use no retries; backend logs come from a moving
@@ -297,7 +287,7 @@ def server_config(
     spec: Mapping[str, Any],
     max_parallel: Callable[[], int],
     stream: Callable[[], bool],
-) -> Optional[Dict[str, Any]]:
+) -> Optional[dict[str, Any]]:
     """Return a serving-stack snapshot for `model`, for result provenance.
 
     Call inside ``serve_model`` so provenance matches the serving box. Never
@@ -408,7 +398,7 @@ def state_path() -> Path:
     ).expanduser()
 
 
-def _load_state() -> Optional[Dict[str, Any]]:
+def _load_state() -> Optional[dict[str, Any]]:
     """Return the saved instance state, or None when absent/corrupt."""
     try:
         return json.loads(state_path().read_text(encoding="utf-8"))
@@ -416,7 +406,7 @@ def _load_state() -> Optional[Dict[str, Any]]:
         return None
 
 
-def _save_state(state: Dict[str, Any]) -> None:
+def _save_state(state: dict[str, Any]) -> None:
     """Write the state file, owner-only from the moment it is created.
 
     ``os.open`` prevents a write-before-chmod window for stored secrets.
@@ -452,7 +442,7 @@ def _clear_state(instance_id: Optional[str] = None) -> None:
         pass
 
 
-def _require_state() -> Dict[str, Any]:
+def _require_state() -> dict[str, Any]:
     state = _load_state()
     if state is None:
         raise RuntimeError(
@@ -465,7 +455,7 @@ def _require_state() -> Dict[str, Any]:
     return state
 
 
-def endpoint() -> Tuple[str, str]:
+def endpoint() -> tuple[str, str]:
     """Return the OpenAI-compatible base URL and the vLLM token, from ONE state snapshot.
 
     Resolved at call time, because the IP exists only after provisioning. The
@@ -557,7 +547,7 @@ def _my_public_ip() -> str:
     ).text.strip()
 
 
-def _resolve_ami(region: str) -> Tuple[str, str]:
+def _resolve_ami(region: str) -> tuple[str, str]:
     """Return (ami_id, root_device_name) for the region's latest DL Base GPU AMI."""
     ssm = _s3.fresh_client("ssm", region)
     ami = ssm.get_parameter(Name=EC2_AMI_SSM_PARAM)["Parameter"]["Value"]
@@ -637,7 +627,7 @@ def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
     return group_id
 
 
-def _find_tagged_instance() -> Optional[Tuple[str, Dict[str, Any]]]:
+def _find_tagged_instance() -> Optional[tuple[str, dict[str, Any]]]:
     """Find a live instance tagged for this experiment across EC2_REGIONS."""
     for region in EC2_REGIONS:
         for instance in _aws.live_tagged_instances(
@@ -667,8 +657,8 @@ def _decode_user_data(raw: bytes) -> str:
 
 
 def _recover_state_from_instance(
-    region: str, instance: Dict[str, Any]
-) -> Optional[Dict[str, Any]]:
+    region: str, instance: dict[str, Any]
+) -> Optional[dict[str, Any]]:
     """Rebuild the state dict for a live instance whose state file was lost.
 
     The per-experiment secrets ride in the instance's user-data (the
@@ -693,7 +683,7 @@ def _recover_state_from_instance(
         return None
     # The env heredoc writes one NAME=value per line at column 0, ahead of the
     # embedded python scripts, so the first line of a name is the one to read.
-    env: Dict[str, str] = {}
+    env: dict[str, str] = {}
     for line in user_data.splitlines():
         key, sep, value = line.partition("=")
         if sep:
@@ -729,7 +719,7 @@ def _recover_state_from_instance(
 
 def _describe_instance(
     region: str, instance_id: str
-) -> Optional[Dict[str, Any]]:
+) -> Optional[dict[str, Any]]:
     """Return the full DescribeInstances record for one instance, or None.
 
     None covers both "never existed" and "aged out of the API"
@@ -750,7 +740,7 @@ def _describe_instance(
     return next((i for r in reservations for i in r["Instances"]), None)
 
 
-def _state_name(instance: Optional[Dict[str, Any]]) -> str:
+def _state_name(instance: Optional[dict[str, Any]]) -> str:
     """Return an instance record's EC2 ``State.Name``, or "absent" when there is no record."""
     return (instance or {}).get("State", {}).get("Name", "absent")
 
@@ -760,7 +750,7 @@ def _instance_state(region: str, instance_id: str) -> str:
     return _state_name(_describe_instance(region, instance_id))
 
 
-def _try_launch(region: str, kwargs: Dict[str, Any]) -> str:
+def _try_launch(region: str, kwargs: dict[str, Any]) -> str:
     """Call ``run_instances``, with a fallback for spot rejecting the shutdown behavior.
 
     One-time spot instances terminate on OS shutdown regardless, so asking for
@@ -828,13 +818,13 @@ def _wait_public_ip(region: str, instance_id: str) -> str:
 
 
 def _agent(
-    state: Dict[str, Any],
+    state: dict[str, Any],
     method: str,
     path: str,
-    payload: Optional[Dict[str, Any]] = None,
+    payload: Optional[dict[str, Any]] = None,
     timeout: int = 120,
     connect_retries: int = 40,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Make one authenticated control-agent call.
 
     Every call, a ``/status`` poll included, feeds the box's idle watchdog.
@@ -875,12 +865,12 @@ def _agent(
     return response.json()
 
 
-def _probe_status(state: Dict[str, Any], timeout: int) -> Dict[str, Any]:
+def _probe_status(state: dict[str, Any], timeout: int) -> dict[str, Any]:
     """Ask for ``/status`` once: retries would block ~10 min on a dead box."""
     return _agent(state, "GET", "/status", timeout=timeout, connect_retries=0)
 
 
-def _wait_agent(state: Dict[str, Any]) -> None:
+def _wait_agent(state: dict[str, Any]) -> None:
     """Wait for the control agent to answer after boot or reattach.
 
     Polls ``GET /status`` every ``_AGENT_POLL_S`` seconds; every
@@ -939,7 +929,7 @@ def _wait_agent(state: Dict[str, Any]) -> None:
     )
 
 
-def _adopt_existing(my_ip: str) -> Optional[Dict[str, Any]]:
+def _adopt_existing(my_ip: str) -> Optional[dict[str, Any]]:
     """Reuse this experiment's live instance, or return None when there is none.
 
     The state file is tried first; a missing or corrupt one is normal, and one
@@ -1010,8 +1000,8 @@ def _adopt_existing(my_ip: str) -> Optional[Dict[str, Any]]:
 
 
 def _spot_price_map(
-    region: str, instance_types: List[str]
-) -> Dict[Tuple[str, str], float]:
+    region: str, instance_types: list[str]
+) -> dict[tuple[str, str], float]:
     """Return ``{(instance_type, az): usd_per_hour}`` for ``region``, ``{}`` on failure.
 
     The newest observation wins (``describe_spot_price_history`` returns rows
@@ -1024,7 +1014,7 @@ def _spot_price_map(
             InstanceTypes=instance_types,
             ProductDescriptions=["Linux/UNIX"],
         )
-        prices: Dict[Tuple[str, str], float] = {}
+        prices: dict[tuple[str, str], float] = {}
         for row in resp.get("SpotPriceHistory", []):
             prices.setdefault(
                 (row["InstanceType"], row["AvailabilityZone"]),
@@ -1042,7 +1032,7 @@ class _RegionResources(NamedTuple):
     """What a launch needs from one region, looked up once per provision."""
 
     #: ``(subnet id, availability zone)`` pairs of the default VPC.
-    subnets: List[Tuple[str, str]]
+    subnets: list[tuple[str, str]]
     ami: str
     root_device: str
     group_id: str
@@ -1093,7 +1083,7 @@ def _run_instances_kwargs(
     iam_profile: Optional[str],
     capacity_reservation_id: Optional[str] = None,
     max_price: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Build the ``run_instances`` kwargs for one launch attempt.
 
     Pure and side-effect-free (no AWS calls). The market, the root volume's
@@ -1110,7 +1100,7 @@ def _run_instances_kwargs(
         max_price: Spot bid ceiling in USD/hour as the API's string; None omits
             ``MaxPrice``, leaving EC2's on-demand-price ceiling.
     """
-    kwargs: Dict[str, Any] = {
+    kwargs: dict[str, Any] = {
         "ImageId": resources.ami,
         "InstanceType": instance_type,
         "MinCount": 1,
@@ -1179,13 +1169,13 @@ def _run_instances_kwargs(
 
 
 def _launch_fresh(
-    instance_types: Tuple[str, ...],
-    regions: Tuple[str, ...],
+    instance_types: tuple[str, ...],
+    regions: tuple[str, ...],
     volume_gb: int,
     idle_timeout_min: int,
     max_lifetime_min: int,
     my_ip: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Launch a new instance into a capacity block or by hunting Spot capacity.
 
     The hunt is type-major: every region (and every default-VPC subnet/AZ within
@@ -1261,7 +1251,7 @@ def _launch_fresh(
         instance_type: str,
         resources: _RegionResources,
         **reservation: str,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Record a launched instance, wait for its agent, and return its state."""
         public_ip = _wait_public_ip(region, instance_id)
         state = {
@@ -1339,7 +1329,7 @@ def _launch_fresh(
     prices = {
         key: usd for table in by_region.values() for key, usd in table.items()
     }
-    type_caps: Dict[str, Optional[str]] = {}
+    type_caps: dict[str, Optional[str]] = {}
     for _type in instance_types:
         observed = sorted(
             price
@@ -1365,10 +1355,10 @@ def _launch_fresh(
                     "price, the maximum EC2 allows."
                 )
 
-    region_info: Dict[str, Optional[_RegionResources]] = (
+    region_info: dict[str, Optional[_RegionResources]] = (
         {}
     )  # cached per-region lookups
-    attempts: List[str] = []
+    attempts: list[str] = []
     for instance_type in instance_types:
         for region in regions:
             if region not in region_info:
@@ -1424,8 +1414,8 @@ def _launch_fresh(
 
 
 def provision_spot_instance(
-    instance_types: Optional[Tuple[str, ...]] = None,
-) -> Dict[str, Any]:
+    instance_types: Optional[tuple[str, ...]] = None,
+) -> dict[str, Any]:
     """Provision (or reattach to) the experiment's EC2 spot instance.
 
     Idempotent, so re-running the cell after a kernel restart is safe. Tries,
@@ -1469,14 +1459,14 @@ def provision_spot_instance(
     return _launch_fresh(**launch_settings, my_ip=my_ip)
 
 
-def _wait_model_ready(state: Dict[str, Any], model: str) -> None:
+def _wait_model_ready(state: dict[str, Any], model: str) -> None:
     """Poll the agent until vLLM answers /health for ``model``.
 
     First-time serves are dominated by the checkpoint download (hundreds of
     GB); cached swaps take minutes. After ``EC2_SERVE_TIMEOUT_MIN`` the error
     reports the last polled ``container`` state and ``log_tail``.
     """
-    last_status: Dict[str, Any] = {}
+    last_status: dict[str, Any] = {}
     consec_failures = 0
 
     def check() -> Optional[bool]:
@@ -1595,7 +1585,7 @@ class CaptureSettings:
                 )
 
     def apply(
-        self, payload: Dict[str, Any], context_overridden: bool = False
+        self, payload: dict[str, Any], context_overridden: bool = False
     ) -> None:
         """Turn a generation ``/serve`` payload into a capture one, in place.
 
@@ -1754,7 +1744,7 @@ def serve_model(
     model: str,
     spec: Optional[Mapping[str, Any]],
     heads: Optional[int],
-    list_models: Callable[[], List[str]],
+    list_models: Callable[[], list[str]],
     *,
     capture: Optional[Mapping[str, Any]] = None,
     max_model_len: Optional[int] = None,
@@ -1934,14 +1924,14 @@ def serve_model(
         logging.info(f"serve_model: leaving {model!r} serving (no teardown).")
 
 
-def agent_status() -> Dict[str, Any]:
+def agent_status() -> dict[str, Any]:
     """Return the control agent's view: container state, health, recent docker logs."""
     return _agent(_require_state(), "GET", "/status")
 
 
 def attn_start(
-    state: Dict[str, Any], payload: Dict[str, Any]
-) -> Dict[str, Any]:
+    state: dict[str, Any], payload: dict[str, Any]
+) -> dict[str, Any]:
     """Hand the box one batch of attention-capture jobs; return the agent's reply.
 
     ``/attn`` answers as soon as the background trigger loop starts, so a reply
@@ -1961,7 +1951,7 @@ def attn_start(
     return _agent(state, "POST", "/attn", payload, timeout=600)
 
 
-def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
+def attn_status(state: dict[str, Any]) -> dict[str, Any]:
     """Return the ``attn`` block of the box's ``/status``, or ``{}`` when absent.
 
     A long capture must poll well inside the idle window (see ``_agent``), or
@@ -1979,7 +1969,7 @@ def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
     return attn_full_status(state).get("attn") or {}
 
 
-def attn_full_status(state: Dict[str, Any]) -> Dict[str, Any]:
+def attn_full_status(state: dict[str, Any]) -> dict[str, Any]:
     """Return the agent's complete ``/status`` reply, not only its ``attn`` block.
 
     After a capture batch the caller reads ``healthy`` and ``container`` to

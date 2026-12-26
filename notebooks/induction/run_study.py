@@ -23,9 +23,10 @@ Replacing these knobs with a config file logged per replication is issue #62.
 import logging
 import os
 import string
+from collections.abc import Mapping
 from math import ceil
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Optional
 
 from dotenv import load_dotenv
 

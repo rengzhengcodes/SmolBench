@@ -7,7 +7,7 @@ are resolved per request. Inference is pure HTTP and needs no AWS SDK.
 
 import functools
 import os
-from typing import Callable, List, Tuple
+from collections.abc import Callable
 
 from smolbench.hosting import lifecycle
 from smolbench.serving.client import ChatClient, model_ids
@@ -24,7 +24,7 @@ def get_model_context_length(model: str) -> int:
     return spec.get("max_model_len", lifecycle.EC2_CONTEXT_LENGTH)
 
 
-def list_models(model: str = "") -> List[str]:
+def list_models(model: str = "") -> list[str]:
     """Return the ``data[].id`` values from vLLM's ``GET /v1/models``.
 
     Args:
@@ -33,7 +33,7 @@ def list_models(model: str = "") -> List[str]:
     return model_ids(*lifecycle.endpoint())
 
 
-def _connection(model: str) -> Tuple[str, str]:
+def _connection(model: str) -> tuple[str, str]:
     """Return the chat-completions URL and vLLM token from one state snapshot.
 
     ``ChatClient.connection`` calls this once per request attempt, so a spot

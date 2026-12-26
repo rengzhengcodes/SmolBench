@@ -12,9 +12,10 @@ import logging
 import os
 import subprocess
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Mapping, Optional, Sequence
+from typing import Any, ClassVar, Optional
 
 from smolbench.hosting.fleet import policy
 from smolbench.hosting.fleet.jobs import Job

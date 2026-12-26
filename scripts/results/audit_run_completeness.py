@@ -6,7 +6,8 @@ Exits 1 for an empty grid or any missing or unexpected seed.
 
 import logging
 import pathlib
-from typing import Optional, Sequence
+from collections.abc import Sequence
+from typing import Optional
 
 from dotenv import load_dotenv
 

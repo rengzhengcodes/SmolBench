@@ -7,8 +7,7 @@ Deleting local state cannot stop billing, because the provider recovers boxes fr
 only termination reclaims them.
 """
 
-from typing import Sequence
-
+from collections.abc import Sequence
 from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.serving import provider
 

@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Optional
 
 from smolbench.io.figures import interval_grid_figure, use_agg
 from smolbench.experiments.run_config import RunModel, run_from_argv
@@ -33,20 +33,20 @@ RESULTS_DIR = _HERE / "results"
 FIGURES_DIR = _HERE / "figures"
 
 #: Roster key, display name and the layers its entropy is averaged over.
-MODELS: Tuple[Tuple[str, str, str], ...] = (
+MODELS: tuple[tuple[str, str, str], ...] = (
     ("gemma-4-31b", "Gemma4 31B-it", "global"),
     ("nemotron-3-super-120b-a12b", "Nemotron3 Super-120B", "all"),
     ("deepseek-v3.1", "Deepseek V3.1", "all"),
 )
 #: Condition label and its arm in each study, in plotting order.
-CONDITIONS: Tuple[Tuple[str, str, str], ...] = (
+CONDITIONS: tuple[tuple[str, str, str], ...] = (
     ("high density", "intens", "lem"),
     ("high density\n+ irrelevant", "noise_intens", "pad"),
     ("high density\n+ related", "related_intens", "tjunk"),
     ("low density", "extens", "both"),
 )
 #: Study key in the interval files, row title and index of its arm in ``CONDITIONS``.
-STUDIES: Tuple[Tuple[str, str, int], ...] = (
+STUDIES: tuple[tuple[str, str, int], ...] = (
     ("induction", "Induction", 1),
     ("horn", "Deduction", 2),
 )
@@ -60,7 +60,7 @@ class PlotRun(RunModel):
     recompute: bool = False
 
 
-def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
+def recompute(models: tuple[tuple[str, str, str], ...] = MODELS) -> None:
     """Bootstrap intervals from the capture mirror and write one JSON file per model.
 
     Reads results/attention-v2 via attention_replay.read_entropy_table and writes
@@ -70,7 +70,7 @@ def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
 
     for key, _name, layers in models:
         table = ar.read_entropy_table(key, RESULTS_DIR / ar.CAPTURE_FOLDER)
-        out: Dict[str, Dict[str, object]] = {}
+        out: dict[str, dict[str, object]] = {}
         for (study, arm), stats in table.items():
             mean, lower, upper, n, n_seeds = ar.entropy_ci(
                 stats, layers=layers, n_boot=N_BOOT, seed=0
@@ -89,7 +89,7 @@ def recompute(models: Tuple[Tuple[str, str, str], ...] = MODELS) -> None:
         print(f"wrote {path}")
 
 
-def load_intervals(key: str) -> Dict[str, Dict[str, float]]:
+def load_intervals(key: str) -> dict[str, dict[str, float]]:
     """Return the stored intervals of one model, keyed by <study>/<arm>.
 
     Raises:
@@ -101,7 +101,7 @@ def load_intervals(key: str) -> Dict[str, Dict[str, float]]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
+def plot(out_dir: Path = FIGURES_DIR) -> list[Path]:
     """Draw entropy_ci.pdf and entropy_ci.png under out_dir and return their paths."""
     use_agg()
     intervals = [load_intervals(key) for key, _name, _layers in MODELS]
@@ -129,7 +129,7 @@ def plot(out_dir: Path = FIGURES_DIR) -> List[Path]:
     )
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
     """Run the plot that ``[<config.yaml> [<run-name>]]`` describes and return the exit status."""
     if run_from_argv(PlotRun, argv).recompute:
         recompute()

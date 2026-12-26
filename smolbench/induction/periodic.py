@@ -9,18 +9,11 @@ import functools
 import itertools
 import random
 import string
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from math import gcd, lcm
 from types import MappingProxyType
-from typing import (
-    Any,
-    Callable,
-    Collection,
-    Iterable,
-    Iterator,
-    Mapping,
-    Optional,
-)
+from typing import Any, Optional
 
 import numpy as np
 

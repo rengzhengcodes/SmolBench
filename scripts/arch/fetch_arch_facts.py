@@ -10,9 +10,10 @@ prior audit files.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Optional
 
 # Use the documented API to resolve revision pins to commit SHAs.
 from huggingface_hub import HfApi, hf_hub_download
@@ -32,7 +33,7 @@ _FACTS_PATH = _HERE / "arch_facts.json"
 _FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "roster_configs.json"
 
 #: Section of a ``derived`` record -> the config keys it holds.
-_SECTIONS: Dict[str, Tuple[str, ...]] = {
+_SECTIONS: dict[str, tuple[str, ...]] = {
     "shape": (
         "model_type",
         "num_hidden_layers",
@@ -183,7 +184,7 @@ _IGNORED_KEYS = frozenset(
 
 def _fetch(
     repo: str, filename: str, revision: str
-) -> Tuple[Optional[Any], Optional[str], Optional[str]]:
+) -> tuple[Optional[Any], Optional[str], Optional[str]]:
     """Fetch one JSON file from a Hugging Face repo at a pinned revision.
 
     Acts as the named seam offline tests patch so ``collect`` never calls
@@ -227,7 +228,7 @@ def _fetch(
     return payload, resolved_revision, None
 
 
-def _hoist(config: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+def _hoist(config: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Hoist a multimodal wrapper's ``text_config`` up with any sibling towers.
 
     Serves ``text_config`` for wrappers because the study uses
@@ -251,9 +252,9 @@ def _hoist(config: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     return {**hoisted, **outer}, siblings
 
 
-def _classify(config: Dict[str, Any]) -> Dict[str, Any]:
+def _classify(config: dict[str, Any]) -> dict[str, Any]:
     """Group a hoisted config's keys by ``_SECTIONS``; unknown keys go to ``unclassified``."""
-    classified: Dict[str, Any] = {
+    classified: dict[str, Any] = {
         section: {key: config[key] for key in keys if key in config}
         for section, keys in _SECTIONS.items()
     }
@@ -267,7 +268,7 @@ def _classify(config: Dict[str, Any]) -> Dict[str, Any]:
     return classified
 
 
-def spec_revision(spec: Dict[str, Any]) -> str:
+def spec_revision(spec: dict[str, Any]) -> str:
     """Return the commit SHA a deploy spec pins with ``--revision``.
 
     Rejects missing pins rather than auditing the moving ``main`` branch.
@@ -293,11 +294,11 @@ def spec_revision(spec: Dict[str, Any]) -> str:
 
 
 _FetchFn = Callable[
-    [str, str, str], Tuple[Optional[Any], Optional[str], Optional[str]]
+    [str, str, str], tuple[Optional[Any], Optional[str], Optional[str]]
 ]
 
 
-def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
+def collect(*, fetch: Optional[_FetchFn] = None) -> dict[str, Any]:
     """Fetch every roster rung and build raw and normalized records.
 
     Returns:
@@ -308,8 +309,8 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
         key: spec for key, spec in EC2_DEPLOY_SPECS.items() if key != _SMOKE_KEY
     }
     fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    raw: Dict[str, Any] = {}
-    facts: Dict[str, Any] = {}
+    raw: dict[str, Any] = {}
+    facts: dict[str, Any] = {}
 
     for spec_key in sorted(roster):
         spec = roster[spec_key]
@@ -359,7 +360,7 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> Dict[str, Any]:
     return {"fetched_at": fetched_at, "raw": raw, "facts": facts}
 
 
-def cross_check(facts: Dict[str, Any]) -> List[str]:
+def cross_check(facts: dict[str, Any]) -> list[str]:
     """Check fixture agreement and pinned-vs-resolved revision equality.
 
     Compares the four fields shared with the fixture; a mismatch means the
@@ -372,7 +373,7 @@ def cross_check(facts: Dict[str, Any]) -> List[str]:
     Raises:
         KeyError: If a fixture row lacks one of the four fields.
     """
-    problems: List[str] = []
+    problems: list[str] = []
 
     if not _FIXTURE_PATH.exists():
         problems.append(f"fixture missing: {_FIXTURE_PATH}")

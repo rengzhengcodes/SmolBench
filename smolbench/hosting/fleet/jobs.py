@@ -5,9 +5,10 @@ The caller builds every value, so the fleet runs a job without knowing what it c
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Optional
 
 from smolbench.common.paths import repo_root
 

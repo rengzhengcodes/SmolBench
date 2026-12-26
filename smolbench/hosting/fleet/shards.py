@@ -10,9 +10,10 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Mapping, Optional, Sequence
+from typing import Any, ClassVar, Optional
 
 from smolbench.hosting import aws as _aws
 from smolbench.hosting.fleet.jobs import REPO_ROOT, ShardJob

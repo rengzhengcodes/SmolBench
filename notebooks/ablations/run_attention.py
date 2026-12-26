@@ -42,8 +42,9 @@ import dataclasses
 import json
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Annotated, Literal, Optional
 
 from pydantic import AfterValidator, Field, PositiveInt, model_validator
 
@@ -55,7 +56,7 @@ _HERE = Path(__file__).resolve().parent
 #: instance without it fetches the checkpoint anonymously from the hub and its workers
 #: failed that way); 240 minutes is the provider's lifetime backstop, matching an AWS
 #: session, instead of its 24-hour default.
-PROVIDER_ENV_DEFAULTS: Dict[str, str] = {
+PROVIDER_ENV_DEFAULTS: dict[str, str] = {
     "EC2_S3_MODEL_CACHE": "s3://smolbench-model-cache-414266451290/hf",
     "EC2_S3_CACHE_REGION": "us-west-2",
     "EC2_MAX_LIFETIME_MIN": "240",
@@ -87,7 +88,7 @@ EXIT_SHUTDOWN_FAILED: int = 4
 _LIST_LIMIT: int = 10
 
 
-def default_locations(smoke: bool) -> Tuple[Path, str]:
+def default_locations(smoke: bool) -> tuple[Path, str]:
     """Return the default (results root, S3 destination), as the notebook does.
 
     Args:
@@ -102,7 +103,7 @@ def default_locations(smoke: bool) -> Tuple[Path, str]:
     return results_dir / "induction", f"{s3_root}/{ar.CAPTURE_FOLDER}"
 
 
-def _expand_job_ids(raw: List[str]) -> List[str]:
+def _expand_job_ids(raw: list[str]) -> list[str]:
     """Expand the ``@file`` items of ``job_ids`` into the ids they list.
 
     Returns:
@@ -112,7 +113,7 @@ def _expand_job_ids(raw: List[str]) -> List[str]:
     Raises:
         ValueError: If a ``@file`` cannot be read or no id is selected.
     """
-    ids: List[str] = []
+    ids: list[str] = []
     for item in raw:
         if not item.startswith("@"):
             ids.append(item)
@@ -128,7 +129,7 @@ def _expand_job_ids(raw: List[str]) -> List[str]:
 
 
 #: One or more names.
-_Names = Annotated[List[str], Field(min_length=1)]
+_Names = Annotated[list[str], Field(min_length=1)]
 #: The keys that set up a capture serve, so an audit refuses them.
 _SERVE_KEYS = (
     "fill",
@@ -160,7 +161,7 @@ class AttentionRun(RunModel):
     #: Only these seeds, e.g. ``0-9`` or ``0,2,5-7`` (default: every seed).
     seeds: Optional[Seeds] = None
     #: Only these job ids; ``"@file"`` reads one id per line (default: every planned job).
-    job_ids: Optional[Annotated[List[str], AfterValidator(_expand_job_ids)]] = (
+    job_ids: Optional[Annotated[list[str], AfterValidator(_expand_job_ids)]] = (
         None
     )
     #: Horn only: these arms (default: every arm).
@@ -241,7 +242,7 @@ def _print_plan(
     model: str,
     results_root: Path,
     s3_uri: str,
-    serve: Dict[str, object],
+    serve: dict[str, object],
     **kwargs: object,
 ) -> None:
     """Print the offline plan, its errors, and the serve settings without building an AWS client.
@@ -354,7 +355,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     report_dir = args.report_dir or results_root.parent
 
     # The keys carry the drivers' own keyword names, so each call is a list of names.
-    def options(*names: str) -> Dict[str, object]:
+    def options(*names: str) -> dict[str, object]:
         return {name: getattr(args, name) for name in names}
 
     # Keywords shared by plan, replay and audit.

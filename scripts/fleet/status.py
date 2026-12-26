@@ -6,8 +6,7 @@ The listing takes no parameters: ``[fleet]`` in ``study_config.toml`` sets its r
 prefix. ``configs/status.yaml`` holds the one possible run.
 """
 
-from typing import Sequence
-
+from collections.abc import Sequence
 from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.serving import provider
 

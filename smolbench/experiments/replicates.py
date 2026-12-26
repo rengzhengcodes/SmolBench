@@ -5,17 +5,10 @@ Pool a seed's arms to saturate the GPU while preserving their result order.
 
 import functools
 import logging
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import (
-    AbstractSet,
-    Callable,
-    Dict,
-    Iterator,
-    Mapping,
-    Optional,
-    Sequence,
-)
+from typing import AbstractSet, Optional
 
 from smolbench.common import Marks, Quiz
 from smolbench.io import results_store
@@ -38,7 +31,7 @@ class ReplicateHarness:
     #: Model names mapped to result-directory tags.
     archetype_tags: Mapping[str, str]
     #: Quiz factory; model-specific padding changes prompts.
-    make_quizzes: Callable[[int, str], Dict[str, Quiz]]
+    make_quizzes: Callable[[int, str], dict[str, Quiz]]
     #: Replicate seeds; each doubles as the per-request decoding seed.
     seeds: Sequence[int]
     #: Required information types in serialization order.
@@ -103,7 +96,7 @@ class ReplicateHarness:
             if not outstanding:
                 continue
             reason = f"force_seeds: re-collecting seed={seed}"
-            retiring: Dict[str, list] = {}
+            retiring: dict[str, list] = {}
             if seed in forced:
                 for info in outstanding:
                     addr = ReplicateAddress(

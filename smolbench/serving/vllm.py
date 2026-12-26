@@ -6,7 +6,7 @@ and ``hosting/instances.py`` holds the GPU table.
 """
 
 from collections.abc import Mapping
-from typing import Any, Dict, List, Optional, Required, Tuple, TypedDict
+from typing import Any, Optional, Required, TypedDict
 
 from smolbench.hosting import instances
 
@@ -32,7 +32,7 @@ class DeploySpec(TypedDict, total=False):
     #: Extra CLI flags appended verbatim to the ``docker run``
     #: vLLM command (e.g. ``["--trust-remote-code"]``, ``["--reasoning-parser",
     #: "qwen3"]``); read via ``spec.get("vllm_args", [])``.
-    vllm_args: List[str]
+    vllm_args: list[str]
     #: A system prompt the provider layer injects ahead of every
     #: user prompt for this model (e.g. Nemotron-Ultra's "detailed thinking on"
     #: CoT toggle); read via ``spec.get("system_prompt")``. Uniquely, it has no
@@ -94,7 +94,7 @@ MINISTRAL_THINK_SYSTEM: str = (
 #: flags were never attributed individually: relax any one of them only
 #: after re-certifying with a byte-agreement probe.
 #: Prefix caching stays off because it is a source of nondeterminism.
-DETERMINISM_ARGS: List[str] = [
+DETERMINISM_ARGS: list[str] = [
     "--no-enable-prefix-caching",
     "--max-num-seqs",
     "1",
@@ -176,7 +176,7 @@ _DSV4 = (
 
 #: One row per model: key, ``num_attention_heads`` from the checkpoint's
 #: config.json (None: `derive_tp` uses the spec's static ``tp``), deploy spec.
-_ROSTER: Tuple[Tuple[str, Optional[int], DeploySpec], ...] = (
+_ROSTER: tuple[tuple[str, Optional[int], DeploySpec], ...] = (
     # Smoke-test entry: exercises the full lifecycle on a cheap single-GPU
     # spot instance (g6.2xlarge / g5.2xlarge) for well under a dollar. 32768
     # is the checkpoint's native window.
@@ -260,10 +260,10 @@ _ROSTER: Tuple[Tuple[str, Optional[int], DeploySpec], ...] = (
         *_DSV4, "--gpu-memory-utilization", "0.93")),
 )
 # fmt: on
-EC2_DEPLOY_SPECS: Dict[str, DeploySpec] = {
+EC2_DEPLOY_SPECS: dict[str, DeploySpec] = {
     key: spec for key, _, spec in _ROSTER
 }
-MODEL_ATTENTION_HEADS: Dict[str, int] = {
+MODEL_ATTENTION_HEADS: dict[str, int] = {
     key: heads for key, heads, _ in _ROSTER if heads
 }
 

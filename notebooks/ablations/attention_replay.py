@@ -87,24 +87,12 @@ import signal
 import sys
 import threading
 from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import (
-    Any,
-    Callable,
-    Dict,
-    FrozenSet,
-    Iterable,
-    Iterator,
-    List,
-    Mapping,
-    Optional,
-    Sequence,
-    Tuple,
-    Union,
-)
+from typing import Any, Optional, Union
 
 import numpy as np
 
@@ -129,7 +117,7 @@ CAPTURE_FOLDER: str = "attention-v2"
 #: Default destination of the captures: bucket plus key prefix.
 DEFAULT_S3_URI: str = f"s3://{BUCKET}/bedrock-trio/{CAPTURE_FOLDER}"
 #: The induction arms replayed; the same arms the collection ran.
-ARMS: Tuple[str, ...] = tuple(bt.INDUCTION_ARMS)
+ARMS: tuple[str, ...] = tuple(bt.INDUCTION_ARMS)
 #: Folder that holds ``induction/<model>/seed=<s>/<arm>--<stamp>.yaml``; this is
 #: the convention of ``smolbench.induction.repro`` (its ``data`` argument).
 DEFAULT_RESULTS_ROOT: Path = bt.RESULTS_DIR / "induction"
@@ -142,7 +130,7 @@ STATE_DIR: Path = _HERE / "attention_state"
 EC2_TAG: str = "smolbench-rebuttal-attention"
 
 #: Spot instance types hunted per model, in preference order.
-INSTANCE_TYPES: Dict[str, Tuple[str, ...]] = {
+INSTANCE_TYPES: dict[str, tuple[str, ...]] = {
     # ~62 GB of BF16 weights: any 8-GPU H100 or H200 box holds them with room for
     # the un-chunked 131072-token prefill and the plugin's float32 chunks.
     "gemma-4-31b": ("p5.48xlarge", "p5e.48xlarge"),
@@ -157,7 +145,7 @@ INSTANCE_TYPES: Dict[str, Tuple[str, ...]] = {
 #: ``replay_model`` refuses them (``ServeUnverified``) unless told otherwise.
 #: They can still be planned, and they are capture-supported: the plugin wraps
 #: vLLM's ``Attention.forward`` and its multi-head latent attention (MLA) path.
-SERVE_UNVERIFIED: Dict[str, str] = {
+SERVE_UNVERIFIED: dict[str, str] = {
     "deepseek-v3.1": (
         "on 2026-09-19, on the vLLM image pinned as EC2_VLLM_IMAGE in the EC2 provider "
         "(digest sha256:26354b5e...), this model died at engine start on every attempt with "
@@ -171,7 +159,7 @@ SERVE_UNVERIFIED: Dict[str, str] = {
 #: Context length to serve per model for capture, overriding the spec's
 #: ``max_model_len``. DeepSeek-V3.1: vLLM's startup memory-profiling run at the full
 #: 131072 tokens under eager mode is unmeasured, so capture uses a shorter context.
-CAPTURE_MAX_MODEL_LEN: Dict[str, int] = {"deepseek-v3.1": 49152}
+CAPTURE_MAX_MODEL_LEN: dict[str, int] = {"deepseek-v3.1": 49152}
 
 
 def capture_max_model_len(
@@ -217,7 +205,7 @@ def capture_max_model_len(
 #: text, so it is frozen; the functions that apply an item state its details. One effect of item 7
 #: that it leaves out: the rule takes the longest run, so a longer whitespace run elsewhere in the
 #: query is labelled instead of the pad.
-APPROXIMATIONS: Tuple[str, ...] = (
+APPROXIMATIONS: tuple[str, ...] = (
     "1. token ids are re-encoded from stored text; the sampler's own token split is unknown",
     "2. prompt rendered from the pinned repository template by a re-implementation of the HF "
     "rendering environment; the hosted service's template, system prompt and date are unknown",
@@ -305,7 +293,7 @@ MAX_GATE_TOL: float = 0.05
 PLUGIN_DEFAULT_GATE_TOL: float = 0.03
 #: Capture modes of the induction replay, ``mass`` first (the default). A subset of
 #: ``attention.CAPTURE_MODES``: ``rows`` has no key classes, so this replay never uses it.
-MODES: Tuple[str, ...] = ("mass", "summary")
+MODES: tuple[str, ...] = ("mass", "summary")
 #: Capture versions the audit accepts for each mode; a run requires the one in
 #: ``attention.CAPTURE_VERSIONS``. No version is in both rows, so an audit of one
 #: kind can never certify the other. Mass: 1 has no ``prompt_entropy`` and no
@@ -340,7 +328,7 @@ _BY_CLASS_IDENTITY_ATOL_PER_ROW: float = 1e-6
 
 
 #: The two studies this driver replays; ``"induction"`` is the default of every entry point.
-STUDIES: Tuple[str, ...] = ("induction", "horn")
+STUDIES: tuple[str, ...] = ("induction", "horn")
 
 
 def _check_study(study: str) -> str:
@@ -432,7 +420,7 @@ class ReasoningFormat:
     """
 
     #: Chat-template variables that switch thinking on (e.g. ``{"enable_thinking": True}``).
-    template_kwargs: Dict[str, Any]
+    template_kwargs: dict[str, Any]
     #: Text that opens the thinking block.
     think_open: str
     #: Text that closes the thinking block.
@@ -440,12 +428,12 @@ class ReasoningFormat:
     #: Text that ends the assistant turn.
     end_of_turn: str
     #: Strings the rendered generation prompt must contain when thinking is on.
-    prompt_markers: Tuple[str, ...] = ()
+    prompt_markers: tuple[str, ...] = ()
 
 
 #: Thinking delimiters per roster key. See ``check_reasoning_format`` for how
 #: each is validated.
-REASONING_FORMATS: Dict[str, ReasoningFormat] = {
+REASONING_FORMATS: dict[str, ReasoningFormat] = {
     "deepseek-v3.1": ReasoningFormat(
         template_kwargs={"thinking": True},
         think_open="<think>",
@@ -494,7 +482,7 @@ def check_reasoning_format(
             single vocabulary entry, or a marker is absent from `prompt_text`. Lists all failures.
     """
     fmt = _reasoning_format(model)
-    failures: List[str] = []
+    failures: list[str] = []
 
     # Phase 1: special-token delimiters must be single vocabulary entries.
     for name in ("think_open", "think_close", "end_of_turn"):
@@ -557,7 +545,7 @@ class ChatTemplate:
             value: Any,
             ensure_ascii: bool = False,
             indent: Optional[int] = None,
-            separators: Optional[Tuple[str, str]] = None,
+            separators: Optional[tuple[str, str]] = None,
             sort_keys: bool = False,
         ) -> str:
             return json.dumps(
@@ -610,7 +598,7 @@ class ChatTemplate:
         )
 
 
-def _spec_repo_revision(model: str) -> Tuple[Dict[str, Any], str, str]:
+def _spec_repo_revision(model: str) -> tuple[dict[str, Any], str, str]:
     """Return ``(deploy spec, tokenizer repo, pinned revision)`` for `model`.
 
     Matches ``tokenization.for_model``: the pinned revision applies only when the tokenizer comes
@@ -772,7 +760,7 @@ def load_chat_template(
     )
 
 
-def load_model_config(model: str) -> Tuple[Dict[str, Any], str]:
+def load_model_config(model: str) -> tuple[dict[str, Any], str]:
     """Return ``(config.json dict, source description)`` for `model`.
 
     Uses the vendored entry in ``scripts/arch/arch_configs_raw.json`` first when its ``revision``
@@ -811,7 +799,7 @@ def load_model_config(model: str) -> Tuple[Dict[str, Any], str]:
     return config, f"downloaded config.json of {repo}@{revision}"
 
 
-def attention_shape(config: Mapping[str, Any]) -> Tuple[int, int]:
+def attention_shape(config: Mapping[str, Any]) -> tuple[int, int]:
     """Return ``(n_attention_layers, n_heads)`` for a model config.
 
     Reads ``text_config`` when present (multimodal configs), else `config` itself. Heads come from
@@ -861,22 +849,22 @@ class Rebuilt:
     """A mark's rebuilt token sequence and key classes."""
 
     #: Token ids of the rendered generation prompt.
-    prompt_ids: Tuple[int, ...]
+    prompt_ids: tuple[int, ...]
     #: Token ids of reasoning, delimiters, response and end-of-turn.
-    completion_ids: Tuple[int, ...]
+    completion_ids: tuple[int, ...]
     #: Key class per token of ``prompt + completion`` (see ``attention.token_classes``).
-    classes: Tuple[int, ...]
+    classes: tuple[int, ...]
     #: The rendered prompt.
     prompt_text: str
     #: The rebuilt completion text.
     completion_text: str
     #: Places where this mark's rebuild needed a judgement.
-    notes: Tuple[str, ...]
+    notes: tuple[str, ...]
 
 
 def _range_in_prompt(
-    span: Tuple[int, int], query: str, located: str, q_start: int
-) -> Tuple[int, int]:
+    span: tuple[int, int], query: str, located: str, q_start: int
+) -> tuple[int, int]:
     """Shift a pad range of `query` to prompt coordinates.
 
     Raises:
@@ -894,13 +882,13 @@ def _range_in_prompt(
 
 
 def _pad_span_in_pieces(
-    offsets: Sequence[Tuple[int, int]],
+    offsets: Sequence[tuple[int, int]],
     pieces: Sequence[str],
-    pad_query_span: Tuple[int, int],
+    pad_query_span: tuple[int, int],
     query: str,
     located: str,
     q_start: int,
-) -> Tuple[Tuple[int, int], int]:
+) -> tuple[tuple[int, int], int]:
     """Map a pad range of the query to ``token_classes`` coordinates and count straddlers.
 
     ``rebuild_sequence`` blanks pieces outside the query, so the concatenated pieces start at the
@@ -947,13 +935,13 @@ def _pad_span_in_pieces(
 
 
 def _pad_spans_in_pieces(
-    offsets: Sequence[Tuple[int, int]],
+    offsets: Sequence[tuple[int, int]],
     pieces: Sequence[str],
-    pad_query_spans: Sequence[Tuple[int, int]],
+    pad_query_spans: Sequence[tuple[int, int]],
     query: str,
     located: str,
     q_start: int,
-) -> Tuple[List[Tuple[int, int]], FrozenSet[int], int]:
+) -> tuple[list[tuple[int, int]], frozenset[int], int]:
     """Map several query pad ranges to ``token_classes`` coordinates without requiring tiling.
 
     Membership is decided per token in prompt coordinates (a token with a non-empty piece whose
@@ -987,7 +975,7 @@ def _pad_spans_in_pieces(
         q_start + len(located),
     )
 
-    members: List[int] = []
+    members: list[int] = []
     straddling = 0
     cursor = (
         0  # first range that can still hold a token (tokens come in text order)
@@ -1014,7 +1002,7 @@ def _pad_spans_in_pieces(
     cum = [0]
     for piece in pieces:
         cum.append(cum[-1] + len(piece))
-    piece_spans: List[Tuple[int, int]] = []
+    piece_spans: list[tuple[int, int]] = []
     run_start: Optional[int] = None
     for pos, index in enumerate(members):
         if run_start is None:
@@ -1033,9 +1021,9 @@ def rebuild_sequence(
     tokenizer: Any,
     template: Any,
     fmt: ReasoningFormat,
-    pad_query_span: Optional[Tuple[int, int]] = None,
+    pad_query_span: Optional[tuple[int, int]] = None,
     system: Optional[str] = None,
-    pad_query_spans: Optional[Sequence[Tuple[int, int]]] = None,
+    pad_query_spans: Optional[Sequence[tuple[int, int]]] = None,
     label_answer: bool = False,
 ) -> Rebuilt:
     """Rebuild one mark's prompt ids, completion ids and key classes from stored text.
@@ -1093,7 +1081,7 @@ def rebuild_sequence(
             tokens differ from the union members for `pad_query_spans`.
         AssertionError: When the tokenizer returns a different number of offsets than ids.
     """
-    notes: List[str] = []
+    notes: list[str] = []
     if pad_query_span is not None and not 0 <= pad_query_span[
         0
     ] <= pad_query_span[1] <= len(query):
@@ -1112,7 +1100,7 @@ def rebuild_sequence(
                 )
 
     # Phase 1: render the prompt and locate the query in it.
-    messages: List[Dict[str, str]] = [{"role": "user", "content": query}]
+    messages: list[dict[str, str]] = [{"role": "user", "content": query}]
     if system is not None:
         messages.insert(0, {"role": "system", "content": system})
     prompt_text = template.render(
@@ -1217,7 +1205,7 @@ def rebuild_sequence(
         prompt_text[start:end] if start < q_end and end > q_start else ""
         for start, end in offsets
     ]
-    pad_span: Optional[Tuple[int, int]] = None
+    pad_span: Optional[tuple[int, int]] = None
     n_straddle = 0
     if pad_query_spans is not None:
         piece_spans, members, n_straddle = _pad_spans_in_pieces(
@@ -1309,7 +1297,7 @@ class Run:
     rung: str = ""
 
 
-def find_runs(results_root: Path, model: str) -> List[Run]:
+def find_runs(results_root: Path, model: str) -> list[Run]:
     """Return the run that counts for every seed and arm of `model`.
 
     Under ``<results_root>/induction/<model>/seed=<s>/``, chooses the earliest-stamped file
@@ -1345,7 +1333,7 @@ def find_runs(results_root: Path, model: str) -> List[Run]:
 
 def _int_set(
     values: Optional[Sequence[int]], name: str
-) -> Optional[FrozenSet[int]]:
+) -> Optional[frozenset[int]]:
     """Return `values` as a frozen set, or ``None`` (select all) when `values` is ``None``.
 
     Preserves empty sequences as an empty set (select nothing). Rejects strings and bools so
@@ -1399,11 +1387,11 @@ class PlannedJob:
     #: Induction: the mark's index in its run. Deduction: the row's 0-based line index in the
     #: rows file.
     mark_index: int
-    notes: Tuple[str, ...]
+    notes: tuple[str, ...]
     #: Induction: always ``None``: the stored marks carry no token counts, so the rebuilt
     #: length cannot be compared with the hosted service's (approximation 10). Deduction:
     #: ``{"prompt_tokens": ..., "completion_tokens": ...}`` as the service counted them.
-    bedrock_token_counts: Optional[Dict[str, int]] = None
+    bedrock_token_counts: Optional[dict[str, int]] = None
     #: Deduction only: the cell's theory seed.
     seed: Optional[int] = None
     #: Deduction only: the cell's replicate number.
@@ -1456,7 +1444,7 @@ EXTENS_ARM: str = "extens"
 
 def _related_pad_span(
     intens_query: str, related_query: str, arm: str = RELATED_ARM
-) -> Tuple[int, int]:
+) -> tuple[int, int]:
     """Return the range a query adds after the rules, by comparison with its ``intens`` query.
 
     Both arms located this way match the ``intens`` query up to the end of the real rule lines
@@ -1502,7 +1490,7 @@ def _related_pad_span(
 
 def _extens_listing_span(
     intens_query: str, extens_query: str
-) -> Tuple[int, int]:
+) -> tuple[int, int]:
     """Return the range of the position listing in an ``extens`` query (the class-1 lines).
 
     An ``extens`` prompt places the listing between the ``intens`` rules and the question
@@ -1536,15 +1524,15 @@ class _Built:
     """The runs or cells one model's plan covers, and what rebuilding them gave."""
 
     #: Induction: the stored result files. Deduction: the ``<rung>/<arm>`` folders with a selected cell.
-    runs: List[Run] = field(default_factory=list)
+    runs: list[Run] = field(default_factory=list)
     #: The arms of the plan, in plan order (deduction: see ``_horn_arm_order``).
-    arm_order: List[str] = field(default_factory=list)
+    arm_order: list[str] = field(default_factory=list)
     #: Induction: marks read. Deduction: cells selected (planned plus errored).
     marks: int = 0
     unreasoned: int = 0
-    planned: List[PlannedJob] = field(default_factory=list)
+    planned: list[PlannedJob] = field(default_factory=list)
     #: Plan errors; for deduction the file- and line-level ones come first.
-    errors: List[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
     #: arm -> the number of plan errors of that arm's marks or cells.
     errors_by_arm: Counter[str] = field(default_factory=Counter)
     #: The transcripts to rebuild. Deduction: in plan order: rung (natural order), arm
@@ -1569,7 +1557,7 @@ def _horn_name_ok(name: Any) -> bool:
     )
 
 
-def _natural_key(text: str) -> List[Union[int, str]]:
+def _natural_key(text: str) -> list[Union[int, str]]:
     """Return a sort key that orders ``m20`` before ``m64`` before ``m128`` (digit runs as numbers).
 
     Even positions are strings and odd ones integers for every input, so two keys always
@@ -1582,7 +1570,7 @@ def _natural_key(text: str) -> List[Union[int, str]]:
 
 def _horn_arm_order(
     seen: Iterable[str], wanted: Optional[Sequence[str]]
-) -> List[str]:
+) -> list[str]:
     """Return the arms of a deduction plan, in plan order.
 
     With an ``arms`` filter: its order, every arm present (also with no rows). Without: every
@@ -1596,7 +1584,7 @@ def _horn_arm_order(
     return list(dict.fromkeys((*bt.HORN_ARMS, *sorted(seen))))
 
 
-def _horn_cell_key(row: Any) -> Tuple[str, str, int, int]:
+def _horn_cell_key(row: Any) -> tuple[str, str, int, int]:
     """Return ``(rung, arm, seed, rep)`` of a parsed rows-file line.
 
     Raises:
@@ -1673,7 +1661,7 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         )
         return built
 
-    best: Dict[Tuple[str, str, int, int], Tuple[int, Dict[str, Any]]] = {}
+    best: dict[tuple[str, str, int, int], tuple[int, dict[str, Any]]] = {}
     for index, chunk in enumerate(chunks):
         if not chunk.strip():
             continue  # blank line (also the empty piece after the final newline)
@@ -1727,7 +1715,7 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         ),
     )
     # (rung, seed) -> theory and lem lines, read once.
-    theories: Dict[Tuple[str, int], Any] = {}
+    theories: dict[tuple[str, int], Any] = {}
     items = []
     for rung, arm, seed, rep in order:
         index, row = best[rung, arm, seed, rep]
@@ -1822,7 +1810,7 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
 
     def __post_init__(self) -> None:
         _check_study(self.study)
-        clean: Dict[str, Any] = {
+        clean: dict[str, Any] = {
             "results_root": Path(self.results_root),
             "mode": _resolve_mode(self.mode, self.study),
         }
@@ -1889,7 +1877,7 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
                 f"{model}: cannot load the tokenizer: {exc}"
             ) from exc
 
-    def config(self, model: str) -> Tuple[Mapping[str, Any], str]:
+    def config(self, model: str) -> tuple[Mapping[str, Any], str]:
         """Return ``(config.json of `model`, where it came from)``."""
         if self.config_for is not None:
             return self.config_for(model), "injected config"
@@ -1914,7 +1902,7 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
 #: What rebuilding one transcript needs beyond the model's tokenizer, template and format: the
 #: stored-text keywords of ``rebuild_sequence``, the plan error when the rebuild must have a
 #: class-1 token and has none (``None``: it need not), and the study's ``PlannedJob`` fields.
-_Inputs = Tuple[Dict[str, Any], Optional[str], Dict[str, Any]]
+_Inputs = tuple[dict[str, Any], Optional[str], dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -1970,7 +1958,7 @@ def _induction_items(
         )
         # By construction, from the intens query of the same seed and question: always for
         # related_intens; for extens only with the flag (else its pad is found by rule).
-        pad_span: Optional[Tuple[int, int]] = None
+        pad_span: Optional[tuple[int, int]] = None
         listing = run.arm == EXTENS_ARM and sel.label_added_lines
         if run.arm == RELATED_ARM or listing:
             what = (
@@ -2050,7 +2038,7 @@ def _horn_cell_inputs(
     model: str,
     row: Mapping[str, Any],
     sel: ReplaySelection,
-    theories: Dict[Tuple[str, int], Any],
+    theories: dict[tuple[str, int], Any],
 ) -> _Inputs:
     """Check one selected deduction row against its rendered cell and return rebuild inputs.
 
@@ -2108,7 +2096,7 @@ def _horn_cell_inputs(
     query, system = (
         path.read_text(encoding="utf-8") for path in paths.values()
     )
-    pad: Dict[str, Any] = {"pad_query_span": (0, 0)}
+    pad: dict[str, Any] = {"pad_query_span": (0, 0)}
     must_label = None
     if sel.label_added_lines:
         spans = _horn_added_line_spans(
@@ -2136,7 +2124,7 @@ def _horn_cell_inputs(
     )
 
 
-def _library_lines(text: str, where: Path) -> Tuple[int, List[Tuple[int, str]]]:
+def _library_lines(text: str, where: Path) -> tuple[int, list[tuple[int, str]]]:
     """Return the library heading's line index and ``(offset, line)`` for each line of `text`.
 
     Splits on ``\\n`` only (``str.splitlines`` also splits on U+2028).
@@ -2163,8 +2151,8 @@ def _horn_added_line_spans(
     seed: int,
     arm: str,
     query: str,
-    cache: Dict[Tuple[str, int], Any],
-) -> List[Tuple[int, int]]:
+    cache: dict[tuple[str, int], Any],
+) -> list[tuple[int, int]]:
     """Return character ranges of the added lines in a deduction prompt (empty for ``lem``).
 
     Added lines are determined from the theory rather than by diffing against ``lem``, because
@@ -2373,7 +2361,7 @@ class ReplayPlan:
     unreasoned_marks: int
     #: Per-mark, per-cell and per-model rebuild failures; for deduction also a
     #: malformed unterminated last line and a missing or unreadable rows file.
-    errors: List[str]
+    errors: list[str]
     #: Per arm: ``marks`` (rebuilt), ``total_tokens``, ``max_tokens`` and
     #: ``over_context`` (jobs above the capture context, so excluded from the capture).
     #: Per arm because exclusions that differ by arm would bias a mean over responses.
@@ -2382,14 +2370,14 @@ class ReplayPlan:
     #: summed over the planned jobs), ``bedrock_prompt_tokens`` and ``bedrock_completion_tokens``
     #: (the rows' own counts summed over the planned jobs) and ``est_capture_bytes`` (the
     #: arm's share of ``ReplayPlan.est_capture_bytes``, ``None`` when that is unknown).
-    per_arm: Dict[str, Dict[str, Any]]
+    per_arm: dict[str, dict[str, Any]]
     #: Tokens over all rebuilt jobs, prompt plus completion.
     total_tokens: int
     #: Longest rebuilt sequence.
     max_tokens: int
     #: Jobs longer than the spec's ``max_model_len``; they cannot be captured.
     over_context: int
-    instance_types: Tuple[str, ...]
+    instance_types: tuple[str, ...]
     #: Tensor-parallel degree on the first instance type, or ``None`` when none is listed.
     tp_estimate: Optional[int]
     #: False when the model is listed in ``SERVE_UNVERIFIED``.
@@ -2402,7 +2390,7 @@ class ReplayPlan:
     #: Formula, config source and caveats; always starts with ``"ESTIMATE:"``.
     est_basis: str
     bedrock_token_counts: str = _BEDROCK_COUNTS_NOTE
-    approximations: List[str] = field(
+    approximations: list[str] = field(
         default_factory=lambda: list(APPROXIMATIONS)
     )
     #: Capture mode the plan sizes (an element of ``MODES``); it sets the storage estimate.
@@ -2414,7 +2402,7 @@ class ReplayPlan:
     #: ``capture_max_model_len``). ``None`` without an allow-list. With one, every count of
     #: the plan (``jobs``, ``per_arm``, the token totals, ``over_context`` and the storage
     #: estimate) covers only these jobs; ``runs``, ``marks`` and ``errors`` stay as built.
-    selected: Optional[List[Dict[str, Any]]] = None
+    selected: Optional[list[dict[str, Any]]] = None
     #: Whether the added lines are labelled class 1 (deduction: the padded arms' added lines;
     #: induction: the ``extens`` listing). When true, ``per_arm`` also holds ``class1_tokens``
     #: (class-1 tokens summed over the arm's planned jobs) and ``class1_tokens_mean`` (per job;
@@ -2522,7 +2510,7 @@ def _estimate_bytes(
     tp: Optional[int],
     source: str,
     mode: str,
-) -> Tuple[Optional[int], str]:
+) -> tuple[Optional[int], str]:
     """Return the estimated capture bytes, or ``None``, and the ``est_basis``.
 
     ``est_basis`` states the formula of the mode. Jobs over `max_len` tokens are
@@ -2569,7 +2557,7 @@ def _estimate_bytes(
     )
 
 
-def _job_id_set(job_ids: Optional[Sequence[str]]) -> Optional[FrozenSet[str]]:
+def _job_id_set(job_ids: Optional[Sequence[str]]) -> Optional[frozenset[str]]:
     """Validate the ``job_ids`` allow-list and return it as a frozen set (``None`` = no filter).
 
     An empty allow-list is refused instead of meaning "nothing" so fill mode can never treat an
@@ -2613,7 +2601,7 @@ def serve_settings(
     gate_tol: Optional[float] = None,
     execute_model_timeout_s: Optional[int] = None,
     gpu_memory_utilization: Optional[float] = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Validate the capture serve settings and return their effective JSON-serializable values.
 
     ``replay_model`` calls this before touching AWS or billing a box, and records the result on
@@ -2688,7 +2676,7 @@ def serve_settings(
 
 def _plan_one(
     model: str, sel: ReplaySelection, s3_prefix: str
-) -> Tuple[ReplayPlan, List[PlannedJob]]:
+) -> tuple[ReplayPlan, list[PlannedJob]]:
     """Build one model's plan and its planned jobs without AWS access.
 
     Raises:
@@ -2723,7 +2711,7 @@ def _plan_one(
     # the wrong job is worse than none. Design: filter the built list, not the sources, so the
     # job ids are the ones every other entry point derives and the filters compose.
     all_planned = built.planned
-    selected: Optional[List[Dict[str, Any]]] = None
+    selected: Optional[list[dict[str, Any]]] = None
     if sel.job_ids is not None:
         unknown = sorted(sel.job_ids - {p.job.job_id for p in all_planned})  # type: ignore[operator]
         if unknown:
@@ -2765,7 +2753,7 @@ def _plan_one(
     )
     est_bytes, est_basis = estimate(all_planned)
 
-    per_arm: Dict[str, Dict[str, Any]] = {}
+    per_arm: dict[str, dict[str, Any]] = {}
     for arm in built.arm_order:
         jobs_of_arm = [p for p in all_planned if p.run.arm == arm]
         sizes = [p.job.n_tokens for p in jobs_of_arm]
@@ -2843,7 +2831,7 @@ def plan_replay(
     *,
     s3_uri: str = DEFAULT_S3_URI,
     **select: Any,
-) -> Dict[str, ReplayPlan]:
+) -> dict[str, ReplayPlan]:
     """Plan the replay of each model (sizes, errors, and storage estimate) without AWS access.
 
     Args:
@@ -2903,7 +2891,7 @@ def _check_workers(workers: Any, name: str) -> None:
 
 #: One check of an array audit: its failure reason, or the mask of the offending cells and the
 #: reason for one of them.
-_Check = Union[str, Tuple[np.ndarray, Callable[[Tuple[int, ...]], str]]]
+_Check = Union[str, tuple[np.ndarray, Callable[[tuple[int, ...]], str]]]
 
 
 def _first_failure(checks: Iterator[_Check]) -> Optional[str]:
@@ -2954,7 +2942,7 @@ def _prompt_entropy_checks(
     pe = pe16.astype(np.float64)
     query_start = int(job.query_start)  # type: ignore[arg-type]
 
-    def value(cell: Tuple[int, ...]) -> str:
+    def value(cell: tuple[int, ...]) -> str:
         return f"prompt_entropy {float(pe[cell]):.4g} at {_row_text(cell)}"
 
     # Phase 1: range of the values. NaN is legitimate here, so it is judged in phase 2.
@@ -3145,14 +3133,14 @@ def _cell_text(cell: Sequence[int]) -> str:
 
 
 def _value_text(
-    values: Mapping[str, np.ndarray], name: str, cell: Tuple[int, ...]
+    values: Mapping[str, np.ndarray], name: str, cell: tuple[int, ...]
 ) -> str:
     """Return ``<name> <value> at <cell>`` for one entry of a summary array."""
     return f"{name} {float(values[name][cell]):.4g} at {_cell_text(cell)}"
 
 
 def _floor_checks(
-    values: Mapping[str, np.ndarray], floors: Sequence[Tuple[str, Any]]
+    values: Mapping[str, np.ndarray], floors: Sequence[tuple[str, Any]]
 ) -> Iterator[_Check]:
     """Yield the check that each named array is at least its floor (a scalar or one per cell)."""
     for name, low in floors:
@@ -3554,7 +3542,7 @@ def _audit_job(
     expected_p = job.n_tokens - int(job.query_start)  # type: ignore[arg-type]
     array_failure: Optional[str] = None
     # Digest of each rank's mass bytes, for the duplicate-rank check below.
-    digests: Dict[bytes, int] = {}
+    digests: dict[bytes, int] = {}
     duplicate: Optional[str] = None
     job_mode: Optional[str] = None
     for rank in range(tp):
@@ -3693,7 +3681,7 @@ def audit_captures(
     mode: Optional[str] = None,
     capture_version: Optional[int] = None,
     workers: int = 1,
-) -> Dict[str, Optional[str]]:
+) -> dict[str, Optional[str]]:
     """Audit captured objects by content; file counts prove nothing.
 
     Read-only. Every job fails when the head count is not divisible by `tp`. Otherwise
@@ -3776,7 +3764,7 @@ def audit_captures(
                 raise
             return f"audit raised {type(exc).__name__}: {exc}"
 
-    results: Dict[str, Optional[str]] = {}
+    results: dict[str, Optional[str]] = {}
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
         # Which jobs get their arrays checked depends only on the job order (the first of each
@@ -3848,37 +3836,37 @@ class ReplayReport:
     tp: Optional[int] = None
     served_model_name: Optional[str] = None
     #: Jobs that passed the box's report, the upload check AND the content audit.
-    verified: List[str] = field(default_factory=list)
+    verified: list[str] = field(default_factory=list)
     #: job id -> why the capture failed.
-    failed: Dict[str, str] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
     #: job id -> keys already in the bucket; such a job was not sent.
-    skipped_existing: Dict[str, List[str]] = field(default_factory=dict)
+    skipped_existing: dict[str, list[str]] = field(default_factory=dict)
     #: Skipped jobs that lack some of their rank objects; inspect them by hand.
-    partial: List[str] = field(default_factory=list)
+    partial: list[str] = field(default_factory=list)
     #: job id -> reason, for jobs the box reported as captured but the audit rejected.
-    audit_failures: Dict[str, str] = field(default_factory=dict)
+    audit_failures: dict[str, str] = field(default_factory=dict)
     #: Jobs longer than the context limit, excluded before sending.
-    over_context: List[str] = field(default_factory=list)
+    over_context: list[str] = field(default_factory=list)
     #: Planned jobs with no object in the bucket; counted by ``audit_existing`` only
     #: (``replay_model`` sends such jobs instead).
     not_captured: int = 0
     #: Manifest keys written, those before a manifest failure included.
-    manifests: List[str] = field(default_factory=list)
+    manifests: list[str] = field(default_factory=list)
     #: ``"<ExceptionType>: <message>"`` when writing the manifests failed; the capture
     #: results above are still valid, and the report is returned instead of lost.
     manifest_error: Optional[str] = None
     plan: Optional[ReplayPlan] = None
     #: Jobs of the batches that were never sent because the engine died (``replay_model``
     #: only); they hold no object and can be sent again as they are.
-    not_sent: List[str] = field(default_factory=list)
+    not_sent: list[str] = field(default_factory=list)
     #: ``"<job id>: <error>"`` of the job in flight when the serving engine died, else ``None``.
     engine_died: Optional[str] = None
     #: Path of the file holding the box's log tail, written when the engine died; else ``None``.
     engine_log: Optional[str] = None
     #: Fill mode only: the partial jobs this run set out to complete.
-    refilled: List[str] = field(default_factory=list)
+    refilled: list[str] = field(default_factory=list)
     #: The run's ``serve_settings``, as in its manifests; ``None`` for an audit.
-    serve_settings: Optional[Dict[str, Any]] = None
+    serve_settings: Optional[dict[str, Any]] = None
 
     def status_of(self, job_id: str) -> str:
         """Return the status a manifest records for `job_id`."""
@@ -3897,7 +3885,7 @@ class ReplayReport:
         )
 
     def record_audit(
-        self, outcome: Iterable[Tuple[str, Optional[str]]]
+        self, outcome: Iterable[tuple[str, Optional[str]]]
     ) -> None:
         """File each ``(job id, failure reason or None)``, in order, as audit failure or verified."""
         for job_id, reason in outcome:
@@ -4102,7 +4090,7 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     spec = specs.EC2_DEPLOY_SPECS[model_key]
     # The serve gets these raw settings (an unset one keeps the serve's own
     # default); ``serve`` holds the effective values, for the record only.
-    capture_settings: Dict[str, Any] = {
+    capture_settings: dict[str, Any] = {
         "fill": fill,
         "gate_tol": gate_tol,
         "execute_model_timeout_s": execute_model_timeout_s,
@@ -4215,8 +4203,8 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             "that the provider can derive a tp for"
         )
     client = make_s3()
-    remaining: List[attention.Job] = []
-    refusals: Dict[str, str] = {}
+    remaining: list[attention.Job] = []
+    refusals: dict[str, str] = {}
     for job in candidates:
         present = attention.job_keys_present(client, bucket, job)
         if not present:
@@ -4489,9 +4477,9 @@ def _default_s3_factory() -> Any:
     return objects.signing_client(bt.RESULTS_S3_REGION)
 
 
-def _group_by_run(planned: Sequence[PlannedJob]) -> Dict[Run, List[PlannedJob]]:
+def _group_by_run(planned: Sequence[PlannedJob]) -> dict[Run, list[PlannedJob]]:
     """Group `planned` by the run that owns a manifest, keeping the planned order of both levels."""
-    by_run: Dict[Run, List[PlannedJob]] = {}
+    by_run: dict[Run, list[PlannedJob]] = {}
     for item in planned:
         by_run.setdefault(item.run, []).append(item)
     return by_run
@@ -4527,7 +4515,7 @@ def _write_run_manifest(
     original run are unknown to it).
     """
     run, horn = items[0].run, sel.study == "horn"
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": report.model,
         "run": {
             "arm": run.arm,
@@ -4633,7 +4621,7 @@ def _audited_job_ids(
 
 def _rank0_tp_and_version(
     client: Any, bucket: str, job: attention.Job
-) -> Tuple[int, int, str]:
+) -> tuple[int, int, str]:
     """Return ``(tp, capture_version, mode)`` from the job's rank-0 meta JSON.
 
     A missing ``capture_version`` defaults to 1; a missing ``mode`` defaults to ``"mass"``.
@@ -4747,7 +4735,7 @@ def audit_existing(
     # ``attention.job_keys_present`` would (every key under ``<stem>.``) in far fewer calls.
     client = make_s3()
     # (key prefix of the run, planned jobs to audit, their outcome so far, the rest in groups)
-    work: List[Tuple[str, List[PlannedJob], dict, dict]] = []
+    work: list[tuple[str, list[PlannedJob], dict, dict]] = []
     for run, items in _group_by_run(planned).items():
         run_keys_prefix = run_prefix(prefix, run)
         keys = [
@@ -4766,12 +4754,12 @@ def audit_existing(
                 and key.endswith(".json")
             ],
         )
-        candidates: List[PlannedJob] = []
-        outcome: Dict[str, Optional[str]] = {}
+        candidates: list[PlannedJob] = []
+        outcome: dict[str, Optional[str]] = {}
         # audit_captures takes one tp, one capture version and one mode per call, so group by
         # them (a run is normally one group; a re-capture under another plugin or in the other
         # mode would be two).
-        groups: Dict[Tuple[int, int, str], List[attention.Job]] = {}
+        groups: dict[tuple[int, int, str], list[attention.Job]] = {}
         tps_seen: set = set()
         for item in items:
             job = item.job
@@ -4883,7 +4871,7 @@ class _StudyFiles:
     """How one study names its captures in the bucket and in a local mirror of it."""
 
     #: Folders between the key prefix and the model folder.
-    dirs: Tuple[str, ...]
+    dirs: tuple[str, ...]
     #: What ``pull_captures`` copies, relative to the model folder: a capture array or its
     #: metadata, or a run manifest. Anything else (a ``_probe/`` object, a stray file) does not
     #: match and is left in the bucket.
@@ -4913,7 +4901,7 @@ def _horn_stem(entry: Mapping[str, Any], run_dir: Path) -> str:
     return job_id.removeprefix(prefix)
 
 
-_STUDY_FILES: Dict[str, _StudyFiles] = {
+_STUDY_FILES: dict[str, _StudyFiles] = {
     # Inside ``seed=<s>/<arm>--<stamp>/``; one capture per mark.
     "induction": _StudyFiles(
         ("induction",),
@@ -5009,9 +4997,9 @@ def pull_captures(
 
 
 #: The two entropy statistics ``read_captures`` summarises, in output order.
-_ENTROPY_STATS: Tuple[str, ...] = ("prompt_entropy", "entropy")
+_ENTROPY_STATS: tuple[str, ...] = ("prompt_entropy", "entropy")
 #: The statistics ``_job_stats`` pools over layers, with their shape per layer.
-_POOLED_STATS: Dict[str, Tuple[int, ...]] = {
+_POOLED_STATS: dict[str, tuple[int, ...]] = {
     "prompt_entropy": (),
     "entropy": (),
     "prompt_entropy_answer": (),
@@ -5043,7 +5031,7 @@ def _pool(total: np.ndarray, count: np.ndarray, select: Any) -> np.ndarray:
     return total[keep].sum(axis=0) / count[keep].sum()
 
 
-def _mean_sd_over_jobs(values: Sequence[float]) -> Tuple[float, int, float]:
+def _mean_sd_over_jobs(values: Sequence[float]) -> tuple[float, int, float]:
     """Return ``(mean, n_defined, sample_sd)`` of per-job values, skipping NaN.
 
     Mean is NaN when no value is defined; sample sd (``ddof=1``) is NaN with fewer than two defined
@@ -5070,7 +5058,7 @@ def _nanmean_columns(rows: Sequence[np.ndarray]) -> np.ndarray:
 
 def _job_stats(
     job: Mapping[str, Any], label: str, sums: np.ndarray, counts: np.ndarray
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Reduce one loaded job to a flat record of its own means, plus what ``_arm_stats`` sums.
 
     A mean's key is a statistic with a layer suffix: ``""`` (all layers), ``"_global"`` (global
@@ -5100,7 +5088,7 @@ def _job_stats(
             "_window": np.asarray(window) > 0,
         }
     by_class = job.get(attention.SUMMARY_BY_CLASS_ARRAY)
-    record: Dict[str, Any] = {
+    record: dict[str, Any] = {
         "label": label,
         "pad_tokens": int(
             (np.asarray(job["classes"]) == attention_analysis.PAD_CLASS).sum()
@@ -5147,7 +5135,7 @@ def _arm_stats(
     records: Sequence[Mapping[str, Any]],
     totals: Sequence[np.ndarray],
     n_skipped: int,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return the ``read_captures`` entry of an arm, for both studies.
 
     Args:
@@ -5156,12 +5144,12 @@ def _arm_stats(
         n_skipped: Number of jobs skipped because no manifest verified them.
     """
 
-    def column(name: str) -> List[Any]:
+    def column(name: str) -> list[Any]:
         return [record[name] for record in records]
 
     sums, counts = totals
     total = int(counts.sum())
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "jobs": len(records),
         "pad_tokens_mean": sum(column("pad_tokens")) / len(records),
         # nan, not 0, where no query had a defined baseline (no pad token anywhere).
@@ -5266,7 +5254,7 @@ def entropy_ci(
     n_boot: int = 10_000,
     level: float = 0.95,
     seed: int = 0,
-) -> Tuple[float, float, float, int, int]:
+) -> tuple[float, float, float, int, int]:
     """Bootstrap a percentile confidence interval for one arm's mean entropy by resampling seeds.
 
     The point estimate is the mean over responses (``<stat>_mean`` of ``read_captures``).
@@ -5352,8 +5340,8 @@ def _earliest_run_dirs(base: Path, arm: str) -> Iterator[Path]:
 
 
 def _read_folder(
-    records: List[Dict[str, Any]],
-    totals: List[np.ndarray],
+    records: list[dict[str, Any]],
+    totals: list[np.ndarray],
     mirror_root: Path,
     run_dir: Path,
     study: str,
@@ -5376,7 +5364,7 @@ def _read_folder(
             missing), or its ``(layers, heads)`` shape differs from the arm's earlier jobs.
     """
     files = _STUDY_FILES[study]
-    ranks: Dict[Tuple[int, ...], Tuple[str, set]] = (
+    ranks: dict[tuple[int, ...], tuple[str, set]] = (
         {}
     )  # the numbers of a stem -> (stem, its ranks)
     for path in run_dir.iterdir():
@@ -5456,7 +5444,7 @@ def read_captures(
     rung: Optional[str] = None,
     config: Optional[Mapping[str, Any]] = None,
     require_verified: bool = True,
-) -> Dict[str, Dict[str, Any]]:
+) -> dict[str, dict[str, Any]]:
     """Compute pad-mass ratios and attention entropies per arm from a local mirror.
 
     Offline (no AWS). Reads the tree created by ``pull_captures``::
@@ -5591,10 +5579,10 @@ def read_captures(
         }
 
     # Phase 2: reduce every arm's verified jobs.
-    out: Dict[str, Dict[str, Any]] = {}
+    out: dict[str, dict[str, Any]] = {}
     for arm, folders in run_dirs.items():
-        records: List[Dict[str, Any]] = []
-        totals: List[np.ndarray] = []
+        records: list[dict[str, Any]] = []
+        totals: list[np.ndarray] = []
         n_skipped = 0
         for run_dir in folders:
             n_skipped += _read_folder(
@@ -5616,7 +5604,7 @@ def read_entropy_table(
     mirror_root: Path,
     *,
     config: Optional[Mapping[str, Any]] = None,
-) -> Dict[Tuple[str, str], Dict[str, Any]]:
+) -> dict[tuple[str, str], dict[str, Any]]:
     """Return per-arm statistics for both studies in one dict keyed ``(study, arm)``.
 
     Combines ``read_captures(study="induction")`` and ``read_captures(study="horn")`` over the

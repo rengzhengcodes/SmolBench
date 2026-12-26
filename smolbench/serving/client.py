@@ -9,8 +9,9 @@ import json
 import logging
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
 import requests
 from joblib import Parallel, delayed
@@ -54,7 +55,7 @@ def metadata_get(
 
 def model_ids(
     base_url: str, api_key: str, *, timeout_s: int = METADATA_TIMEOUT_S
-) -> List[str]:
+) -> list[str]:
     """Return the ``data[].id`` values of ``GET {base_url}/models``.
 
     Raises:
@@ -74,7 +75,7 @@ def model_ids(
     return [m["id"] for m in models]
 
 
-def collect_stream(response: requests.Response) -> Dict[str, Any]:
+def collect_stream(response: requests.Response) -> dict[str, Any]:
     """Reassemble SSE into the non-streamed response shape.
 
     Streaming keeps long generations from being dropped during a quiet socket.
@@ -89,10 +90,10 @@ def collect_stream(response: requests.Response) -> Dict[str, Any]:
         requests.exceptions.ChunkedEncodingError: On a non-UTF-8 SSE line, malformed
             SSE chunk, or stream ending without ``[DONE]`` or ``finish_reason``.
     """
-    content_parts: List[str] = []
-    reasoning_parts: List[str] = []
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
     finish_reason: Optional[str] = None
-    usage: Dict[str, Any] = {}
+    usage: dict[str, Any] = {}
     reported_model: Optional[str] = None
 
     # Lines are read as bytes and decoded here, for two reasons. SSE is UTF-8 by definition,
@@ -141,7 +142,7 @@ def collect_stream(response: requests.Response) -> Dict[str, Any]:
             )
 
     # None matches vLLM's reasoning-only non-streamed response.
-    message: Dict[str, Any] = {"content": "".join(content_parts) or None}
+    message: dict[str, Any] = {"content": "".join(content_parts) or None}
     if reasoning_parts:
         message["reasoning_content"] = "".join(reasoning_parts)
     return {
@@ -153,7 +154,7 @@ def collect_stream(response: requests.Response) -> Dict[str, Any]:
 
 def grade(
     quiz: Quiz,
-    responses: List[Tuple[str, Optional[str]]],
+    responses: list[tuple[str, Optional[str]]],
     model: str,
     log_invalid: bool = False,
 ) -> Marks:
@@ -174,7 +175,7 @@ def grade(
     # Late, so that a teardown, which imports this module, never needs the parser.
     from smolbench.common.parsing import parse_for
 
-    mark_list: List[Mark] = []
+    mark_list: list[Mark] = []
     for q, (raw, reasoning) in zip(quiz, responses, strict=True):
         score: Optional[int] = None
         try:
@@ -255,7 +256,7 @@ class ChatClient:
     #: Prefix for call-time configuration.
     env_prefix: str
     #: Model URL and token, resolved per attempt for moving endpoints.
-    connection: Callable[[str], Tuple[str, str]]
+    connection: Callable[[str], tuple[str, str]]
     #: Model context window.
     context_length: Callable[[str], int]
     #: Request-body model id; by default the caller-facing id.
@@ -303,7 +304,7 @@ class ChatClient:
         *,
         system: Optional[str] = None,
         context_length: int = 0,
-        extra_args: Optional[Dict[str, Any]] = None,
+        extra_args: Optional[dict[str, Any]] = None,
         request_timeout: Optional[int] = None,
         max_retries: Optional[int] = None,
     ) -> ChatResult:
@@ -334,7 +335,7 @@ class ChatClient:
                 ``ConnectionError`` failures occur.
         """
         sys_prompt = self.system_prompt(model)
-        messages: List[Dict[str, str]] = []
+        messages: list[dict[str, str]] = []
         if sys_prompt:
             messages.append({"role": "system", "content": sys_prompt})
         if system:
@@ -492,7 +493,7 @@ class ChatClient:
         quiz: Quiz,
         model: str,
         seed: int,
-        extra_args: Optional[Dict[str, Any]] = None,
+        extra_args: Optional[dict[str, Any]] = None,
         max_parallel: Optional[int] = None,
         request_timeout: Optional[int] = None,
         show_progress: bool = True,
@@ -525,7 +526,7 @@ class ChatClient:
             )
         max_workers: int = max(1, min(total, max_parallel))
 
-        def ask(index: int, prompt: str) -> Tuple[int, ChatResult]:
+        def ask(index: int, prompt: str) -> tuple[int, ChatResult]:
             return index, self.complete(
                 prompt,
                 model,
@@ -536,7 +537,7 @@ class ChatClient:
             )
 
         # The index restores quiz order after unordered completion.
-        responses: List[Any] = [None] * total
+        responses: list[Any] = [None] * total
         if show_progress:
             _render_progress(0, total, model)
         stream = Parallel(

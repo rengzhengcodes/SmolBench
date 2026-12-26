@@ -1,9 +1,10 @@
 """Question and grading types for evaluations."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Optional, Sequence, TypeAlias
+from typing import Optional, TypeAlias
 
 Answer: TypeAlias = bool | int | str
 

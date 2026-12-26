@@ -11,10 +11,11 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Optional
 
 from smolbench.common import Marks
 from smolbench.common.paths import parse_s3_uri, repo_root

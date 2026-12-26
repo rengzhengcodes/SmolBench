@@ -12,7 +12,8 @@ Nothing here knows how a job is built or where its arrays are stored; that is
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from collections.abc import Mapping
+from typing import Any, Optional
 
 #: Substrings of the agent's per-job ``{"error": str(exc)}`` that mean the vLLM
 #: server did not answer as a live engine. When the engine dies (a model step
@@ -20,7 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 #: and every later request of the batch gets a reset, a broken pipe or a refused
 #: connection. A rank-collection timeout (``<job>: 3/8 ranks done``) matches
 #: none of these on purpose: the engine was alive, only a rank was slow.
-ENGINE_GONE_MARKERS: Tuple[str, ...] = (
+ENGINE_GONE_MARKERS: tuple[str, ...] = (
     "HTTP Error 500",
     "Errno 104",
     "Connection reset",
@@ -31,7 +32,7 @@ ENGINE_GONE_MARKERS: Tuple[str, ...] = (
 )
 
 
-def capture_rank_records(entry: Any) -> Dict[str, Mapping[str, Any]]:
+def capture_rank_records(entry: Any) -> dict[str, Mapping[str, Any]]:
     """Return per-rank done-file bodies from one `status["attn"]["results"]` entry.
 
     Drops the agent's top-level `"error"` key and non-mapping values; returns `{}` if `entry`
@@ -75,12 +76,12 @@ def capture_job_failure(entry: Any, tp: int) -> Optional[str]:
 
 def poll_attn(
     ec2: Any,
-    state: Dict[str, Any],
+    state: dict[str, Any],
     *,
     poll_s: int,
     timeout_s: int,
     label: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return the `/status["attn"]` block once its `running` is false.
 
     The agent sets `running` synchronously before replying to `attn_start`, so
@@ -111,7 +112,7 @@ def poll_attn(
 
 def trailing_engine_errors(
     sent: Mapping[str, Any], results: Mapping[str, Any]
-) -> List[Tuple[str, str]]:
+) -> list[tuple[str, str]]:
     """Return `(job_id, error)` for the longest suffix of `sent` with engine-gone errors.
 
     Walks `sent` in send order rather than `results`, which omits unreported
@@ -126,7 +127,7 @@ def trailing_engine_errors(
         Matching trailing run in send order, or `[]` if the last sent job lacks an
         engine-gone error (including when unreported).
     """
-    run: List[Tuple[str, str]] = []
+    run: list[tuple[str, str]] = []
     for job_id in reversed(list(sent)):
         entry = results.get(job_id)
         error = entry.get("error") if isinstance(entry, Mapping) else None

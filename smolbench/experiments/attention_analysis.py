@@ -13,7 +13,8 @@ per-row ``whitespace_ratio`` requires a mass capture.
 from __future__ import annotations
 
 import io
-from typing import Any, Callable, Dict, List, Mapping, Tuple
+from collections.abc import Callable, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -32,7 +33,7 @@ PAD_CLASS: int = 1
 
 #: The values every rank of one job must agree on; the joined job takes them from rank 0. Every
 #: other array holds the rank's own heads and is concatenated.
-_SHARED_FIELDS: Tuple[str, ...] = (
+_SHARED_FIELDS: tuple[str, ...] = (
     "kind",
     "rows",
     "classes",
@@ -42,10 +43,10 @@ _SHARED_FIELDS: Tuple[str, ...] = (
     "sliding_window",
 )
 #: The 0-d arrays, read as ints; an error about one quotes both ranks' values.
-_SCALAR_FIELDS: Tuple[str, ...] = ("rows", "query_start", "rows_answer")
+_SCALAR_FIELDS: tuple[str, ...] = ("rows", "query_start", "rows_answer")
 
 
-def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> Dict[str, Any]:
+def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> dict[str, Any]:
     """Extract joined-job arrays from one rank's npz, converting scalar fields to int.
 
     Raises:
@@ -75,7 +76,7 @@ def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> Dict[str, Any]:
 
 def load_capture(
     read: Callable[[str], bytes], prefix: str, job_id: str, tp: int
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Download one job's rank captures and join them head-wise in rank order.
 
     Reads ``<prefix><job_id>.r<rank>.npz`` once per ``rank = 0 .. tp - 1``
@@ -115,7 +116,7 @@ def load_capture(
     # Guard first: ``range(0)`` would read nothing and leave no rank 0.
     if tp < 1:
         raise ValueError(f"tp must be >= 1, got {tp}")
-    ranks: List[Dict[str, Any]] = []
+    ranks: list[dict[str, Any]] = []
     for rank in range(tp):
         key = rank_keys(f"{prefix}{job_id}.npz", rank)[0]
         # No try/except: a missing rank propagates the error of ``read``.
@@ -192,8 +193,8 @@ def safe_divide(
 
 
 def nan_sums(
-    values: np.ndarray, axis: int | Tuple[int, ...]
-) -> Tuple[np.ndarray, np.ndarray]:
+    values: np.ndarray, axis: int | tuple[int, ...]
+) -> tuple[np.ndarray, np.ndarray]:
     """Return the float64 sum and the int64 number of the non-NaN values along ``axis``.
 
     The sum of a float32 array and that of its float64 copy can differ in the last bit, so adding
@@ -204,7 +205,7 @@ def nan_sums(
     return total, defined.sum(axis=axis, dtype=np.int64)
 
 
-def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
+def entropy_by_layer(job: Mapping[str, Any]) -> dict[str, np.ndarray]:
     """Reduce row entropies of a joined job to one NaN-aware mean per layer.
 
     Averages over response positions and heads. The defined-value counts let
@@ -241,7 +242,7 @@ def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
         if job.get("kind") == "summary"
         else _mass_entropy_sums(job)
     )
-    out: Dict[str, np.ndarray] = {}
+    out: dict[str, np.ndarray] = {}
     for name, (total, count) in sums.items():
         if "_by_class" in name:
             # [L, 3], one column per key class. The count is that of the statistic
@@ -254,7 +255,7 @@ def entropy_by_layer(job: Mapping[str, Any]) -> Dict[str, np.ndarray]:
 
 def _mass_entropy_sums(
     job: Mapping[str, Any],
-) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return the per-layer (sum, count) of a mass job's entropies by name."""
     entropy = np.asarray(job["entropy"])
     if entropy.ndim != 3:
@@ -293,7 +294,7 @@ def _mass_entropy_sums(
 
 def _summary_entropy_sums(
     job: Mapping[str, Any],
-) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return the per-layer (sum, count) of a summary job's entropies by name."""
     shape = np.shape(job["sum_entropy"])
     if len(shape) != 2:
@@ -336,7 +337,7 @@ def _summary_entropy_sums(
     return sums
 
 
-def pad_ratio_sums(job: Mapping[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
+def pad_ratio_sums(job: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     """Sum the pad ratio over response rows where it is defined, per (layer, head).
 
     The pad ratio is undefined (NaN) when the causal prefix holds no pad token. Returning sums and

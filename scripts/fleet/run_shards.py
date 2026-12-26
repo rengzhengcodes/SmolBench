@@ -20,8 +20,9 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Dict, Optional, Sequence
+from typing import Optional
 
 from pydantic import Field, model_validator
 from study_paths import DRIVER, LOG_DIR, REPO_ROOT
@@ -73,7 +74,7 @@ class ShardPlan(RunModel):
         return self
 
 
-def shard_env(plan: ShardPlan, index: int) -> Dict[str, str]:
+def shard_env(plan: ShardPlan, index: int) -> dict[str, str]:
     """Build the complete child environment for shard ``index``.
 
     Preserves the base tag because the driver derives shard tags. Names the

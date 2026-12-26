@@ -15,9 +15,10 @@ import functools
 import logging
 import os
 import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any, Optional
 
 from smolbench.common import Quiz, study_config
 from smolbench.experiments.replicates import ReplicateHarness
@@ -62,14 +63,14 @@ class Experiment:
 
     notebook_dir: str
     archetype_tags: Mapping[str, str]
-    make_quizzes: Callable[[int, str], Dict[str, Quiz]]
-    info_types: Tuple[str, ...]
+    make_quizzes: Callable[[int, str], dict[str, Quiz]]
+    info_types: tuple[str, ...]
     n_replicates: int = 30
     base_seed: int = 0
     prefix: str = ""
     state_file: Optional[str] = None
     experiment_tag: Optional[str] = None
-    shard: Optional[Tuple[int, int]] = None
+    shard: Optional[tuple[int, int]] = None
     force_seeds: Optional[frozenset[int]] = None
 
     def __post_init__(self) -> None:
@@ -98,7 +99,7 @@ class Experiment:
         object.__setattr__(self, "experiment_tag", tag)
 
     @property
-    def seeds(self) -> Tuple[int, ...]:
+    def seeds(self) -> tuple[int, ...]:
         """Return this process's replicate seeds.
 
         Striding balances shard sizes.
@@ -153,7 +154,7 @@ class Experiment:
         os.environ["EC2_STATE_FILE"] = str(repo_root() / state_file)
         os.environ["EC2_EXPERIMENT_TAG"] = self.experiment_tag
 
-    def provision(self) -> Dict[str, Any]:
+    def provision(self) -> dict[str, Any]:
         """Provision or reattach to this experiment's EC2 spot instance.
 
         This is a billed AWS call. Prints the receipt so it remains visible
@@ -249,7 +250,7 @@ class Experiment:
         """
         return self.harness.sync_down()
 
-    def agent_status(self) -> Dict[str, Any]:
+    def agent_status(self) -> dict[str, Any]:
         """Return the provisioned instance's control-agent status.
 
         This billed AWS call diagnoses lifecycle problems without serving.

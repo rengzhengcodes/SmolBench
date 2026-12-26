@@ -8,8 +8,9 @@ into ``RunFile`` before any run is used.
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Any, Optional, Sequence
+from typing import Annotated, Any, Optional
 
 from pydantic import (
     AfterValidator,

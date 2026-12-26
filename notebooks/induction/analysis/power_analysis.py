@@ -15,9 +15,10 @@ analysis, not a power statement about the sign-flip test.
 import functools
 import sys
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping, Optional
+from typing import Optional
 
 # The sibling scripts import each other by bare name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))

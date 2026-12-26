@@ -1,8 +1,8 @@
 """Each layer imports only what it may (the table in ``smolbench/README.md``), here and inside functions."""
 
 import ast
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 from tests._paths import REPO_ROOT
 

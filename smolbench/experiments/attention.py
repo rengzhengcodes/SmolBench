@@ -27,8 +27,9 @@ import json
 import logging
 import re
 from bisect import bisect_right
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Optional
 
 from smolbench.io import objects
 from smolbench.serving import capture
@@ -52,12 +53,12 @@ DEFAULT_POLL_S: int = 30
 #: other value, and a mode absent from the job file means ``"rows"``). No
 #: function here builds a rows job (``mass_job`` refuses the mode); sending and
 #: verifying accept one.
-CAPTURE_MODES: Tuple[str, ...] = ("rows", "mass", "summary")
+CAPTURE_MODES: tuple[str, ...] = ("rows", "mass", "summary")
 #: The per-(layer, head) arrays every summary npz holds, whatever its version, with their trailing
 #: shape after ``[L, H_local]``. The ``sum_*`` arrays are sums of the mass-mode per-row statistics
 #: over the response rows and ``n_*`` count the rows where the statistic is defined.
 #: Per-row values cannot be recovered afterwards.
-SUMMARY_V3_ARRAYS: Dict[str, Tuple[int, ...]] = {
+SUMMARY_V3_ARRAYS: dict[str, tuple[int, ...]] = {
     "sum_entropy": (),
     "sum_prompt_entropy": (),
     "n_prompt_entropy": (),
@@ -71,13 +72,13 @@ SUMMARY_V3_ARRAYS: Dict[str, Tuple[int, ...]] = {
 }
 #: Every array a summary-mode ``.npz`` must hold beyond the geometry arrays it
 #: shares with mass mode. ``rows`` is the 0-d response-row count ``P``.
-SUMMARY_ARRAYS: Tuple[str, ...] = ("rows", *SUMMARY_V3_ARRAYS)
+SUMMARY_ARRAYS: tuple[str, ...] = ("rows", *SUMMARY_V3_ARRAYS)
 #: The sum over the rows of each prompt key class's part of the prompt entropy.
 SUMMARY_BY_CLASS_ARRAY: str = "sum_prompt_entropy_by_class"
 #: The other version-4 arrays: the sums over the ANSWER rows only (rows whose
 #: own token is class ``ANSWER_CLASS``), with their trailing shape after
 #: ``[L, H_local]``.
-SUMMARY_ANSWER_ARRAYS: Dict[str, Tuple[int, ...]] = {
+SUMMARY_ANSWER_ARRAYS: dict[str, tuple[int, ...]] = {
     "sum_prompt_entropy_answer": (),
     "n_prompt_entropy_answer": (),
     "sum_prompt_entropy_by_class_answer": (3,),
@@ -89,7 +90,7 @@ SUMMARY_ANSWER_ARRAYS: Dict[str, Tuple[int, ...]] = {
 #: ``rows_answer``. Kept out of ``SUMMARY_ARRAYS`` on purpose: version-3
 #: captures (stored, still valid) lack them, and the consumers of
 #: ``SUMMARY_ARRAYS`` treat every name there as required.
-SUMMARY_V4_ARRAYS: Dict[str, Tuple[int, ...]] = {
+SUMMARY_V4_ARRAYS: dict[str, tuple[int, ...]] = {
     SUMMARY_BY_CLASS_ARRAY: (3,),
     **SUMMARY_ANSWER_ARRAYS,
 }
@@ -121,7 +122,7 @@ CAPTURE_MARKER: str = "vllm-prefill-plugin"
 #: ``SUMMARY_CAPTURE_VERSION`` (summary; 3 before ``SUMMARY_V4_ARRAYS``).
 #: ``fill_refusal`` compares it with the stored meta's, so a version-3 stem is
 #: never completed with version-4 objects.
-CAPTURE_VERSIONS: Dict[str, int] = {"rows": 2, "mass": 2, "summary": 4}
+CAPTURE_VERSIONS: dict[str, int] = {"rows": 2, "mass": 2, "summary": 4}
 
 #: A job id doubles as the box's done-file stem (``<job_id>.r<rank>.json``) and
 #: as the agent's results key, so it is restricted to characters that are safe
@@ -144,12 +145,12 @@ class Job:
     """One capture request: a token sequence, its gate or answer positions and its upload key."""
 
     job_id: str
-    prompt_token_ids: Tuple[int, ...]
-    completion_token_ids: Tuple[int, ...]
+    prompt_token_ids: tuple[int, ...]
+    completion_token_ids: tuple[int, ...]
     #: Indices into ``prompt + completion``: the graded answer's token(s) in
     #: rows mode, the self-consistency GATE positions in mass mode (where the
     #: queries actually reduced are all of ``query_start .. n_tokens - 1``).
-    positions: Tuple[int, ...]
+    positions: tuple[int, ...]
     #: Bucket key of the ``.npz``, treated as a STEM only: the box writes
     #: ``rank_keys(key, rank)`` per tensor-parallel rank. The key is
     #: mode-independent, so one key stem holds one mode's arrays at a time; the
@@ -160,7 +161,7 @@ class Job:
     mode: str = "rows"
     #: Per-token key class over ``prompt + completion``; mass mode only. See
     #: ``token_classes`` for the four labels.
-    classes: Optional[Tuple[int, ...]] = None
+    classes: Optional[tuple[int, ...]] = None
 
     @property
     def query_start(self) -> Optional[int]:
@@ -178,7 +179,7 @@ class Job:
         """Return the full sequence length."""
         return len(self.prompt_token_ids) + len(self.completion_token_ids)
 
-    def mass_keys(self) -> Dict[str, Any]:
+    def mass_keys(self) -> dict[str, Any]:
         """Return the mass/summary-mode additions to a wire job, or `{}` in rows mode.
 
         Shared by mass and summary mode so `run_capture_batches` and the plugin's `_read_job`
@@ -202,10 +203,10 @@ def token_classes(
     completion_token_ids: Sequence[int],
     decode_tokens: Callable[[Sequence[int]], Sequence[str]],
     *,
-    pad_span: Optional[Tuple[int, int]] = None,
-    pad_spans: Optional[Sequence[Tuple[int, int]]] = None,
+    pad_span: Optional[tuple[int, int]] = None,
+    pad_spans: Optional[Sequence[tuple[int, int]]] = None,
     answer_start: Optional[int] = None,
-) -> List[int]:
+) -> list[int]:
     """Label every token of `prompt + completion` with its mass-mode class.
 
     * `0`: prompt token with a non-whitespace character (e.g. `" answer"`).
@@ -275,7 +276,7 @@ def token_classes(
     # Phase 1: prompt text plus each token's character span, from the
     # cumulative piece lengths (the decoder is lossless per token, so the
     # concatenation IS the prompt text the model saw).
-    spans: List[Tuple[int, int]] = []
+    spans: list[tuple[int, int]] = []
     cursor = 0
     for piece in pieces:
         spans.append((cursor, cursor + len(piece)))
@@ -292,7 +293,7 @@ def token_classes(
                 "(the length of the prompt text)"
             )
         pad_start, pad_end = int(pad_span[0]), int(pad_span[1])
-        union: List[Tuple[int, int]] = (
+        union: list[tuple[int, int]] = (
             [(pad_start, pad_end)] if pad_start < pad_end else []
         )
     elif pad_spans is not None:
@@ -311,7 +312,7 @@ def token_classes(
     # Phase 3: classify the prompt, then append the completion wholesale. By rule
     # only whitespace-only pieces may be pad; by construction the span decides.
     by_construction = pad_span is not None or pad_spans is not None
-    classes: List[int] = []
+    classes: list[int] = []
     for piece, (start, end) in zip(pieces, spans):
         whitespace_only = bool(piece) and all(ch.isspace() for ch in piece)
         at = bisect_right(
@@ -334,8 +335,8 @@ def token_classes(
 
 
 def union_of_spans(
-    pad_spans: Sequence[Tuple[int, int]], text_len: int
-) -> List[Tuple[int, int]]:
+    pad_spans: Sequence[tuple[int, int]], text_len: int
+) -> list[tuple[int, int]]:
     """Return sorted, disjoint, non-touching `[start, end)` ranges for `pad_spans`.
 
     Drops empty spans and merges touching spans (`a_end == b_start`) so a token crossing their
@@ -344,7 +345,7 @@ def union_of_spans(
     Raises:
         ValueError: If any span violates `0 <= start <= end <= text_len`.
     """
-    ordered: List[Tuple[int, int]] = []
+    ordered: list[tuple[int, int]] = []
     for item in pad_spans:
         start, end = int(item[0]), int(item[1])
         if not 0 <= start <= end <= text_len:
@@ -355,7 +356,7 @@ def union_of_spans(
         if start < end:
             ordered.append((start, end))
     ordered.sort()
-    union: List[Tuple[int, int]] = []
+    union: list[tuple[int, int]] = []
     for start, end in ordered:
         if union and start <= union[-1][1]:
             union[-1] = (union[-1][0], max(union[-1][1], end))
@@ -364,7 +365,7 @@ def union_of_spans(
     return union
 
 
-def mass_gate_positions(query_start: int, n_completion: int) -> Tuple[int, ...]:
+def mass_gate_positions(query_start: int, n_completion: int) -> tuple[int, ...]:
     """Return completion positions whose full rows a mass job still captures.
 
     Selects the tokens 1/3 and 2/3 into the completion and the last one, keeping
@@ -484,7 +485,7 @@ def mass_job(
     )
 
 
-def rank_keys(key: str, rank: int) -> Tuple[str, str]:
+def rank_keys(key: str, rank: int) -> tuple[str, str]:
     """Return one tensor-parallel rank's `(.npz, .json)` keys for a job stem.
 
     Each rank holds its own slice of heads and uploads `<stem>.r<rank>.npz` and
@@ -528,7 +529,7 @@ def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
             summary without `capture_version`).
     """
 
-    def shape(name: str, *want: Optional[int]) -> Tuple[int, ...]:
+    def shape(name: str, *want: Optional[int]) -> tuple[int, ...]:
         """Return the shape of `name`, which must be `want` (`None`: any)."""
         got = arrays[name].shape
         if len(got) != len(want) or any(
@@ -580,7 +581,7 @@ def verify_capture_uploads(
     *,
     sample: int = 1,
     mode: str = "rows",
-) -> Tuple[List[str], List[str]]:
+) -> tuple[list[str], list[str]]:
     """Check every rank's uploads and shape-check a sample of the arrays.
 
     Every rank's `.npz` is HEADed against the size its meta claims, and the
@@ -612,8 +613,8 @@ def verify_capture_uploads(
     # A numpy array that holds a mode name passes `_check_mode`. The lookup
     # refuses it before the first request.
     mode = {name: name for name in CAPTURE_MODES}[mode]
-    ok: List[str] = []
-    bad: List[str] = []
+    ok: list[str] = []
+    bad: list[str] = []
     for n, job in enumerate(jobs):
         try:
             # Phase 1: every rank must exist and agree with its own meta.
@@ -655,7 +656,7 @@ def verify_capture_uploads(
     return ok, bad
 
 
-def job_keys_present(client: Any, bucket: str, job: Job) -> List[str]:
+def job_keys_present(client: Any, bucket: str, job: Job) -> list[str]:
     """Return `job`'s keys that `bucket` already holds, in listing order.
 
     Args:
@@ -668,7 +669,7 @@ def job_keys_present(client: Any, bucket: str, job: Job) -> List[str]:
     return objects.list_keys(client, bucket, job.key[: -len(".npz")] + ".")
 
 
-def missing_keys(job: Job, tp: int, present: Sequence[str]) -> List[str]:
+def missing_keys(job: Job, tp: int, present: Sequence[str]) -> list[str]:
     """Return the `rank_keys` of ranks `0 .. tp - 1` absent from `present`, in rank order."""
     return [
         key
@@ -756,28 +757,28 @@ class CaptureResult:
     """
 
     #: Jobs that passed both gates (the box's report and the upload check).
-    verified: List[str] = field(default_factory=list)
+    verified: list[str] = field(default_factory=list)
     #: job_id -> why the job failed. Includes jobs that fill mode refused to
     #: complete (never sent) and jobs the agent attempted while the engine died.
-    failed: Dict[str, str] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
     #: job_id -> the keys already in the bucket; such a job was NOT sent.
-    skipped_existing: Dict[str, List[str]] = field(default_factory=dict)
+    skipped_existing: dict[str, list[str]] = field(default_factory=dict)
     #: Jobs never handed to the agent because the engine had died in an earlier
     #: batch, in run order. Nothing was listed or presigned for them, so they
     #: can be sent again unchanged on a fresh box.
-    not_sent: List[str] = field(default_factory=list)
+    not_sent: list[str] = field(default_factory=list)
     #: ``"<job_id>: <error>"`` for the job in flight when the engine died, or
     #: ``None`` when it did not die during this run.
     engine_died: Optional[str] = None
     #: job_id -> rank string -> the box's ``gate_max_rel`` (``None`` if the rank
     #: reported none). Recorded for failed jobs too: a near-miss is told from a
     #: broken capture by this number.
-    gates: Dict[str, Dict[str, Optional[float]]] = field(default_factory=dict)
+    gates: dict[str, dict[str, Optional[float]]] = field(default_factory=dict)
 
 
 def run_capture_batches(
     ec2: Any,
-    state: Dict[str, Any],
+    state: dict[str, Any],
     served_model_name: str,
     jobs: Sequence[Job],
     tp: int,
@@ -880,8 +881,8 @@ def run_capture_batches(
         # sending a job with any key present at all. Fill mode relaxes this for
         # a stem that is compatible but incomplete: it is sent, and the
         # If-None-Match on every URL still guarantees nothing is replaced.
-        sent: Dict[str, Job] = {}
-        lines: List[Dict[str, Any]] = []
+        sent: dict[str, Job] = {}
+        lines: list[dict[str, Any]] = []
         for job in batch:
             present = job_keys_present(client, bucket, job)
             if present and fill:
@@ -963,7 +964,7 @@ def run_capture_batches(
         # a later job; corroborated, because a live engine can also end a batch
         # on a transient connection error. ``dead`` holds the job ids of that
         # run; it stays empty while the engine lives.
-        dead: List[str] = []
+        dead: list[str] = []
         trailing = capture.trailing_engine_errors(sent, results)
         if trailing:
             try:
@@ -999,7 +1000,7 @@ def run_capture_batches(
                         )
 
         # Phase 5, gate 1: what the box itself reported, per rank.
-        ok_jobs: List[Job] = []
+        ok_jobs: list[Job] = []
         for job_id, job in sent.items():
             if job_id in dead:
                 # The agent attempted these jobs, so they failed (they are not

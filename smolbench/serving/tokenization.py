@@ -7,7 +7,8 @@ fallback counts would break byte-for-byte regeneration.
 
 import functools
 import logging
-from typing import Any, Callable, Mapping, Optional, Protocol, Tuple
+from collections.abc import Callable, Mapping
+from typing import Any, Optional, Protocol
 
 from smolbench.hosting.instances import parse_vllm_flags
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
@@ -199,7 +200,7 @@ def for_model(model: str) -> Tokenizer:
 
 
 # Mixed whitespace avoids BPE run merges; candidates are verified empirically.
-WHITESPACE_UNITS: Tuple[str, ...] = (
+WHITESPACE_UNITS: tuple[str, ...] = (
     " \t",
     " \n\t",
     "\t ",
@@ -211,7 +212,7 @@ WHITESPACE_UNITS: Tuple[str, ...] = (
 )
 
 # Mixed probes reject units that merge only on long runs or truncate counts.
-_UNIT_PROBES: Tuple[int, ...] = (1, 64, 256, 2048)
+_UNIT_PROBES: tuple[int, ...] = (1, 64, 256, 2048)
 
 # Reject runaway merging; exact search tolerates modest merging.
 _UNIT_COST_TOLERANCE: float = 0.5

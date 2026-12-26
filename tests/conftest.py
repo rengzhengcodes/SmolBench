@@ -6,9 +6,10 @@ import os
 import re
 import sys
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import ModuleType
-from typing import Any, Iterator
+from typing import Any
 from unittest.mock import patch
 
 import pytest

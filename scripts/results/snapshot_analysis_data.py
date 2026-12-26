@@ -14,7 +14,8 @@ import concurrent.futures
 import json
 import logging
 import pathlib
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any, Optional
 
 from pydantic import PositiveInt
 
@@ -43,7 +44,7 @@ def _s3() -> Any:
     return objects.fresh_client()
 
 
-def iter_source_keys(client: Any, *, bucket: str) -> List[Tuple[str, int]]:
+def iter_source_keys(client: Any, *, bucket: str) -> list[tuple[str, int]]:
     """Return ``(key, size)`` of every ``induction/<model>/...`` object.
 
     Excludes ``SKIP_SUBSTRINGS`` and stray objects directly under
@@ -111,7 +112,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     client = _s3()
     rows = iter_source_keys(client, bucket=bucket)
-    per_model: Dict[str, Dict[str, int]] = collections.defaultdict(
+    per_model: dict[str, dict[str, int]] = collections.defaultdict(
         lambda: {"objects": 0, "bytes": 0}
     )
     for key, size in rows:
@@ -138,7 +139,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # threads are the right tool.
     counts = collections.Counter()
 
-    def _one(item: Tuple[str, int]) -> str:
+    def _one(item: tuple[str, int]) -> str:
         key, size = item
         return copy_one(client, bucket, key, f"{run.dest}/{key}", size)
 
@@ -148,7 +149,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if done % 5000 == 0:
                 logging.info(f"  {done}/{len(rows)} ... ({dict(counts)})")
 
-    provenance_keys: List[str] = []
+    provenance_keys: list[str] = []
     for doc in PROVENANCE_DOCS:
         path = REPO_ROOT / doc
         dest_key = f"{run.dest}/provenance/{path.name}"

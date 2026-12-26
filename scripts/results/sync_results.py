@@ -7,8 +7,8 @@ One-way and destructive, as ``results_store.sync_down`` says.
 ``SyncRun`` lists the keys of a run, and ``configs/sync_results.yaml`` holds an example.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.io.results_store import resolve_store, sync_down

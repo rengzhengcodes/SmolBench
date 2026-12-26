@@ -9,7 +9,7 @@ import logging
 import math
 import re
 from collections.abc import Iterable, Mapping
-from typing import Any, Dict, NamedTuple, Optional, Tuple
+from typing import Any, NamedTuple, Optional
 
 
 class VllmFlag(NamedTuple):
@@ -19,7 +19,7 @@ class VllmFlag(NamedTuple):
     span: slice
 
 
-def parse_vllm_flags(args: Iterable[str]) -> Dict[str, VllmFlag]:
+def parse_vllm_flags(args: Iterable[str]) -> dict[str, VllmFlag]:
     """Map each ``--flag`` in ``args`` to its value, read as vLLM reads it.
 
     ``--flag value`` and ``--flag=value`` are the same, underscores in a name are
@@ -27,7 +27,7 @@ def parse_vllm_flags(args: Iterable[str]) -> Dict[str, VllmFlag]:
     not expanded.
     """
     args = list(args)
-    flags: Dict[str, VllmFlag] = {}
+    flags: dict[str, VllmFlag] = {}
     for i, arg in enumerate(args):
         if not arg.startswith("--"):
             continue
@@ -45,7 +45,7 @@ def parse_vllm_flags(args: Iterable[str]) -> Dict[str, VllmFlag]:
 #: full hyphenated prefix). Map every size of a family or none: an unknown type
 #: makes `derive_tp` fall back to the spec's static ``tp`` instead of guessing.
 # fmt: off
-_INSTANCE_GPUS: Dict[str, Tuple[str, Dict[str, int]]] = {
+_INSTANCE_GPUS: dict[str, tuple[str, dict[str, int]]] = {
     "g6e": ("L40S 48GB", {"xlarge": 1, "2xlarge": 1, "4xlarge": 1, "8xlarge": 1, "16xlarge": 1,
                           "12xlarge": 4, "24xlarge": 4, "48xlarge": 8}),
     # Both g7 families are SM120, PCIe-only. Counts verified via
@@ -64,7 +64,7 @@ _INSTANCE_GPUS: Dict[str, Tuple[str, Dict[str, int]]] = {
 # fmt: on
 
 
-def gpu_info(instance_type: str) -> Optional[Tuple[str, int]]:
+def gpu_info(instance_type: str) -> Optional[tuple[str, int]]:
     """Return ``(GPU name, GPU count)`` for an instance type, or None when it is not mapped."""
     family, _, size = instance_type.partition(".")
     name, sizes = _INSTANCE_GPUS.get(family, ("", {}))

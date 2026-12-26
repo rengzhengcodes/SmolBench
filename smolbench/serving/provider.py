@@ -21,10 +21,10 @@ providers per model in one process, import the backend module (``smolbench.servi
 import importlib
 import inspect
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ContextManager, Dict, Optional, Sequence, Tuple
+from typing import Any, ContextManager, Optional
 
 from smolbench.hosting import instances
 from smolbench.hosting.fleet import jobs as _jobs
@@ -89,8 +89,8 @@ def _ec2() -> ModuleType:
 
 
 def provision_spot_instance(
-    instance_types: Optional[Tuple[str, ...]] = None,
-) -> Dict[str, Any]:
+    instance_types: Optional[tuple[str, ...]] = None,
+) -> dict[str, Any]:
     """Provision or reattach to the experiment's instance; see ``lifecycle.provision_spot_instance``."""
     return _ec2().lifecycle.provision_spot_instance(instance_types)
 
@@ -118,7 +118,7 @@ def serve_model(
     )
 
 
-def server_config(model: str) -> Optional[Dict[str, Any]]:
+def server_config(model: str) -> Optional[dict[str, Any]]:
     """Return a serving-stack snapshot for ``model``, never raising; see ``lifecycle.server_config``."""
     ec2 = _ec2()
     return ec2.lifecycle.server_config(
@@ -134,24 +134,24 @@ def shutdown_instance(wait: bool = True) -> None:
     _ec2().lifecycle.shutdown_instance(wait)
 
 
-def agent_status() -> Dict[str, Any]:
+def agent_status() -> dict[str, Any]:
     """Return the control agent's view of the instance; see ``lifecycle.agent_status``."""
     return _ec2().lifecycle.agent_status()
 
 
 def attn_start(
-    state: Dict[str, Any], payload: Dict[str, Any]
-) -> Dict[str, Any]:
+    state: dict[str, Any], payload: dict[str, Any]
+) -> dict[str, Any]:
     """Hand the instance one batch of capture jobs; see ``lifecycle.attn_start``."""
     return _ec2().lifecycle.attn_start(state, payload)
 
 
-def attn_status(state: Dict[str, Any]) -> Dict[str, Any]:
+def attn_status(state: dict[str, Any]) -> dict[str, Any]:
     """Return the instance's capture progress; see ``lifecycle.attn_status``."""
     return _ec2().lifecycle.attn_status(state)
 
 
-def attn_full_status(state: Dict[str, Any]) -> Dict[str, Any]:
+def attn_full_status(state: dict[str, Any]) -> dict[str, Any]:
     """Return the agent's complete ``/status`` reply; see ``lifecycle.attn_full_status``."""
     return _ec2().lifecycle.attn_full_status(state)
 
@@ -186,12 +186,12 @@ def state_path() -> Path:
     return _ec2().lifecycle.state_path()
 
 
-def instance_types() -> Tuple[str, ...]:
+def instance_types() -> tuple[str, ...]:
     """Return the instance types hunted by default (EC2_INSTANCE_TYPES)."""
     return _ec2().lifecycle.EC2_INSTANCE_TYPES
 
 
-def regions() -> Tuple[str, ...]:
+def regions() -> tuple[str, ...]:
     """Return the regions hunted by default (EC2_REGIONS)."""
     return _ec2().lifecycle.EC2_REGIONS
 
