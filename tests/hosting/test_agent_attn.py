@@ -1,4 +1,7 @@
-"""The control agent's ``/attn`` endpoint and ``/serve``'s env/files, run offline from the asset."""
+"""The control agent's ``/attn`` endpoint and ``/serve``'s env/files.
+
+They are run offline from the asset.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -62,7 +65,10 @@ SERVE = {
 def fixture_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> ModuleType:
-    """The agent asset loaded by path, with docker, the bash launcher and its directories faked."""
+    """The agent asset loaded by path, with its surroundings faked.
+
+    Docker, the bash launcher and its directories are faked.
+    """
     env = {
         "CONTROL_TOKEN": "tok",
         "VLLM_API_KEY": "key",
@@ -85,7 +91,8 @@ def fixture_agent(
 
     def popen(cmd, **kw):
         del kw  # Unused: the agent passes subprocess.Popen keywords.
-        # Recorded at construction: /serve must stage `files` BEFORE docker runs.
+        # Recorded at construction: /serve must stage `files` BEFORE docker
+        # runs.
         mod.launched.append(
             (
                 cmd,
@@ -114,7 +121,10 @@ def write_done(
 def fixture_requests_seen(
     agent: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> list[SimpleNamespace]:
-    """Stand in for the local vLLM: record each request, then let both ranks finish."""
+    """Stand in for the local vLLM.
+
+    Record each request, then let both ranks finish.
+    """
     seen: list[SimpleNamespace] = []
 
     def urlopen(req, timeout=None):
@@ -139,7 +149,10 @@ def fixture_requests_seen(
 
 
 def handler(agent: ModuleType):
-    """A socketless, authed handler; ``states`` is ``ATTN`` as it was at each reply."""
+    """A socketless, authed handler.
+
+    ``states`` is ``ATTN`` as it was at each reply.
+    """
     h = agent.Handler.__new__(agent.Handler)
     h.replies, h.states = [], []
 
@@ -173,7 +186,8 @@ def test_attn_runs_every_job_in_order_and_reports_each_rank(
 ) -> None:
     h = post_attn(agent, *jobs)
     assert h.replies == [(202, {"ok": True, "jobs": 2})]
-    # running is visible to the client's very first poll, not only once the thread starts.
+    # running is visible to the client's very first poll, not only once the
+    # thread starts.
     assert h.states[0]["running"] is True
     assert (h.states[0]["total"], h.states[0]["done"]) == (2, 0)
     assert [r.body for r in requests_seen] == [
@@ -190,14 +204,16 @@ def test_attn_runs_every_job_in_order_and_reports_each_rank(
         assert req.url == "http://127.0.0.1:8000/v1/completions"
         assert req.headers["Authorization"] == "Bearer key"
         assert req.timeout == 1200
-    # current.json, armed before the request: mass keys are copied verbatim, a rows job gains none.
+    # current.json, armed before the request: mass keys are copied verbatim, a
+    # rows job gains none.
     armed = [r.current for r in requests_seen]
     assert armed == [
         {k: v for k, v in job.items() if not k.endswith("_token_ids")}
         | {"seq": doc["seq"], "n_tokens": len(prompt)}
         for job, prompt, doc in zip(jobs, prompts, armed)
     ]
-    # seq strictly increases: the plugin drops any job whose seq it has already finished.
+    # seq strictly increases: the plugin drops any job whose seq it has already
+    # finished.
     assert armed[1]["seq"] > armed[0]["seq"]
     assert agent.ATTN == {
         "running": False,
@@ -304,7 +320,7 @@ def test_status_carries_the_attn_block_the_contract_lists(
     )  # the HF replay path is not shipped on this branch
 
 
-def test_serve_stages_files_and_env_before_docker_and_sweeps_stale_capture_state(
+def test_serve_stages_files_env_before_docker_and_sweeps_stale_capture_state(
     agent,
 ) -> None:
     plugin = "attn_plugin/smolbench_attn/__init__.py"

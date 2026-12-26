@@ -1,11 +1,12 @@
 """Pick each model's chain length from its calibration levels.
 
-Reads ``<results_dir>/<spec_key>_m<m>.jsonl`` files (one lem-only calibration level per
-file, as ``sweep.py`` / ``bedrock_sweep.py`` write them), fits a logistic curve of the
-pass rate against ``log m`` per model over every level with at least ``min_cells``
-scored cells, and reports the level nearest (in log m) to where the fitted curve crosses
-``target``. Models whose fitted curve never reaches the target on the ladder are
-"below floor"; those above it everywhere are "near ceiling". Exception rows are ignored.
+Reads ``<results_dir>/<spec_key>_m<m>.jsonl`` files (one lem-only calibration
+level per file, as ``sweep.py`` / ``bedrock_sweep.py`` write them), fits a
+logistic curve of the pass rate against ``log m`` per model over every level
+with at least ``min_cells`` scored cells, and reports the level nearest (in log
+m) to where the fitted curve crosses ``target``. Models whose fitted curve never
+reaches the target on the ladder are "below floor"; those above it everywhere
+are "near ceiling". Exception rows are ignored.
 
 usage: calibration_pick.py <config.yaml> <run-name>
 
@@ -29,7 +30,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-# The import below needs the repository root that the lines above put on sys.path.
+# The import below needs the repository root that the lines above put on
+# sys.path.
 # pylint: disable=wrong-import-position
 from smolbench.experiments.run_config import RunModel, run_from_argv
 
@@ -51,7 +53,10 @@ def read_rows(path: Path) -> list[dict]:
 
 
 def tally(rows: list[dict]) -> tuple[int, int, int, int]:
-    """Return (passed, scored, length, exceptions), excluding exception rows from scored."""
+    """Return (passed, scored, length, exceptions).
+
+    Exception rows are excluded from scored.
+    """
     scored = [r for r in rows if r.get("verdict") != "exception"]
     passed = sum(r["verdict"] == "success" for r in scored)
     length = sum(r.get("finish_reason") == "length" for r in scored)
@@ -59,7 +64,10 @@ def tally(rows: list[dict]) -> tuple[int, int, int, int]:
 
 
 def load_levels(dirs: list[Path]) -> dict[str, dict[int, tuple[int, int, int]]]:
-    """Load model -> m -> (passed, scored, length), summing across directories."""
+    """Load model -> m -> (passed, scored, length).
+
+    Counts are summed across directories.
+    """
     out = collections.defaultdict(dict)
     for path in (f for d in dirs for f in sorted(d.glob("*_m*.jsonl"))):
         if mt := _NAME.match(path.name):
@@ -93,8 +101,8 @@ def fit_logistic(
 ) -> tuple[float, float]:
     """Fit penalized MLE (a, b) for P(pass) = sigmoid(a + b * x).
 
-    Uses damped Newton steps with backtracking and a small ridge so separable data
-    (all pass or all fail) still yields a finite fit.
+    Uses damped Newton steps with backtracking and a small ridge so separable
+    data (all pass or all fail) still yields a finite fit.
 
     Args:
         points: Sequence of (x, passed, n) observations.
@@ -207,17 +215,22 @@ def main(argv: list[str] | None = None) -> int:
         for m in ms:
             v = levels[model].get(m)
             cells.append(
-                f"{100*v[0]/v[1]:4.0f}{"L" if v[2] else " "}{"" if v[1] >= a.min_cells else "?"}"
+                (
+                    f"{100*v[0]/v[1]:4.0f}{"L" if v[2] else " "}"
+                    f"{"" if v[1] >= a.min_cells else "?"}"
+                )
                 if v
                 else "-"
             )
         print(
             f"{model:28s}"
             + "".join(f"{c:>7s}" for c in cells)
-            + f"   {p.get("chosen_m", "-"):>6}  {p.get("fitted_m", "-")!s:>10}  {p["status"]}"
+            + f"   {p.get("chosen_m", "-"):>6}"
+            f"  {p.get("fitted_m", "-")!s:>10}  {p["status"]}"
         )
     print(
-        "(pass %; L = cap hits; ? = fewer than the minimum cells, not used in the fit)"
+        "(pass %; L = cap hits; ? = fewer than the minimum cells, "
+        "not used in the fit)"
     )
     if a.json_out:
         Path(a.json_out).write_text(

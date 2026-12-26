@@ -1,4 +1,7 @@
-"""The Horn tables and figures from a released results folder (``make_figures.py``)."""
+"""The Horn tables and figures from a released results folder.
+
+The script that makes them is ``make_figures.py``.
+"""
 
 import hashlib
 import itertools
@@ -149,7 +152,10 @@ def test_make_figures_writes_both_scorings(data, tmp_path):
 
 
 def test_make_figures_without_a_low_density_arm(data, tmp_path):
-    """A partial folder can lack ``both`` rows, which leaves the routes figure no model to plot."""
+    """A folder without ``both`` rows gives the routes figure no model to plot.
+
+    A partial folder can lack these rows.
+    """
     pytest.importorskip("matplotlib")
     folder, rows = data
     write_rows(

@@ -22,12 +22,19 @@ from smolbench.hosting.payloads import (
     render_user_data,
 )
 
-# digest-length image string, for size realism only (the real pin lives in test_deploy_specs)
-_PINNED_IMAGE = "vllm/vllm-openai@sha256:26354b5efac552a9a0ac8e46beb16dde7490b14486c9bb7bd6b818f54d0e93f7"
+# digest-length image string, for size realism only (the real pin lives in
+# test_deploy_specs)
+_PINNED_IMAGE = (
+    "vllm/vllm-openai@"
+    "sha256:26354b5efac552a9a0ac8e46beb16dde7490b14486c9bb7bd6b818f54d0e93f7"
+)
 
 
 def _run_python(*args, **env):
-    """Run a fresh interpreter with ``env`` added, require success and return its stdout."""
+    """Run a fresh interpreter with ``env`` added and return its stdout.
+
+    Require success.
+    """
     proc = subprocess.run(
         [sys.executable, *args],
         env=os.environ | env,
@@ -81,16 +88,20 @@ def test_render_user_data_fills_and_packs_deterministically():
     assert (
         headroom > 0
     ), f"compressed user-data over the 16 KB cap: {len(packed)} bytes"
-    assert (
-        headroom > 6000
-    ), f"compressed headroom {headroom} fell below the 6 KB floor -- re-measure it"
+    assert headroom > 6000, (
+        f"compressed headroom {headroom} fell below the 6 KB floor"
+        " -- re-measure it"
+    )
 
 
 @pytest.mark.parametrize(
     "name,expected", [("STARTUP_GRACE_MIN", "180"), ("IDLE_TIMEOUT_MIN", "30")]
 )
 def test_watchdog_and_client_defaults_are_twins(name, expected):
-    """If the user-data plumbing breaks, the watchdog's own fallback must match hosting/lifecycle.py."""
+    """The watchdog's own fallback must match hosting/lifecycle.py.
+
+    The fallback applies if the user-data plumbing breaks.
+    """
     watchdog = [
         node.args[1].value
         for node in ast.walk(ast.parse(WATCHDOG_PY))
@@ -116,7 +127,10 @@ def test_payload_assets_are_byte_clean():
 
 
 def test_watchdog_runs_once_unprivileged(tmp_path):
-    """One check must survive with no docker or vLLM present, and stamp the idle clock."""
+    """One check must survive with no docker or vLLM present.
+
+    It must also stamp the idle clock.
+    """
     watchdog = tmp_path / "watchdog.py"
     watchdog.write_text(WATCHDOG_PY)
     run_dir = tmp_path / "run"
@@ -182,6 +196,9 @@ def test_agent_fingerprint_computes_weights_digest_from_a_synthetic_cache(
 
 
 def test_vllm_api_key_is_passed_as_one_token_not_two():
-    """``--api-key=VALUE``: a token_urlsafe key starting with '-' must not parse as a flag."""
+    """A token_urlsafe key starting with '-' must not parse as a flag.
+
+    Hence the form ``--api-key=VALUE``.
+    """
     assert '"--api-key=" + VLLM_API_KEY' in AGENT_PY
     assert '"--api-key", VLLM_API_KEY' not in AGENT_PY

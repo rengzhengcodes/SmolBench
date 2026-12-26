@@ -134,7 +134,8 @@ def test_degenerate(text: str) -> None:
     "text",
     [
         " ".join(
-            f"consider interval {i} where colour {i % 7} held the role until year {i * 3}"
+            f"consider interval {i} where colour {i % 7} held the role"
+            f" until year {i * 3}"
             for i in range(300)
         ),
         " ".join(
@@ -152,7 +153,10 @@ def test_not_degenerate(text: str) -> None:
 
 
 def test_grade_records_scores_and_compliance() -> None:
-    """Each question type gets its own parser; a recovered answer stays noncompliant."""
+    """Each question type gets its own parser.
+
+    A recovered answer stays noncompliant.
+    """
     assert parse_for(ToF(prompt="p", answer=True), "Answer: True").value is True
     assert parse_for(Numeric(prompt="p", answer=1), "Answer: 315").value == 315
     quiz = (

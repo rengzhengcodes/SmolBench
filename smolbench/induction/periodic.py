@@ -24,10 +24,11 @@ from smolbench.serving.tokenization import (
     token_matched_noise_prompt,
 )
 
-#: The intensional view: each rule's period (how often it fires) to its label ("fizz").
+#: The intensional view: each rule's period (how often it fires) to its label
+#: ("fizz").
 PeriodToLabel = dict[int, str]
-#: The extensional view: each 1-based position to the ``sep``-joined labels of every
-#: rule firing there ("fizz|buzz" at position 6 for periods 2 and 3).
+#: The extensional view: each 1-based position to the ``sep``-joined labels of
+#: every rule firing there ("fizz|buzz" at position 6 for periods 2 and 3).
 PosToCompound = dict[int, str]
 
 # Lowercase labels avoid visual confusion with positions and must contain no
@@ -40,9 +41,9 @@ _LABEL_CHARSET: str = string.ascii_lowercase
 class Prompter:
     """Bundle a generated-context prompt.
 
-    Templates require ``$positive_info`` and query keys; range-free templates must omit range
-    placeholders. A placeholder that the query does not supply raises
-    ``KeyError``. Write a literal dollar as ``$$``.
+    Templates require ``$positive_info`` and query keys; range-free templates
+    must omit range placeholders. A placeholder that the query does not supply
+    raises ``KeyError``. Write a literal dollar as ``$$``.
     """
 
     #: Prompt template.
@@ -106,7 +107,8 @@ def random_labels(
     Label length includes safety headroom above the unique-label minimum.
 
     Raises:
-        ValueError: If the label length makes more labels than an int64 can index.
+        ValueError: If the label length makes more labels than an int64 can
+            index.
     """
     # A one-label configuration must not generate an empty label.
     length: int = max(
@@ -118,8 +120,8 @@ def random_labels(
     if len(charset) ** length > np.iinfo(np.int64).max:
         # ``rng.choice`` requires an int64 population.
         raise ValueError(
-            f"{len(charset)}**{length} exceeds the int64 sample space rng.choice "
-            f"supports; reduce length (or count, which drives it)."
+            f"{len(charset)}**{length} exceeds the int64 sample space "
+            "rng.choice supports; reduce length (or count, which drives it)."
         )
     indices = np.random.default_rng(seed).choice(
         len(charset) ** length, size=count, replace=False
@@ -217,8 +219,8 @@ class PeriodicConfig:
             # "close enough" backsolve is issue #63.
             check(
                 lcm(*periods) == self.expect_seq_len,
-                f"lcm(periods) is {lcm(*periods)}, not the declared expect_seq_len "
-                f"{self.expect_seq_len}.",
+                f"lcm(periods) is {lcm(*periods)}, not the declared "
+                f"expect_seq_len {self.expect_seq_len}.",
             )
         elif self.periods is not None:
             check(
@@ -279,12 +281,15 @@ class Condition:
 
     Attributes:
         context: Picks the context body the arm shows.
-        match_tokens_to: Name of the condition whose prompt token count this arm must equal
-            exactly, using whitespace padding. ``None`` means no padding.
-        omit_range: Render from the range-free template and check that it leaks nothing.
-        filler: Called once per replicate with the real ``period_to_label`` and the replicate's
-            seed. Yields rule lines that are appended in order after the arm's context and before
-            any whitespace pad, as many as fit under the token target. Only meaningful with
+        match_tokens_to: Name of the condition whose prompt token count this
+            arm must equal exactly, using whitespace padding. ``None`` means no
+            padding.
+        omit_range: Render from the range-free template and check that it leaks
+            nothing.
+        filler: Called once per replicate with the real ``period_to_label`` and
+            the replicate's seed. Yields rule lines that are appended in order
+            after the arm's context and before any whitespace pad, as many as
+            fit under the token target. Only meaningful with
             ``match_tokens_to``.
 
     Raises:
@@ -310,31 +315,33 @@ def related_rule_lines(
 ) -> Iterator[str]:
     """Yield endless irrelevant rule lines in the form of the real rules.
 
-    Each line is ``Every {k} positions write {label}.\\n`` for a real period ``k`` and a label that
-    is unrelated to every real label: it is not a real label, and it neither contains nor sits
-    inside one. The substring test matters because a question asks whether a position includes a
-    label, so a filler label that contained a real label would change the answer.
+    Each line is ``Every {k} positions write {label}.\\n`` for a real period
+    ``k`` and a label that is unrelated to every real label: it is not a real
+    label, and it neither contains nor sits inside one. The substring test
+    matters because a question asks whether a position includes a label, so a
+    filler label that contained a real label would change the answer.
 
-    Labels are drawn at the real labels' length first. Only when every permitted (period, label)
-    pair of that length has been yielded does the stream move to the next length. Each pair is
-    yielded at most once. The stream depends only on ``seed`` and the real rules, never on a
-    tokenizer.
+    Labels are drawn at the real labels' length first. Only when every permitted
+    (period, label) pair of that length has been yielded does the stream move to
+    the next length. Each pair is yielded at most once. The stream depends only
+    on ``seed`` and the real rules, never on a tokenizer.
 
-    Cost: the pool for one length is materialised, 26**L labels. At the study's n=9 the real labels
-    have 2 characters (667 permitted labels x 9 periods = 6003 pairs), and a census over 30 seeds
-    never needed length 3.
+    Cost: the pool for one length is materialised, 26**L labels. At the study's
+    n=9 the real labels have 2 characters (667 permitted labels x 9 periods =
+    6003 pairs), and a census over 30 seeds never needed length 3.
 
     Args:
-        period_to_label: The replicate's real rules. Must be non-empty, with real labels of one
-            length drawn from the lowercase label alphabet.
+        period_to_label: The replicate's real rules. Must be non-empty, with
+            real labels of one length drawn from the lowercase label alphabet.
         seed: Seeds the order of the pairs.
 
     Yields:
         One rule line, rendered by the same renderer as the real rules.
 
     Raises:
-        ValueError: On the first ``next()``, if the real rules are empty, if the real labels differ
-            in length, or if a real label has a character outside the label alphabet.
+        ValueError: On the first ``next()``, if the real rules are empty, if the
+            real labels differ in length, or if a real label has a character
+            outside the label alphabet.
 
     Examples:
         >>> lines = related_rule_lines({1: "ab", 2: "cd"}, seed=0)
@@ -415,15 +422,17 @@ def _verify_no_range_leak(
 ) -> None:
     """Raise if ``template`` or ``rendered`` reveals ``seq_len``.
 
-    ``range_free_template`` is caller-supplied, so ``omit_range`` alone does not guarantee the
-    range is gone: the template may still substitute ``$seq_len`` or spell the range out literally,
-    and for the numeric count task ``seq_len`` is the period-1 answer. A range placeholder is
-    rejected structurally; the rendered text is searched only for values too long to collide with
-    unrelated digits.
+    ``range_free_template`` is caller-supplied, so ``omit_range`` alone does not
+    guarantee the range is gone: the template may still substitute ``$seq_len``
+    or spell the range out literally, and for the numeric count task ``seq_len``
+    is the period-1 answer. A range placeholder is rejected structurally; the
+    rendered text is searched only for values too long to collide with unrelated
+    digits.
 
-    Precondition: no non-range substitution contains a digit. Labels satisfy this by construction
-    (``_LABEL_CHARSET`` is alphabetic and ``PeriodicConfig`` rejects caller labels with digits), so
-    the only digits in a rendered range-free prompt come from the template's own wording or from a
+    Precondition: no non-range substitution contains a digit. Labels satisfy
+    this by construction (``_LABEL_CHARSET`` is alphabetic and
+    ``PeriodicConfig`` rejects caller labels with digits), so the only digits in
+    a rendered range-free prompt come from the template's own wording or from a
     leaked range value.
 
     Args:
@@ -433,8 +442,9 @@ def _verify_no_range_leak(
 
     Raises:
         KeyError: If ``query`` has no ``seq_len`` to search for.
-        ValueError: If ``template`` references ``seq_len`` or ``rendered`` contains its value when
-            at least ``_MIN_SEARCHABLE_RANGE_VALUE_LEN`` characters long.
+        ValueError: If ``template`` references ``seq_len`` or ``rendered``
+            contains its value when at least ``_MIN_SEARCHABLE_RANGE_VALUE_LEN``
+            characters long.
     """
     if "seq_len" in template.get_identifiers():
         raise ValueError(
@@ -459,9 +469,10 @@ _FILLER_MAX_DROPBACKS: int = 3
 class _FillerState:
     """Hold one replicate's filler stream for one condition.
 
-    Lines are pulled lazily into a cache shared by all of the replicate's queries, so every query
-    renders a prefix of the same line sequence. ``last_fit`` carries the previous query's line count
-    as the next search's starting point.
+    Lines are pulled lazily into a cache shared by all of the replicate's
+    queries, so every query renders a prefix of the same line sequence.
+    ``last_fit`` carries the previous query's line count as the next search's
+    starting point.
     """
 
     def __init__(self, stream: Iterator[str]) -> None:
@@ -470,7 +481,10 @@ class _FillerState:
         self.last_fit: Optional[int] = None
 
     def ensure(self, n: int) -> int:
-        """Pull lines until ``n`` are cached; return how many exist, at most ``n``."""
+        """Pull lines until ``n`` are cached and return how many exist.
+
+        The returned count is at most ``n``.
+        """
         self.lines += itertools.islice(
             self._stream, max(n - len(self.lines), 0)
         )
@@ -482,9 +496,10 @@ def _largest_fitting_count(
 ) -> int:
     """Return the largest line count N with ``f(N) <= target``.
 
-    Galloping search to bracket N, then bisection. It starts from the previous query's N when there
-    is one (the replicate's queries differ by a few tokens), otherwise from a small guess; each
-    ``f`` call tokenizes a whole prompt, so the search keeps those calls few.
+    Galloping search to bracket N, then bisection. It starts from the previous
+    query's N when there is one (the replicate's queries differ by a few
+    tokens), otherwise from a small guess; each ``f`` call tokenizes a whole
+    prompt, so the search keeps those calls few.
 
     Args:
         name: Condition name, for messages.
@@ -497,15 +512,15 @@ def _largest_fitting_count(
         N, with ``f(N) <= target < f(N + 1)`` unless the stream ended at N.
 
     Raises:
-        ValueError: If the bracketed N does not satisfy that, which means the count is not monotone
-            in the number of lines.
+        ValueError: If the bracketed N does not satisfy that, which means the
+            count is not monotone in the number of lines.
     """
     prev = state.last_fit
     n = _FILLER_INITIAL_GUESS if prev is None else prev
     step = n if prev is None else 1
 
-    # Phase 1: gallop away from the guess, up while the lines fit and down while they do
-    # not, until f(lo) <= target < f(hi).
+    # Phase 1: gallop away from the guess, up while the lines fit and down while
+    # they do not, until f(lo) <= target < f(hi).
     lo = hi = None
     while lo is None or hi is None:
         m = state.ensure(n)
@@ -543,14 +558,17 @@ def _render_with_filler(
     unit: str,
     state: _FillerState,
 ) -> str:
-    """Render ``base_context``, the most filler lines that fit, then whitespace to ``target``.
+    """Render ``base_context`` with filler lines and whitespace to ``target``.
 
-    The line count is found by measurement, never by an assumed tokens-per-line figure, and the
-    prompt has exactly ``target`` tokens. Updates ``state.last_fit``.
+    After ``base_context`` come the most filler lines that fit, then whitespace
+    to ``target``. The line count is found by measurement, never by an assumed
+    tokens-per-line figure, and the prompt has exactly ``target`` tokens.
+    Updates ``state.last_fit``.
 
     Raises:
-        ValueError: If the context alone exceeds ``target``, if the token count is not monotone in
-            the line count, or if no prompt of N, N-1, N-2 or N-3 lines can be padded to ``target``.
+        ValueError: If the context alone exceeds ``target``, if the token count
+            is not monotone in the line count, or if no prompt of N, N-1, N-2 or
+            N-3 lines can be padded to ``target``.
     """
 
     def text(n: int) -> str:
@@ -611,11 +629,12 @@ def get_periodic_prompts(
     Raises:
         KeyError: If a query lacks a key that a template names, or lacks
             ``seq_len`` under an ``omit_range`` condition.
-        ValueError: Before rendering if a condition's ``match_tokens_to`` is not an unpadded
-            condition in ``conditions``; during rendering if ``range_free_template`` is missing for
-            an ``omit_range`` condition, if padding or filler cannot reach the target token count,
-            if a range leak is detected, or if a template has a ``$`` that
-            starts no placeholder.
+        ValueError: Before rendering if a condition's ``match_tokens_to`` is
+            not an unpadded condition in ``conditions``; during rendering if
+            ``range_free_template`` is missing for an ``omit_range`` condition,
+            if padding or filler cannot reach the target token count, if a
+            range leak is detected, or if a template has a ``$`` that starts no
+            placeholder.
     """
     padded = {
         n: c for n, c in conditions.items() if c.match_tokens_to is not None
@@ -625,7 +644,8 @@ def get_periodic_prompts(
         # chain of padded arms has nothing to bottom out on.
         if condition.match_tokens_to not in conditions.keys() - padded.keys():
             raise ValueError(
-                f"condition {name!r}: match_tokens_to={condition.match_tokens_to!r} "
+                f"condition {name!r}: "
+                f"match_tokens_to={condition.match_tokens_to!r} "
                 f"is not an unpadded condition of {sorted(conditions)}."
             )
 
@@ -646,7 +666,8 @@ def get_periodic_prompts(
     for query, answer in prompter.query_gen(
         period_to_label, pos_to_compound, config.seed
     ):
-        # Keys in the caller's order; the loop renders padded arms after their targets.
+        # Keys in the caller's order; the loop renders padded arms after their
+        # targets.
         prompts = dict.fromkeys(conditions, "")
         token_counts = dict.fromkeys(conditions, 0)
         for name in sorted(conditions, key=padded.__contains__):
@@ -661,7 +682,8 @@ def get_periodic_prompts(
                     )
 
             def render(context: str, template=template, query=query) -> str:
-                # ``positive_info`` wins collisions so arms cannot collapse into one.
+                # ``positive_info`` wins collisions so arms cannot collapse into
+                # one.
                 return template.substitute(query | {"positive_info": context})
 
             context = condition.context(contexts)
@@ -702,7 +724,10 @@ def tof_membership_query_gen(
     pos_to_compound: PosToCompound,
     seed: int,
 ) -> Iterable[tuple[dict[str, str], bool]]:
-    """Yield True/False queries of the form "Does label appear at position pos?"."""
+    """Yield True/False queries on whether a label appears at a position.
+
+    The queries are of the form "Does label appear at position pos?".
+    """
     rng = np.random.default_rng(seed)
 
     pools: dict[bool, list[dict[str, str]]] = {True: [], False: []}
@@ -717,7 +742,8 @@ def tof_membership_query_gen(
 
     n = min(*map(len, pools.values()), MAX_QUERIES_PER_POLARITY)
 
-    # True block then False block, unshuffled: each query is a separate prompt, so order leaks nothing.
+    # True block then False block, unshuffled: each query is a separate prompt,
+    # so order leaks nothing.
     for answer, pool in pools.items():
         for idx in rng.choice(len(pool), n, replace=False):
             yield pool[idx], answer
@@ -728,9 +754,12 @@ def numeric_count_query_gen(
     pos_to_compound: PosToCompound,
     seed: int,
 ) -> Iterable[tuple[dict[str, str], int]]:
-    """Yield count queries of the form "How many positions 1..seq_len contain label?".
+    """Yield count queries on the positions that contain a label.
 
-    Ignores ``seed`` to share the query-generator protocol; config labels remain seeded.
+    The queries are of the form "How many positions 1..seq_len contain label?".
+
+    Ignores ``seed`` to share the query-generator protocol; config labels remain
+    seeded.
     """
     del seed  # Unused: ``Prompter.query_gen`` is called with a seed.
     seq_len = max(pos_to_compound.keys())

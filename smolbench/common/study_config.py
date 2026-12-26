@@ -70,23 +70,24 @@ class RosterConfig:
         if sorted(members) != sorted(tags):
             raise ValueError(
                 "study_config.toml [roster]: [roster.tags] must name each "
-                "[roster.families] member exactly once, and no checkpoint may be in "
-                f"more than one family; families list {sorted(members)}, tags name "
-                f"{sorted(tags)}"
+                "[roster.families] member exactly once, and no checkpoint may "
+                "be in more than one family; families list "
+                f"{sorted(members)}, tags name {sorted(tags)}"
             )
         # Unique tags prevent silent merging of two result lanes.
         _check(
             len(set(tags.values())) == len(tags),
-            "[roster.tags] must be unique, or two checkpoints share one analysis directory",
+            "[roster.tags] must be unique, or two checkpoints share one "
+            "analysis directory",
             tags,
         )
-        # One rung count for the whole ladder: the contrast tiers assume it, and a
-        # ladder contrast needs two rungs to compare.
+        # One rung count for the whole ladder: the contrast tiers assume it, and
+        # a ladder contrast needs two rungs to compare.
         counts = {name: len(rungs) for name, rungs in families.items()}
         _check(
             len(set(counts.values())) == 1 and min(counts.values()) >= 2,
-            "[roster.families] declares no family or unequal rung counts; every family "
-            "needs the same number, at least two rungs",
+            "[roster.families] declares no family or unequal rung counts; "
+            "every family needs the same number, at least two rungs",
             counts,
         )
         object.__setattr__(self, "families", MappingProxyType(families))
@@ -94,7 +95,10 @@ class RosterConfig:
 
     @property
     def n_rungs(self) -> int:
-        """Rungs per family; every family lists this many, so it is one number."""
+        """Rungs per family.
+
+        Every family lists this many, so it is one number.
+        """
         return len(next(iter(self.families.values())))
 
 
@@ -137,7 +141,8 @@ class AnalysisParams:
                 bool(values)
                 and all(0 < v < 1 for v in values)
                 and list(values) == sorted(set(values)),
-                f"[analysis] {name} must be a non-empty ascending list of values in (0, 1)",
+                f"[analysis] {name} must be a non-empty ascending list of "
+                "values in (0, 1)",
                 list(values),
             )
             object.__setattr__(self, name, values)
@@ -152,7 +157,10 @@ class AnalysisParams:
 
 @dataclass(frozen=True)
 class StudyConfig:
-    """The whole committed study config: results bucket, fleet, roster, study, analysis."""
+    """The whole committed study config.
+
+    It holds the results bucket, fleet, roster, study, analysis.
+    """
 
     results: ResultsConfig
     fleet: FleetConfig
@@ -167,7 +175,8 @@ def load_study_config(path: Optional[Path] = None) -> StudyConfig:
     Cached configurations remain immutable because they are shared.
 
     Args:
-        path: Config path; ``None`` is the committed file. Equivalent paths share one load.
+        path: Config path; ``None`` is the committed file. Equivalent paths
+            share one load.
 
     Raises:
         ValueError: If an entry is missing, unexpected, or invalid.
@@ -218,12 +227,13 @@ def tag_for(key: str) -> str:
 
 
 def thinking_toggle(key: str) -> dict[str, Any]:
-    """Return the request arguments that switch on the thinking of checkpoint ``key``.
+    """Return the request arguments that switch on a checkpoint's thinking.
 
-    Ministral needs no toggle, because the system prompt in its deploy spec turns thinking
-    on; DeepSeek spells it ``thinking``; the rest take ``enable_thinking``. Gemma-4 and
-    EXAONE default thinking off, so their ``True`` is load-bearing. Detecting the toggle
-    from each model's Hugging Face chat template instead is issue #65.
+    The checkpoint is ``key``. Ministral needs no toggle, because the system
+    prompt in its deploy spec turns thinking on; DeepSeek spells it
+    ``thinking``; the rest take ``enable_thinking``. Gemma-4 and EXAONE default
+    thinking off, so their ``True`` is load-bearing. Detecting the toggle from
+    each model's Hugging Face chat template instead is issue #65.
 
     Args:
         key: Roster checkpoint spec key; membership is the caller's to check.

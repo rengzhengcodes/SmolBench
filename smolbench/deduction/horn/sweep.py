@@ -1,32 +1,34 @@
 """Run Horn-bench rungs against an OpenAI-compatible endpoint.
 
-Each cell is ``(rung, arm, theory seed, replicate)``. The request sends the arm's
-``system.md`` as the system message (after any provider system prompt the deployment
-spec needs, such as Ministral's ``[THINK]`` instructions) and ``prompt.md`` as the user
-message, once, with the model's thinking arguments, a sampling temperature, and an
-output cap. No tools or file reading are exposed. Responses stream by default so long
-generations do not hit an idle timeout.
+Each cell is ``(rung, arm, theory seed, replicate)``. The request sends the
+arm's ``system.md`` as the system message (after any provider system prompt the
+deployment spec needs, such as Ministral's ``[THINK]`` instructions) and
+``prompt.md`` as the user message, once, with the model's thinking arguments, a
+sampling temperature, and an output cap. No tools or file reading are exposed.
+Responses stream by default so long generations do not hit an idle timeout.
 
 The answer is the final proof block after any reasoning block is removed
 (``smolbench.deduction.horn.extract``, mode set by ``scoring``), scored with
 ``smolbench.deduction.horn.checker.verify``. A response cut at the output cap
-(``finish_reason == "length"``) scores as ``length``. A failed request, or a finish
-reason other than ``stop`` or ``length``, is written with verdict ``exception`` and
-retried on the next run.
+(``finish_reason == "length"``) scores as ``length``. A failed request, or a
+finish reason other than ``stop`` or ``length``, is written with verdict
+``exception`` and retried on the next run.
 
-Rows append to a JSONL file keyed by ``(model, rung, arm, seed, replicate)``. Rerunning
-skips already-scored cells so a stopped sweep resumes. The file is locked while a sweep
-runs. The exit status is 1 when any cell is missing or failed, or the run file is wrong.
+Rows append to a JSONL file keyed by ``(model, rung, arm, seed, replicate)``.
+Rerunning skips already-scored cells so a stopped sweep resumes. The file is
+locked while a sweep runs. The exit status is 1 when any cell is missing or
+failed, or the run file is wrong.
 
-``EndpointRun`` lists the keys of a run and their defaults. ``--dry-run`` lists cells and the
-request settings and sends nothing. The endpoint's API key is read from ``HORN_API_KEY``.
+``EndpointRun`` lists the keys of a run and their defaults. ``--dry-run`` lists
+cells and the request settings and sends nothing. The endpoint's API key is read
+from ``HORN_API_KEY``.
 
 Example:
     python scripts/deduction/horn/sweep.py <config.yaml> qwen3.5-27b [--dry-run]
 
     runs:
-      qwen3.5-27b: {endpoint: "http://127.0.0.1:8000/v1", model: qwen3.5-27b, rung_dir: <rung>,
-                    out: results/qwen3.5-27b.jsonl}
+      qwen3.5-27b: {endpoint: "http://127.0.0.1:8000/v1", model: qwen3.5-27b,
+                    rung_dir: <rung>, out: results/qwen3.5-27b.jsonl}
 """
 
 from __future__ import annotations
@@ -71,12 +73,12 @@ def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
     """Return the request arguments that set a model's thinking.
 
     Args:
-        mode: ``"auto"`` applies the roster rule (``thinking_toggle``), ``"on"`` forces
-            ``enable_thinking``, and ``"off"`` returns an empty dict.
+        mode: ``"auto"`` applies the roster rule (``thinking_toggle``), ``"on"``
+            forces ``enable_thinking``, and ``"off"`` returns an empty dict.
 
     Raises:
-        SystemExit: If ``mode`` is ``"auto"`` and ``spec_key`` is not a roster key, so
-            a model never runs with thinking silently disabled.
+        SystemExit: If ``mode`` is ``"auto"`` and ``spec_key`` is not a roster
+            key, so a model never runs with thinking silently disabled.
     """
     if mode == "off":
         return {}
@@ -84,7 +86,8 @@ def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
         return {"chat_template_kwargs": {"enable_thinking": True}}
     if spec_key not in roster_keys():
         raise SystemExit(
-            f"spec_key {spec_key!r} is not a roster key; set thinking to on or off explicitly"
+            f"spec_key {spec_key!r} is not a roster key; "
+            "set thinking to on or off explicitly"
         )
     return thinking_toggle(spec_key)
 
@@ -92,9 +95,9 @@ def thinking_args(spec_key: str, mode: str) -> dict[str, Any]:
 def provider_system_prompt(spec_key: str) -> str | None:
     """Return the deployment spec's own system prompt for ``spec_key``.
 
-    Ministral's ``[THINK]`` protocol lives there because the chat template drops its
-    default system message once any system message is sent, so the EC2 provider injects
-    it.
+    Ministral's ``[THINK]`` protocol lives there because the chat template drops
+    its default system message once any system message is sent, so the EC2
+    provider injects it.
     """
     return EC2_DEPLOY_SPECS.get(spec_key, {}).get("system_prompt")
 
@@ -121,8 +124,8 @@ def cells_in(
     """Return every ``(arm, seed, replicate)`` of the seeds in ``rung_dir``.
 
     Ordered replicate-major: every seed's requested arms at replicate 0, then
-    replicate 1, and so on. A run cut short therefore leaves one paired observation per
-    seed rather than multiple replicates of a few seeds.
+    replicate 1, and so on. A run cut short therefore leaves one paired
+    observation per seed rather than multiple replicates of a few seeds.
 
     Raises:
         FileNotFoundError: If a seed folder lacks the prompt of a requested arm.
@@ -143,10 +146,10 @@ def cells_in(
 
 
 def lock_rows(out: Path) -> IO[str] | None:
-    """Open ``out`` for appending under an exclusive lock and drop a torn last line.
+    """Open ``out`` for appending under an exclusive lock.
 
-    The torn-line repair runs only after the lock is held, so it cannot cut a row that
-    another running sweep is writing.
+    A torn last line is dropped. The torn-line repair runs only after the lock
+    is held, so it cannot cut a row that another running sweep is writing.
 
     Returns:
         An open file handle, or None when another sweep holds the lock.
@@ -169,7 +172,10 @@ def lock_rows(out: Path) -> IO[str] | None:
 
 
 def done_keys(out: Path) -> set[tuple]:
-    """Return keys of rows already scored in ``out``; ``exception`` rows are excluded."""
+    """Return keys of rows already scored in ``out``.
+
+    ``exception`` rows are excluded.
+    """
     keys: set[tuple] = set()
     if not out.exists():
         return keys
@@ -188,11 +194,12 @@ def _skip_key(key: tuple) -> tuple:
 
 
 class SkipSet:
-    """Cells found in other row files for the same rung, compared without the rung name.
+    """Cells found in other row files for the same rung.
 
-    Files are re-read when their modification time changes, at most once per
-    ``min_interval_s`` seconds (default 60). Every file must exist at the start;
-    one that vanishes later is passed over, as an error would end the running sweep.
+    Cells are compared without the rung name. Files are re-read when their
+    modification time changes, at most once per ``min_interval_s`` seconds
+    (default 60). Every file must exist at the start; one that vanishes later is
+    passed over, as an error would end the running sweep.
     """
 
     def __init__(self, paths: list[str], min_interval_s: float = 60.0):
@@ -277,9 +284,9 @@ def _base_row(cell: Cell, st: Settings, rendered: Rendered | None) -> dict:
 def output_cap(st: Settings, prompt_tokens: int) -> int:
     """Return ``max_tokens`` clamped to fit the served context.
 
-    Uses a 50% tokenizer margin on ``prompt_tokens`` (cl100k count) plus a 1024-token
-    reserve. vLLM rejects a request whose prompt plus ``max_tokens`` exceeds the
-    context length.
+    Uses a 50% tokenizer margin on ``prompt_tokens`` (cl100k count) plus a
+    1024-token reserve. vLLM rejects a request whose prompt plus ``max_tokens``
+    exceeds the context length.
 
     Raises:
         ValueError: If the prompt leaves fewer than 1024 tokens for the answer.
@@ -299,8 +306,8 @@ def score(
 ) -> dict:
     """Return the verdict fields of one response.
 
-    A finish reason other than ``stop`` or ``length``, or none, is an infrastructure
-    failure and scores ``exception`` so the cell is retried.
+    A finish reason other than ``stop`` or ``length``, or none, is an
+    infrastructure failure and scores ``exception`` so the cell is retried.
     """
     if result.finish_reason in _FINAL_REASONS:
         return verdict_fields(
@@ -331,8 +338,8 @@ def run_cell(
             ``Rendered`` when the arm fails to load.
 
     Returns:
-        Scored row dictionary. A failed request returns an ``exception`` row instead of
-        raising.
+        Scored row dictionary. A failed request returns an ``exception`` row
+        instead of raising.
     """
     t0 = time.time()
     rendered: Rendered | None = None
@@ -349,8 +356,8 @@ def run_cell(
             request_timeout=st.timeout,
             max_retries=st.max_retries,
         )
-    # Any failure becomes an ``exception`` row, so the other cells go on and a rerun
-    # retries this one.
+    # Any failure becomes an ``exception`` row, so the other cells go on and a
+    # rerun retries this one.
     except Exception as err:  # pylint: disable=broad-exception-caught
         return base_row(cell, st, rendered) | {
             "verdict": "exception",
@@ -374,7 +381,10 @@ def run_cell(
 
 
 def summarize(rows: list[dict]) -> str:
-    """Format per-arm pass rate, cap hits, exceptions, and mean completion tokens."""
+    """Format the result rows as per-arm figures.
+
+    The figures are pass rate, cap hits, exceptions, and mean completion tokens.
+    """
     by: dict[str, list[dict]] = {}
     for r in rows:
         by.setdefault(r["arm"], []).append(r)
@@ -392,14 +402,17 @@ def summarize(rows: list[dict]) -> str:
         for r in rs:
             verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
         lines.append(
-            f"{arm:8s} {len(rs):4d} {100 * ok / len(rs):5.1f}% {length:6d} {exc:4d} "
-            f"{tok:12.0f} {verdicts}"
+            f"{arm:8s} {len(rs):4d} {100 * ok / len(rs):5.1f}% {length:6d} "
+            f"{exc:4d} {tok:12.0f} {verdicts}"
         )
     return "\n".join(lines)
 
 
 class SweepRun(RunModel):
-    """The keys of every transport, read by ``run_sweep``; a subclass adds its own."""
+    """The keys of every transport, read by ``run_sweep``.
+
+    A subclass adds its own.
+    """
 
     #: Served model name or provider model id.
     model: str
@@ -412,22 +425,23 @@ class SweepRun(RunModel):
     replicates: int = 3
     max_tokens: int = 32768
     temperature: float = 0.7
-    #: Prompt and output must fit this; the output cap is cut per cell to make room.
+    #: Prompt and output must fit this; the output cap is cut per cell to make
+    #: room.
     context_length: int = 131072
     #: Read timeout in seconds (between chunks when streaming).
     timeout: int = 1800
     #: Attempts per cell on retryable errors.
     max_retries: int
     concurrency: int
-    #: ``reverse`` runs the last replicate and highest seeds first, so a filler box can work
-    #: toward a forward-running box on the same rung.
+    #: ``reverse`` runs the last replicate and highest seeds first, so a filler
+    #: box can work toward a forward-running box on the same rung.
     order: Literal["forward", "reverse"] = "forward"
-    #: Other rows files (e.g. pulled from a box running the same rung): cells already in them
-    #: are skipped, and the files are re-read every minute. Each must exist
-    #: at the start.
+    #: Other rows files (e.g. pulled from a box running the same rung): cells
+    #: already in them are skipped, and the files are re-read every minute. Each
+    #: must exist at the start.
     skip_from: list[str] = []
-    #: Proof extraction rule (``smolbench/deduction/horn/extract.py``); ``iclr`` reproduces
-    #: the ICLR 2027 submission.
+    #: Proof extraction rule (``smolbench/deduction/horn/extract.py``); ``iclr``
+    #: reproduces the ICLR 2027 submission.
     scoring: Literal[SCORING_MODES] = DEFAULT_SCORING
     #: JSONL results file (appended; resumes).
     out: str
@@ -435,7 +449,10 @@ class SweepRun(RunModel):
     def settings(
         self, own_args: dict[str, Any], system_prompt: str | None = None
     ) -> Settings:
-        """Return the run's request settings; ``own_args`` are the transport's sampling arguments."""
+        """Return the run's request settings.
+
+        ``own_args`` are the transport's sampling arguments.
+        """
         return Settings(
             model=self.model,
             spec_key=self.spec_key or self.model,
@@ -457,7 +474,8 @@ class EndpointRun(SweepRun):
 
     #: Base URL, e.g. ``http://127.0.0.1:8000/v1``.
     endpoint: str
-    #: ``auto``: the thinking arguments and provider system prompt of ``spec_key``.
+    #: ``auto``: the thinking arguments and provider system prompt of
+    #: ``spec_key``.
     thinking: Literal["auto", "on", "off"] = "auto"
     stream: bool = True
     max_retries: int = 3
@@ -502,7 +520,10 @@ def run_sweep(
         )
     n_done_before = len(all_cells) - len(todo)
     logging.info(
-        "%s: %d cells, %d done, %d to run (settings %s, provider system prompt: %s)",
+        (
+            "%s: %d cells, %d done, %d to run "
+            "(settings %s, provider system prompt: %s)"
+        ),
         st.model,
         len(all_cells),
         n_done_before,
@@ -543,13 +564,14 @@ def run_sweep(
     if rows:
         print(summarize(rows))
     failed = sum(r["verdict"] == "exception" for r in rows)
-    # Each cell of todo gave a row or was skipped (an error in a worker has raised).
+    # Each cell of todo gave a row or was skipped (an error in a worker has
+    # raised).
     skipped = len(todo) - len(rows)
     if skipped:
         print(f"skipped {skipped} cells found in skip_from files while running")
     print(
-        f"cells {len(all_cells)}: done before {n_done_before}, scored now {len(rows) - failed}, "
-        f"failed {failed}, missing 0"
+        f"cells {len(all_cells)}: done before {n_done_before}, "
+        f"scored now {len(rows) - failed}, failed {failed}, missing 0"
     )
     return 1 if failed else 0
 
@@ -589,6 +611,9 @@ def run(a: EndpointRun, dry_run: bool = False) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the sweep a run file describes; return 1 when any cell is missing or failed, else 0."""
+    """Run the sweep a run file describes.
+
+    Return 1 when any cell is missing or failed, else 0.
+    """
     a, given = run_from_argv(EndpointRun, argv, switches=("--dry-run",))
     return run(a, dry_run="--dry-run" in given)

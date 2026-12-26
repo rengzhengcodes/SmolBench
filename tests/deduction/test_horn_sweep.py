@@ -28,7 +28,10 @@ def _render(out, **keys):
 
 
 def _argv(folder, **keys):
-    """The command line of a run file whose one entry holds ``keys``; JSON is YAML."""
+    """The command line of a run file whose one entry holds ``keys``.
+
+    JSON is YAML.
+    """
     (folder / "config.yaml").write_text(
         json.dumps({"runs": {"one": keys}}, default=str)
     )
@@ -72,7 +75,9 @@ def _proof(cell_dir):
 def test_sweep_request_reasoning_split_and_cap_hit(
     sweep, rung, stub_server, tmp_path
 ):
-    del sweep  # Unused: requested like in the other sweep tests; the script is loaded by path.
+    # Unused: requested like in the other sweep tests; the script is loaded by
+    # path.
+    del sweep
     out, proof = tmp_path / "rows.jsonl", _proof(rung / "s0000" / "lem")
     first = proof.splitlines()[0]
     usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
@@ -83,7 +88,10 @@ def test_sweep_request_reasoning_split_and_cap_hit(
         "finish_reason"
     ] = "length"  # the cap hit inside the reasoning: null content
     stub_server.queue_response(capped)
-    final = f"Draft:\n{first}\n\nFinal proof:\n```\n{proof}\n```\nThat completes it.\n"
+    final = (
+        f"Draft:\n{first}\n\nFinal proof:\n```\n{proof}\n```\nThat "
+        "completes it.\n"
+    )
     stub_server.queue_response(
         chat_completion(final, reasoning_content=f"try {first}", usage=usage)
     )
@@ -127,7 +135,10 @@ def test_sweep_request_reasoning_split_and_cap_hit(
 def test_concurrent_cells_second_rung_and_torn_tail(
     sweep, rung, monkeypatch, tmp_path
 ):
-    """Each response is scored against its own theory; a rung of the same seeds is a new set of cells."""
+    """Each response is scored against its own theory.
+
+    A rung of the same seeds is a new set of cells.
+    """
     proofs = {
         (d / "prompt.md").read_text(): _proof(d) for d in rung.glob("s*/*/")
     }
@@ -170,7 +181,10 @@ def test_concurrent_cells_second_rung_and_torn_tail(
 def test_a_response_that_did_not_finish_is_an_exception_row(
     sweep, finish_reason
 ):
-    """The sweep retries it, although ``verdict_fields`` scores a stored row without a reason."""
+    """The sweep retries a response that did not finish.
+
+    It does so although ``verdict_fields`` scores a stored row without a reason.
+    """
     result = sweep.ChatResult(
         "derive a(c) from b(c)", None, 1, 1, 0, 2, "m", finish_reason
     )
@@ -223,7 +237,10 @@ def test_output_cap_refuses_a_prompt_that_leaves_no_room(
 
 
 def test_cells_are_replicate_major(sweep, tmp_path):
-    """A run cut short leaves paired observations: every seed and arm at replicate 0 comes first."""
+    """A run cut short leaves paired observations.
+
+    Every seed and arm at replicate 0 comes first.
+    """
     cells = sweep.cells_in(
         write_rung(tmp_path) / "m20", ["lem", "pad"], None, 3
     )
@@ -265,7 +282,9 @@ def test_thinking_args(sweep):
 def test_abort_is_exception_retried_and_nonzero_exit(
     sweep, stub_server, tmp_path
 ):
-    del sweep  # Unused: requested like in the other sweep tests; the script is loaded by path.
+    # Unused: requested like in the other sweep tests; the script is loaded by
+    # path.
+    del sweep
     rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
     _render(rung, seeds="0", arms=["lem", "both"])
     meta = json.loads((rung / "s0000" / "lem" / "meta.json").read_text())
@@ -297,7 +316,8 @@ def test_abort_is_exception_retried_and_nonzero_exit(
     ] and "[THINK]" in sent[0]["content"]
     assert "chat_template_kwargs" not in stub_server.requests[0]["body"]
     assert all(r["provider_system_prompt"] for r in rows)
-    # aborted cells are not done: a rerun sends only them again and, once they stop, exits 0
+    # aborted cells are not done: a rerun sends only them again and, once they
+    # stop, exits 0
     n_before = len(stub_server.requests)
     assert _load("sweep").main(args) == 0
     assert len(stub_server.requests) == n_before + len(exc)
@@ -306,7 +326,7 @@ def test_abort_is_exception_retried_and_nonzero_exit(
 def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(
     monkeypatch,
 ):
-    """The token of ``.env`` must be in the environment before the client is built."""
+    """The ``.env`` token enters the environment before the client is built."""
     bedrock, built = bedrock_sweep, []
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "")
     monkeypatch.setattr(
@@ -498,7 +518,8 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
         run.thinking,
         run.stream,
     ) == ("http://h/v1", "off", False)
-    # a key the sweep would refuse stops the search before any level runs, though the level has rows
+    # a key the sweep would refuse stops the search before any level runs,
+    # though the level has rows
     for bad, message in [
         ({"order": "sideways"}, "rejected its keys: order: "),
         ({"thinking": "on"}, "thinking: Extra"),
@@ -621,7 +642,8 @@ def test_calibrate_next_level_walk():
     assert next_level(ladder, {12: 0.3}, 12, 0.6, 0.8) == 6
     assert next_level(ladder, {3: 0.2}, 3, 0.6, 0.8) is None  # end of ladder
     assert next_level(ladder, {48: 0.9}, 48, 0.6, 0.8) is None
-    # fan_out runs neighbours first: one on the same side of the band is passed over, not a bracket
+    # fan_out runs neighbours first: one on the same side of the band is passed
+    # over, not a bracket
     assert next_level(ladder, {6: 0.95, 12: 0.9, 24: 0.9}, 12, 0.6, 0.8) == 48
     assert next_level(ladder, {12: 0.4, 6: 0.5, 24: 0.2}, 12, 0.6, 0.8) == 3
     assert (

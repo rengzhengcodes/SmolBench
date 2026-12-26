@@ -1,4 +1,7 @@
-"""The store-agnostic capture client, offline against the fakes of ``tests/fakes.py``."""
+"""The store-agnostic capture client, offline.
+
+It runs against the fakes of ``tests/fakes.py``.
+"""
 
 from __future__ import annotations
 
@@ -124,7 +127,8 @@ def test_summary_is_a_capture_mode_and_a_job_carries_its_mode() -> None:
         "query_start": 10,
         "classes": [0] * 10 + [3] * 9,
     }
-    # Mass is the builder's default; a rows job has no additions to the wire line.
+    # Mass is the builder's default; a rows job has no additions to the wire
+    # line.
     assert (
         attention.mass_job("q0", (1,), (2,), [0, 3], "p/q0.npz").mode == "mass"
     )
@@ -176,10 +180,12 @@ def test_versions_and_array_names_match_the_plugin() -> None:
 
 # ------------------------------------------------------------------ key classes
 
-#: Token pieces: a 4-char whitespace unit, a newline, an empty special, text, and one text token
-#: that CONTAINS a space (whitespace-only must not be confused with contains-whitespace).
+#: Token pieces: a 4-char whitespace unit, a newline, an empty special, text,
+#: and one text token that CONTAINS a space (whitespace-only must not be
+#: confused with contains-whitespace).
 PIECES = {1: "The", 2: " answer", 3: "\n", 4: " \t  ", 5: "", 6: ".", 7: "ab."}
-#: The text "The.ab..\nThe": The 0-3, "." 3-4, "ab." 4-7, "." 7-8, "\n" 8-9, The 9-12.
+#: The text "The.ab..\nThe": The 0-3, "." 3-4, "ab." 4-7, "." 7-8, "\n" 8-9, The
+#: 9-12.
 SPANS = (1, 6, 7, 6, 3, 1)
 #: "The", a 40-char whitespace run (3-43), ".".
 RUN = (1, *(4,) * 10, 6)
@@ -194,7 +200,8 @@ def classes_of(prompt, completion=(), **kw) -> list[int]:
 @pytest.mark.parametrize(
     "prompt, completion, kw, want",
     [
-        # The rule: class 1 is the long whitespace run; short runs and specials are 2, text 0.
+        # The rule: class 1 is the long whitespace run; short runs and specials
+        # are 2, text 0.
         (
             (5, 1, 2, 3, 6) + (4,) * 10,
             (1, 2),
@@ -220,7 +227,8 @@ def classes_of(prompt, completion=(), **kw) -> list[int]:
             {},
             [1] * 8 + [0] + [2] * 8 + [3],
         ),  # equal runs: the first
-        # A span replaces the rule: every non-empty token inside it is pad, whatever it holds.
+        # A span replaces the rule: every non-empty token inside it is pad,
+        # whatever it holds.
         (SPANS, (1,), {"pad_span": (4, 8)}, [0, 0, 1, 1, 2, 0, 3]),
         (SPANS, (), {"pad_span": (0, 12)}, [1] * 6),
         ((1, 5, 6), (), {"pad_span": (0, 4)}, [1, 2, 1]),
@@ -234,7 +242,8 @@ def classes_of(prompt, completion=(), **kw) -> list[int]:
         (RUN, (), {"pad_span": None}, [0] + [1] * 10 + [0]),
         (RUN, (), {"pad_span": (0, 3)}, [1] + [2] * 10 + [0]),
         (RUN, (), {"pad_span": (3, 43)}, [0] + [1] * 10 + [0]),
-        # Answer tokens are class 4 from answer_start on, and only when it is given.
+        # Answer tokens are class 4 from answer_start on, and only when it is
+        # given.
         ((5, 1), (7, 7, 7), {"answer_start": None}, [2, 0, 3, 3, 3]),
         ((5, 1), (7, 7, 7), {"answer_start": 1}, [2, 0, 3, 4, 4]),
         ((5, 1), (7, 7, 7), {"answer_start": 0}, [2, 0, 4, 4, 4]),
@@ -267,11 +276,14 @@ def test_token_classes_needs_one_piece_per_token() -> None:
         attention.token_classes((1, 2), (), lambda _ids: ["x"])
 
 
-# ------------------------------------------------------------------ no-overwrite presigned PUT
+# --------------------------------------------------- no-overwrite presigned PUT
 
 
 def offline_boto3_s3(monkeypatch, **kw: Any) -> Any:
-    """A real boto3 S3 client with fake static credentials and no user config: it can only sign."""
+    """A real boto3 S3 client that can only sign.
+
+    It has fake static credentials and no user config.
+    """
     set_fake_key(monkeypatch)
     return boto3.session.Session().client("s3", region_name="us-west-2", **kw)
 
@@ -279,7 +291,10 @@ def offline_boto3_s3(monkeypatch, **kw: Any) -> Any:
 def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it(
     monkeypatch,
 ) -> None:
-    """Signed, S3 refuses a PUT onto an existing key; a default client's SigV2 URL drops the condition."""
+    """Signed, S3 refuses a PUT onto an existing key.
+
+    A default client's SigV2 URL drops the condition.
+    """
     target = (
         "smolbench-rebuttals-414266451290",
         "bedrock-trio/attention/q0.r0.npz",
@@ -298,7 +313,7 @@ def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it(
         objects.presign_put(offline_boto3_s3(monkeypatch), *target)
 
 
-# ------------------------------------------------------------------ batch runner
+# ----------------------------------------------------------------- batch runner
 
 
 def test_run_capture_batches_sends_longest_first_and_verifies_every_rank() -> (
@@ -336,12 +351,16 @@ def test_run_capture_batches_sends_longest_first_and_verifies_every_rank() -> (
         assert [url.split("?")[0] for url in line[field]] == [
             f"https://signed/p/run/long.r{rank}.{suffix}" for rank in range(2)
         ]
-    # Credentials rotate: a fresh client signs each batch and another one verifies it.
+    # Credentials rotate: a fresh client signs each batch and another one
+    # verifies it.
     assert len(built) == 4
 
 
 def test_an_existing_capture_is_skipped_and_never_overwritten() -> None:
-    """Append-only: no presigned PUT is ever minted for a key that already exists."""
+    """No presigned PUT is ever minted for a key that already exists.
+
+    Append-only.
+    """
     s3 = FakeAws()
     done, partial, fresh = (
         job("done", 5, 3),
@@ -508,9 +527,7 @@ def test_verify_capture_uploads_checks_a_rows_capture() -> None:
         assert verify(s3, j) is good, (rows, positions)
 
 
-def test_verify_capture_uploads_checks_the_summary_arrays_and_never_crosses_modes() -> (
-    None
-):
+def test_verify_capture_uploads_checks_summary_arrays_and_never_crosses_modes():
     s3 = FakeAws()
     jobs = [job("a", 5, 3, "summary"), job("b", 6, 2, "summary")]
     for j in jobs:
@@ -527,7 +544,8 @@ def test_verify_capture_uploads_checks_the_summary_arrays_and_never_crosses_mode
         and not verify(s3, m, "summary")
     )
     assert not verify(s3, m, "rows")
-    # A version-3 upload has no class split; version 4 also requires the split and the answer sums.
+    # A version-3 upload has no class split; version 4 also requires the split
+    # and the answer sums.
     for version, edits in (
         (
             3,
@@ -567,9 +585,10 @@ def test_a_summary_upload_without_a_capture_version_fails_that_job_only(
     assert "KeyError" in caplog.text and "capture_version" in caplog.text
 
 
-# ------------------------------------------------------------------ engine death
+# ----------------------------------------------------------------- engine death
 
-#: The agent's wording for each way a dead vLLM answers, copied from a real run's log.
+#: The agent's wording for each way a dead vLLM answers, copied from a real
+#: run's log.
 ENGINE_500 = "HTTP Error 500: Internal Server Error"
 ENGINE_RESET = "[Errno 104] Connection reset by peer"
 ENGINE_PIPE = "<urlopen error [Errno 32] Broken pipe>"
@@ -583,7 +602,9 @@ DOWN = {
 
 
 def death_run(errors: dict[str, str], status: Any = None, *, hook=None):
-    """Five jobs in batches [j1, j2, j3], [j4, j5]; returns the box, the result and what the hook got.
+    """Runs five jobs in batches [j1, j2, j3], [j4, j5].
+
+    Returns the box, the result and what the hook got.
 
     ``status`` is the box's full status, ``DOWN`` when it is not given.
     """
@@ -614,7 +635,8 @@ def test_engine_death_stops_further_batches_and_marks_the_rest_not_sent() -> (
 ):
     box, result, seen = death_run({"j2": ENGINE_500, "j3": ENGINE_REFUSED})
     assert list(box.sent) == ["j1", "j2", "j3"] and result.verified == ["j1"]
-    # The job in flight at the death and the one the agent still tried were sent: they failed.
+    # The job in flight at the death and the one the agent still tried were
+    # sent: they failed.
     assert result.failed == {
         "j2": f"engine died during this job: {ENGINE_500!r}",
         "j3": f"engine already dead: {ENGINE_REFUSED!r}",
@@ -637,13 +659,15 @@ def test_engine_death_stops_further_batches_and_marks_the_rest_not_sent() -> (
             ({"j3": error}, DOWN, True, 1)
             for error in (ENGINE_500, ENGINE_RESET, ENGINE_PIPE, ENGINE_REFUSED)
         ),
-        # Either unhealthy signal is enough, and so is a status that cannot be read.
+        # Either unhealthy signal is enough, and so is a status that cannot be
+        # read.
         ({"j3": ENGINE_REFUSED}, DOWN | {"container": "running"}, True, 1),
         ({"j3": ENGINE_REFUSED}, DOWN | {"healthy": True}, True, 1),
         ({"j3": ENGINE_REFUSED}, RuntimeError("agent unreachable"), True, 1),
         # An engine error alone is not a death: the box answers that vLLM is up.
         ({"j3": ENGINE_RESET}, UP, False, 1),
-        # A later job of the batch survived, a slow rank, no error: the status is not even asked.
+        # A later job of the batch survived, a slow rank, no error: the status
+        # is not even asked.
         ({"j1": ENGINE_500}, DOWN, False, 0),
         ({"j3": "j3: 7/8 ranks done"}, DOWN, False, 0),
         ({}, DOWN, False, 0),
@@ -697,7 +721,8 @@ def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one() -> (
     result = run(box, s3, [part, done, fresh], fill=True)
     assert sorted(box.sent) == ["fresh", "part"]
     assert set(result.skipped_existing) == {"done"}
-    # URLs for EVERY rank, existing ones included: the box answers those with "exists".
+    # URLs for EVERY rank, existing ones included: the box answers those
+    # with "exists".
     assert (
         len(box.sent["part"]["put_urls"])
         == len(box.sent["part"]["meta_put_urls"])
@@ -750,10 +775,11 @@ def test_fill_refuses_a_stem_it_cannot_safely_complete(
     )
 
 
-def test_fill_completes_a_missing_meta_and_reads_a_meta_without_a_mode_as_mass() -> (
-    None
-):
-    """Rank 1's npz landed earlier and its meta did not: the new meta says the npz existed."""
+def test_fill_completes_a_missing_meta_and_reads_a_meta_without_mode_as_mass():
+    """The new meta says the npz existed.
+
+    Rank 1's npz landed earlier and its meta did not.
+    """
     s3 = FakeAws()
     part = job("part", 6, 3)
     store_capture(s3, part)

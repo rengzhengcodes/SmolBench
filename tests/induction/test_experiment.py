@@ -35,7 +35,10 @@ RECEIPT = (
 
 @pytest.fixture(name="exp")
 def fixture_exp(monkeypatch) -> InductionExperiment:
-    """A small periodic experiment, starting with no provider in the environment."""
+    """A small periodic experiment.
+
+    It starts with no provider in the environment.
+    """
     monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
     return InductionExperiment(
         notebook_dir="periodic", n_replicates=3, **stub_study()
@@ -114,7 +117,8 @@ def test_importing_experiment_does_not_import_the_lifecycle_or_boto3():
     code = (
         "import sys, smolbench.induction.experiment; "
         "assert 'smolbench.serving.provider' in sys.modules; "
-        "sys.exit(any(m in sys.modules for m in ('smolbench.hosting.lifecycle', 'smolbench.serving.ec2', 'boto3')))"
+        "sys.exit(any(m in sys.modules for m in "
+        "('smolbench.hosting.lifecycle', 'smolbench.serving.ec2', 'boto3')))"
     )
     assert (
         subprocess.run(
@@ -236,7 +240,10 @@ def test_provision_asks_for_no_machine_without_a_results_store(
 def test_the_provider_is_called(
     monkeypatch, exp, capsys, method, ec2_fn, returns
 ):
-    """Apply environment before the provider call; ``provision`` also prints its receipt."""
+    """Apply environment before the provider call.
+
+    ``provision`` also prints its receipt.
+    """
     calls = []
     monkeypatch.setattr(
         provider, ec2_fn, lambda: calls.append(ec2_fn) or returns

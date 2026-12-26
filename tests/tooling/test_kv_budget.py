@@ -14,7 +14,8 @@ kvb = load_by_path(SCRIPTS / "arch" / "kv_budget.py", "kv_budget")
 RAW = json.loads((SCRIPTS / "arch" / "arch_configs_raw.json").read_text())
 CTX = 131072
 
-# (naive, corrected) GB at tp=1, hand-derived from the configs, never from the tool's own output.
+# (naive, corrected) GB at tp=1, hand-derived from the configs, never from the
+# tool's own output.
 AUDIT_TABLE = {
     "gemma-4-31b": (128.85, 11.58),
     "gemma-4-12b": (51.54, 2.48),
@@ -103,7 +104,10 @@ def test_gemma_global_layers_use_their_own_head_geometry() -> None:
 
 
 def test_replication_is_per_layer() -> None:
-    """tp=4 replicates Gemma-4-12B's 1-head global layers, not its 8-head sliding ones."""
+    """tp=4 replicates Gemma-4-12B's 1-head global layers.
+
+    It does not replicate the model's 8-head sliding ones.
+    """
     sliding = 40 * 2 * 8 * 256 * 2 * 1024 / 1e9  # 8 KV heads >= tp
     global_ = 8 * 2 * 1 * 512 * 2 * CTX / 1e9  # 1 KV head -> x4
     assert _kv_gb("gemma-4-12b", tp=4) == pytest.approx(
@@ -170,7 +174,10 @@ def test_main_refuses_a_model_without_a_deploy_spec(
 
 
 def test_tp_and_attention_kind() -> None:
-    """The one-row-per-token mechanisms (shared latent, MLA) do not replicate across tp."""
+    """The one-row-per-token mechanisms do not replicate across tp.
+
+    These mechanisms are shared latent and MLA.
+    """
     pro, v31 = (
         kvb._text_config(RAW[m]) for m in ("deepseek-v4-pro", "deepseek-v3.1")
     )
@@ -188,7 +195,8 @@ def test_tp_and_attention_kind() -> None:
     assert v31["kv_lora_rank"] == 512 and kvb._latent(v31)[0] == "MLA"
     for model in ("deepseek-v4-pro", "deepseek-v3.1"):
         assert _kv_gb(model, tp=8) == _kv_gb(model, tp=1)
-    # sliding_window without layer_types is CSA/HCA, not a window: every layer bills full context.
+    # sliding_window without layer_types is CSA/HCA, not a window: every layer
+    # bills full context.
     assert pro.get("sliding_window") == 128 and not pro.get("layer_types")
     assert set(kvb._layer_mix(pro)) == {"full"}
     assert len(kvb._kv_layers(pro)) == pro["num_hidden_layers"] == 61

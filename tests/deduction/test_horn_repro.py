@@ -1,4 +1,7 @@
-"""Reproduction of the ICLR Horn runs (``horn.repro``, ``horn.stats``, ``demo.py``)."""
+"""Reproduction of the ICLR Horn runs.
+
+The modules are ``horn.repro``, ``horn.stats`` and ``demo.py``.
+"""
 
 import json
 import random
@@ -101,7 +104,10 @@ def test_render_matches_the_served_rung(tmp_path):
 
 
 def _printed_run(tmp_path, capsys, **keys):
-    """The printed command's script, and its run as that script's schema reads the printed run file."""
+    """The printed command's script, and its run.
+
+    The run is as that script's schema reads the printed run file.
+    """
     assert repro.cmd_command(repro.CommandRun(command="command", **keys)) == 0
     config, command = (
         capsys.readouterr().out.split("<<'EOF'\n")[1].split("EOF\n")
@@ -227,7 +233,8 @@ def test_pass_rate_and_contrast_are_seed_paired():
     both = {1: [False, False], 2: [True, False], 3: [True, True]}
     assert pass_rate(lem) == 75.0
     mean, lo, hi, p, n = contrast(lem, both, random.Random(0))
-    # differences 100 and 0: every sign flip has the same |mean|, so the exact p is 1
+    # differences 100 and 0: every sign flip has the same |mean|, so the
+    # exact p is 1
     assert (mean, n) == (50.0, 2) and lo <= mean <= hi and p == 1.0
     assert format_p(0.0, 100) == "p<5e-05" and format_p(0.5, 2) == "p=0.5000"
 

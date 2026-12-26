@@ -21,7 +21,8 @@ import pytest
 from tests._paths import NOTEBOOKS, REPO_ROOT
 from tests.analysis._trees import build_tree, power_analysis, study_design
 
-import posterior_power as stats  # isort: skip  # _trees puts the analysis folder on sys.path
+# _trees puts the analysis folder on sys.path.
+import posterior_power as stats  # isort: skip
 
 STATS_NB = NOTEBOOKS / "statistical_analyses.ipynb"
 N_HARM = study_design.N_HARMONICS
@@ -37,7 +38,10 @@ def load_notebook() -> dict:
 
 
 def cell_source(nb: dict, needle: str) -> str:
-    """Return the unique cell containing `needle`; indexes can silently drift."""
+    """Return the unique cell containing `needle`.
+
+    Indexes can silently drift.
+    """
     sources = ["".join(cell["source"]) for cell in nb["cells"]]
     hits = [source for source in sources if needle in source]
     assert (
@@ -61,7 +65,10 @@ def run_cell(source: str, namespace: dict, cwd: Path = REPO_ROOT) -> str:
 
 @pytest.fixture(name="notebook_run", scope="module")
 def fixture_notebook_run() -> SimpleNamespace:
-    """Run every code cell in order, as saved (``RUN_HEAVY = False``); keep the names and the printouts."""
+    """Run every code cell in order; keep the names and the printouts.
+
+    The cells run as saved (``RUN_HEAVY = False``).
+    """
     namespace: dict = {}
     printed = {}
     for cell in load_notebook()["cells"]:
@@ -172,7 +179,8 @@ def test_paired_diff_ci_uses_the_derived_count() -> None:
 
 
 def test_synth_draws_once_when_iid_and_hits_the_clustered_deff() -> None:
-    # cluster_sd=0 takes one draw; extras shift the shared stream and can flip EQUIVALENT.
+    # cluster_sd=0 takes one draw; extras shift the shared stream and can flip
+    # EQUIVALENT.
     got, seed_idx = stats.synth(0.37, 11, np.random.default_rng(4))
     reference = np.random.default_rng(4)
     assert np.array_equal(
@@ -228,7 +236,10 @@ def test_clustering_inflates_the_decided_rate_on_a_true_null() -> None:
 
 
 def test_resample_sweep_shows_the_posterior_alpha_is_not_resolved() -> None:
-    """No grid B reaches DRIFT_TOL: 500,000 gives 25.9 tail draws, not 50, so cap B."""
+    """No grid B reaches DRIFT_TOL, so cap B.
+
+    500,000 gives 25.9 tail draws, not 50.
+    """
     gen = np.random.default_rng(20260904)
     a, seed_idx = stats.synth(0.5, 30, gen)
     b, _ = stats.synth(0.5, 30, gen)
@@ -263,7 +274,8 @@ def test_calibration_prints_inflation_at_study_r_and_alpha(
     ceiling, study_row = namespace["CALIBRATED_DEFF_CEILING"], rows[-1]
     assert f"{ceiling:.2f}" in out, out[-1500:]
     assert f"{study_row["decided"]}/{study_row["n_sim"]}" in out, out[-1500:]
-    # The detection floor, with the false DECIDEDs a nominal rung would be expected to give.
+    # The detection floor, with the false DECIDEDs a nominal rung would be
+    # expected to give.
     assert "detect" in lowered, out[-1500:]
     assert "expected" in lowered, out[-1500:]
     # At study deff ~3 the ceiling says DECIDED is invalid.
@@ -275,7 +287,8 @@ def test_calibration_prints_inflation_at_study_r_and_alpha(
 
 
 def test_false_decided_rate_can_come_out_either_way() -> None:
-    # 400 draws: a 200-draw ~2% control has a few-percent empty chance, mimicking thin sampling.
+    # 400 draws: a 200-draw ~2% control has a few-percent empty chance,
+    # mimicking thin sampling.
     iid, clustered = (
         stats.true_null(
             sd,

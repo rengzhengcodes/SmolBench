@@ -90,7 +90,8 @@ def _corrupt_rank0(s3, job, cap, **changes):
             "n_pad_ratio",
         ),
         ("sum_mass", lambda a: a * 0.5, "sum_mass"),
-        # Class-0 sums of -0.5, the difference moved to class 3: totals still right, one sum negative.
+        # Class-0 sums of -0.5, the difference moved to class 3: totals still
+        # right, one sum negative.
         (
             "sum_mass",
             lambda a: a + (a[..., :1] + 0.5) * np.array([-1, 0, 0, 1]),
@@ -116,10 +117,11 @@ def test_the_summary_audit_rejects_a_corrupt_capture(
     assert word in reason, reason
 
 
-def test_the_summary_audit_rejects_a_prompt_entropy_sum_where_none_is_defined() -> (
-    None
-):
-    """With window 1 no row sees a prompt key, so every count and prompt sum must be 0."""
+def test_the_summary_audit_rejects_a_prompt_entropy_sum_where_none_is_defined():
+    """With window 1 every count and prompt sum must be 0.
+
+    This is so because no row sees a prompt key.
+    """
     cap, job, s3 = _stored(17, layers=((0, False), (1, False)))
     assert (cap["summary"]["n_prompt_entropy"][1] == 0).all()
     assert _reason(s3, job, layers=2) is None
@@ -172,7 +174,7 @@ def test_a_capture_is_certified_only_by_the_audit_of_its_own_mode_and_version(
 
 
 def _verdicts(cap, job, name, edits) -> list[bool]:
-    """Whether the audit passes with ``name`` of rank 0 replaced by each edit."""
+    """Whether the audit passes with rank 0's ``name`` replaced by each edit."""
     passed = []
     for change in edits:
         s3 = FakeAws()
@@ -204,7 +206,8 @@ def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
             for f in (0.5, 1.5)
         ],
     ) == [True, False]
-    # The chain rule: n * (abs + rel) + rel * sum_entropy, over the n rows that define it.
+    # The chain rule: n * (abs + rel) + rel * sum_entropy, over the n rows
+    # that define it.
     n = int(s["n_prompt_entropy"][0, 0])
     tol = n * (chain_abs + rel) + rel * float(s["sum_entropy"][0, 0])
     for bound, sign in (
@@ -220,7 +223,8 @@ def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
                 for f in (0.5, 1.5)
             ],
         ) == [True, False]
-    # sum_entropy / P <= mean_i ln(query_start + i + 1 + sink) + _ENTROPY_CEIL_TOL; layer 0 has no sink.
+    # sum_entropy / P <= mean_i ln(query_start + i + 1 + sink) +
+    # _ENTROPY_CEIL_TOL; layer 0 has no sink.
     ceiling = np.mean(np.log(cap["query_start"] + np.arange(p) + 1)) + ceil
     assert _verdicts(
         cap,
@@ -233,7 +237,7 @@ def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
     ) == [True, False]
 
 
-def test_the_plan_estimates_each_modes_storage_and_audit_existing_reads_the_mode(
+def test_plan_estimates_each_modes_storage_and_audit_existing_reads_the_mode(
     tmp_path,
 ) -> None:
     write_run(tmp_path, "intens", MARKS)
@@ -299,7 +303,7 @@ def _assert_same_statistics(a: dict, b: dict, rtol: float) -> None:
         )
 
 
-def test_read_captures_gives_the_same_statistics_for_mass_summary_and_mixed_arms(
+def test_read_captures_gives_same_statistics_for_mass_summary_and_mixed_arms(
     tmp_path,
 ) -> None:
     longer = (0,) * 4 + (1,) * 6 + (0,) * 4 + (3,) * 17
@@ -337,7 +341,10 @@ def test_read_captures_gives_the_same_statistics_for_mass_summary_and_mixed_arms
 
 
 def test_read_captures_weights_every_summary_job_equally(tmp_path) -> None:
-    """Mean per response first, then over responses: a long response does not outweigh a short one."""
+    """Mean per response first, then over responses.
+
+    A long response does not outweigh a short one.
+    """
     caps = [
         synthetic_capture(
             320 + i,
@@ -383,12 +390,13 @@ def test_a_summary_run_requires_version_4_metas(tmp_path, meta_version) -> None:
 
 
 @pytest.mark.parametrize("kind", ["summary", "mass"])
-def test_the_audit_caps_gate_tol_and_skips_only_the_size_check_for_an_existing_npz(
+def test_audit_caps_gate_tol_and_skips_only_the_size_check_for_an_existing_npz(
     kind,
 ) -> None:
     cap, job, s3 = _stored(21, mode=kind)
     assert ar.MAX_GATE_TOL == 0.05
-    # Ranks at 0.03 and 0.05 both pass the cap, also with a gate figure only the looser one admits.
+    # Ranks at 0.03 and 0.05 both pass the cap, also with a gate figure only the
+    # looser one admits.
     set_meta(s3, job, 0, gate_tol=0.03, gate_max_rel=0.02)
     set_meta(s3, job, 1, gate_tol=0.05, gate_max_rel=0.04)
     assert _reason(s3, job) is None
@@ -406,7 +414,8 @@ def test_the_audit_caps_gate_tol_and_skips_only_the_size_check_for_an_existing_n
         s3, job, 1, npz_put="existing"
     )  # the stored npz came from an earlier run
     assert _reason(s3, job) is None
-    # The array content, the other meta fields and the npz's existence are still checked.
+    # The array content, the other meta fields and the npz's existence are still
+    # checked.
     good = s3.objects[npz_key]
     s3.objects[npz_key] = edit_npz(
         good,

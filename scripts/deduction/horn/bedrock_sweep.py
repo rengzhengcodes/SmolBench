@@ -10,7 +10,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-# The import below needs the repository root that the lines above put on sys.path.
+# The import below needs the repository root that the lines above put on
+# sys.path.
 # pylint: disable=wrong-import-position
 from smolbench.deduction.horn.bedrock_sweep import main
 

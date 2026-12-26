@@ -1,4 +1,7 @@
-"""Offline tests for ``notebooks/ablations/run_protocol.py`` against the shared OpenAI stub."""
+"""Offline tests for ``notebooks/ablations/run_protocol.py``.
+
+They run against the shared OpenAI stub.
+"""
 
 import inspect
 import os
@@ -27,7 +30,10 @@ SMOKE_HORN = {"study": "horn", "smoke": True, "s3": False, "model": NEMO.key}
 
 @pytest.fixture(name="rp")
 def fixture_rp(monkeypatch):
-    """``run_protocol`` sharing this suite's ``bedrock_trio``, so monkeypatches of ``bt`` apply."""
+    """``run_protocol`` sharing this suite's ``bedrock_trio``.
+
+    So monkeypatches of ``bt`` apply.
+    """
     monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
     return load_by_path(
         "notebooks/ablations/run_protocol.py", "run_protocol_under_test"
@@ -36,7 +42,10 @@ def fixture_rp(monkeypatch):
 
 @pytest.fixture(name="cli")
 def fixture_cli(rp, mantle, tmp_path, monkeypatch):
-    """The driver on the stub, with authentication and the probe faked and results under ``tmp_path``."""
+    """The driver on the stub, with results under ``tmp_path``.
+
+    Authentication and the probe are faked.
+    """
     del mantle  # Unused: requested to point every mantle URL at the stub.
     calls = {"mint": 0, "probe": 0, "bucket": []}
 
@@ -286,7 +295,8 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
         calls["bucket"] == [smoke_uri]
         and "ramp none" in capsys.readouterr().out
     )
-    # Without smoke: the protocol prefix and folder. A label, a filter and a ramp reach the run too.
+    # Without smoke: the protocol prefix and folder. A label, a filter and a
+    # ramp reach the run too.
     assert (
         rp.main(
             _argv(
@@ -310,8 +320,8 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     assert calls["bucket"][1:] == [bt.RESULTS_S3]
     printed = capsys.readouterr().out
     assert (
-        ", rep indices 0,2, rows label east-1, ramp 2 doubling every 0.5 min to 8"
-        in printed
+        ", rep indices 0,2, rows label east-1, "
+        "ramp 2 doubling every 0.5 min to 8" in printed
     )
     assert "ramp none" not in printed
 
@@ -494,7 +504,8 @@ def test_bad_values_are_errors_before_any_billed_call(
         rp.main(
             _argv(tmp_path, **SMOKE_HORN | {"concurrency": 8} | horn_only | bad)
         )
-    # A message as the code exits with 1, not 2, which here means "stopped after failures: run again".
+    # A message as the code exits with 1, not 2, which here means "stopped after
+    # failures: run again".
     assert (
         isinstance(err.value.code, str)
         and calls["mint"] == 0
@@ -503,7 +514,7 @@ def test_bad_values_are_errors_before_any_billed_call(
     )
 
 
-def test_a_labelled_run_writes_its_own_file_and_the_summary_says_how_to_refresh_the_main_one(
+def test_labelled_run_writes_own_file_summary_says_how_to_refresh_main_one(
     cli, mantle, fake_s3, tmp_path, capsys
 ):
     del fake_s3  # Unused: requested to replace the S3 client by a fake.
@@ -541,7 +552,8 @@ def test_a_labelled_run_writes_its_own_file_and_the_summary_says_how_to_refresh_
         and bt.RESULTS_S3 in printed
     )
     assert "lem: " in printed, "the counts come from the labelled file"
-    # The printed command does what it says: it fills the main file with every row of the bucket.
+    # The printed command does what it says: it fills the main file with every
+    # row of the bucket.
     assert (
         bt.pull_horn_rows(
             NEMO.key,
@@ -551,7 +563,8 @@ def test_a_labelled_run_writes_its_own_file_and_the_summary_says_how_to_refresh_
         == 1
     )
     assert len((folder / f"{NEMO.key}.jsonl").read_text().splitlines()) == 1
-    # Without a bucket nothing links the working copy to the main file, and the summary says that.
+    # Without a bucket nothing links the working copy to the main file, and the
+    # summary says that.
     assert (
         rp.main(
             _argv(tmp_path, **keys | {"s3": False, "rows_label": "local-only"})

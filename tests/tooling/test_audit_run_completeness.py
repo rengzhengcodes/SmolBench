@@ -14,7 +14,10 @@ from tests.fakes import raiser
 
 
 def _store(default=range(30), short=None) -> SimpleNamespace:
-    """``list_seeds`` answers ``short[(model, info)]``, else ``default``; cells land in ``calls``."""
+    """``list_seeds`` answers ``short[(model, info)]``, else ``default``.
+
+    Cells land in ``calls``.
+    """
     calls = []
 
     def list_seeds(model, tag, info):
@@ -96,7 +99,7 @@ def test_a_wrong_seed_set_fails_the_audit(
 
 
 def test_a_store_failure_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A credentials or throttling error must never read as "no seeds landed"."""
+    """A credentials or throttling error must not read as "no seeds landed"."""
     store = SimpleNamespace(list_seeds=raiser(RuntimeError("AccessDenied")))
     with pytest.raises(RuntimeError, match="AccessDenied"):
         _main(store, monkeypatch)

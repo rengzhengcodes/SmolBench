@@ -1,4 +1,7 @@
-"""Offline tests for hosting/lifecycle.py's provisioning helpers, server_config and live probes."""
+"""Offline tests for hosting/lifecycle.py.
+
+They cover its provisioning helpers, server_config and live probes.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -163,7 +166,10 @@ _GROUP = {"SecurityGroups": [{"GroupId": "sg-1"}]}
 
 
 def _launch_replies(az):
-    """What a launch asks AWS, in a region whose default VPC has one subnet, in ``az``."""
+    """What a launch asks AWS, in a region whose default VPC has one subnet.
+
+    The subnet is in ``az``.
+    """
     return {
         "describe_capacity_reservations": {
             "CapacityReservations": [
@@ -189,7 +195,10 @@ def _launch_replies(az):
 
 @pytest.fixture(name="block_launch")
 def fixture_block_launch(fake_s3, monkeypatch, tmp_path):
-    """Launch into capacity block cr-0abc, in us-east-2b; the one agent call is stubbed."""
+    """Launch into capacity block cr-0abc, in us-east-2b.
+
+    The one agent call is stubbed.
+    """
     del fake_s3  # Unused: requested so that every AWS call reaches the fake.
     env = {
         "EC2_CAPACITY_RESERVATION": "cr-0abc",
@@ -221,7 +230,8 @@ def test_a_capacity_block_launch_fits_the_block_and_packs_its_user_data(
     assert request["ImageId"] == "ami-1" and request["NetworkInterfaces"][0][
         "Groups"
     ] == ["sg-1"]
-    # The raw render exceeds EC2's 16 KB cap, so the compression is load-bearing.
+    # The raw render exceeds EC2's 16 KB cap, so the compression is
+    # load-bearing.
     assert (
         request["UserData"][:2] == b"\x1f\x8b"
         and len(request["UserData"]) < 16384
@@ -283,7 +293,10 @@ def test_a_block_without_a_subnet_fails_before_anything_is_looked_up_or_created(
     )  # the region has a subnet, the block's AZ none
     with pytest.raises(
         RuntimeError,
-        match="^no default-VPC subnet in us-east-2b for capacity block cr-0abc$",
+        match=(
+            "^no default-VPC subnet in us-east-2b"
+            " for capacity block cr-0abc$"
+        ),
     ):
         block_launch()
     asked = [name for name, _ in fake_s3.calls if name != "fresh_client"]
@@ -297,7 +310,10 @@ def test_a_block_without_a_subnet_fails_before_anything_is_looked_up_or_created(
 def test_a_block_that_is_not_active_yet_reads_as_a_capacity_error(
     fake_s3, block_launch
 ):
-    """The supervisor retries on this wording, at its slow no-capacity cadence."""
+    """The supervisor retries on this wording.
+
+    It does so at its slow no-capacity cadence.
+    """
     replies = _launch_replies("us-east-2b")
     replies["describe_capacity_reservations"]["CapacityReservations"][0][
         "State"
@@ -305,7 +321,10 @@ def test_a_block_that_is_not_active_yet_reads_as_a_capacity_error(
     fake_s3.replies.update(replies)
     with pytest.raises(
         RuntimeError,
-        match="^InsufficientInstanceCapacity .capacity block cr-0abc is 'scheduled'",
+        match=(
+            "^InsufficientInstanceCapacity"
+            " .capacity block cr-0abc is 'scheduled'"
+        ),
     ):
         block_launch()
     assert not fake_s3.sent("run_instances")
@@ -315,7 +334,10 @@ def test_a_block_that_is_not_active_yet_reads_as_a_capacity_error(
 def test_a_security_group_lost_to_a_racing_run_is_found_again_or_fails(
     fake_s3, visible
 ):
-    """The racer's group may not be visible yet; ``None`` must never reach the ingress call."""
+    """The racer's group may not be visible yet.
+
+    ``None`` must never reach the ingress call.
+    """
     listings = iter(
         [{"SecurityGroups": []}, _GROUP if visible else {"SecurityGroups": []}]
     )
@@ -387,7 +409,10 @@ _DEAD = _LIVE | {"State": {"Name": "terminated"}}
 def test_provision_reuses_a_live_box_and_obeys_a_reservation(
     monkeypatch, reservation, saved, described, recovered, expected, replaced
 ):
-    """No reservation reuses any live box; a reservation reuses only in-block boxes."""
+    """A reservation reuses only in-block boxes.
+
+    Without a reservation, any live box is reused.
+    """
     monkeypatch.delenv("EC2_CAPACITY_RESERVATION", raising=False)
     if reservation:
         monkeypatch.setenv("EC2_CAPACITY_RESERVATION", reservation)
@@ -449,7 +474,10 @@ def test_an_unreadable_tagged_box_is_never_relaunched_over(monkeypatch):
 
 
 def test_shutdown_instance_survives_waiter_timeout(monkeypatch):
-    """TerminateInstances already succeeded, so an expired waiter must not raise."""
+    """An expired waiter must not raise.
+
+    The reason: TerminateInstances already succeeded.
+    """
     expired = SimpleNamespace(
         wait=raiser(WaiterError("InstanceTerminated", "expired", {}))
     )
@@ -481,7 +509,10 @@ def test_shutdown_instance_survives_waiter_timeout(monkeypatch):
 
 
 def test_spot_price_map(monkeypatch):
-    """Newest observation per (type, AZ) wins; a client failure degrades to price-blind."""
+    """Newest observation per (type, AZ) wins.
+
+    A client failure degrades to price-blind.
+    """
     rows = [
         {
             "InstanceType": "p5.48xlarge",
@@ -525,7 +556,8 @@ def test_instance_state(monkeypatch, described, expected):
     assert ec2._instance_state("eu-west-1", "i-abc") == expected
 
 
-# DescribeInstances is eventually consistent: only a sustained absent streak or a death state aborts.
+# DescribeInstances is eventually consistent: only a sustained absent streak or
+# a death state aborts.
 @pytest.mark.parametrize(
     "polls,expected_ip,polls_used",
     [
@@ -596,7 +628,8 @@ _NO_BOX = dict.fromkeys(
     "vllm_cache_config agent_fingerprint vllm_image_digest".split()
 )
 _NO_BOX.update(max_parallel_requests=8, stream=False)
-# Another model is served: last_serve fields are not attributed to this one; live probes survive.
+# Another model is served: last_serve fields are not attributed to this
+# one; live probes survive.
 _MISMATCH = {
     "vllm_args": None,
     "max_model_len": None,
@@ -704,7 +737,10 @@ _METRICS = f"# HELP vllm:cache_config_info info\n{_CACHE[0]}\n{_IDLE}"
     ],
 )
 def test_fetch_vllm_probes(monkeypatch, probe, resp, expected):
-    """Both probes return their payload, and both degrade to None, never raising."""
+    """Both probes return their payload.
+
+    Both degrade to None, never raising.
+    """
     get = (
         raiser(resp)
         if isinstance(resp, Exception)

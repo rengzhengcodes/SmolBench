@@ -1,8 +1,9 @@
-"""Supervise shards: jobs that each run one part of a model's run on a box of its own.
+"""Supervise shards: jobs that each run one part of a model's run.
 
-A shard outlives its supervisor, and a replacement supervisor adopts it. The supervisor
-terminates the box of a clean exit, because a shard's own program has no teardown and the box
-would idle about 30 minutes for the watchdog.
+Each shard runs on a box of its own. A shard outlives its supervisor, and a
+replacement supervisor adopts it. The supervisor terminates the box of a clean
+exit, because a shard's own program has no teardown and the box would idle about
+30 minutes for the watchdog.
 """
 
 from __future__ import annotations
@@ -33,7 +34,8 @@ class ShardRun(ChildRun):
     Adopted PID reuse can falsely report liveness.
     """
 
-    # A new session prevents a supervisor-group signal from killing a paid GPU run.
+    # A new session prevents a supervisor-group signal from killing a paid GPU
+    # run.
     popen_options: ClassVar[Mapping[str, Any]] = {
         "cwd": str(REPO_ROOT),
         "start_new_session": True,
@@ -55,8 +57,9 @@ class ShardRun(ChildRun):
     def poll(self) -> Optional[int]:
         """Return the exit status, inferring it for an adopted process.
 
-        Adopted processes infer success from the job's done marker; an unreadable
-        log fails, preferring a bounded relaunch to a false completed run.
+        Adopted processes infer success from the job's done marker; an
+        unreadable log fails, preferring a bounded relaunch to a false completed
+        run.
         """
         if self.adopted_pid is None:
             return super().poll()
@@ -65,20 +68,26 @@ class ShardRun(ChildRun):
         return 0 if self.job.done_marker in self.tail_chars(4000) else 1
 
     def exit_evidence(self) -> str:
-        """Return the log's last 2,000 characters, however many lines they span."""
+        """Return the log's last 2,000 characters.
+
+        Returns them however many lines they span.
+        """
         return self.tail_chars(2000)
 
     def launch(self) -> None:
-        """Start the child; from here on this shard owns a real process handle."""
+        """Start the child.
+
+        From here on this shard owns a real process handle.
+        """
         super().launch()
         self.adopted_pid = None
 
     def shutdown(self) -> None:
-        """Best-effort terminate the completed shard's instance via its state file.
+        """Best-effort terminate the completed shard's instance.
 
-        Uses the shard's carried file so termination targets what it launched.
-        Unlinks it after success so reattach cannot latch onto a terminated
-        instance ID.
+        Terminates it via its state file. Uses the shard's carried file so
+        termination targets what it launched. Unlinks it after success so
+        reattach cannot latch onto a terminated instance ID.
         """
         try:
             state = json.loads(self.job.state_file.read_text(encoding="utf-8"))
@@ -92,7 +101,8 @@ class ShardRun(ChildRun):
                 state["region"],
             )
             self.job.state_file.unlink(missing_ok=True)
-        # Logged, and the other shards go on: the box's idle watchdog is the backstop.
+        # Logged, and the other shards go on: the box's idle watchdog is the
+        # backstop.
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.warning("%s: box termination skipped (%s)", self.key, exc)
 
@@ -100,8 +110,9 @@ class ShardRun(ChildRun):
 def find_adoptable(
     pattern: str, env: Mapping[str, Optional[str]]
 ) -> Optional[int]:
-    """Return the PID of a live process that ``pgrep -f pattern`` finds and ``env`` fits, or ``None``.
+    """Return the PID of a live process to adopt, or ``None``.
 
+    The process is one that ``pgrep -f pattern`` finds and ``env`` fits.
     Compares each variable of ``env`` (None means unset) with
     ``/proc/<pid>/environ``; first match wins because launch discipline permits
     at most one process per shard.
@@ -130,7 +141,9 @@ def find_adoptable(
 def run_shards(
     name: str, jobs: Sequence[ShardJob], log_dir: Path
 ) -> dict[str, str]:
-    """Adopt or launch every shard, then supervise them all to completion or halt.
+    """Adopt or launch every shard, then supervise them all.
+
+    Supervises them to completion or halt.
 
     Args:
         name: Launcher name that prefixes the log lines.

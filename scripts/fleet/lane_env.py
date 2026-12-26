@@ -1,8 +1,8 @@
-"""Define the induction study's fleet lanes: their tiers, environments, and jobs.
+"""Define the induction study's fleet lanes: tiers, environments, and jobs.
 
-Loads the induction driver before `lifecycle` so its dotenv setup precedes `lifecycle`'s
-environment-derived constants. `lane_env` returns a fresh allowlisted environment, keeping dry-run offline and lanes
-isolated.
+Loads the induction driver before `lifecycle` so its dotenv setup precedes
+`lifecycle`'s environment-derived constants. `lane_env` returns a fresh
+allowlisted environment, keeping dry-run offline and lanes isolated.
 """
 
 from __future__ import annotations
@@ -28,25 +28,32 @@ sys.modules[_spec.name] = run_study
 _spec.loader.exec_module(run_study)
 
 STUDY = load_study_config()
-#: Every tier hunts the configured fleet regions, in order. Tier D has no literal
-#: of its own because B200 placement is shifting.
+#: Every tier hunts the configured fleet regions, in order. Tier D has no
+#: literal of its own because B200 placement is shifting.
 DEFAULT_REGIONS = ",".join(STUDY.fleet.regions)
-# Alias the provider's resolved image so fleet and provider cannot pin different digests.
-# fleet_image() imports lifecycle, which freezes its EC2_* settings, so this call must
-# follow run_study's dotenv setup.
+# Alias the provider's resolved image so fleet and provider cannot pin different
+# digests. fleet_image() imports lifecycle, which freezes its EC2_* settings, so
+# this call must follow run_study's dotenv setup.
 FLEET_IMAGE = provider.fleet_image()
 # V4 runs digest-pinned v0.27.1 because its SM90 serving path uses Marlin MXFP4
 # plus FLASHMLA_SPARSE_DSV4; see the DeepSeek block in EC2_DEPLOY_SPECS.
 LANE_IMAGE_OVERRIDES = {
-    "deepseek-v4-flash": "vllm/vllm-openai@sha256:0e1ee52750c67718a596ba63176034aa18b439c4a69896ac5a0a8393919aa4df",
-    "deepseek-v4-pro": "vllm/vllm-openai@sha256:0e1ee52750c67718a596ba63176034aa18b439c4a69896ac5a0a8393919aa4df",
+    "deepseek-v4-flash": (
+        "vllm/vllm-openai@sha256:"
+        "0e1ee52750c67718a596ba63176034aa18b439c4a69896ac5a0a8393919aa4df"
+    ),
+    "deepseek-v4-pro": (
+        "vllm/vllm-openai@sha256:"
+        "0e1ee52750c67718a596ba63176034aa18b439c4a69896ac5a0a8393919aa4df"
+    ),
 }
 MAX_LIFETIME_MIN = "2160"  # 36h absolute backstop, as a string (env value)
 REQUEST_TIMEOUT_SECONDS = (
     "3600"  # long CoT generations, as a string (env value)
 )
 # Eager Pro can take >1h for 87k tokens, so 14400s avoids retry loops. The box
-# watchdog keys on vLLM metrics, so long generations cannot trip it; every other lane fits 3600s at in-flight count 1.
+# watchdog keys on vLLM metrics, so long generations cannot trip it; every other
+# lane fits 3600s at in-flight count 1.
 LANE_REQUEST_TIMEOUT_OVERRIDES = {
     "deepseek-v4-pro": "14400",
 }
@@ -60,8 +67,10 @@ class Tier:
     `vllm.derive_tp` = gcd(attention heads, GPU count) across reclaims.
 
     Attributes:
-        require_gpu: `EC2_REQUIRE_GPU` pin `"<name>:<count>"`; an empty name accepts any silicon.
-        budget_hours: Expected wall clock hours; the monitor alerts past twice that.
+        require_gpu: `EC2_REQUIRE_GPU` pin `"<name>:<count>"`; an empty name
+            accepts any silicon.
+        budget_hours: Expected wall clock hours; the monitor alerts past twice
+            that.
     """
 
     name: str
@@ -145,17 +154,19 @@ class Lane:
     def state_file(self) -> str:
         """Return the state basename used by this lane's EC2 instance.
 
-        The tag's `scaling-` and this file's `scaling_` prefixes are independent by construction.
+        The tag's `scaling-` and this file's `scaling_` prefixes are independent
+        by construction.
         """
 
         return f".ec2_state_scaling_{self.key}.json"
 
 
 def _gpu_pin_guard() -> None:
-    """Reject a tier whose GPU pin is not the one the GPU table of hosting/instances.py gives its types.
+    """Reject a tier whose GPU pin is not the one the GPU table gives its types.
 
-    A pin names the silicon only where every type shares it. Raises SystemExit
-    instead of asserting because `python -O` strips assertions.
+    The GPU table is that of hosting/instances.py. A pin names the silicon only
+    where every type shares it. Raises SystemExit instead of asserting because
+    `python -O` strips assertions.
     """
     for tier in TIERS:
         types = tier.instance_types.split(",")
@@ -163,30 +174,33 @@ def _gpu_pin_guard() -> None:
         unmapped = [itype for itype, gpu in gpus.items() if gpu is None]
         if unmapped:
             raise SystemExit(
-                f"run_fleet: tier {tier.name!r} hunts instance type(s) {unmapped} that "
-                "hosting/instances.py's _INSTANCE_GPUS cannot map, so it cannot be pinned. Add them "
+                f"run_fleet: tier {tier.name!r} hunts instance type(s) "
+                f"{unmapped} that hosting/instances.py's _INSTANCE_GPUS cannot "
+                "map, so it cannot be pinned. Add them "
                 "there, or drop them from TIERS in lane_env.py."
             )
         counts = {count for _, count in gpus.values()}
         if len(counts) != 1:
             raise SystemExit(
-                f"run_fleet: tier {tier.name!r}'s hunt list {types} spans GPU counts "
-                f"{sorted(counts)}, so a capacity reclaim would change tp. Narrow it "
+                f"run_fleet: tier {tier.name!r}'s hunt list {types} spans "
+                f"GPU counts {sorted(counts)}, so a capacity reclaim would "
+                "change tp. Narrow it "
                 "in lane_env.py until every type shares one GPU count."
             )
         names = {name.split()[0] for name, _ in gpus.values()}
         pin = f"{names.pop() if len(names) == 1 else ""}:{counts.pop()}"
         if tier.require_gpu != pin:
             raise SystemExit(
-                f"run_fleet: tier {tier.name!r} pins {tier.require_gpu!r}, but {types} "
-                f"carry {pin!r}. Fix require_gpu in lane_env.py."
+                f"run_fleet: tier {tier.name!r} pins {tier.require_gpu!r}, "
+                f"but {types} carry {pin!r}. Fix require_gpu in lane_env.py."
             )
 
 
 def _drift_guard() -> None:
     """Reject tier overlap or drift from the config and deployment roster.
 
-    Raises SystemExit instead of asserting because `python -O` strips assertions.
+    Raises SystemExit instead of asserting because `python -O` strips
+    assertions.
     """
     members = sorted(key for tier in TIERS for key in tier.members)
     for source, keys in (
@@ -200,8 +214,9 @@ def _drift_guard() -> None:
             differing = sorted(keys.symmetric_difference(members))
             raise SystemExit(
                 f"run_fleet: lane roster drift: TIERS vs {source} differ by "
-                f"{differing or "a key listed twice in TIERS"}. A rung missing from "
-                "TIERS would silently never run. Fix TIERS in lane_env.py."
+                f"{differing or "a key listed twice in TIERS"}. A rung "
+                "missing from TIERS would silently never run. Fix TIERS in "
+                "lane_env.py."
             )
 
 
@@ -254,9 +269,10 @@ def lane_env(
 ) -> dict[str, str]:
     """Return an isolated lane subprocess environment.
 
-    Lane image pins override operator exports, which override `ec2`'s default. Always returns a
-    new dict and never mutates `base_env`: across 21 lanes, lane N+1 could otherwise inherit lane
-    N's tag and state file and reattach to the wrong instance.
+    Lane image pins override operator exports, which override `ec2`'s default.
+    Always returns a new dict and never mutates `base_env`: across 21 lanes,
+    lane N+1 could otherwise inherit lane N's tag and state file and reattach to
+    the wrong instance.
 
     Args:
         base_env: Source environment; None reads `os.environ`.

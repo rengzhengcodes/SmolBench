@@ -34,7 +34,8 @@ CAL_N_SIM = 4000
 CAL_CLUSTER_SDS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, CLUSTER_SD)
 _BOOT_CAP_WARNED: set[float] = set()
 
-#: Independent streams make sweep drift measure Monte-Carlo error, not seed luck.
+#: Independent streams make sweep drift measure Monte-Carlo error, not seed
+#: luck.
 B_GRID = (1_000, 5_000, 20_000, 50_000, 100_000, 200_000, 500_000)
 
 #: Resamples drawn per batch, which bounds peak memory.
@@ -115,7 +116,14 @@ def boot_resamples(alpha: float) -> int:
     if alpha not in _BOOT_CAP_WARNED:
         _BOOT_CAP_WARNED.add(alpha)
         print(
-            f"WARNING: alpha={alpha:.6g} wants {wanted} resamples for {BOOT_TAIL_TARGET} draws in each tail; capping at {BOOT_RESAMPLE_CAP}. The interval endpoints are NOT resolved to this alpha -- at the cap only {BOOT_RESAMPLE_CAP * tail:.3g} resamples land in the tail an endpoint is read from. Raising the cap would not fix it: see the resample sweep below, where no B on B_GRID reaches DRIFT_TOL at this alpha, and the R = 30 block-count note beside it for why."
+            f"WARNING: alpha={alpha:.6g} wants {wanted} resamples for "
+            f"{BOOT_TAIL_TARGET} draws in each tail; capping at "
+            f"{BOOT_RESAMPLE_CAP}. The interval endpoints are NOT resolved to "
+            "this alpha -- at the cap only "
+            f"{BOOT_RESAMPLE_CAP * tail:.3g} resamples land in the tail an "
+            "endpoint is read from. Raising the cap would not fix it: see the "
+            "resample sweep below, where no B on B_GRID reaches DRIFT_TOL at "
+            "this alpha, and the R = 30 block-count note beside it for why."
         )
     return BOOT_RESAMPLE_CAP
 
@@ -208,7 +216,8 @@ def verdict(
         alpha: Decision threshold.
 
     Returns:
-        `classify`'s state, the unpaired CMH p-value, and `paired_diff_ci`'s interval.
+        `classify`'s state, the unpaired CMH p-value, and `paired_diff_ci`'s
+        interval.
     """
     p = cmh_unpaired_p(a, b, harm_idx)
     ci = paired_diff_ci(a, b, seed_idx, 2 * alpha)
@@ -222,11 +231,13 @@ def synth(
     gen: np.random.Generator,
     cluster_sd: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Draw flat marks, `N_HARMONICS` per replicate, and their replicate indices.
+    """Draw flat marks and their replicate indices.
+
+    There are `N_HARMONICS` marks per replicate.
 
     Args:
-        rate: Success probability (baseline/median probability on the logit scale
-            when ``cluster_sd > 0``).
+        rate: Success probability (baseline/median probability on the logit
+            scale when ``cluster_sd > 0``).
         n_seeds: Number of replicate blocks.
         cluster_sd: Standard deviation of the replicate-level logit offset.
 
@@ -234,8 +245,8 @@ def synth(
         Flat Boolean marks and aligned replicate indices.
 
     Raises:
-        ValueError: If ``cluster_sd`` is negative or clustering is requested at a
-            boundary ``rate``.
+        ValueError: If ``cluster_sd`` is negative or clustering is requested at
+            a boundary ``rate``.
     """
     if cluster_sd < 0:
         raise ValueError(f"synth: cluster_sd must be >= 0, got {cluster_sd}")
@@ -244,7 +255,8 @@ def synth(
     else:
         if not 0.0 < rate < 1.0:
             raise ValueError(
-                f"synth: clustering applies the offset on the logit scale, so rate must be strictly inside (0, 1), got {rate}"
+                "synth: clustering applies the offset on the logit scale, so "
+                f"rate must be strictly inside (0, 1), got {rate}"
             )
         offset = gen.normal(0.0, cluster_sd, size=n_seeds)
         p_rep = 1.0 / (1.0 + np.exp(-(np.log(rate / (1.0 - rate)) + offset)))
@@ -267,8 +279,8 @@ def resample_sweep(
         alpha: Two-sided interval error rate.
 
     Returns:
-        Dicts per grid point with keys ``B``, ``lo``, ``hi``, ``drift`` (``None``
-        for the first point), and ``expected_tail``.
+        Dicts per grid point with keys ``B``, ``lo``, ``hi``, ``drift``
+        (``None`` for the first point), and ``expected_tail``.
     """
     rows: list[dict[str, float | int | None]] = []
     for index, n_boot in enumerate(B_GRID):
@@ -290,7 +302,9 @@ def true_null(
     gen: np.random.Generator,
     mei: float | None = None,
 ) -> dict[str, Any]:
-    """Tally verdicts and the false-DECIDED rate over simulated true-null contrasts.
+    """Tally verdicts and the false-DECIDED rate over true-null contrasts.
+
+    The contrasts are simulated.
 
     ``DECIDED`` is ``p < alpha`` alone, so without ``mei`` no interval is
     bootstrapped and every other contrast counts as ``UNDECIDED``.
@@ -325,7 +339,9 @@ def true_null(
     measurable = [deff for deff in deffs if deff is not None]
     if not measurable:
         raise ValueError(
-            f"true_null: design_effect returned None for all {n_sim} draws at cluster_sd={cluster_sd}, so the clustering this cell claims to measure cannot be verified"
+            f"true_null: design_effect returned None for all {n_sim} draws at "
+            f"cluster_sd={cluster_sd}, so the clustering this cell claims to "
+            "measure cannot be verified"
         )
     n_decided = verdicts["DECIDED"]
     interval = binomtest(n_decided, n_sim).proportion_ci(0.95, method="exact")

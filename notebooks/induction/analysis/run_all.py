@@ -1,8 +1,10 @@
-"""Run the design scripts in one process: the sizing report, then optionally the simulation.
+"""Run the design scripts in one process.
 
+The sizing report runs first, then optionally the simulation.
 ``multiplicity_sim`` is costly, so it runs only with ``with_sim: true``
-(``run_all.py notebooks/induction/analysis/configs/run_all.yaml with-sim``); it reads the
-tree only for PART 2's measured design effect and writes its checkpoint beside it.
+(``run_all.py notebooks/induction/analysis/configs/run_all.yaml with-sim``); it
+reads the tree only for PART 2's measured design effect and writes its
+checkpoint beside it.
 """
 
 import sys
@@ -25,8 +27,8 @@ import study_design
 class AnalysisRun(RunModel):
     """The keys of this script."""
 
-    #: Also run ``multiplicity_sim.main()`` last. Off by default: it is a slow Monte Carlo
-    #: study, not a report on this study's data.
+    #: Also run ``multiplicity_sim.main()`` last. Off by default: it is a slow
+    #: Monte Carlo study, not a report on this study's data.
     with_sim: bool = False
 
 

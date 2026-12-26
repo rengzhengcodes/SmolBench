@@ -1,22 +1,25 @@
-"""Run Horn-bench rungs against AWS Bedrock (Converse API), one request per cell.
+"""Run Horn-bench rungs against AWS Bedrock (Converse API).
 
-Uses the same cells, rows, resume keys, and scoring as `sweep.py` over `bedrock-runtime`
-`converse_stream` with `AWS_BEARER_TOKEN_BEDROCK` (from the repo's `.env`) or the caller's AWS
-session. Sends `system.md` as the system message, the prompt as the user message, a sampling
-temperature, an output cap trimmed per cell to fit `context_length`, and optional
-model-specific request fields (`extra_fields`). Separates reasoning content blocks from
-answer text, takes the last `derive` block after stripping inline reasoning, and scores
-`stopReason == max_tokens` as `length`.
+Sends one request per cell. Uses the same cells, rows, resume keys, and scoring
+as `sweep.py` over `bedrock-runtime` `converse_stream` with
+`AWS_BEARER_TOKEN_BEDROCK` (from the repo's `.env`) or the caller's AWS session.
+Sends `system.md` as the system message, the prompt as the user message, a
+sampling temperature, an output cap trimmed per cell to fit `context_length`,
+and optional model-specific request fields (`extra_fields`). Separates reasoning
+content blocks from answer text, takes the last `derive` block after stripping
+inline reasoning, and scores `stopReason == max_tokens` as `length`.
 
-`BedrockRun` and `sweep.SweepRun` list the keys of a run and their defaults; `--dry-run` lists
-cells and the request settings and sends nothing.
+`BedrockRun` and `sweep.SweepRun` list the keys of a run and their defaults;
+`--dry-run` lists cells and the request settings and sends nothing.
 
 Example:
-    python scripts/deduction/horn/bedrock_sweep.py <config.yaml> glm-4.7-flash [--dry-run]
+    python scripts/deduction/horn/bedrock_sweep.py <config.yaml> \\
+        glm-4.7-flash [--dry-run]
 
     runs:
-      glm-4.7-flash: {model: zai.glm-4.7-flash, spec_key: glm-4.7-flash, rung_dir: <rung>,
-                      arms: [lem], replicates: 1, out: results/glm-4.7-flash.jsonl}
+      glm-4.7-flash: {model: zai.glm-4.7-flash, spec_key: glm-4.7-flash,
+                      rung_dir: <rung>, arms: [lem], replicates: 1,
+                      out: results/glm-4.7-flash.jsonl}
 """
 
 from __future__ import annotations
@@ -35,11 +38,12 @@ from smolbench.experiments.run_config import run_from_argv
 def connect(region: str, st: sweep.Settings) -> BedrockClient:
     """Build a `BedrockClient` for `region`.
 
-    Loads `.env` from the repository root so `AWS_BEARER_TOKEN_BEDROCK` is used when set;
-    otherwise falls back to the standard AWS credential chain (such as an `aws login` session).
+    Loads `.env` from the repository root so `AWS_BEARER_TOKEN_BEDROCK` is used
+    when set; otherwise falls back to the standard AWS credential chain (such as
+    an `aws login` session).
     """
-    # Imported late: only a real connection reads `.env`; dry runs and importers of this
-    # module stay free of dotenv.
+    # Imported late: only a real connection reads `.env`; dry runs and importers
+    # of this module stay free of dotenv.
     from dotenv import load_dotenv  # pylint: disable=import-outside-toplevel
 
     load_dotenv(repo_root() / ".env")
@@ -49,7 +53,10 @@ def connect(region: str, st: sweep.Settings) -> BedrockClient:
 def run_cell(
     client: BedrockClient, cell: sweep.Cell, st: sweep.Settings
 ) -> dict:
-    """Run `sweep.run_cell` with Bedrock row fields (`ts` records the send time)."""
+    """Run `sweep.run_cell` with Bedrock row fields.
+
+    `ts` records the send time.
+    """
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     def base_row(
@@ -91,6 +98,9 @@ def run(a: BedrockRun, dry_run: bool = False) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the sweep a run file describes; return 1 if any cell is missing or failed."""
+    """Run the sweep a run file describes.
+
+    Return 1 if any cell is missing or failed.
+    """
     a, given = run_from_argv(BedrockRun, argv, switches=("--dry-run",))
     return run(a, dry_run="--dry-run" in given)

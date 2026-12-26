@@ -254,7 +254,10 @@ def _hoist(config: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
 
 
 def _classify(config: dict[str, Any]) -> dict[str, Any]:
-    """Group a hoisted config's keys by ``_SECTIONS``; unknown keys go to ``unclassified``."""
+    """Group a hoisted config's keys by ``_SECTIONS``.
+
+    Unknown keys go to ``unclassified``.
+    """
     classified: dict[str, Any] = {
         section: {key: config[key] for key in keys if key in config}
         for section, keys in _SECTIONS.items()
@@ -326,7 +329,8 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> dict[str, Any]:
         detail = "" if error is None else f"  <- {error}"
         print(f"{status}  {spec_key:<28} {repo}{detail}", flush=True)
 
-        # Every record keeps both SHAs so cross_check can report moved or deleted pins.
+        # Every record keeps both SHAs so cross_check can report moved or
+        # deleted pins.
         identity = {
             "repo": repo,
             "pinned_revision": pinned,
@@ -415,11 +419,13 @@ def cross_check(facts: dict[str, Any]) -> list[str]:
         resolved = record.get("revision")
         if pinned is None or resolved is None:
             problems.append(
-                f"{spec_key}: missing revision (pinned={pinned!r}, resolved={resolved!r})"
+                f"{spec_key}: missing revision (pinned={pinned!r}, "
+                f"resolved={resolved!r})"
             )
         elif pinned != resolved:
             problems.append(
-                f"{spec_key}: pinned revision {pinned!r} != resolved {resolved!r} "
+                f"{spec_key}: pinned revision {pinned!r} != resolved "
+                f"{resolved!r} "
                 "-- the pin moved or was deleted upstream since the study ran"
             )
     return problems
@@ -428,13 +434,16 @@ def cross_check(facts: dict[str, Any]) -> list[str]:
 class FetchRun(RunModel):
     """The one key of a run file."""
 
-    #: Compare with ``tests/fixtures/roster_configs.json``, and each record's pinned with its
-    #: resolved revision.
+    #: Compare with ``tests/fixtures/roster_configs.json``, and each record's
+    #: pinned with its resolved revision.
     check: bool = False
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Fetch architecture facts and optionally cross-check their pinned revisions."""
+    """Fetch architecture facts and optionally cross-check them.
+
+    The cross-check covers their pinned revisions.
+    """
     run = run_from_argv(FetchRun, argv)
 
     bundle = collect()
@@ -449,7 +458,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"  {line}")
             return 1
         print(
-            f"cross-check vs tests/fixtures/roster_configs.json: all {len(bundle["facts"])} agree"
+            "cross-check vs tests/fixtures/roster_configs.json: all "
+            f"{len(bundle["facts"])} agree"
         )
 
     if failures:

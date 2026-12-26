@@ -1,4 +1,7 @@
-"""Contracts for the design gates, the marks loader, the sizing scans and the multiplicity simulation."""
+"""Contracts for the design gates, the marks loader and the sizing scans.
+
+Also for the multiplicity simulation.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -215,13 +218,17 @@ def test_replicates_needed_is_memoized_on_its_rate_vectors() -> None:
         power_analysis.replicates_needed(tuple(a.copy()), tuple(b.copy()))
         == first
     )
-    # methodcaller: pylint takes a direct cache_info() for a call of the function.
+    # methodcaller: pylint takes a direct cache_info() for a call of the
+    # function.
     info = operator.methodcaller("cache_info")(power_analysis.replicates_needed)
     assert info.hits == 1 and info.misses == 1, info
 
 
 def test_sizing_answers_are_pinned() -> None:
-    """R(80%), R(90%), TOST R, Fisher and gate power at the study seed, as the procedure was sized with."""
+    """R(80%), R(90%), TOST R, Fisher and gate power at the study seed.
+
+    The values are as the procedure was sized with.
+    """
     pilot_a = power_analysis.shrunk_rates(
         np.array([1, 1, 0, 1, 1, 1, 0, 1, 1.0])
     )
@@ -268,7 +275,10 @@ def test_sizing_answers_are_pinned() -> None:
 def test_replicates_needed_uses_common_random_numbers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every R reads a prefix of the same two nested Bernoulli streams, one per arm."""
+    """Every R reads a prefix of the same two nested Bernoulli streams.
+
+    There is one stream per arm.
+    """
     streams, curves = [], []
     draw, cross = (
         power_analysis._cumulative_successes,
@@ -328,7 +338,8 @@ def test_sizing_crossings_are_sustained_not_first_hits(
     try:
         needed = power_analysis.replicates_needed(tuple(rates), tuple(rates))
     finally:
-        power_analysis.replicates_needed.cache_clear()  # the fake's answer must not stay cached
+        # the fake's answer must not stay cached
+        power_analysis.replicates_needed.cache_clear()
     assert needed == {0.8: 8, 0.9: None}
     curve = {n: noisy(n) for n in range(1, power_analysis.MAX_REPLICATES + 1)}
     monkeypatch.setattr(
@@ -343,7 +354,8 @@ def test_sizing_crossings_are_sustained_not_first_hits(
 
 
 def test_equivalence_sizing_pools_successes_and_sizes_true_ties() -> None:
-    # Pooled, the Agresti-Caffo half-width at R=10 is ~0.025 < 0.05; unpooled counts give ~0.08.
+    # Pooled, the Agresti-Caffo half-width at R=10 is ~0.025 < 0.05; unpooled
+    # counts give ~0.08.
     curve = power_analysis._equivalence_power_curve(
         np.ones(N_HARMONICS),
         0.05,
@@ -352,7 +364,8 @@ def test_equivalence_sizing_pools_successes_and_sizes_true_ties() -> None:
         200,
     )
     assert curve[10] == 1.0
-    # A true tie needs more than one replicate: saturated arms still have a nonzero width.
+    # A true tie needs more than one replicate: saturated arms still have a
+    # nonzero width.
     for rate, delta, upper in ((1.0, 0.05, 10), (0.5, 0.5, 5)):
         rates = np.full(N_HARMONICS, rate)
         result = power_analysis.equivalence_replicates(
@@ -418,7 +431,8 @@ def test_interaction_diagnostic_is_defined_under_separation(
 def test_part2_reports_every_icc_and_its_design_effect(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # main() seeds part2 from SEED + 2; the empty tmp_path keeps synced lanes out.
+    # main() seeds part2 from SEED + 2; the empty tmp_path keeps synced lanes
+    # out.
     rng = np.random.default_rng(study_design.SEED + 2)
     out = multiplicity_sim.part2(rng, tmp_path, n_sims=200, search_sims=100)
     printed = capsys.readouterr().out
@@ -438,7 +452,8 @@ def test_paired_marks_draws_are_pinned() -> None:
     n_sims, args = 64, (0.9, 0.8, 0.5, 64, N_REPLICATES)
     rng, reference = np.random.default_rng(7), np.random.default_rng(7)
     marks_a, marks_b = multiplicity_sim.paired_marks(*args, rng, icc=0.0)
-    # icc=0 draws the two item latents only, leaving the stream where the un-clustered draw does.
+    # icc=0 draws the two item latents only, leaving the stream where the
+    # un-clustered draw does.
     z1, z2 = reference.standard_normal(
         (2, n_sims, N_REPLICATES, N_HARMONICS), dtype=np.float32
     )
@@ -458,7 +473,10 @@ def test_paired_marks_draws_are_pinned() -> None:
 
 
 def _within_replicate_phi(marks: np.ndarray) -> float:
-    """Mean ``np.corrcoef`` over distinct item pairs: a reference independent of ``_binary_phi``."""
+    """Mean ``np.corrcoef`` over distinct item pairs.
+
+    It is a reference independent of ``_binary_phi``.
+    """
     corr = np.corrcoef(marks.reshape(-1, marks.shape[-1]).astype(float).T)
     return float(corr[np.triu_indices(marks.shape[-1], 1)].mean())
 
@@ -495,7 +513,8 @@ def test_icc_clusters_items_without_moving_rates_or_diluting_the_pairing() -> (
         < 0.05
     )
     assert _within_replicate_phi(marks_a) > 0.10
-    # icc keeps the requested rho; a dilution to (1 - icc) * rho = 0.36 would move phi far more.
+    # icc keeps the requested rho; a dilution to (1 - icc) * rho = 0.36 would
+    # move phi far more.
     phi_flat, phi_clustered, phi_diluted = (
         np.corrcoef(
             np.asarray(draw(0.7, 0.7, rho, seed, icc), dtype=float).reshape(
@@ -550,7 +569,10 @@ def test_part2_searches_eq_r_from_the_first_matching_rung(
         stats: bool = True,
         icc: float = 0.0,
     ) -> tuple:
-        """A paired gain at study depth that unpaired testing matches from `match_rung` on."""
+        """A paired gain that unpaired testing matches from `match_rung` on.
+
+        The gain is at study depth.
+        """
         del icc  # Unused: part2 passes it by keyword.
         if stats:
             return 0.50, 0.80, 0.1, 0.9
@@ -599,13 +621,18 @@ def test_study_design_effect_refuses_a_tree_too_thin_to_measure(
 def test_simulation_numbers_are_pinned(
     part: str, kwargs: dict, digest: str, tmp_path: Path
 ) -> None:
-    """Each part's whole result at a fixed seed, taken from the code the multiplicity plan was chosen with."""
+    """Each part's whole result at a fixed seed.
+
+    The pinned result is taken from the code the multiplicity plan was chosen
+    with.
+    """
     if part == "part2":
         kwargs = {"results_dir": tmp_path, **kwargs}
     out = getattr(multiplicity_sim, part)(
         np.random.default_rng(int(part[-1])), **kwargs
     )
-    # Six decimals: the draws and counts are exact, a mean's last bits depend on the CPU.
+    # Six decimals: the draws and counts are exact, a mean's last bits depend
+    # on the CPU.
     rounded = json.loads(
         json.dumps(out, default=float), parse_float=lambda x: round(float(x), 6)
     )

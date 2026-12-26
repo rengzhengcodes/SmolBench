@@ -1,8 +1,10 @@
-"""Chat with the vLLM server of the EC2 instance that ``hosting/lifecycle.py`` runs.
+"""Chat with the vLLM server of the EC2 instance.
 
-Importing this module imports the lifecycle, and both freeze their ``EC2_*`` settings then, so
-``serving/provider.py`` imports it at the first call that needs it. The endpoint and its token
-are resolved per request. Inference is pure HTTP and needs no AWS SDK.
+``hosting/lifecycle.py`` runs the instance. Importing this module imports the
+lifecycle, and both freeze their ``EC2_*`` settings then, so
+``serving/provider.py`` imports it at the first call that needs it. The endpoint
+and its token are resolved per request. Inference is pure HTTP and needs no AWS
+SDK.
 """
 
 import functools
@@ -90,7 +92,8 @@ _CLIENT = ChatClient(
 complete = _CLIENT.complete
 evaluate = _CLIENT.evaluate
 
-# What ``lifecycle.server_config`` records of this client; both read the environment per call.
+# What ``lifecycle.server_config`` records of this client; both read
+# the environment per call.
 default_max_parallel: Callable[[], int] = _CLIENT.default_max_parallel
 streams: Callable[[], bool] = functools.partial(
     _CLIENT.env_flag, "STREAM_COMPLETIONS"

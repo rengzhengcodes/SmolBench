@@ -1,18 +1,19 @@
 """Launch the 21 EC2 lanes of the family-ladder scaling study.
 
-This entry point chooses the lanes, warms their inputs, and judges whether each one thinks;
-``smolbench/hosting/fleet/lanes.py`` launches and supervises them, and holds tiers B/C behind
-the family gate to limit image risk. Each lane's box shuts down
-after a successful induction exit, with no post-run results sync.
-An ungated launch can bill 21 spot instances at once.
+This entry point chooses the lanes, warms their inputs, and judges whether each
+one thinks; ``smolbench/hosting/fleet/lanes.py`` launches and supervises them,
+and holds tiers B/C behind the family gate to limit image risk. Each lane's box
+shuts down after a successful induction exit, with no post-run results sync. An
+ungated launch can bill 21 spot instances at once.
 
-    scripts/fleet/run_fleet.py [<config.yaml> [<run-name>]] [--dry-run] [--no-gate]
+    scripts/fleet/run_fleet.py [<config.yaml> [<run-name>]] [--dry-run] \\
+        [--no-gate]
 
-``FleetPlan`` lists the keys of a run file; with no file, all 21 lanes run. ``--dry-run``
-prints the launch plan (tier, command, full environment per lane with credentials masked)
-and exits: it launches no subprocess, makes no AWS call and skips ``preflight``, so it
-proves the wiring and not that the lanes will start. ``--no-gate`` launches tiers B/C
-immediately after tiers D/A.
+``FleetPlan`` lists the keys of a run file; with no file, all 21 lanes run.
+``--dry-run`` prints the launch plan (tier, command, full environment per lane
+with credentials masked) and exits: it launches no subprocess, makes no AWS call
+and skips ``preflight``, so it proves the wiring and not that the lanes will
+start. ``--no-gate`` launches tiers B/C immediately after tiers D/A.
 """
 
 from __future__ import annotations
@@ -35,13 +36,15 @@ from smolbench.io.results_store import ReplicateAddress, resolve_store
 from smolbench.serving import provider
 
 # 0.5 separates failed 0–11% toggles from working 78–100% protocols without a
-# 0.9 threshold misfiring on one or two direct answers among only 9 intens marks.
+# 0.9 threshold misfiring on one or two direct answers among only 9 intens
+# marks.
 COT_MIN_FRACTION = 0.5
 #: Longer responses carry reasoning because quiz answers are bare integers.
 COT_CONTENT_REASONING_MIN_CHARS = 200
 
 GATE_MODELS = ("gemma-4-e2b", "nemotron-3-nano-4b", "ministral-3-3b")
-#: Launch order of the tiers that do not wait for the gate; tier D is the scarcest capacity.
+#: Launch order of the tiers that do not wait for the gate; tier D is the
+#: scarcest capacity.
 FIRST_TIERS = ("D", "A")
 GATED_TIERS = ("B", "C")
 
@@ -49,12 +52,13 @@ GATED_TIERS = ("B", "C")
 def reasoning_fraction(store: Any, lane: lane_env.Lane) -> Optional[float]:
     """Measure the lane's first-seed intens marks with reasoning evidence.
 
-    Long responses cover protocols that put chains outside reasoning markup. Only
-    intens checks toggle wiring; an all-arms pool would halt lanes that collapse
-    on the long extens listing that the study measures.
+    Long responses cover protocols that put chains outside reasoning markup.
+    Only intens checks toggle wiring; an all-arms pool would halt lanes that
+    collapse on the long extens listing that the study measures.
 
     Returns:
-        Fraction of marks with reasoning evidence, or ``None`` if no marks landed.
+        Fraction of marks with reasoning evidence, or ``None`` if no marks
+        landed.
     """
     addr = ReplicateAddress(
         tag=lane.tag,
@@ -98,9 +102,9 @@ def preflight(lanes: Sequence[lane_env.Lane]) -> None:
             failures.append(f"{lane.key}: {type(exc).__name__}: {exc}")
     if failures:
         raise SystemExit(
-            f"run_fleet: preflight failed for {len(failures)} lane(s); aborting before any "
-            "subprocess is launched (no billing box was ever touched):\n"
-            + "\n".join(failures)
+            f"run_fleet: preflight failed for {len(failures)} lane(s); "
+            "aborting before any subprocess is launched "
+            "(no billing box was ever touched):\n" + "\n".join(failures)
         )
     logging.info("run_fleet: preflight OK for %s lane(s).", len(lanes))
 
@@ -109,8 +113,9 @@ def check_cot(keys: Sequence[str]) -> dict[str, Optional[str]]:
     """Judge whether each lane with a landed replicate thinks.
 
     Returns:
-        The halt reason, or ``None`` for a lane at or above the minimum fraction. A lane with
-        no marks yet, or whose results could not be read, is left out.
+        The halt reason, or ``None`` for a lane at or above the minimum
+        fraction. A lane with no marks yet, or whose results could not be read,
+        is left out.
     """
     try:
         store = build_results_store()  # once per tick, not once per lane
@@ -150,7 +155,8 @@ class FleetPlan(RunModel):
     lanes: list[Literal[tuple(lane_env.LANES)]] = Field(
         list(lane_env.LANES), min_length=1
     )
-    #: Folder of the per-lane logs and the state file; null is ``study_paths.LOG_DIR``.
+    #: Folder of the per-lane logs and the state file; null is
+    #: ``study_paths.LOG_DIR``.
     log_dir: Optional[str] = None
 
 
@@ -184,8 +190,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     """Load the plan, then print the dry-run plan or launch the fleet live.
 
     Returns:
-        ``0`` when all lanes reach a terminal state; individual lanes may still be
-        halted as the printed summary reports.
+        ``0`` when all lanes reach a terminal state; individual lanes may still
+        be halted as the printed summary reports.
     """
     plan, given = run_from_argv(
         FleetPlan, argv, switches=("--dry-run", "--no-gate")

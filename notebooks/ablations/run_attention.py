@@ -1,10 +1,12 @@
 """Run the attention replay of one model, as a YAML run file describes it.
 
-    python notebooks/ablations/run_attention.py <config.yaml> <run-name>             # plan only
-    python notebooks/ablations/run_attention.py <config.yaml> <run-name> --approved  # billed
+    python notebooks/ablations/run_attention.py <config.yaml> \\
+        <run-name>             # plan only
+    python notebooks/ablations/run_attention.py <config.yaml> \\
+        <run-name> --approved  # billed
 
-``AttentionRun`` lists the keys and their defaults; ``configs/attention.yaml`` holds the Gemma
-runs, and leaving out the run name lists the runs::
+``AttentionRun`` lists the keys and their defaults; ``configs/attention.yaml``
+holds the Gemma runs, and leaving out the run name lists the runs::
 
     defaults: {model: gemma-4-31b}   # under every run; optional
     runs:
@@ -25,12 +27,14 @@ that model; ``seeds`` splits one model across several runs.
 already in the bucket that no manifest records yet. It reads and writes S3 only
 and ignores ``--approved``.
 
-Exit codes: 0 when all sent jobs pass capture and audit; 1 on an exception (including refusing an
-unverified serve), a bad command line, or anything wrong in the run file; 3 when any job fails
-capture or audit, or was not sent (a dead engine stops sending the rest, listed in the report); 4
-when the box could not be shut down (it may still be billing; the report is written first). With
-``audit_only``: 0 when all audited jobs are verified (or there is nothing to audit), 3 on audit
-failures, 1 on an exception. Reports are ``attention_report[--horn]--<model>--<stamp>.json`` and
+Exit codes: 0 when all sent jobs pass capture and audit; 1 on an exception
+(including refusing an unverified serve), a bad command line, or anything wrong
+in the run file; 3 when any job fails capture or audit, or was not sent (a dead
+engine stops sending the rest, listed in the report); 4 when the box could not
+be shut down (it may still be billing; the report is written first). With
+``audit_only``: 0 when all audited jobs are verified (or there is nothing to
+audit), 3 on audit failures, 1 on an exception. Reports are
+``attention_report[--horn]--<model>--<stamp>.json`` and
 ``attention_audit[--horn]--<model>--<stamp>.json``.
 
 This module imports without touching AWS or the network.
@@ -59,12 +63,13 @@ from smolbench.experiments.run_config import (
 
 _HERE = Path(__file__).resolve().parent
 
-#: Environment that ``smolbench.hosting.lifecycle`` reads WHEN IT IS IMPORTED (module-level
-#: constants), so it must be set before the provider's first EC2 call. ``setdefault``
-#: keeps a value the caller already exported. The mirror is the fleet's weight cache (an
-#: instance without it fetches the checkpoint anonymously from the hub and its workers
-#: failed that way); 240 minutes is the provider's lifetime backstop, matching an AWS
-#: session, instead of its 24-hour default.
+#: Environment that ``smolbench.hosting.lifecycle`` reads WHEN IT IS IMPORTED
+#: (module-level constants), so it must be set before the provider's first EC2
+#: call. ``setdefault`` keeps a value the caller already exported. The mirror is
+#: the fleet's weight cache (an instance without it fetches the checkpoint
+#: anonymously from the hub and its workers failed that way); 240 minutes is the
+#: provider's lifetime backstop, matching an AWS session, instead of its 24-hour
+#: default.
 PROVIDER_ENV_DEFAULTS: dict[str, str] = {
     "EC2_S3_MODEL_CACHE": "s3://smolbench-model-cache-414266451290/hf",
     "EC2_S3_CACHE_REGION": "us-west-2",
@@ -73,8 +78,9 @@ PROVIDER_ENV_DEFAULTS: dict[str, str] = {
 for _name, _value in PROVIDER_ENV_DEFAULTS.items():
     os.environ.setdefault(_name, _value)
 
-# notebooks/ablations/ is not a package. Run as a script this directory is already first on
-# sys.path; the guard covers a caller that loaded the file by path.
+# notebooks/ablations/ is not a package. Run as a script this directory is
+# already first on sys.path; the guard covers a caller that loaded the file by
+# path.
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
@@ -86,7 +92,8 @@ EXIT_EXCEPTION: int = 1
 EXIT_JOBS_FAILED: int = 3
 EXIT_SHUTDOWN_FAILED: int = 4
 
-#: How many plan errors / failed jobs the console lists; the full set is in the report file.
+#: How many plan errors / failed jobs the console lists; the full set is in the
+#: report file.
 _LIST_LIMIT: int = 10
 
 
@@ -94,8 +101,8 @@ def default_locations(smoke: bool) -> tuple[Path, str]:
     """Return the default (results root, S3 destination), as the notebook does.
 
     Args:
-        smoke: Use the smoke folder and prefix so a smoke run stays separate from the
-            append-only protocol prefix.
+        smoke: Use the smoke folder and prefix so a smoke run stays separate
+            from the append-only protocol prefix.
 
     Returns:
         ``bt.RESULTS_DIR[/<smoke prefix>] / "induction"`` and
@@ -109,8 +116,8 @@ def _expand_job_ids(raw: list[str]) -> list[str]:
     """Expand the ``@file`` items of ``job_ids`` into the ids they list.
 
     Returns:
-        The ids in order with duplicates kept (the driver collapses them). Each line of a
-        ``@file`` is stripped and blank lines are skipped.
+        The ids in order with duplicates kept (the driver collapses them). Each
+        line of a ``@file`` is stripped and blank lines are skipped.
 
     Raises:
         ValueError: If a ``@file`` cannot be read or no id is selected.
@@ -151,28 +158,36 @@ class AttentionRun(RunModel):
     #: Audit and manifest the captures already in the bucket; launches nothing.
     audit_only: bool = False
 
-    #: Folder holding ``induction/<model>/seed=<s>/`` (default: the induction mirror).
+    #: Folder holding ``induction/<model>/seed=<s>/`` (default: the induction
+    #: mirror).
     results_root: Optional[FilePath] = None
-    #: ``s3://bucket/prefix`` destination (default: ``<RESULTS_S3>/attention-v2``).
+    #: ``s3://bucket/prefix`` destination (default:
+    #: ``<RESULTS_S3>/attention-v2``).
     s3_uri: Optional[str] = None
-    #: Use the smoke mirror folder and the smoke S3 prefix for the two defaults above.
+    #: Use the smoke mirror folder and the smoke S3 prefix for the two defaults
+    #: above.
     smoke: bool = False
-    #: Where the JSON report goes (default: the results folder next to the mirror).
+    #: Where the JSON report goes (default: the results folder next to the
+    #: mirror).
     report_dir: Optional[FilePath] = None
 
     #: Only these seeds, e.g. ``0-9`` or ``0,2,5-7`` (default: every seed).
     seeds: Optional[Seeds] = None
-    #: Only these job ids; ``"@file"`` reads one id per line (default: every planned job).
+    #: Only these job ids; ``"@file"`` reads one id per line (default: every
+    #: planned job).
     job_ids: Optional[Annotated[list[str], AfterValidator(_expand_job_ids)]] = (
         None
     )
     #: Horn only: these arms (default: every arm).
     arms: Optional[_Names] = None
-    #: Horn only: these replicates, e.g. ``0-1`` or ``0,2`` (default: every replicate).
+    #: Horn only: these replicates, e.g. ``0-1`` or ``0,2`` (default: every
+    #: replicate).
     reps: Optional[Seeds] = None
-    #: Horn only: the model's rows file (default: ``<results folder>/horn/<model>.jsonl``).
+    #: Horn only: the model's rows file (default:
+    #: ``<results folder>/horn/<model>.jsonl``).
     horn_rows: Optional[FilePath] = None
-    #: Horn only: folder of the stored rung prompts (default: ``bedrock_trio.RUNGS_DIR``).
+    #: Horn only: folder of the stored rung prompts (default:
+    #: ``bedrock_trio.RUNGS_DIR``).
     rungs_dir: Optional[FilePath] = None
 
     #: Capture mode (default: mass for induction and summary for horn); an audit
@@ -187,8 +202,8 @@ class AttentionRun(RunModel):
     #: answer rows apart; use a new ``s3_uri``, stored jobs are skipped.
     label_answer_tokens: bool = False
 
-    #: Label of this run in the instance tag; needed when two runs of one model are live at
-    #: once (for example ``s0-14``).
+    #: Label of this run in the instance tag; needed when two runs of one model
+    #: are live at once (for example ``s0-14``).
     run_label: Optional[str] = None
     #: Also run a model whose serving on the pinned image is unverified.
     allow_unverified_serve: bool = False
@@ -202,7 +217,8 @@ class AttentionRun(RunModel):
     fill: bool = False
     #: Tolerance of the capture gate, overriding the driver's default.
     gate_tol: Optional[float] = None
-    #: vLLM's step timeout in seconds for the capture serve (default: the driver's, 3600).
+    #: vLLM's step timeout in seconds for the capture serve (default: the
+    #: driver's, 3600).
     execute_model_timeout_s: Optional[int] = None
     #: Share of GPU memory vLLM may use, overriding the driver's default.
     gpu_memory_utilization: Optional[float] = None
@@ -214,7 +230,10 @@ class AttentionRun(RunModel):
 
     @model_validator(mode="after")
     def _refuse_keys_without_effect(self) -> AttentionRun:
-        """Name a key the run would ignore: a typo must not launch the wrong (billed) replay."""
+        """Name a key the run would ignore.
+
+        A typo must not launch the wrong (billed) replay.
+        """
         defaults = {
             name: field.default
             for name, field in type(self).model_fields.items()
@@ -231,11 +250,13 @@ class AttentionRun(RunModel):
             raise ValueError(f"{keys}: only valid with study: horn")
         if self.fill and self.job_ids is None:
             raise ValueError(
-                "fill requires job_ids (fill must never re-send a whole seed range)"
+                "fill requires job_ids "
+                "(fill must never re-send a whole seed range)"
             )
         if self.audit_only and (keys := given(*_SERVE_KEYS)):
             raise ValueError(
-                f"{keys}: no effect with audit_only (the audit launches nothing)"
+                f"{keys}: no effect with audit_only "
+                "(the audit launches nothing)"
             )
         return self
 
@@ -247,14 +268,16 @@ def _print_plan(
     serve: dict[str, object],
     **kwargs: object,
 ) -> None:
-    """Print the offline plan, its errors, and the serve settings without building an AWS client.
+    """Print the offline plan, its errors, and the serve settings.
 
-    A setting rejected by ``attention_replay.serve_settings`` raises ``ValueError`` before the
+    The plan is printed without building an AWS client. A setting rejected by
+    ``attention_replay.serve_settings`` raises ``ValueError`` before the
     plan-only line is printed.
 
     Args:
         serve: ``fill``, ``gate_tol``, ``execute_model_timeout_s``, and
-            ``gpu_memory_utilization`` keywords for ``attention_replay.serve_settings``.
+            ``gpu_memory_utilization`` keywords for
+            ``attention_replay.serve_settings``.
         **kwargs: Planning keywords for ``attention_replay.plan_replay``.
     """
     plan = ar.plan_replay(results_root, [model], s3_uri=s3_uri, **kwargs)[model]
@@ -280,10 +303,12 @@ def _print_plan(
 
 
 def _print_report(report: "ar.ReplayReport") -> None:
-    """Print report counts, per-arm over-context counts, and the first failures."""
+    """Print report counts, per-arm over-context counts, and first failures."""
     print(
-        f"{report.model}: {len(report.verified)} verified, {len(report.failed)} failed, "
-        f"{len(report.audit_failures)} failed the audit, {len(report.skipped_existing)} already stored, "
+        f"{report.model}: {len(report.verified)} verified, "
+        f"{len(report.failed)} failed, "
+        f"{len(report.audit_failures)} failed the audit, "
+        f"{len(report.skipped_existing)} already stored, "
         f"{len(report.partial)} partial, {len(report.manifests)} manifests, "
         f"{len(report.not_sent)} not sent"
     )
@@ -297,14 +322,16 @@ def _print_report(report: "ar.ReplayReport") -> None:
         for arm, stats in report.plan.per_arm.items():
             print(
                 f"  arm {arm}: {stats["over_context"]} over the "
-                f"{report.plan.capture_max_model_len}-token capture context (excluded)"
+                f"{report.plan.capture_max_model_len}-token capture context "
+                "(excluded)"
             )
     failures = {**report.failed, **report.audit_failures}
     for job, why in list(failures.items())[:_LIST_LIMIT]:
         print(f"  {job}: {why}")
     if len(failures) > _LIST_LIMIT:
         print(
-            f"  ... and {len(failures) - _LIST_LIMIT} more (see the report file)"
+            f"  ... and {len(failures) - _LIST_LIMIT} more "
+            "(see the report file)"
         )
     if report.manifest_error:
         print("  manifest error:", report.manifest_error)
@@ -315,12 +342,12 @@ def _write_report(
 ) -> None:
     """Write ``attention_<kind>--<model>--<stamp>.json`` and print its path.
 
-    Creates the file in `report_dir` exclusively (mode ``"x"``) so a billed run's record is
-    never overwritten. The timestamp has microsecond precision.
+    Creates the file in `report_dir` exclusively (mode ``"x"``) so a billed
+    run's record is never overwritten. The timestamp has microsecond precision.
 
     Args:
-        kind: ``"report"`` for a capture run or ``"audit"`` for ``audit_only``, with ``--horn``
-            after it for the deduction study.
+        kind: ``"report"`` for a capture run or ``"audit"`` for ``audit_only``,
+            with ``--horn`` after it for the deduction study.
 
     Raises:
         FileExistsError: If the target file already exists.
@@ -343,20 +370,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     (and ``audit_only`` launches none).
 
     Args:
-        argv: ``<config.yaml> <run-name> [--approved]``; defaults to ``sys.argv[1:]``.
+        argv: ``<config.yaml> <run-name> [--approved]``; defaults to
+            ``sys.argv[1:]``.
 
     Returns:
-        Exit code 0, 1, 3, or 4 as documented in the module docstring. Errors in the run
-        file or the command line raise ``SystemExit`` with code 1.
+        Exit code 0, 1, 3, or 4 as documented in the module docstring. Errors
+        in the run file or the command line raise ``SystemExit`` with code 1.
     """
     args, given = run_from_argv(AttentionRun, argv, switches=("--approved",))
     default_root, default_s3 = default_locations(args.smoke)
     results_root = args.results_root or default_root
     s3_uri = args.s3_uri if args.s3_uri is not None else default_s3
-    # The mirror's parent is the results folder (it also holds horn/ and attention-v2/).
+    # The mirror's parent is the results folder (it also holds horn/ and
+    # attention-v2/).
     report_dir = args.report_dir or results_root.parent
 
-    # The keys carry the drivers' own keyword names, so each call is a list of names.
+    # The keys carry the drivers' own keyword names, so each call is a list of
+    # names.
     def options(*names: str) -> dict[str, object]:
         return {name: getattr(args, name) for name in names}
 
@@ -381,8 +411,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     serve = options(*_SERVE_KEYS)
     try:
         if args.audit_only:
-            # Design: checked before --approved so that the two together can never
-            # launch a box; the audit path has no way to reach the EC2 provider.
+            # Design: checked before --approved so that the two together can
+            # never launch a box; the audit path has no way to reach the EC2
+            # provider.
             report = ar.audit_existing(
                 args.model,
                 results_root,
@@ -393,12 +424,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
             _print_report(report)
             print(
-                f"  {report.not_captured} planned job(s) have no capture in the bucket"
+                f"  {report.not_captured} planned job(s) have no capture in "
+                "the bucket"
             )
             _write_report(report, report_dir, kind)
-            # NOTE: as for a capture run, a manifest error or a partial job still exits 0 (both
-            # are printed above and held in the report file); only a failed audit exits 3. After
-            # a manifest error the audited jobs are not recorded: run the audit again.
+            # NOTE: as for a capture run, a manifest error or a partial job
+            # still exits 0 (both are printed above and held in the report
+            # file); only a failed audit exits 3. After a manifest error the
+            # audited jobs are not recorded: run the audit again.
             return EXIT_JOBS_FAILED if report.audit_failures else EXIT_OK
         if "--approved" not in given:
             _print_plan(
@@ -416,7 +449,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 results_root,
                 s3_uri,
                 approved=True,
-                # The server log tail of a dead engine is saved next to the report.
+                # The server log tail of a dead engine is saved next to the
+                # report.
                 engine_log_dir=report_dir,
                 **options(
                     "allow_unverified_serve",
@@ -432,9 +466,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 **select,
             )
         except ar.ShutdownFailed as exc:
-            # The capture and audit are done and the results ride on the exception:
-            # keep them, then report the incident. A failed write must not turn this
-            # exit code into 1.
+            # The capture and audit are done and the results ride on the
+            # exception: keep them, then report the incident. A failed write
+            # must not turn this exit code into 1.
             print(f"error: {exc}", file=sys.stderr)
             _print_report(exc.report)
             try:
@@ -447,16 +481,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return EXIT_SHUTDOWN_FAILED
         _print_report(report)
         _write_report(report, report_dir, kind)
-        # NOTE: the exit rule counts failed, audit-failed and not-sent jobs (a dead engine
-        # leaves the rest unsent, so they were not captured). A manifest error or a partial
-        # job (a stored job missing a rank object) still exits 0; both are printed above and
-        # held in the report file.
+        # NOTE: the exit rule counts failed, audit-failed and not-sent jobs (a
+        # dead engine leaves the rest unsent, so they were not captured). A
+        # manifest error or a partial job (a stored job missing a rank object)
+        # still exits 0; both are printed above and held in the report file.
         return (
             EXIT_JOBS_FAILED
             if report.failed or report.audit_failures or report.not_sent
             else EXIT_OK
         )
-    # Any failure is printed with its message and becomes the documented exit code.
+    # Any failure is printed with its message and becomes the documented exit
+    # code.
     except Exception as exc:  # pylint: disable=broad-exception-caught
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_EXCEPTION

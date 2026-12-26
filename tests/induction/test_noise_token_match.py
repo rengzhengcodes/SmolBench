@@ -27,7 +27,10 @@ def render(context: str) -> str:
 
 
 def load_tokenizer(name: str) -> Tokenizer:
-    """The stub, or a tiktoken encoding, skipped when it is unavailable offline."""
+    """The stub, or a tiktoken encoding.
+
+    An encoding is skipped when it is unavailable offline.
+    """
     if name == "stub":
         return StubTokenizer()
     try:
@@ -43,7 +46,8 @@ def fixture_tokenizer(request: pytest.FixtureRequest) -> Tokenizer:
     return load_tokenizer(request.param)
 
 
-# Even the tiny configs pad: extens carries the rules too, so it always exceeds intens.
+# Even the tiny configs pad: extens carries the rules too, so it always exceeds
+# intens.
 @pytest.mark.parametrize("n, seed", ((1, 0), (2, 0), (5, 99), (6, 1776)))
 def test_the_noise_arm_is_intens_plus_whitespace_at_the_extens_token_count(
     tokenizer: Tokenizer, n: int, seed: int
@@ -64,7 +68,8 @@ def test_the_noise_arm_is_intens_plus_whitespace_at_the_extens_token_count(
             == tokenizer.count(extens)
             > tokenizer.count(intens)
         )
-        # The diff is one inserted whitespace run, so nothing of the intens prompt moved.
+        # The diff is one inserted whitespace run, so nothing of the intens
+        # prompt moved.
         matcher = difflib.SequenceMatcher(None, intens, noise, autojunk=False)
         [(tag, i1, i2, j1, j2)] = [
             op for op in matcher.get_opcodes() if op[0] != "equal"
@@ -115,7 +120,10 @@ def test_choose_whitespace_unit_rejects_bad_tokenizers(bad: Tokenizer) -> None:
 def test_a_target_below_the_unpadded_prompt_raises(
     tokenizer: Tokenizer,
 ) -> None:
-    """Padding only appends, so a target the unpadded prompt already exceeds is unreachable."""
+    """A target the unpadded prompt already exceeds is unreachable.
+
+    This is because padding only appends.
+    """
     context = "Every 3 positions write gerbil.\n"
     base = tokenizer.count(render(context))
     assert base > 1
@@ -126,7 +134,10 @@ def test_a_target_below_the_unpadded_prompt_raises(
 
 
 def test_a_target_the_pad_unit_cannot_step_to_raises() -> None:
-    """Every pad length costs one token here, so no repetition count reaches the target."""
+    """No repetition count reaches the target.
+
+    This is because every pad length costs one token here.
+    """
     with pytest.raises(ValueError, match="could not pad"):
         token_matched_noise_prompt(
             render, "Rule.\n", 5_000, MergeEverythingTokenizer(), unit=" \t"

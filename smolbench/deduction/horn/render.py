@@ -2,31 +2,33 @@
 
 The four default arms:
     lem: The lemma library (chain lemmas and open alternatives) in master order.
-    both: The library and every lemma's derivation tree (the axioms) in master order,
-        so every added line is a true rule on a derivation of the goal.
-    pad: ``lem`` with each axiom's slot filled by a lorem-ipsum line of the same token
-        count, keeping every lemma in ``both``'s position with matching tokens and
-        lines.
-    disc: ``both`` with every tree's leaves (the lemma's body atoms) renamed to fresh
-        predicates that are never facts. Trees keep their shape, same-head root rules,
-        and token counts, but cannot be entered from the facts.
+    both: The library and every lemma's derivation tree (the axioms) in master
+        order, so every added line is a true rule on a derivation of the goal.
+    pad: ``lem`` with each axiom's slot filled by a lorem-ipsum line of the same
+        token count, keeping every lemma in ``both``'s position with matching
+        tokens and lines.
+    disc: ``both`` with every tree's leaves (the lemma's body atoms) renamed to
+        fresh predicates that are never facts. Trees keep their shape, same-head
+        root rules, and token counts, but cannot be entered from the facts.
 
-Ablation arms (``ABLATION_ARMS``, not in the default ladder) change only what ``both``'s
-tree slots hold. A tree touches the rest of the theory at its leaves (the lemma's body
-atoms) and its root head (the lemma's head); internal predicates are private to it:
-    fwd: ``both`` with every tree's root head renamed to a fresh predicate, so each
-        tree fires from the facts but derives nothing another rule uses.
-    tjunk: ``both`` with leaves and root head renamed: the same tree shapes, connected
-        to nothing.
-    rep: ``lem`` with each tree slot holding a copy of its own lemma: the same proof
-        graph, each lemma shown ``1 + |tree|`` times.
+Ablation arms (``ABLATION_ARMS``, not in the default ladder) change only what
+``both``'s tree slots hold. A tree touches the rest of the theory at its leaves
+(the lemma's body atoms) and its root head (the lemma's head); internal
+predicates are private to it:
+    fwd: ``both`` with every tree's root head renamed to a fresh predicate, so
+        each tree fires from the facts but derives nothing another rule uses.
+    tjunk: ``both`` with leaves and root head renamed: the same tree shapes,
+        connected to nothing.
+    rep: ``lem`` with each tree slot holding a copy of its own lemma: the same
+        proof graph, each lemma shown ``1 + |tree|`` times.
     marked-lemma: ``both`` with every lemma line tagged ``[lemma]`` and one line
         stating that a proof using only ``[lemma]`` rules exists.
 
-Rules are listed without IDs; a proof step names a rule by its content (the derived
-atom and the ``from`` atoms). ``Rendered.ids`` maps display index ``R<n>`` (line order)
-to the rule key for checker bookkeeping, and ``Rendered.extra_rules`` holds the rules
-of ``disc``, ``fwd``, and ``tjunk``, which are not theory rules.
+Rules are listed without IDs; a proof step names a rule by its content (the
+derived atom and the ``from`` atoms). ``Rendered.ids`` maps display index
+``R<n>`` (line order) to the rule key for checker bookkeeping, and
+``Rendered.extra_rules`` holds the rules of ``disc``, ``fwd``, and ``tjunk``,
+which are not theory rules.
 """
 
 from __future__ import annotations
@@ -43,11 +45,12 @@ from .theory import Rule, Theory, fresh_words
 
 #: The arms, in ladder order.
 ARMS = ("lem", "pad", "disc", "both")
-#: Control arms added as ablations after the ICLR 2027 runs; rendered on request only.
+#: Control arms added as ablations after the ICLR 2027 runs; rendered on request
+#: only.
 ABLATION_ARMS = ("fwd", "tjunk", "rep", "marked-lemma")
 ALL_ARMS = ARMS + ABLATION_ARMS
-#: Arms whose tree slots hold renamed tree rules, with the salt of each arm's names. The
-#: salts decide the rendered bytes.
+#: Arms whose tree slots hold renamed tree rules, with the salt of each arm's
+#: names. The salts decide the rendered bytes.
 _RENAME_SALTS = {"disc": 3, "fwd": 5, "tjunk": 7}
 #: Arms in which the trees can be used to reach the goal.
 USABLE_TREE_ARMS = frozenset({"both", "marked-lemma"})
@@ -55,7 +58,10 @@ USABLE_TREE_ARMS = frozenset({"both", "marked-lemma"})
 #: The heading line that opens the rule list of a rendered prompt.
 LIBRARY_HEADING = "## Library"
 LEMMA_TAG = "[lemma] "
-MARKED_NOTE = "Rules marked [lemma] are enough: the goal has a proof that uses only [lemma] rules."
+MARKED_NOTE = (
+    "Rules marked [lemma] are enough: the goal has a proof that uses only "
+    "[lemma] rules."
+)
 
 SYSTEM = (
     "You are a careful theorem prover. Answer with a proof in exactly the "
@@ -78,14 +84,20 @@ class Tokenizer:
 
 
 def check_arm(arm: str) -> str:
-    """Return ``arm`` if it is in ``ALL_ARMS``; otherwise raise ``ValueError``."""
+    """Return ``arm`` if it is in ``ALL_ARMS``.
+
+    Otherwise raise ``ValueError``.
+    """
     if arm not in ALL_ARMS:
         raise ValueError(f"bad arm {arm!r}; the arms are {", ".join(ALL_ARMS)}")
     return arm
 
 
 def arm_keys(theory: Theory, arm: str) -> tuple[list[str], set[str]]:
-    """Return rule keys shown by ``arm`` in master order and keys whose slots are filled."""
+    """Return rule keys shown by ``arm`` and keys whose slots are filled.
+
+    The keys shown are in master order.
+    """
     check_arm(arm)
     lemmas = {r.key for r in theory.lemmas()}
     trees = set(theory.tree_keys())
@@ -127,7 +139,10 @@ class Rendered:
     def from_meta(
         cls, meta: dict, prompt: str = "", system: str = ""
     ) -> Rendered:
-        """Rebuild from a ``meta.json`` dict, ignoring keys that are not fields."""
+        """Rebuild from a ``meta.json`` dict.
+
+        Keys that are not fields are ignored.
+        """
         names = {f.name for f in fields(cls)} - {"prompt", "system"}
         kw = {k: v for k, v in meta.items() if k in names}
         kw["facts"] = tuple(kw["facts"])
@@ -135,7 +150,10 @@ class Rendered:
 
 
 def load_arm(arm_dir: Path) -> tuple[Theory, Rendered]:
-    """Load the theory and ``Rendered`` from ``<rung>/s<seed>/<arm>`` (``cli.write_seed``)."""
+    """Load the theory and ``Rendered`` from one arm directory.
+
+    The directory is ``<rung>/s<seed>/<arm>`` (``cli.write_seed``).
+    """
     theory = Theory.from_json(
         (arm_dir.parent / "theory.json").read_text(encoding="utf-8")
     )
@@ -148,20 +166,23 @@ def load_arm(arm_dir: Path) -> tuple[Theory, Rendered]:
 
 
 _LOREM = (
-    "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor "
-    "incididunt ut labore et dolore magna aliqua ut enim ad minim veniam quis nostrud "
-    "exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat duis aute "
-    "irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat "
-    "nulla pariatur excepteur sint occaecat cupidatat non proident sunt in culpa qui "
-    "officia deserunt mollit anim id est laborum"
+    "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod "
+    "tempor incididunt ut labore et dolore magna aliqua ut enim ad minim "
+    "veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea "
+    "commodo consequat duis aute irure dolor in reprehenderit in voluptate "
+    "velit esse cillum dolore eu fugiat nulla pariatur excepteur sint occaecat "
+    "cupidatat non proident sunt in culpa qui officia deserunt mollit anim id "
+    "est laborum"
 ).split()
 
 
 def _filler_line(tok: Tokenizer, target: int, salt: int) -> str:
-    """Return a line of lorem text costing ``target`` tokens via binary search on words.
+    """Return a line of lorem text costing ``target`` tokens.
 
-    Prose filler keeps characters per token close to a rule line's, so the padded
-    prompt stays matched under other tokenizers.
+    The line is found via binary search on words.
+
+    Prose filler keeps characters per token close to a rule line's, so the
+    padded prompt stays matched under other tokenizers.
 
     Args:
         salt: Rotates the starting word so lines differ.
@@ -185,11 +206,12 @@ def _tree_renamer(
 ) -> Callable[[Rule], Rule]:
     """Return a function mapping an axiom to the rule ``arm`` shows in its slot.
 
-    ``disc`` and ``tjunk`` rename leaf predicates (the lemma's body atoms) so the tree
-    cannot be entered from the facts. ``fwd`` and ``tjunk`` rename the root head (the
-    lemma's head) so the tree derives nothing on a path to the goal. Renames are per
-    tree and token-matched; internal predicates are private to the tree and kept. Call
-    the returned function in master order because names are drawn as needed.
+    ``disc`` and ``tjunk`` rename leaf predicates (the lemma's body atoms) so
+    the tree cannot be entered from the facts. ``fwd`` and ``tjunk`` rename the
+    root head (the lemma's head) so the tree derives nothing on a path to the
+    goal. Renames are per tree and token-matched; internal predicates are
+    private to the tree and kept. Call the returned function in master order
+    because names are drawn as needed.
     """
     rng = random.Random(theory.seed * 104729 + _RENAME_SALTS[arm])
     used = {p for r in theory.rules.values() for p in (r.head, *r.body)}
@@ -198,8 +220,12 @@ def _tree_renamer(
 
     @functools.cache
     def fresh(link: int, pred: str) -> str:
-        """Return the renamed predicate for ``pred`` in one tree (best of 40 draws)."""
-        del link  # Unused: part of the cache key, so each tree draws its own names.
+        """Return the renamed predicate for ``pred`` in one tree.
+
+        The name is the best of 40 draws.
+        """
+        # Unused: part of the cache key, so each tree draws its own names.
+        del link
         want = tok.count(f"{pred}(x)")
         draws: list[tuple[int, str]] = []
         while len(draws) < 40 and not (draws and draws[-1][0] == 0):
@@ -230,8 +256,8 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
     random.Random(theory.seed * 7919 + 1).shuffle(facts)  # one order per seed
     tag = LEMMA_TAG if arm == "marked-lemma" else ""
     head = [
-        "Prove the goal from the facts using the library rules. The goal is always "
-        "provable from the facts and the library rules.",
+        "Prove the goal from the facts using the library rules. The goal is "
+        "always provable from the facts and the library rules.",
         *([MARKED_NOTE] if arm == "marked-lemma" else []),
         "",
         "## Facts",
@@ -276,11 +302,11 @@ def render(theory: Theory, arm: str, tok: Tokenizer | None = None) -> Rendered:
         "## Answer format",
         "One step per line, nothing else:",
         "derive <atom> from <atom>[, <atom>]",
-        "A step applies one library rule with x set to one constant. The atoms after "
-        "`from` are exactly that rule's body atoms for that constant, each a fact or an "
-        "atom derived on an earlier line. The atom after `derive` is the rule's head for "
-        "the same constant. Write every atom as predicate(constant). The last line "
-        "derives the goal.",
+        "A step applies one library rule with x set to one constant. The atoms "
+        "after `from` are exactly that rule's body atoms for that constant, "
+        "each a fact or an atom derived on an earlier line. The atom after "
+        "`derive` is the rule's head for the same constant. Write every atom "
+        "as predicate(constant). The last line derives the goal.",
     ]
     prompt = "\n".join([*head, "\n".join(lines), *tail, ""])
     return Rendered(

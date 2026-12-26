@@ -14,8 +14,9 @@ Environment knobs (``keys.env`` or the fleet's per-lane export):
 - ``EC2_EXPERIMENT_TAG``: fleet-exported base tag; defaults to the study's
   ``standalone_tag``.
 
-The only command-line word is ``--teardown``, which terminates this experiment's EC2
-instance and exits. It is for standalone use: under the fleet the supervisor owns lifecycle.
+The only command-line word is ``--teardown``, which terminates this experiment's
+EC2 instance and exits. It is for standalone use: under the fleet the supervisor
+owns lifecycle.
 
 Replacing these knobs with a config file logged per replication is issue #62.
 """
@@ -59,9 +60,9 @@ from smolbench.induction.periodic import (
 
 logging.basicConfig(level=logging.INFO)
 
-# Must run before the first provider call below: that call imports ``serving.ec2`` and
-# the lifecycle, whose EC2_* settings freeze when they are imported.
-# Not ``override=True``: the fleet exports a per-lane environment that
+# Must run before the first provider call below: that call imports
+# ``serving.ec2`` and the lifecycle, whose EC2_* settings freeze when they are
+# imported. Not ``override=True``: the fleet exports a per-lane environment that
 # ``keys.env`` must not clobber.
 load_dotenv(Path(__file__).resolve().parent / "keys.env", verbose=True)
 
@@ -69,16 +70,16 @@ load_dotenv(Path(__file__).resolve().parent / "keys.env", verbose=True)
 def _parse_shard(var: str) -> Optional[tuple[int, int]]:
     """Read a shard pair from the environment variable named `var`.
 
-    The value is ``"index/count"`` (e.g. ``INDUCTION_SHARD=0/3`` is process 0 of 3);
-    only the pair is parsed here. The ``-s<index>of<count>`` tag suffix and the
-    per-shard state file are derived from it by the ``Experiment`` facade.
+    The value is ``"index/count"`` (e.g. ``INDUCTION_SHARD=0/3`` is process 0 of
+    3); only the pair is parsed here. The ``-s<index>of<count>`` tag suffix and
+    the per-shard state file are derived from it by the ``Experiment`` facade.
 
     Returns:
         Shard index and process count, or ``None`` when unset or empty.
 
     Raises:
-        SystemExit: On an unparseable value, or when ``count < 1`` or ``index`` is
-            outside ``0..count - 1``.
+        SystemExit: On an unparseable value, or when ``count < 1`` or ``index``
+            is outside ``0..count - 1``.
     """
     raw = os.environ.get(var, "").strip()
     if not raw:
@@ -141,17 +142,18 @@ if SHARD is None:
 else:
     _requested = os.environ.get("INDUCTION_MODELS", "").split(",")
     _chosen = {key.strip() for key in _requested}
-    # Canonical order makes equivalent model selections share a lane. Unknown keys are
-    # rejected by ``selected_models`` before anything runs.
+    # Canonical order makes equivalent model selections share a lane. Unknown
+    # keys are rejected by ``selected_models`` before anything runs.
     _LANE = "".join(f"-{model}" for model in MODELS if model in _chosen)
 
 
 def base_experiment_tag() -> str:
-    """Resolve and validate the base experiment tag before appending a lane suffix.
+    """Resolve and validate the base experiment tag.
 
-    The facade validates the full tag, but a fleet supervisor that exports only its
-    ``scaling-`` prefix would pass once the lane suffix is appended, so the base
-    is validated on its own before the suffix can hide it.
+    This happens before appending a lane suffix. The facade validates the full
+    tag, but a fleet supervisor that exports only its ``scaling-`` prefix would
+    pass once the lane suffix is appended, so the base is validated on its own
+    before the suffix can hide it.
 
     Returns:
         ``EC2_EXPERIMENT_TAG`` if set, else the study's ``standalone_tag``.
@@ -185,12 +187,14 @@ def find_shared_context_limit(lengths: dict[str, int]) -> int:
         # A family's ceiling must differ from its siblings' by parameter
         # count, not by the vendor's served context budget.
         detail = "; ".join(
-            f"{length} -> {sorted(k for k, v in lengths.items() if v == length)}"
+            f"{length} -> "
+            f"{sorted(k for k, v in lengths.items() if v == length)}"
             for length in distinct
         )
         raise SystemExit(
             f"roster is served with {len(distinct)} different context lengths "
-            f"({detail}); align EC2_DEPLOY_SPECS max_model_len or drop the outlier."
+            f"({detail}); align EC2_DEPLOY_SPECS max_model_len or drop the "
+            "outlier."
         )
     return distinct[0]
 
@@ -201,7 +205,8 @@ CONTEXT_LIMIT: int = find_shared_context_limit(
 )
 
 #: The ``[study]`` section of study_config.toml, shared with the analysis chain
-#: (``study_design.py``) so the driver and the reports cannot restate it differently.
+#: (``study_design.py``) so the driver and the reports cannot restate it
+#: differently.
 STUDY: StudyParams = load_study_config().study
 BASE_SEED: int = STUDY.base_seed
 N_REPLICATES: int = STUDY.n_replicates
@@ -213,7 +218,8 @@ INFO_TYPES: tuple[str, ...] = tuple(CONDITIONS)
 #: Covers special tokens and cross-seed prompt variation missed by probes.
 TEMPLATE_RESERVE: int = 8_000
 
-#: Endpoints plus four interior seeds: 6 tokenizer passes instead of N_REPLICATES. Must be >= 2.
+#: Endpoints plus four interior seeds: 6 tokenizer passes instead of
+#: N_REPLICATES. Must be >= 2.
 PROBE_SEEDS: int = 6
 
 #: Avoids CoT truncation that yields unscorable responses; qwen3.5 needed a
@@ -277,19 +283,21 @@ def rendered_queries(
     The quiz is fixed so the model is the independent variable.
 
     Args:
-        model: Needed because ``noise_intens`` (and the ablation arm) are padded under
-            this model's tokenizer.
-        conditions: Arms to render. ``None`` reads module-level ``CONDITIONS`` at
-            call time; pass ``{**CONDITIONS, **ABLATION_CONDITIONS}`` to add the
-            ablation arm.
+        model: Needed because ``noise_intens`` (and the ablation arm) are padded
+            under this model's tokenizer.
+        conditions: Arms to render. ``None`` reads module-level ``CONDITIONS``
+            at call time; pass ``{**CONDITIONS, **ABLATION_CONDITIONS}`` to add
+            the ablation arm.
 
     Returns:
         Queries for every arm of `conditions` (the four ``CONDITIONS`` arms by
         default).
     """
-    # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is honoured.
+    # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is
+    # honoured.
     conditions = CONDITIONS if conditions is None else conditions
-    # ``labels`` must equal ``n`` when given as a count (one label per harmonic).
+    # ``labels`` must equal ``n`` when given as a count (one label per
+    # harmonic).
     cfg = PeriodicConfig(n=N_HARMONICS, labels=N_HARMONICS, seed=seed)
     prompter = Prompter(
         template,
@@ -309,13 +317,15 @@ def make_quizzes(
     """Generate one replicate's quizzes, one per arm of `conditions`.
 
     Args:
-        conditions: Arms to build. ``None`` reads module-level ``CONDITIONS`` at call
-            time; the same mapping goes to rendering and to quiz assembly.
+        conditions: Arms to build. ``None`` reads module-level ``CONDITIONS`` at
+            call time; the same mapping goes to rendering and to quiz assembly.
 
     Returns:
-        Quizzes keyed by arm name (the four ``INFO_TYPES`` in that order by default).
+        Quizzes keyed by arm name (the four ``INFO_TYPES`` in that order by
+        default).
     """
-    # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is honoured.
+    # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is
+    # honoured.
     conditions = CONDITIONS if conditions is None else conditions
     return quizzes_from_prompts(
         rendered_queries(seed, model, conditions), Numeric, conditions
@@ -323,9 +333,10 @@ def make_quizzes(
 
 
 def probe_seeds(seeds: range) -> list[int]:
-    """Return ``PROBE_SEEDS`` evenly spaced seeds to probe, sorted and deduplicated.
+    """Return ``PROBE_SEEDS`` evenly spaced seeds to probe.
 
-    Includes both endpoints; ``PROBE_SEEDS`` must be at least 2.
+    The seeds are sorted and deduplicated. Includes both endpoints;
+    ``PROBE_SEEDS`` must be at least 2.
 
     Args:
         seeds: Non-empty range to sample from.
@@ -339,9 +350,10 @@ def probe_seeds(seeds: range) -> list[int]:
 
 
 def completion_budget(model: str, seeds: range) -> int:
-    """Derive the largest completion budget that cannot overflow `model`'s context.
+    """Derive the largest completion budget that fits `model`'s context.
 
-    ``TEMPLATE_RESERVE`` covers label variation between seed probes.
+    The budget cannot overflow that context. ``TEMPLATE_RESERVE`` covers label
+    variation between seed probes.
 
     Args:
         seeds: Range from which prompt-length probes are selected.
@@ -352,8 +364,8 @@ def completion_budget(model: str, seeds: range) -> int:
     """
     worst = 0
     for seed in probe_seeds(seeds):
-        # ``CONDITIONS`` only: the ablation arm has ``extens``'s token count, so it can
-        # never be the worst prompt.
+        # ``CONDITIONS`` only: the ablation arm has ``extens``'s token count, so
+        # it can never be the worst prompt.
         for query in rendered_queries(seed, model):
             worst = max(worst, *query.token_counts.values())
     budget = CONTEXT_LIMIT - worst - TEMPLATE_RESERVE
@@ -374,9 +386,10 @@ def completion_budget(model: str, seeds: range) -> int:
 
 
 def request_timeout_seconds(budget: int) -> int:
-    """Return the per-request read timeout in seconds for a `budget`-token completion.
+    """Return the read timeout in seconds for a `budget`-token completion.
 
-    Acts as a floor, not a cap, because short retries censor long CoT responses.
+    The per-request timeout acts as a floor, not a cap, because short retries
+    censor long CoT responses.
     """
     return max(REQUEST_TIMEOUT_FLOOR_SECONDS, ceil(budget / MIN_DECODE_TOK_S))
 
@@ -405,7 +418,8 @@ def selected_models() -> tuple[str, ...]:
     Preserves canonical ``MODELS`` order so lane selection stays deterministic.
 
     Raises:
-        SystemExit: If ``INDUCTION_MODELS`` names no keys or includes unknown keys.
+        SystemExit: If ``INDUCTION_MODELS`` names no keys or includes unknown
+            keys.
     """
     wanted = os.environ.get("INDUCTION_MODELS", "").strip()
     if not wanted:
@@ -419,7 +433,8 @@ def selected_models() -> tuple[str, ...]:
     unknown = [k for k in keys if k not in MODELS]
     if unknown:
         raise SystemExit(
-            f"INDUCTION_MODELS: unknown key(s) {unknown}; pick from {sorted(MODELS)}"
+            f"INDUCTION_MODELS: unknown key(s) {unknown}; pick from "
+            f"{sorted(MODELS)}"
         )
     return tuple(m for m in MODELS if m in keys)
 
@@ -430,10 +445,11 @@ def main(argv: Optional[list[str]] = None) -> None:
     Provisions only when selected models have outstanding replicates.
 
     Args:
-        argv: Command-line words, exposed so tests or notebooks can call without a
-            subprocess.
+        argv: Command-line words, exposed so tests or notebooks can call without
+            a subprocess.
     """
-    # The run itself has no keys: the environment describes it (see the module docstring).
+    # The run itself has no keys: the environment describes it (see the module
+    # docstring).
     _, given = run_from_argv(RunModel, argv, switches=("--teardown",))
     if given:
         EXPERIMENT.teardown()
@@ -454,7 +470,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     outstanding = [m for m in models if EXPERIMENT.harness.has_outstanding(m)]
     if not outstanding:
         logging.info(
-            "no outstanding replicates for %s; nothing provisioned and nothing to run",
+            "no outstanding replicates for %s; nothing provisioned and nothing "
+            "to run",
             list(models),
         )
         return
@@ -472,7 +489,8 @@ def main(argv: Optional[list[str]] = None) -> None:
         EXPERIMENT.summarize(model)
     # The fleet owns teardown.
     print(
-        f"INDUCTION STUDY RUN COMPLETE: {list(models)} (no teardown -- fleet-owned)",
+        f"INDUCTION STUDY RUN COMPLETE: {list(models)} (no teardown -- "
+        "fleet-owned)",
         flush=True,
     )
 

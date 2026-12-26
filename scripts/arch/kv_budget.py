@@ -1,8 +1,8 @@
 """KV-cache sizing for the family-ladder roster.
 
 Accounts for layer mix, sharing, latent KV, and tp replication. ``main`` prints
-per-model KV GB at ``ctx`` tokens: naive (every layer full KV heads), actual (after
-layer mix, shared and latent KV), and at the deployment spec's tp.
+per-model KV GB at ``ctx`` tokens: naive (every layer full KV heads), actual
+(after layer mix, shared and latent KV), and at the deployment spec's tp.
 
     kv_budget.py [<config.yaml> [<run-name>]]
 """
@@ -40,7 +40,10 @@ _LAYER_TYPES = {
 
 
 def _text_config(raw: dict[str, Any]) -> dict[str, Any]:
-    """Return the attention-relevant config block (multimodal wrappers nest it)."""
+    """Return the attention-relevant config block.
+
+    Multimodal wrappers nest it.
+    """
     config = raw["config"]
     inner = config.get("text_config")
     # The outer block still supplies fields the wrapper hoists.
@@ -48,7 +51,9 @@ def _text_config(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _layer_mix(cfg: dict[str, Any]) -> list[str]:
-    """Return each layer's mixer kind: ``'full'``, ``'sliding'``, ``'linear'``, or ``'none'``.
+    """Return each layer's mixer kind.
+
+    A kind is ``'full'``, ``'sliding'``, ``'linear'``, or ``'none'``.
 
     Raises:
         ValueError: If ``hybrid_override_pattern`` has the wrong length or
@@ -63,8 +68,8 @@ def _layer_mix(cfg: dict[str, Any]) -> list[str]:
         unknown = set(pattern) - set(_HYBRID_KINDS)
         if len(pattern) != n_layers or unknown:
             raise ValueError(
-                f"hybrid_override_pattern is {len(pattern)} chars for {n_layers} "
-                f"layers, unknown symbols {sorted(unknown)}"
+                f"hybrid_override_pattern is {len(pattern)} chars for "
+                f"{n_layers} layers, unknown symbols {sorted(unknown)}"
             )
         return [_HYBRID_KINDS[ch] for ch in pattern]
     layer_types = cfg.get("layer_types")
@@ -149,8 +154,8 @@ def kv_bytes(
 
     Args:
         ctx: Sequence length in tokens.
-        tp: Tensor-parallel degree. Applied per layer because Gemma-4 blocks have
-            different KV-head counts; can only raise the ``tp=1`` total.
+        tp: Tensor-parallel degree. Applied per layer because Gemma-4 blocks
+            have different KV-head counts; can only raise the ``tp=1`` total.
         naive: If ``True``, use full-context GQA at model-level geometry.
 
     Raises:
@@ -165,7 +170,8 @@ def kv_bytes(
 
     window = cfg.get("sliding_window")
     total = 0.0
-    # (mixer kind, layers it stands for): naive bills every layer as one model-level block.
+    # (mixer kind, layers it stands for): naive bills every layer as one
+    # model-level block.
     blocks = [(None, n_layers)] if naive else [(k, 1) for k in _kv_layers(cfg)]
     for kind, count in blocks:
         kv_heads, dim = _layer_kv_shape(cfg, kind)
@@ -206,7 +212,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     raw = json.loads(_CONFIGS.read_text())
     gib = 1e9  # decimal GB
     print(
-        f"{"model":<28}{"naive GB":>10}{"actual GB":>11}{"@spec tp":>10}   notes"
+        f"{"model":<28}{"naive GB":>10}{"actual GB":>11}{"@spec tp":>10}"
+        "   notes"
     )
     for model in sorted(raw):
         cfg = _text_config(raw[model])
@@ -229,7 +236,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         if replication > 1:
             notes.append(f"KV heads replicate x{replication:g} at tp={tp}")
         print(
-            f"{model:<28}{naive:>10.1f}{actual:>11.1f}{at_tp:>10.1f}   {", ".join(notes)}"
+            f"{model:<28}{naive:>10.1f}{actual:>11.1f}{at_tp:>10.1f}"
+            f"   {", ".join(notes)}"
         )
 
 

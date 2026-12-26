@@ -1,4 +1,7 @@
-"""SHA-256 pins catching generation, prompt and padding drift, under an offline stub tokenizer."""
+"""SHA-256 pins catching generation, prompt and padding drift.
+
+The pins are taken under an offline stub tokenizer.
+"""
 
 import hashlib
 import json

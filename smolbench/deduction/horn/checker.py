@@ -83,7 +83,10 @@ def parse(text: str) -> tuple[list[Step], bool, int]:
 
 
 def _predicate(atom: str, c: str) -> str:
-    """Return the predicate of ``pred(c)`` or bare ``pred``; raise ``ValueError`` otherwise."""
+    """Return the predicate of ``pred(c)`` or bare ``pred``.
+
+    Raise ``ValueError`` otherwise.
+    """
     mt = _SPLIT_ATOM_RE.fullmatch(atom)
     if mt is None:
         raise ValueError(f"atom {atom!r} is malformed")
@@ -100,7 +103,10 @@ def extra_rules(rendered: Rendered) -> list[Rule]:
 
 
 def content_index(theory: Theory, rendered: Rendered) -> dict[Sig, Rule]:
-    """Return ``(head, body set) -> rule`` over every rule shown in ``rendered``."""
+    """Return an index of every rule shown in ``rendered``.
+
+    The index is ``(head, body set) -> rule``.
+    """
     rules = [theory.rules[k] for k in rendered.ids.values()] + extra_rules(
         rendered
     )
@@ -229,10 +235,10 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:
     fact is a premise of a chain lemma; the chain heads are distinct; the
     lemma route verifies in ``m`` steps. Control arms (``pad``, ``disc``,
     ``tjunk``, ``rep``): the added rules never fire and derive nothing new; the
-    tree route is invalid. ``fwd``: the added rules fire, but no atom they add is
-    a premise of any other shown rule, so they derive nothing on a path to the
-    goal; the tree route is invalid. ``both`` and ``marked-lemma``: the tree route
-    verifies as a ``long`` route.
+    tree route is invalid. ``fwd``: the added rules fire, but no atom they add
+    is a premise of any other shown rule, so they derive nothing on a path to
+    the goal; the tree route is invalid. ``both`` and ``marked-lemma``: the tree
+    route verifies as a ``long`` route.
     """
     arm_keys(
         theory, rendered.arm
@@ -256,7 +262,8 @@ def certify(theory: Theory, rendered: Rendered) -> Certificate:
         seen[sig] = r.key
     full = closure(rules, facts)
     expect(theory.goal in full, "goal not derivable")
-    # Predicates on some path to the goal: close the goal under "head -> each premise".
+    # Predicates on some path to the goal: close the goal under "head -> each
+    # premise".
     back = [
         Rule("", b, (lm.head,), "")
         for lm in reversed(theory.library)

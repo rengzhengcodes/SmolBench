@@ -40,8 +40,8 @@ def import_run_study(
     with patch.dict(os.environ, env or {}):
         try:
             module = load_by_path("notebooks/induction/run_study.py", name)
-        # The driver runs whole here and can raise anything, SystemExit included;
-        # the caller gets the exception back and asserts on it.
+        # The driver runs whole here and can raise anything, SystemExit
+        # included; the caller gets the exception back and asserts on it.
         except BaseException as err:  # pylint: disable=broad-exception-caught
             exc = err
         sys.modules.pop(name, None)
@@ -69,7 +69,8 @@ class _StubHandler(BaseHTTPRequestHandler):
 
         def frame(chunk: Any) -> None:
             """Write one server-sent event frame."""
-            # Raw UTF-8, as real servers send it; the header above names no charset.
+            # Raw UTF-8, as real servers send it; the header above names no
+            # charset.
             self.wfile.write(
                 f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode()
             )
@@ -229,27 +230,30 @@ def no_real_aws_in_ablation_tests(
 ) -> None:
     """Fail a test under ``tests/ablations`` that would build a real AWS client.
 
-    The ablation code writes to an append-only bucket, and a test run can happen while the
-    operator's credentials are valid. A test that needs S3 replaces ``storage.s3.fresh_client``
-    or passes its own client factory; fixtures requested by the test run after this one.
-    A client built under the fake key ``AKIDEXAMPLE`` is allowed: it can only sign.
+    The ablation code writes to an append-only bucket, and a test run can
+    happen while the operator's credentials are valid. A test that needs S3
+    replaces ``storage.s3.fresh_client`` or passes its own client factory;
+    fixtures requested by the test run after this one. A client built under the
+    fake key ``AKIDEXAMPLE`` is allowed: it can only sign.
     """
     if "ablations" not in request.node.path.parts:
         return
-    # Late: only the ablation tests load boto3 and botocore.session here, after the
-    # early return above.
+    # Late: only the ablation tests load boto3 and botocore.session here, after
+    # the early return above.
     import boto3  # pylint: disable=import-outside-toplevel
     import botocore.session  # pylint: disable=import-outside-toplevel
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError(
-            f"an ablation test tried to build a real AWS client: {args} {kwargs}"
+            "an ablation test tried to build a real AWS client: "
+            f"{args} {kwargs}"
         )
 
     real_create = botocore.session.Session.create_client
 
     def create_client(self: Any, *args: Any, **kwargs: Any) -> Any:
-        # A test that sets the documentation's fake key signs offline and can reach nothing.
+        # A test that sets the documentation's fake key signs offline and can
+        # reach nothing.
         if os.environ.get("AWS_ACCESS_KEY_ID") == "AKIDEXAMPLE":
             return real_create(self, *args, **kwargs)
         return refuse(self, *args, **kwargs)
@@ -327,7 +331,10 @@ def evaluated(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, dict]]:
 
 @pytest.fixture(scope="module")
 def run_study() -> ModuleType:
-    """The induction driver, imported once per test file without leaking its environment."""
+    """The induction driver, imported once per test file.
+
+    It is imported without leaking its environment.
+    """
     module, exc, _ = import_run_study("induction_run_study")
     assert exc is None, exc
     assert isinstance(module, ModuleType)
@@ -339,8 +346,8 @@ def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every way of reaching EC2 or a real AWS client fail the test.
 
     ``audit_existing`` needs only the static tables of ``serving/vllm.py`` and
-    ``hosting/instances.py``; what must never happen is a call that provisions, serves, talks
-    to or terminates a box, or builds a real client.
+    ``hosting/instances.py``; what must never happen is a call that
+    provisions, serves, talks to or terminates a box, or builds a real client.
     """
     refuse = raiser(
         AssertionError("audit_existing reached EC2 or built a real AWS client")

@@ -1,4 +1,7 @@
-"""The shared LaTeX tables (``smolbench.io.tables``) and the attention-entropy figure (``plot_entropy.py``)."""
+"""The shared LaTeX tables and the attention-entropy figure.
+
+The tables are ``smolbench.io.tables``; the figure is ``plot_entropy.py``.
+"""
 
 import json
 import math
@@ -56,7 +59,8 @@ def test_pass_rate_table_marks_the_full_layout_and_not_the_plain_one():
         r"Model & $m$ & $n$ & High & Low & D \\",
         r"\midrule",
         r"\multicolumn{6}{l}{\emph{F}} \\",
-        r"A$^{ab}$ & 6 & 27 & $\mathit{0.500 \pm 0.100}$ & $\mathbf{0.750 \pm 0.100}$"
+        r"A$^{ab}$ & 6 & 27 & $\mathit{0.500 \pm 0.100}$"
+        r" & $\mathbf{0.750 \pm 0.100}$"
         r" & $-12.3^{**\dagger}$ {\scriptsize $[-20.0, +1.0]$} \\",
         r"Gone & \multicolumn{5}{l}{\textit{not run}} \\",
         r"\addlinespace",

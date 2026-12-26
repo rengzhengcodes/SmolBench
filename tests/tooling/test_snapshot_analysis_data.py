@@ -52,7 +52,8 @@ def test_manifest_and_provenance(monkeypatch, argv):
         fake.objects["analysis/t/induction/glm-4.7/seed=0/intens--x.yaml"]
         == b"x" * 10
     )
-    # a rerun copies nothing; a missing document ends the run before the manifest
+    # a rerun copies nothing; a missing document ends the run before the
+    # manifest
     assert run_snapshot(monkeypatch, argv, fake)[1] == expected | {
         "copied": 0,
         "skipped_already_present": 1,

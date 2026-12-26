@@ -43,7 +43,8 @@ DEFAULT_URL_TTL_S: int = DEFAULT_BATCH_TIMEOUT_S + 3600
 #: Jobs per ``/attn`` call. Every call carries each job's token ids and its int
 #: classes inline as JSON, and the ablations' sequences are at most ~40k tokens,
 #: so 16 jobs stay in the tens of MB (the source's 64-job batch assumed the same
-#: size per job but amortised a checkpoint load that one serve no longer repeats).
+#: size per job but amortised a checkpoint load that one serve no longer
+#: repeats).
 DEFAULT_BATCH_SIZE: int = 16
 #: ``/status`` poll cadence; each poll touches the box's ``last_active``, so
 #: it must stay well under the idle watchdog's window.
@@ -54,10 +55,11 @@ DEFAULT_POLL_S: int = 30
 #: function here builds a rows job (``mass_job`` refuses the mode); sending and
 #: verifying accept one.
 CAPTURE_MODES: tuple[str, ...] = ("rows", "mass", "summary")
-#: The per-(layer, head) arrays every summary npz holds, whatever its version, with their trailing
-#: shape after ``[L, H_local]``. The ``sum_*`` arrays are sums of the mass-mode per-row statistics
-#: over the response rows and ``n_*`` count the rows where the statistic is defined.
-#: Per-row values cannot be recovered afterwards.
+#: The per-(layer, head) arrays every summary npz holds, whatever its version,
+#: with their trailing shape after ``[L, H_local]``. The ``sum_*`` arrays are
+#: sums of the mass-mode per-row statistics over the response rows and ``n_*``
+#: count the rows where the statistic is defined. Per-row values cannot be
+#: recovered afterwards.
 SUMMARY_V3_ARRAYS: dict[str, tuple[int, ...]] = {
     "sum_entropy": (),
     "sum_prompt_entropy": (),
@@ -86,8 +88,8 @@ SUMMARY_ANSWER_ARRAYS: dict[str, tuple[int, ...]] = {
     "sum_mass_answer": (4,),
 }
 #: Every per-(layer, head) array a version-4 summary npz must hold beyond
-#: ``SUMMARY_ARRAYS``, with its trailing shape after ``[L, H_local]``; plus the 0-d
-#: ``rows_answer``. Kept out of ``SUMMARY_ARRAYS`` on purpose: version-3
+#: ``SUMMARY_ARRAYS``, with its trailing shape after ``[L, H_local]``; plus the
+#: 0-d ``rows_answer``. Kept out of ``SUMMARY_ARRAYS`` on purpose: version-3
 #: captures (stored, still valid) lack them, and the consumers of
 #: ``SUMMARY_ARRAYS`` treat every name there as required.
 SUMMARY_V4_ARRAYS: dict[str, tuple[int, ...]] = {
@@ -101,10 +103,10 @@ N_TOKEN_CLASSES: int = 4
 #: Number of prompt key classes (0, 1, 2; class 3 is the response): the last
 #: axis of ``SUMMARY_BY_CLASS_ARRAY`` and the plugin's ``N_PROMPT_CLASSES``.
 N_PROMPT_CLASSES: int = 3
-#: Label of an answer token: a completion token from the stored response (after the
-#: reasoning block). Not a key class: the plugin counts it as class 3 in every key
-#: statistic (``mass`` keeps ``N_TOKEN_CLASSES`` columns) and sums the answer rows apart
-#: in summary mode (``SUMMARY_ANSWER_ARRAYS``).
+#: Label of an answer token: a completion token from the stored response (after
+#: the reasoning block). Not a key class: the plugin counts it as class 3 in
+#: every key statistic (``mass`` keeps ``N_TOKEN_CLASSES`` columns) and sums the
+#: answer rows apart in summary mode (``SUMMARY_ANSWER_ARRAYS``).
 ANSWER_CLASS: int = 4
 #: Shortest whitespace run (in CHARACTERS) that can be the noise arm's pad.
 #: The arm appends ``pad_unit * n`` to the prompt, which is always far longer
@@ -142,7 +144,10 @@ def _check_mode(mode: str) -> None:
 
 @dataclass(frozen=True)
 class Job:
-    """One capture request: a token sequence, its gate or answer positions and its upload key."""
+    """One capture request: a token sequence, its positions and its upload key.
+
+    The positions are its gate or answer positions.
+    """
 
     job_id: str
     prompt_token_ids: tuple[int, ...]
@@ -180,10 +185,10 @@ class Job:
         return len(self.prompt_token_ids) + len(self.completion_token_ids)
 
     def mass_keys(self) -> dict[str, Any]:
-        """Return the mass/summary-mode additions to a wire job, or `{}` in rows mode.
+        """Return the mass/summary-mode additions to a wire job.
 
-        Shared by mass and summary mode so `run_capture_batches` and the plugin's `_read_job`
-        cannot drift.
+        Return `{}` in rows mode. Shared by mass and summary mode so
+        `run_capture_batches` and the plugin's `_read_job` cannot drift.
 
         Raises:
             TypeError: If a non-rows job has no `classes`, so that it fails here
@@ -248,13 +253,25 @@ def token_classes(
 
     Examples:
         >>> table = {0: "", 1: "Hi", 2: ".", 3: " " * 40, 9: " ok"}
-        >>> token_classes([0, 1, 2, 3], [9], lambda ids: [table[i] for i in ids])
+        >>> token_classes(
+        ...     [0, 1, 2, 3], [9], lambda ids: [table[i] for i in ids]
+        ... )
         [2, 0, 0, 1, 3]
         >>> pieces = {1: "ab", 2: " ", 3: "cd"}
-        >>> token_classes([1, 2, 3], [], lambda ids: [pieces[i] for i in ids], pad_span=(2, 3))
+        >>> token_classes(
+        ...     [1, 2, 3],
+        ...     [],
+        ...     lambda ids: [pieces[i] for i in ids],
+        ...     pad_span=(2, 3),
+        ... )
         [0, 1, 0]
         >>> lines = {1: "a\\n", 2: "pad\\n", 3: "b\\n", 4: "pad\\n"}
-        >>> token_classes([1, 2, 3, 4], [], lambda ids: [lines[i] for i in ids], pad_spans=[(2, 6), (8, 12)])
+        >>> token_classes(
+        ...     [1, 2, 3, 4],
+        ...     [],
+        ...     lambda ids: [lines[i] for i in ids],
+        ...     pad_spans=[(2, 6), (8, 12)],
+        ... )
         [0, 1, 0, 1]
     """
     if pad_span is not None and pad_spans is not None:
@@ -262,14 +279,16 @@ def token_classes(
     n_completion = len(completion_token_ids)
     if answer_start is not None and not 0 <= answer_start <= n_completion:
         raise ValueError(
-            f"answer_start {answer_start} must satisfy 0 <= answer_start <= {n_completion} "
+            f"answer_start {answer_start} must satisfy "
+            f"0 <= answer_start <= {n_completion} "
             "(the number of completion tokens)"
         )
     prompt_ids = list(prompt_token_ids)
     pieces = list(decode_tokens(prompt_ids))
     if len(pieces) != len(prompt_ids):
         raise ValueError(
-            f"decode_tokens returned {len(pieces)} pieces for {len(prompt_ids)} prompt ids; "
+            f"decode_tokens returned {len(pieces)} pieces for "
+            f"{len(prompt_ids)} prompt ids; "
             "token classes need one piece per token"
         )
 
@@ -283,13 +302,14 @@ def token_classes(
         cursor += len(piece)
     text = "".join(pieces)
 
-    # Phase 2: the span that may hold pad tokens. A caller-given span replaces the
-    # rule; otherwise it is the longest whitespace run, and below the floor there
-    # is no pad at all (every whitespace token falls to class 2).
+    # Phase 2: the span that may hold pad tokens. A caller-given span replaces
+    # the rule; otherwise it is the longest whitespace run, and below the floor
+    # there is no pad at all (every whitespace token falls to class 2).
     if pad_span is not None:
         if not 0 <= pad_span[0] <= pad_span[1] <= len(text):
             raise ValueError(
-                f"pad_span {tuple(pad_span)} must satisfy 0 <= start <= end <= {len(text)} "
+                f"pad_span {tuple(pad_span)} must satisfy "
+                f"0 <= start <= end <= {len(text)} "
                 "(the length of the prompt text)"
             )
         pad_start, pad_end = int(pad_span[0]), int(pad_span[1])
@@ -299,7 +319,8 @@ def token_classes(
     elif pad_spans is not None:
         union = union_of_spans(pad_spans, len(text))
     else:
-        # ``max`` keeps the leftmost of equal runs, so the labels do not depend on the tokenizer.
+        # ``max`` keeps the leftmost of equal runs, so the labels do not depend
+        # on the tokenizer.
         run = max(
             re.finditer(r"\s+", text), key=lambda m: len(m[0]), default=None
         )
@@ -309,8 +330,9 @@ def token_classes(
             else []
         )
 
-    # Phase 3: classify the prompt, then append the completion wholesale. By rule
-    # only whitespace-only pieces may be pad; by construction the span decides.
+    # Phase 3: classify the prompt, then append the completion wholesale. By
+    # rule only whitespace-only pieces may be pad; by construction the span
+    # decides.
     by_construction = pad_span is not None or pad_spans is not None
     classes: list[int] = []
     for piece, (start, end) in zip(pieces, spans):
@@ -337,10 +359,11 @@ def token_classes(
 def union_of_spans(
     pad_spans: Sequence[tuple[int, int]], text_len: int
 ) -> list[tuple[int, int]]:
-    """Return sorted, disjoint, non-touching `[start, end)` ranges for `pad_spans`.
+    """Return sorted, disjoint, non-touching ranges for `pad_spans`.
 
-    Drops empty spans and merges touching spans (`a_end == b_start`) so a token crossing their
-    shared edge lies inside one range.
+    The ranges are `[start, end)`. Drops empty spans and merges touching spans
+    (`a_end == b_start`) so a token crossing their shared edge lies inside one
+    range.
 
     Raises:
         ValueError: If any span violates `0 <= start <= end <= text_len`.
@@ -350,7 +373,8 @@ def union_of_spans(
         start, end = int(item[0]), int(item[1])
         if not 0 <= start <= end <= text_len:
             raise ValueError(
-                f"pad_spans element {tuple(item)} must satisfy 0 <= start <= end <= {text_len} "
+                f"pad_spans element {tuple(item)} must satisfy "
+                f"0 <= start <= end <= {text_len} "
                 "(the length of the prompt text)"
             )
         if start < end:
@@ -377,8 +401,9 @@ def mass_gate_positions(query_start: int, n_completion: int) -> tuple[int, ...]:
         n_completion: Number of completion tokens; must be at least 1.
 
     Returns:
-        Deduplicated, ascending positions in `query_start .. query_start + n_completion - 1`.
-        Short completions collapse duplicates and yield fewer than three positions.
+        Deduplicated, ascending positions in
+        `query_start .. query_start + n_completion - 1`. Short completions
+        collapse duplicates and yield fewer than three positions.
 
     Raises:
         ValueError: If `n_completion < 1`.
@@ -444,7 +469,8 @@ def mass_job(
     completion = tuple(int(t) for t in completion_token_ids)
     if not completion:
         raise ValueError(
-            f"job {job_id}: empty completion; a mass job needs a response row to capture"
+            f"job {job_id}: empty completion; a mass job needs "
+            "a response row to capture"
         )
     cls = tuple(int(c) for c in classes)
     n_tokens = len(prompt) + len(completion)
@@ -457,19 +483,21 @@ def mass_job(
         raise ValueError(
             f"job {job_id}: classes {bad} outside 0..{ANSWER_CLASS}"
         )
-    # Classes 3 and 4 are exactly "completion token" in the contract: a prompt token
-    # carrying one would be reduced as a response key, and a completion token
-    # without one would be mislabelled in the uniform baseline.
+    # Classes 3 and 4 are exactly "completion token" in the contract: a prompt
+    # token carrying one would be reduced as a response key, and a completion
+    # token without one would be mislabelled in the uniform baseline.
     if any(c in (3, ANSWER_CLASS) for c in cls[: len(prompt)]):
         raise ValueError(
-            f"job {job_id}: a prompt token has class 3 or 4 (reserved for completion tokens)"
+            f"job {job_id}: a prompt token has class 3 or 4 "
+            "(reserved for completion tokens)"
         )
     tail = cls[len(prompt) :]
     if any(c not in (3, ANSWER_CLASS) for c in tail):
         raise ValueError(
             f"job {job_id}: a completion token has a class other than 3 or 4"
         )
-    # The answer is the end of the completion: once a token is class 4, every later one is.
+    # The answer is the end of the completion: once a token is class 4, every
+    # later one is.
     if ANSWER_CLASS in tail and 3 in tail[tail.index(ANSWER_CLASS) :]:
         raise ValueError(
             f"job {job_id}: a class-3 completion token follows a class-4 one"
@@ -634,11 +662,13 @@ def verify_capture_uploads(
                     head["ContentLength"]
                 ) != int(meta["bytes"]):
                     raise ValueError(
-                        f"rank {rank} size {head["ContentLength"]} != meta bytes {meta["bytes"]}"
+                        f"rank {rank} size {head["ContentLength"]} "
+                        f"!= meta bytes {meta["bytes"]}"
                     )
                 if int(meta["n_tokens"]) != job.n_tokens:
                     raise ValueError(
-                        f"rank {rank} meta n_tokens {meta["n_tokens"]} != job's {job.n_tokens}"
+                        f"rank {rank} meta n_tokens {meta["n_tokens"]} "
+                        f"!= job's {job.n_tokens}"
                     )
             # Phase 2: for the sampled jobs, open rank 0's array itself.
             if n < sample:
@@ -672,7 +702,10 @@ def job_keys_present(client: Any, bucket: str, job: Job) -> list[str]:
 
 
 def missing_keys(job: Job, tp: int, present: Sequence[str]) -> list[str]:
-    """Return the `rank_keys` of ranks `0 .. tp - 1` absent from `present`, in rank order."""
+    """Return the `rank_keys` of ranks `0 .. tp - 1` absent from `present`.
+
+    The keys are in rank order.
+    """
     return [
         key
         for rank in range(tp)
@@ -718,12 +751,16 @@ def fill_refusal(
     )
     if unexpected:
         return (
-            f"fill refused: unexpected key(s) {unexpected} outside ranks 0..{tp - 1} "
+            f"fill refused: unexpected key(s) {unexpected} "
+            f"outside ranks 0..{tp - 1} "
             "(a capture with another tensor-parallel degree)"
         )
     meta_key = next((key for _, key in expected if key in present), None)
     if meta_key is None:
-        return "fill refused: no meta (.json) among the existing objects, so the capture mode cannot be read"
+        return (
+            "fill refused: no meta (.json) among the existing objects, so the "
+            "capture mode cannot be read"
+        )
     try:
         meta = json.loads(
             client.get_object(Bucket=bucket, Key=meta_key)["Body"]
@@ -738,15 +775,22 @@ def fill_refusal(
         return f"fill refused: meta {meta_key} is not a JSON object"
     stored_mode = meta.get("mode", "mass")
     if stored_mode != mode:
-        return f"fill refused: mode of the existing capture is {stored_mode!r}, this run is {mode!r}"
+        return (
+            f"fill refused: mode of the existing capture is {stored_mode!r}, "
+            f"this run is {mode!r}"
+        )
     stored_version = meta.get("capture_version", 1)
     if stored_version != CAPTURE_VERSIONS[mode]:
         return (
-            f"fill refused: capture_version of the existing capture is {stored_version!r}, "
+            "fill refused: capture_version of the existing capture is "
+            f"{stored_version!r}, "
             f"this run writes {CAPTURE_VERSIONS[mode]}"
         )
     if meta.get("tp") != tp:
-        return f"fill refused: tp of the existing capture is {meta.get("tp")!r}, this run is {tp}"
+        return (
+            f"fill refused: tp of the existing capture is {meta.get("tp")!r}, "
+            f"this run is {tp}"
+        )
     return None
 
 
@@ -754,8 +798,8 @@ def fill_refusal(
 class CaptureResult:
     """Outcome of `run_capture_batches`, keyed by `Job.job_id`.
 
-    Every job id lands in exactly one of `verified`, `failed`, `skipped_existing`, and
-    `not_sent`.
+    Every job id lands in exactly one of `verified`, `failed`,
+    `skipped_existing`, and `not_sent`.
     """
 
     #: Jobs that passed both gates (the box's report and the upload check).
@@ -874,12 +918,13 @@ def run_capture_batches(
         batch = ordered[start : start + batch_size]
         label = f"jobs {start}..{start + len(batch) - 1} of {len(ordered)}"
         # A fresh client per batch: credentials rotate, and a long run must not
-        # sign its later URLs with an expired session. Never reused across batches.
+        # sign its later URLs with an expired session. Never reused across
+        # batches.
         client = s3_client_factory()
 
         # Phase 3: append-only skip, then mint URLs for the rest. The skip is
-        # decided BEFORE any URL exists: each URL carries If-None-Match: *, so S3
-        # answers 412 for a key that already exists, and the pre-check avoids
+        # decided BEFORE any URL exists: each URL carries If-None-Match: *, so
+        # S3 answers 412 for a key that already exists, and the pre-check avoids
         # sending a job with any key present at all. Fill mode relaxes this for
         # a stem that is compatible but incomplete: it is sent, and the
         # If-None-Match on every URL still guarantees nothing is replaced.
@@ -910,7 +955,8 @@ def run_capture_batches(
                 continue
             if present:
                 logging.warning(
-                    "attention: %s has %s of %s object(s); sending it to complete the stem",
+                    "attention: %s has %s of %s object(s); sending it to "
+                    "complete the stem",
                     job.job_id,
                     len(present),
                     2 * tp,
@@ -937,13 +983,14 @@ def run_capture_batches(
                     "positions": list(job.positions),
                     "put_urls": [npz for npz, _ in urls],
                     "meta_put_urls": [meta for _, meta in urls],
-                    # The agent copies these into ``current.json`` verbatim and the
-                    # plugin validates them against ``n_tokens``.
+                    # The agent copies these into ``current.json`` verbatim and
+                    # the plugin validates them against ``n_tokens``.
                     **job.mass_keys(),
                 }
             )
         if not lines:
-            # Everything in this batch already exists: no ``/attn`` call to pay for.
+            # Everything in this batch already exists: no ``/attn`` call to pay
+            # for.
             continue
 
         # Phase 4: run the batch on the box.
@@ -983,8 +1030,8 @@ def run_capture_batches(
                     full_status.get("healthy") is not True
                     or full_status.get("container") != "running"
                 )
-            # An unreadable box is treated as a dead one: the error is recorded, and
-            # the run must still return the outcome of every job.
+            # An unreadable box is treated as a dead one: the error is recorded,
+            # and the run must still return the outcome of every job.
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 full_status = {"error": f"{type(exc).__name__}: {exc}"}
                 gone = True
@@ -999,13 +1046,14 @@ def run_capture_batches(
                 if on_engine_death is not None:
                     try:
                         on_engine_death(full_status)
-                    # A hook must never lose the result: its error is logged, and the
-                    # upload verification below must go on.
+                    # A hook must never lose the result: its error is logged,
+                    # and the upload verification below must go on.
                     except (
                         Exception  # pylint: disable=broad-exception-caught
                     ) as exc:
                         logging.warning(
-                            "attention: on_engine_death hook raised %r; ignored",
+                            "attention: on_engine_death hook raised %r; "
+                            "ignored",
                             exc,
                         )
 
@@ -1040,7 +1088,8 @@ def run_capture_batches(
                 result.failed[job_id] = reason
 
         # Phase 6, gate 2: what actually landed in the bucket. A second fresh
-        # client: the batch may have run for hours since the first one was built.
+        # client: the batch may have run for hours since the first one was
+        # built.
         if ok_jobs:
             verified, failed = verify_capture_uploads(
                 s3_client_factory(), bucket, ok_jobs, tp, mode=mode

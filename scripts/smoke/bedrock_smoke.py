@@ -47,11 +47,13 @@ marks = provider.evaluate(
     quiz, model, seed=1776, max_parallel=2, show_progress=False
 )
 print(
-    f"evaluate: correct={marks.correct} incorrect={marks.incorrect} invalid={marks.invalid}"
+    f"evaluate: correct={marks.correct} incorrect={marks.incorrect} "
+    f"invalid={marks.invalid}"
 )
 for m in marks.marks:
     print(
-        f"  response={m.response!r} score={m.score} reasoning={"yes" if m.reasoning else "no"}"
+        f"  response={m.response!r} score={m.score} "
+        f"reasoning={"yes" if m.reasoning else "no"}"
     )
 assert marks.correct + marks.incorrect + marks.invalid == 2
 print("bedrock smoke: OK")

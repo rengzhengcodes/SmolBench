@@ -1,13 +1,15 @@
 """Reach models on Amazon Bedrock: the one module that builds Bedrock clients.
 
-Two transports. ``complete``/``evaluate`` and ``mantle_client`` use an OpenAI-compatible
-endpoint; ``converse_client`` uses the Converse API of ``bedrock-runtime``.
+Two transports. ``complete``/``evaluate`` and ``mantle_client`` use an
+OpenAI-compatible endpoint; ``converse_client`` uses the Converse API of
+``bedrock-runtime``.
 
-OpenAI-compatible: configures ``smolbench.serving.client`` with AWS endpoint and auth
-resolution. The default is Bedrock's bedrock-mantle Chat Completions endpoint
-(broad catalog; see ``list_models``). Anthropic models are not reachable there
-(Bedrock serves them over the Messages API), and the bedrock-runtime OpenAI
-surface (an override; see ``_base_url``) serves only gpt-oss.
+OpenAI-compatible: configures ``smolbench.serving.client`` with AWS endpoint and
+auth resolution. The default is Bedrock's bedrock-mantle Chat Completions
+endpoint (broad catalog; see ``list_models``). Anthropic models are not
+reachable there (Bedrock serves them over the Messages API), and the
+bedrock-runtime OpenAI surface (an override; see ``_base_url``) serves only
+gpt-oss.
 
 Environment variables:
     AWS_REGION: Region hosting the models (default ``"us-east-1"``).
@@ -19,15 +21,17 @@ Environment variables:
         ``AWS_BEARER_TOKEN_BEDROCK``.
     AWS_INFERENCE_BODY_MODEL: Optional ``model`` field sent instead of the
         caller's model id.
-    AWS_BEDROCK_MAX_PARALLEL_REQUESTS: Optional ``evaluate`` fan-out (default 8).
+    AWS_BEDROCK_MAX_PARALLEL_REQUESTS: Optional ``evaluate`` fan-out
+        (default 8).
     AWS_BEDROCK_INFO: Optional flag for verbose logging.
     AWS_BEDROCK_INFO_RESPONSE: Optional flag for verbose response logging.
     AWS_BEDROCK_CONTEXT_LENGTH: Optional token guard override.
 
 All environment configuration is read at call time, so refreshing
-``AWS_INFERENCE_API_KEY`` takes effect on the next request. The OpenAI-compatible
-path is pure HTTP and requires no AWS SDK; ``converse_client`` imports ``boto3``.
-Request errors reach the caller unchanged, as ``botocore`` or ``requests`` raised them.
+``AWS_INFERENCE_API_KEY`` takes effect on the next request. The
+OpenAI-compatible path is pure HTTP and requires no AWS SDK;
+``converse_client`` imports ``boto3``. Request errors reach the caller
+unchanged, as ``botocore`` or ``requests`` raised them.
 """
 
 import os
@@ -40,16 +44,20 @@ MANTLE_URL: str = "https://bedrock-mantle.{region}.api.aws{path}"
 
 
 def _region() -> str:
-    """Return ``AWS_REGION`` (the region hosting the models), else ``"us-east-1"``."""
+    """Return ``AWS_REGION``, else ``"us-east-1"``.
+
+    ``AWS_REGION`` is the region hosting the models.
+    """
     return os.getenv("AWS_REGION", "us-east-1")
 
 
 def _base_url() -> str:
-    """Return the base URL up to (excluding) ``/chat/completions``, with no trailing slash.
+    """Return the base URL up to (excluding) ``/chat/completions``.
 
-    Uses ``AWS_INFERENCE_BASE_URL`` if set (for example bedrock-runtime's OpenAI
-    surface ``https://bedrock-runtime.<region>.amazonaws.com/openai/v1``,
-    gpt-oss only); otherwise bedrock-mantle's ``/v1`` path in ``_region()``.
+    The URL has no trailing slash. Uses ``AWS_INFERENCE_BASE_URL`` if set (for
+    example bedrock-runtime's OpenAI surface
+    ``https://bedrock-runtime.<region>.amazonaws.com/openai/v1``, gpt-oss only);
+    otherwise bedrock-mantle's ``/v1`` path in ``_region()``.
     """
     return os.getenv(
         "AWS_INFERENCE_BASE_URL", mantle_url(_region(), "/v1")
@@ -71,7 +79,10 @@ def _api_key() -> str:
 
 
 def _connection(model: str) -> tuple[str, str]:
-    """Return ``(chat-completions URL, bearer token)``; the model is selected in the body."""
+    """Return ``(chat-completions URL, bearer token)``.
+
+    The model is selected in the body.
+    """
     del model  # Unused: ChatClient.connection calls it with the model.
     return f"{_base_url()}/chat/completions", _api_key()
 
@@ -117,14 +128,18 @@ complete = _CLIENT.complete
 evaluate = _CLIENT.evaluate
 
 
-# ------------------------------------------------- bedrock-mantle, one path at a time
+# ------------------------------------------- bedrock-mantle, one path at a time
 #
-# These take the region and path as arguments and read only ``AWS_BEARER_TOKEN_BEDROCK``: a
-# missing token is a ``KeyError``, and the ``AWS_INFERENCE_*`` overrides above do not apply.
+# These take the region and path as arguments and read only
+# ``AWS_BEARER_TOKEN_BEDROCK``: a missing token is a ``KeyError``, and the
+# ``AWS_INFERENCE_*`` overrides above do not apply.
 
 
 def mantle_url(region: str, path: str) -> str:
-    """Return the base URL of one bedrock-mantle path, up to ``/chat/completions``."""
+    """Return the base URL of one bedrock-mantle path.
+
+    The URL goes up to ``/chat/completions``.
+    """
     return MANTLE_URL.format(region=region, path=path)
 
 
@@ -149,10 +164,11 @@ def mantle_client(
     retry_backoff_s: int,
     read_timeout_s: int,
 ) -> ChatClient:
-    """Return a chat client bound to one bedrock-mantle base URL (see ``mantle_url``).
+    """Return a chat client bound to one bedrock-mantle base URL.
 
-    The bearer token is read from ``AWS_BEARER_TOKEN_BEDROCK`` on each attempt. The other
-    arguments are the ``ChatClient`` fields of the same names.
+    See ``mantle_url`` for the base URL. The bearer token is read from
+    ``AWS_BEARER_TOKEN_BEDROCK`` on each attempt. The other arguments are the
+    ``ChatClient`` fields of the same names.
     """
     url = f"{base_url}/chat/completions"
     return ChatClient(
@@ -165,7 +181,7 @@ def mantle_client(
     )
 
 
-# ------------------------------------------------- Converse API (bedrock-runtime)
+# ----------------------------------------------- Converse API (bedrock-runtime)
 
 _STOP_TO_FINISH = {
     "end_turn": "stop",
@@ -175,10 +191,13 @@ _STOP_TO_FINISH = {
 
 
 class BedrockClient:
-    """Converse client for one region with the signature of `ChatClient.complete`.
+    """Converse client for one region.
+
+    It has the signature of `ChatClient.complete`.
 
     Attributes:
-        client: `bedrock-runtime` client whose own config controls timeouts and retries.
+        client: `bedrock-runtime` client whose own config controls timeouts and
+            retries.
     """
 
     def __init__(self, client: Any, region: str) -> None:
@@ -204,7 +223,8 @@ class BedrockClient:
         timeouts and retries.
 
         Args:
-            extra_args: Dict with `max_tokens`, `temperature`, and `extra_fields` (or None).
+            extra_args: Dict with `max_tokens`, `temperature`, and
+                `extra_fields` (or None).
         """
         del seed, context_length, request_timeout, max_retries
         kw = {
@@ -250,14 +270,15 @@ def converse_client(
 ) -> BedrockClient:
     """Build a `BedrockClient` for `region`; the SDK retries, in adaptive mode.
 
-    Authenticates with `AWS_BEARER_TOKEN_BEDROCK` when it is set, otherwise with the standard
-    AWS credential chain (such as an `aws login` session).
+    Authenticates with `AWS_BEARER_TOKEN_BEDROCK` when it is set, otherwise with
+    the standard AWS credential chain (such as an `aws login` session).
     """
-    # Late, so that the OpenAI-compatible path, which is pure HTTP, never loads the AWS SDK.
+    # Late, so that the OpenAI-compatible path, which is pure HTTP, never
+    # loads the AWS SDK.
     import boto3  # pylint: disable=import-outside-toplevel
-    from botocore.config import (  # pylint: disable=import-outside-toplevel
-        Config,
-    )
+
+    # pylint: disable-next=import-outside-toplevel
+    from botocore.config import Config
 
     config = Config(
         read_timeout=read_timeout_s,

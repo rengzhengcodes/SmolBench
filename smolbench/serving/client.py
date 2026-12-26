@@ -87,8 +87,9 @@ def collect_stream(response: requests.Response) -> dict[str, Any]:
         Parsed stream containing choices, token usage, and reported model.
 
     Raises:
-        requests.exceptions.ChunkedEncodingError: On a non-UTF-8 SSE line, malformed
-            SSE chunk, or stream ending without ``[DONE]`` or ``finish_reason``.
+        requests.exceptions.ChunkedEncodingError: On a non-UTF-8 SSE line,
+            malformed SSE chunk, or stream ending without ``[DONE]`` or
+            ``finish_reason``.
     """
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -96,10 +97,11 @@ def collect_stream(response: requests.Response) -> dict[str, Any]:
     usage: dict[str, Any] = {}
     reported_model: Optional[str] = None
 
-    # Lines are read as bytes and decoded here, for two reasons. SSE is UTF-8 by definition,
-    # but ``requests`` reads a ``text/event-stream`` response that names no charset as
-    # ISO-8859-1, which corrupts every non-ASCII character. And a decoded stream is split with
-    # ``str.splitlines``, which also breaks at U+2028, U+2029 and U+0085 inside a JSON string.
+    # Lines are read as bytes and decoded here, for two reasons. SSE is UTF-8 by
+    # definition, but ``requests`` reads a ``text/event-stream`` response that
+    # names no charset as ISO-8859-1, which corrupts every non-ASCII character.
+    # And a decoded stream is split with ``str.splitlines``, which also breaks
+    # at U+2028, U+2029 and U+0085 inside a JSON string.
     for raw in response.iter_lines():
         if not raw:
             continue
@@ -138,7 +140,8 @@ def collect_stream(response: requests.Response) -> dict[str, Any]:
         # No [DONE]: a clean intermediary close must not grade a partial answer.
         if finish_reason is None:
             raise requests.exceptions.ChunkedEncodingError(
-                "SSE stream ended without [DONE] or a finish_reason; body is incomplete"
+                "SSE stream ended without [DONE] or a finish_reason; body is "
+                "incomplete"
             )
 
     # None matches vLLM's reasoning-only non-streamed response.
@@ -172,18 +175,18 @@ def grade(
     Raises:
         ValueError: If ``quiz`` and ``responses`` differ in length.
     """
-    # Late, so that a teardown, which imports this module, never needs the parser.
-    from smolbench.common.parsing import (  # pylint: disable=import-outside-toplevel
-        parse_for,
-    )
+    # Late, so that a teardown, which imports this module, never needs the
+    # parser.
+    # pylint: disable-next=import-outside-toplevel
+    from smolbench.common.parsing import parse_for
 
     mark_list: list[Mark] = []
     for q, (raw, reasoning) in zip(quiz, responses, strict=True):
         score: Optional[int] = None
         try:
             parsed = parse_for(q, raw)
-        # Any parser error is recorded as "parser-error" on its own mark, so that one response
-        # never loses the other answers of an expensive run.
+        # Any parser error is recorded as "parser-error" on its own mark, so
+        # that one response never loses the other answers of an expensive run.
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logging.warning(
                 "grade: parser raised on a response, marking invalid: %s: %s",
@@ -266,7 +269,8 @@ class ChatClient:
     context_length: Callable[[str], int]
     #: Request-body model id; by default the caller-facing id.
     body_model: Callable[[str], str] = lambda model: model
-    #: Provider system prompt, keeping user prompts byte-identical; none by default.
+    #: Provider system prompt, keeping user prompts byte-identical; none by
+    #: default.
     system_prompt: Callable[[str], Optional[str]] = lambda model: None
     #: Retry delay.
     retry_backoff_s: int = 60
@@ -295,7 +299,8 @@ class ChatClient:
         if raw in ("", "0", "false", "no", "off"):
             return False
         raise ValueError(
-            f"{var}={raw!r} is not a boolean flag (use 1/0/true/false/yes/no/on/off)"
+            f"{var}={raw!r} is not a boolean flag "
+            "(use 1/0/true/false/yes/no/on/off)"
         )
 
     def default_max_parallel(self) -> int:
@@ -323,14 +328,17 @@ class ChatClient:
             prompt: User prompt to send.
             model: Model to query.
             seed: Decoding seed, sent with every request.
-            system: Extra system message, placed after the provider system prompt.
-            context_length: Token budget used to warn when ``total_tokens`` exceeds
-                the limit or is omitted.
-            extra_args: Extra request fields merged before protected seed and stream keys.
+            system: Extra system message, placed after the provider system
+                prompt.
+            context_length: Token budget used to warn when ``total_tokens``
+                exceeds the limit or is omitted.
+            extra_args: Extra request fields merged before protected seed and
+                stream keys.
             request_timeout: Per-request read timeout in seconds, overriding
                 ``read_timeout_s``.
             max_retries: Cap on retryable failures (HTTP 429/5xx or other
-                ``RequestException`` failures, including timeouts and connection errors).
+                ``RequestException`` failures, including timeouts and connection
+                errors).
 
         Raises:
             requests.exceptions.RequestException: On a malformed URL, on a
@@ -368,7 +376,8 @@ class ChatClient:
                     json=(
                         {"model": self.body_model(model), "messages": messages}
                         | (extra_args or {})
-                        # Preserve seed and streamed usage over caller additions.
+                        # Preserve seed and streamed usage over caller
+                        # additions.
                         | {"seed": seed}
                         | (
                             {
@@ -411,7 +420,8 @@ class ChatClient:
                 usage = body.get("usage") or {}
                 total_tokens: Optional[int] = usage.get("total_tokens")
 
-                # A null content still keeps the reasoning of a cap-hit response.
+                # A null content still keeps the reasoning of a cap-hit
+                # response.
                 content = msg["content"] or ""
                 reasoning = msg.get("reasoning_content") or msg.get("reasoning")
                 if reasoning is None and "</think>" in content:
@@ -425,7 +435,10 @@ class ChatClient:
                 elif total_tokens is None:
                     if context_length:
                         logging.warning(
-                            "%s: response omitted usage.total_tokens; context-length guard (%s) unenforceable -- a window-truncated response would grade as a wrong answer",
+                            "%s: response omitted usage.total_tokens; "
+                            "context-length guard (%s) unenforceable -- a "
+                            "window-truncated response would grade as a wrong "
+                            "answer",
                             self.name,
                             context_length,
                         )
@@ -466,7 +479,8 @@ class ChatClient:
             ):
                 raise  # No retry repairs a malformed URL.
             except requests.exceptions.RequestException as err:
-                # Retry 429, 5xx and non-HTTP failures; other HTTP errors are permanent.
+                # Retry 429, 5xx and non-HTTP failures; other HTTP errors are
+                # permanent.
                 if (
                     isinstance(err, requests.exceptions.HTTPError)
                     and err.response is not None
@@ -490,11 +504,13 @@ class ChatClient:
                     if unreachable:
                         raise RuntimeError(
                             f"{self.name} endpoint unreachable after "
-                            f"{self.max_connection_failures} consecutive connection failures."
+                            f"{self.max_connection_failures} consecutive "
+                            "connection failures."
                         ) from err
                     raise
                 logging.info(
-                    "%s request failed on attempt %s: %s. Retrying in %s seconds.",
+                    "%s request failed on attempt %s: %s. Retrying in %s "
+                    "seconds.",
                     self.name,
                     attempt,
                     err,
@@ -521,7 +537,8 @@ class ChatClient:
             extra_args: Forwarded to every ``complete`` call.
             max_parallel: Thread fan-out; defaults to
                 ``{env_prefix}_MAX_PARALLEL_REQUESTS`` (8).
-            request_timeout: Per-request read timeout in seconds forwarded to ``complete``.
+            request_timeout: Per-request read timeout in seconds forwarded to
+                ``complete``.
             show_progress: Print a live ``N/total prompted`` progress bar.
 
         Returns:

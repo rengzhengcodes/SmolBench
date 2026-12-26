@@ -1,4 +1,7 @@
-"""Result files: one ``Marks`` as a YAML mapping, and the codec that holds those files to their bytes."""
+"""Result files, each one ``Marks`` as a YAML mapping, and their codec.
+
+The codec holds those files to their bytes.
+"""
 
 import os
 import re
@@ -17,23 +20,37 @@ from ruamel.yaml.resolver import VersionedResolver, implicit_resolvers
 
 from smolbench.common.quiz import Mark, Marks
 
-# Result files are an append-only record that PyYAML wrote and older checkouts still read with it,
-# so the classes below hold ruamel.yaml to PyYAML 6's scalar types and to its exact bytes.
+# Result files are an append-only record that PyYAML wrote and older checkouts
+# still read with it, so the classes below hold ruamel.yaml to PyYAML 6's scalar
+# types and to its exact bytes.
 
 
 class _Resolver(VersionedResolver):
-    """PyYAML's implicit scalar types: YAML 1.1, except that ``y``, ``n`` and ``1e3`` are text."""
+    """PyYAML's implicit scalar types.
+
+    They are those of YAML 1.1, except that ``y``, ``n`` and ``1e3`` are text.
+    """
 
     processing_version = (1, 1)
     versioned_resolver: dict[str, list] = {}
 
 
 _PYYAML_SCALARS = {
-    "bool": r"(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$",
-    "float": r"(?:[-+]?[0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?"
-    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
-    "int": r"(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+"
-    r"|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$",
+    "bool": (
+        r"(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE"
+        r"|on|On|ON|off|Off|OFF)$"
+    ),
+    "float": (
+        r"(?:[-+]?[0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?"
+        r"|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?"
+        r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*"
+        r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"
+    ),
+    "int": (
+        r"(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)"
+        r"|[-+]?0x[0-9a-fA-F_]+"
+        r"|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$"
+    ),
 }
 for _versions, _tag, _pattern, _first_chars in implicit_resolvers:
     if (1, 1) in _versions:
@@ -54,7 +71,10 @@ class _Constructor(SafeConstructor):
     """Timestamps as PyYAML builds them."""
 
     def construct_yaml_timestamp(self, node: Any, values: Any = None) -> Any:
-        """Truncate past microseconds, where ruamel.yaml rounds, and leave the time zone unnamed."""
+        """Truncate past microseconds and leave the time zone unnamed.
+
+        Where this truncates, ruamel.yaml rounds.
+        """
         node.value = re.sub(r"(\.[0-9]{6})[0-9]+", r"\1", node.value)
         value = super().construct_yaml_timestamp(node, values)
         if isinstance(value, datetime) and value.tzinfo is not None:
@@ -69,7 +89,10 @@ class _Representer(SafeRepresenter):
     """Floats as PyYAML writes them."""
 
     def represent_float(self, data: float) -> Any:
-        """Write ``1e-05`` as ``1.0e-05``, since YAML 1.1 reads the former as text."""
+        """Write ``1e-05`` as ``1.0e-05``.
+
+        The reason is that YAML 1.1 reads the former as text.
+        """
         node = super().represent_float(data)
         if "." not in node.value:
             node.value = node.value.replace("e", ".0e", 1)
@@ -84,8 +107,8 @@ _Representer.add_representer(OrderedDict, _Representer.represent_undefined)
 class _AlwaysEscapeFold(str):
     """Text whose folds in double quotes all get a backslash.
 
-    ``Emitter.write_double_quoted`` leaves the backslash out when ``index`` finds a space ahead
-    that makes it redundant; PyYAML always writes it.
+    ``Emitter.write_double_quoted`` leaves the backslash out when ``index``
+    finds a space ahead that makes it redundant; PyYAML always writes it.
     """
 
     def index(self, *_args: Any) -> int:
@@ -114,7 +137,10 @@ class _Emitter(Emitter):
         )
 
     def choose_scalar_style(self) -> str:
-        """Write text that is not plain in single quotes where they can hold it, else in double ones."""
+        """Write text that is not plain in single or double quotes.
+
+        It goes in single quotes where they can hold it, else in double ones.
+        """
         if self.event.style:  # binary data, in a literal block
             return super().choose_scalar_style()
         if self.analysis is None:
@@ -147,7 +173,10 @@ class _Emitter(Emitter):
         super().write_double_quoted(_AlwaysEscapeFold(text), split)
 
     def write_plain(self, text: str, split: bool = True) -> None:
-        """Fold at the first single space past the width; ruamel.yaml folds before a word that would pass it."""
+        """Fold at the first single space past the width.
+
+        ruamel.yaml folds before a word that would pass it.
+        """
         if text and not self.whitespace:
             self.stream.write(" ")
             self.column += 1
@@ -171,12 +200,18 @@ def _yaml() -> YAML:
 
 
 def yaml_loads(text: str | bytes) -> Any:
-    """Load a result file to the objects PyYAML's safe loader gives; a repeated key is an error."""
+    """Load a result file to the objects PyYAML's safe loader gives.
+
+    A repeated key is an error.
+    """
     return _yaml().load(text)
 
 
 def yaml_dumps(data: Any) -> str:
-    """Return the text of ``yaml.safe_dump(data, default_flow_style=False, indent=4)`` in PyYAML."""
+    """Return the text of ``yaml.safe_dump`` in PyYAML for ``data``.
+
+    The call is ``yaml.safe_dump(data, default_flow_style=False, indent=4)``.
+    """
     out = StringIO()
     _yaml().dump(data, out)
     return out.getvalue()

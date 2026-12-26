@@ -1,6 +1,7 @@
 """List the live EC2 fleet without changing it.
 
-Needs no AWS SDK on import because `boto3` is loaded only when a client is created.
+Needs no AWS SDK on import because `boto3` is loaded only when a client is
+created.
 """
 
 from __future__ import annotations
@@ -13,7 +14,8 @@ from typing import Any, Optional
 from smolbench.hosting import aws as _aws
 from smolbench.common.study_config import load_study_config
 
-#: Configured regions and tag prefix, shared so listing matches launched instances.
+#: Configured regions and tag prefix, shared so listing matches launched
+#: instances.
 FLEET = load_study_config().fleet
 
 
@@ -23,16 +25,16 @@ def fleet_rows(
 ) -> list[dict]:
     """List every running or pending EC2 instance tagged for this fleet.
 
-    Applies and re-checks the tag prefix so another experiment cannot leak in. Failed regions are
-    logged and skipped.
+    Applies and re-checks the tag prefix so another experiment cannot leak in.
+    Failed regions are logged and skipped.
 
     Args:
         client_factory: Client factory, or None for the lazy default.
 
     Returns:
-        Row dicts with keys `region`, `experiment_tag`, `lane`, `instance_id`, `instance_type`,
-        `availability_zone`, `state`, and `age_hours` as `format_fleet_table`
-        requires.
+        Row dicts with keys `region`, `experiment_tag`, `lane`, `instance_id`,
+        `instance_type`, `availability_zone`, `state`, and `age_hours` as
+        `format_fleet_table` requires.
     """
     rows: list[dict] = []
     now = datetime.now(timezone.utc)
@@ -84,13 +86,17 @@ def fleet_rows(
 def format_fleet_table(rows: Sequence[dict]) -> str:
     """Render `rows` from `fleet_rows` as a fixed-width text table.
 
-    Empty rows render an explicit message so operators can distinguish them from a broken query.
+    Empty rows render an explicit message so operators can distinguish them from
+    a broken query.
 
     Returns:
         Fixed-width table text.
     """
     if not rows:
-        return f"fleet_status: no {FLEET.tag_prefix}* instances found in any region.\n"
+        return (
+            f"fleet_status: no {FLEET.tag_prefix}* instances found in any "
+            "region.\n"
+        )
 
     columns = (
         "lane",

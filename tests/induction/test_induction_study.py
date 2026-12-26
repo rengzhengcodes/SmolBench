@@ -244,7 +244,10 @@ def test_main_provisions_only_outstanding_work_and_passes_the_derived_timeout(
 
 
 def test_a_bare_fleet_prefix_is_rejected_even_with_a_lane() -> None:
-    """The lane suffix would make ``scaling--...`` a valid tag, so the base is validated first."""
+    """The base is validated first.
+
+    This is because the lane suffix would make ``scaling--...`` a valid tag.
+    """
     env = {
         "EC2_EXPERIMENT_TAG": "scaling-",
         "INDUCTION_SHARD": "0/2",

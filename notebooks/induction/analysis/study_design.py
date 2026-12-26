@@ -56,7 +56,8 @@ N_INFO_CONTRASTS = len(MODELS) * math.comb(N_INFOS, 2)
 N_PRIMARY = N_LADDER_CONTRASTS + N_INFO_CONTRASTS
 ALPHA_PRIMARY = ALPHA / N_PRIMARY
 
-#: BH's FDR level is the familywise level; a separate knob would need its own derivation.
+#: BH's FDR level is the familywise level; a separate knob would need its own
+#: derivation.
 Q_SECONDARY = ALPHA
 N_SECONDARY = N_RUNGS * math.comb(N_FAMILIES, 2)
 # Size BH contrasts at the conservative rank-1 threshold.
@@ -94,8 +95,8 @@ def cmh_stat(
 ) -> np.ndarray:
     """Compute the continuity-corrected 2 x 2 x K CMH statistic.
 
-    Stratifies by harmonic; generalized CMH is distinct. Conditions require equal
-    trial counts per stratum.
+    Stratifies by harmonic; generalized CMH is distinct. Conditions require
+    equal trial counts per stratum.
 
     Args:
         succ_a: Success counts for the first condition, shaped ``(..., K)``.
@@ -134,7 +135,10 @@ def cmh_p(
 
 
 def reject_rate(stat: np.ndarray, alpha: float, df: int) -> float:
-    """Fraction of simulations rejecting at `alpha` on a chi-square statistic."""
+    """Fraction of simulations rejecting at `alpha`.
+
+    The rejections are on a chi-square statistic.
+    """
     return float((stat > chi2.isf(alpha, df)).mean())
 
 
@@ -149,13 +153,14 @@ def gcmh_stat(succ: np.ndarray, n_per_stratum: int) -> np.ndarray:
         n_per_stratum: Trials per rung and stratum.
 
     Raises:
-        ValueError: If axis 1 is not length ``N_RUNGS`` or ``n_per_stratum`` is less than 1.
+        ValueError: If axis 1 is not length ``N_RUNGS`` or ``n_per_stratum`` is
+            less than 1.
     """
     n_rungs = succ.shape[1]
     if n_rungs != N_RUNGS:
         raise ValueError(
-            f"gcmh_stat assumes {N_RUNGS} rungs (ladder-of-{N_RUNGS} families); "
-            f"got axis-1 size {n_rungs}"
+            f"gcmh_stat assumes {N_RUNGS} rungs (ladder-of-{N_RUNGS} "
+            f"families); got axis-1 size {n_rungs}"
         )
     if n_per_stratum < 1:
         raise ValueError(f"n_per_stratum must be >= 1, got {n_per_stratum}")
@@ -181,7 +186,8 @@ def gcmh_stat(succ: np.ndarray, n_per_stratum: int) -> np.ndarray:
 def build_primary_contrasts() -> list[Contrast]:
     """Build PRIMARY ladder and information contrasts.
 
-    Keep ladder contrasts first: the report and multiplicity_sim's PART 4 split at that boundary.
+    Keep ladder contrasts first: the report and multiplicity_sim's PART 4
+    split at that boundary.
     """
     ladders = [
         (
@@ -221,10 +227,11 @@ def apply_corrections(pv: np.ndarray, alpha: float) -> dict[str, np.ndarray]:
     """Apply Bonferroni, Holm, Hochberg, and BH corrections.
 
     Vectorized over rows because ``multiplicity_sim`` corrects thousands of
-    simulated families per call, which ``statsmodels.stats.multitest.multipletests``
-    (one family per call) cannot do at that volume;
-    ``test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary`` pins
-    row-wise agreement.
+    simulated families per call, which
+    ``statsmodels.stats.multitest.multipletests`` (one family per call) cannot
+    do at that volume;
+    ``test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary``
+    pins row-wise agreement.
 
     Args:
         pv: Two-dimensional p-value families, one family per row.
@@ -275,7 +282,8 @@ def load_marks(
 
     Args:
         results_dir: Root of the synced ``<model>_<info>/rep_<seed>.yaml`` tree.
-        only_seed: Read this replicate alone, ignoring every other seed in the lanes.
+        only_seed: Read this replicate alone, ignoring every other seed in the
+            lanes.
 
     Returns:
         Correct and valid maps for every roster cell.
@@ -298,8 +306,8 @@ def load_marks(
         if not seeds:
             # Gate on seeds: missing and empty lanes both lack usable data.
             raise SystemExit(
-                f"No replicates{wanted} for ({model}, {info}); no rep_{{seed}}.yaml "
-                f"files in\n  {lane}\nCall "
+                f"No replicates{wanted} for ({model}, {info}); no "
+                f"rep_{{seed}}.yaml files in\n  {lane}\nCall "
                 "InductionExperiment.harness.sync_down() first."
             )
         unexpected = sorted(set(seeds) - expected)
@@ -344,7 +352,8 @@ def aligned(
         key_b: Second cell being compared.
 
     Returns:
-        Matched correct marks of each arm, then seed-index and harmonic-index arrays.
+        Matched correct marks of each arm, then seed-index and harmonic-index
+        arrays.
 
     Raises:
         SystemExit: If the two cells share no replicate seed.
@@ -453,7 +462,9 @@ def design_effect(
 
 
 def labeled_rows(marks: CellMarks, contrasts: Iterable[Contrast]) -> list[dict]:
-    """Compute every paired statistic of a contrast family, one row per contrast.
+    """Compute every paired statistic of a contrast family.
+
+    There is one row per contrast.
 
     Args:
         marks: Parsed marks from ``load_marks``.

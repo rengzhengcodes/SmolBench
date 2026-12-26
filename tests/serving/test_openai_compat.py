@@ -24,7 +24,8 @@ from tests.fakes import raiser
 MODEL = "qwen2.5-1.5b"
 CALL = {"seed": 1, "context_length": 100}
 CAP = {"prompt_tokens": 5, "completion_tokens": 32768, "total_tokens": 50}
-# Expected ChatResult tails: prompt, completion, cached and total tokens, model, finish reason.
+# Expected ChatResult tails: prompt, completion, cached and total tokens, model,
+# finish reason.
 BARE = (0, 0, 0, None, MODEL, None)
 CUT = (5, 32768, 0, 50, MODEL, "length")
 SERVED = {
@@ -141,7 +142,10 @@ def test_collect_stream_rejects_broken_streams(frames):
 
 def test_collect_stream_stops_at_done_and_accepts_a_finish_reason_without_it():
     """The usage-only chunk has no choices; frames after [DONE] are dead."""
-    finished = 'data: {"model": "m", "choices": [{"delta": {"content": "42"}, "finish_reason": "stop"}]}'
+    finished = (
+        'data: {"model": "m", "choices": [{"delta": {"content": "42"}, '
+        '"finish_reason": "stop"}]}'
+    )
     choice = {"message": {"content": "42"}, "finish_reason": "stop"}
     body = collect_stream(
         _stream_of(
@@ -203,14 +207,20 @@ def test_provider_dispatch_grades_and_orders(ec2_env, monkeypatch):
 
 
 class _FailTwiceHandler(_StubHandler):
-    """Answer the first two requests with HTTP 500, which the shared stub cannot."""
+    """Answer the first two requests with HTTP 500.
+
+    The shared stub cannot do that.
+    """
 
     def _reply(self, obj, code=200):
         super()._reply(obj, 500 if len(self.server.requests) <= 2 else code)
 
 
 def test_on_unreachable_scope(stub_server):
-    """The hook fires at max_retries exhaustion on connection failures only, never on HTTP 5xx."""
+    """The hook fires at max_retries exhaustion on connection failures only.
+
+    It never fires on HTTP 5xx.
+    """
     stub_server.RequestHandlerClass = _FailTwiceHandler
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -240,7 +250,10 @@ def test_on_unreachable_scope(stub_server):
 def test_an_unreachable_instance_is_diagnosed_from_its_state(
     monkeypatch, tmp_path
 ):
-    """The client hands the failure to the lifecycle, which knows the instance and how to recover."""
+    """The client hands the failure to the lifecycle.
+
+    The lifecycle knows the instance and how to recover.
+    """
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         monkeypatch.setenv(
@@ -251,7 +264,10 @@ def test_an_unreachable_instance_is_diagnosed_from_its_state(
     monkeypatch.setenv("EC2_STATE_FILE", str(tmp_path / "none.json"))
     with pytest.raises(
         RuntimeError,
-        match=r"(?s)endpoint unreachable.*no state file.*re-run provision_spot_instance",
+        match=(
+            r"(?s)endpoint unreachable.*no state file.*"
+            r"re-run provision_spot_instance"
+        ),
     ):
         ec2.complete("p", MODEL, max_retries=1, **CALL)
     assert (
@@ -261,7 +277,10 @@ def test_an_unreachable_instance_is_diagnosed_from_its_state(
 
 
 class _ScriptedHandler(_StubHandler):
-    """Answer each request with the next ``(status, body)`` pair of the server's queue."""
+    """Answer each request from the server's queue.
+
+    The answer is the queue's next ``(status, body)`` pair.
+    """
 
     def _reply(self, obj, code=200):
         code, obj = (
@@ -291,7 +310,10 @@ def _client(url, **kwargs):
     ],
 )
 def test_retry_cap_and_error_surface(stub_server, script, status):
-    """The Nth failure raises with the API's error body; a 4xx other than 429 raises at once."""
+    """The Nth failure raises with the API's error body.
+
+    A 4xx other than 429 raises at once.
+    """
     stub_server.RequestHandlerClass = _ScriptedHandler
     for code, body in script:
         stub_server.queue_response(
@@ -339,7 +361,10 @@ def test_a_zero_request_timeout_is_refused(stub_server):
 
 
 def test_a_read_timeout_is_not_an_unreachable_endpoint(monkeypatch):
-    """A server that answered and then generated slowly never trips the connection cap."""
+    """A slow server never trips the connection cap.
+
+    The server answered and then generated slowly.
+    """
     monkeypatch.setattr(
         openai_compat.requests,
         "post",
@@ -362,7 +387,10 @@ ORDER_N = 6  # quiz size and thread fan-out, so the reversal is total
 
 
 class _EchoHandler(_StubHandler):
-    """Echo each prompt as its own answer, once every later prompt has been answered."""
+    """Echo each prompt as its own answer.
+
+    The echo is sent once every later prompt has been answered.
+    """
 
     # http.server looks the method up by this name.
     def do_POST(self):  # pylint: disable=invalid-name
@@ -418,7 +446,10 @@ def test_evaluate_refuses_a_fan_out_below_one(stub_server, max_parallel):
 
 
 def test_metadata_get_auth_and_check_status(stub_server):
-    """Bearer auth; check_status=True raises on an HTTP error, False passes its body on."""
+    """Bearer auth; check_status=True raises on an HTTP error.
+
+    check_status=False passes the error's body on.
+    """
     url = f"{stub_server.base_url}/models"
     assert metadata_get(url, "sekret-key", check_status=False) == {
         "data": [{"id": "stub-model"}]

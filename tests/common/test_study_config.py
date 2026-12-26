@@ -44,7 +44,10 @@ equivalence_deltas = [0.10, 0.15, 0.20]
 def test_the_committed_config_is_the_studys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Bucket, fleet and roster are pinned, and no environment variable changes them."""
+    """Bucket, fleet and roster are pinned.
+
+    No environment variable changes them.
+    """
     config = sc.load_study_config()
     assert config.results == sc.ResultsConfig(
         "smolbench-results-414266451290", "us-west-2", ""
@@ -58,7 +61,8 @@ def test_the_committed_config_is_the_studys(
         dict.fromkeys((ec2.AWS_REGION, *regions))
     )
     assert set(regions) <= set(ec2.EC2_REGIONS)
-    # Every deploy spec but the smoke entry is a rung: seven families of three, flattened in order.
+    # Every deploy spec but the smoke entry is a rung: seven families of three,
+    # flattened in order.
     keys, families = sc.roster_keys(), config.roster.families
     assert len(keys) == 21 and set(keys) == set(EC2_DEPLOY_SPECS) - {
         "qwen2.5-1.5b"

@@ -1,4 +1,7 @@
-"""Offline tests for ``notebooks/ablations/bedrock_trio.py`` against the shared OpenAI stub."""
+"""Offline tests for ``notebooks/ablations/bedrock_trio.py``.
+
+The tests run against the shared OpenAI stub.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -50,7 +53,10 @@ def _final(content, reasoning=None, finish_reason="stop"):
 
 @pytest.fixture(name="rs")
 def fixture_rs(mantle, monkeypatch):
-    """The induction driver under the stub tokenizer, with a reasoned answer to every question."""
+    """The induction driver under the stub tokenizer.
+
+    Every question gets a reasoned answer.
+    """
     module = bt.load_run_study()
     monkeypatch.setattr(module, "for_model", lambda _model: StubTokenizer())
     mantle.default_response = _final("280", reasoning="2520 / 9")
@@ -80,7 +86,8 @@ def test_a_probe_is_routed_per_model_and_leaves_no_environment_behind(
     } | HIGH
     assert {name: request["body"].get(name) for name in sent} == sent
     assert not any(name in os.environ for name in ROUTED_ENV)
-    # Reasoning can also come inline, before </think>; a bare answer is not reasoned.
+    # Reasoning can also come inline, before </think>; a bare answer is not
+    # reasoned.
     for content, reasoned in (
         ("<think>17*20+17*3</think>391", True),
         ("391", False),
@@ -177,7 +184,8 @@ def test_induction_writes_released_layout_and_resumes(mantle, rs, tmp_path):
     seed_dir = tmp_path / "induction" / "induction" / "deepseek-v3.1" / "seed=0"
     assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
     data = yaml_loads(next(seed_dir.glob("extens--*.yaml")).read_text())
-    # The ICLR budget: the context limit less the longest prompt and the template reserve.
+    # The ICLR budget: the context limit less the longest prompt and the
+    # template reserve.
     budget = bt.induction_budget("deepseek-v3.1")
     assert (
         rs.MIN_VIABLE_BUDGET <= budget < rs.CONTEXT_LIMIT - rs.TEMPLATE_RESERVE
@@ -199,11 +207,12 @@ def test_induction_writes_released_layout_and_resumes(mantle, rs, tmp_path):
     ), "a finished replicate must not be re-billed"
 
 
-def test_a_local_tree_holding_the_paper_arms_gets_only_the_review_arm_and_empty_answers_are_counted(
+def test_local_tree_with_paper_arms_gets_only_review_arm_empty_answers_counted(
     mantle, rs, tmp_path, monkeypatch
 ):
     del rs  # Unused: the fixture installs the stub tokenizer in the driver.
-    # What Bedrock sometimes returns: the bare answer as reasoning and no content.
+    # What Bedrock sometimes returns: the bare answer as reasoning and no
+    # content.
     mantle.default_response = _final("", reasoning="280")
     with monkeypatch.context() as m:
         m.setattr(bt, "INDUCTION_ARMS", bt.INDUCTION_PAPER_ARMS)
@@ -222,7 +231,7 @@ def test_a_local_tree_holding_the_paper_arms_gets_only_the_review_arm_and_empty_
     )
 
 
-def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree(
+def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     mantle, rs, fake_s3, tmp_path, monkeypatch
 ):
     del rs  # Unused: the fixture installs the stub tokenizer in the driver.
@@ -265,7 +274,10 @@ def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree
     ), "only the ablation arm's 9 questions are sent"
     sent = [r["body"]["messages"][-1]["content"] for r in mantle.requests[27:]]
     assert all(re.search(r"write [a-z]+\.\n\s*\nQuestion:", p) for p in sent)
-    key = rf"{PREFIX}/induction/deepseek-v3\.1/seed=0/(\w+)--\d{{8}}T\d{{6}}\.\d{{6}}Z\.yaml"
+    key = (
+        rf"{PREFIX}/induction/deepseek-v3\.1/seed=0/"
+        r"(\w+)--\d{8}T\d{6}\.\d{6}Z\.yaml"
+    )
     new = sorted(set(fake_s3.objects) - set(before))
     assert (
         len(new) == 1 and re.fullmatch(key, new[0])[1] == "related_intens"
@@ -304,7 +316,8 @@ def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree
         "related_intens-extens"
     ] in first_words
 
-    # Objects the reader cannot handle are not mirrored; a supersession marker is.
+    # Objects the reader cannot handle are not mirrored; a supersession marker
+    # is.
     fake_s3.objects[f"{PREFIX}/induction/README.txt"] = b"x"
     fake_s3.objects[
         f"{PREFIX}/induction/deepseek-v3.1/seed=abc/extens--1.yaml"
@@ -320,7 +333,8 @@ def test_induction_s3_adds_only_the_review_arm_resumes_and_pulls_a_readable_tree
     assert not list(fresh.rglob("*.part")) and not list(
         fresh.rglob("README.txt")
     )
-    # The attention replay reads the same mirror, from the same root as the report.
+    # The attention replay reads the same mirror, from the same root as the
+    # report.
     runs = attention_replay().find_runs(fresh / "induction", "deepseek-v3.1")
     assert _arms(run.path for run in runs) == sorted(bt.INDUCTION_ARMS)
     address = ReplicateAddress(
@@ -351,7 +365,8 @@ def test_push_and_pull_horn_rows_are_append_only_and_exact(
         bt.push_horn_rows(key, URI, out=out) is None
         and len(fake_s3.objects) == 1
     )
-    # Same instant, new line: the next free stamp, one second later; the first part stays.
+    # Same instant, new line: the next free stamp, one second later; the first
+    # part stays.
     with out.open("a") as fh:
         fh.write('{"n": 3}\n')
     second = bt.push_horn_rows(key, URI, out=out)
@@ -361,7 +376,8 @@ def test_push_and_pull_horn_rows_are_append_only_and_exact(
         and fake_s3.objects[first] == b'{"n": 1}\n{"n": 2}\n'
     )
 
-    # Pull appends only what the file lacks, parts in key order, behind a torn last line.
+    # Pull appends only what the file lacks, parts in key order, behind a torn
+    # last line.
     other = tmp_path / "other.jsonl"
     other.write_text('{"n": 2}\n{"n"')
     assert bt.pull_horn_rows(key, URI, out=other) == 2
@@ -390,7 +406,10 @@ def test_push_and_pull_horn_rows_are_append_only_and_exact(
 
 def test_a_torn_last_line_is_neither_pushed_nor_counted(fake_s3, tmp_path):
     out = tmp_path / "rows.jsonl"
-    whole = '{"spec_key": "k", "arm": "lem", "verdict": "success", "reasoning": "r"}\n'
+    whole = (
+        '{"spec_key": "k", "arm": "lem", "verdict": "success", '
+        '"reasoning": "r"}\n'
+    )
     out.write_text(whole + '{"spec_k')
     assert (
         fake_s3.objects[bt.push_horn_rows(NEMO.key, URI, out=out)].decode()
@@ -412,7 +431,8 @@ def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(
     tmp_path,
 ):
     del tmp_path  # Unused: a pytest fixture; the fakes here keep all in memory.
-    # The key appears between the existence check and the put. S3 says so by code, by status or both.
+    # The key appears between the existence check and the put. S3 says so by
+    # code, by status or both.
     for error in (
         client_error("PreconditionFailed", "PutObject", 400),
         client_error("Conflict", "PutObject", 412),
@@ -427,7 +447,8 @@ def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(
         (f"p/{i}", i) for i in range(5)
     ]
     assert len(s3.sent("list_objects_v2")) == 3
-    # Parts are read in stamp order whatever order an endpoint lists them in: the first row wins.
+    # Parts are read in stamp order whatever order an endpoint lists them in:
+    # the first row wins.
     s3.list_objects_v2 = lambda **_kw: {
         "Contents": [{"Key": f"p/rows--{i}.jsonl", "Size": 1} for i in (2, 1)]
     }
@@ -470,9 +491,11 @@ def _lines(path):
 
 
 def _reject(mantle, monkeypatch, rejects=lambda n: True):
-    """Answer request number ``n`` (from 0) with an HTTP 400 when ``rejects(n)``.
+    """Answer a request with an HTTP 400 when ``rejects`` says so.
 
-    A 400 is permanent to the client: the cell is an ``exception`` row at once, with no backoff.
+    Request number ``n`` (from 0) is rejected when ``rejects(n)``. A 400 is
+    permanent to the client: the cell is an ``exception`` row at once, with no
+    backoff.
     """
     handler = mantle.RequestHandlerClass
     answer = handler.do_POST
@@ -490,7 +513,10 @@ def _reject(mantle, monkeypatch, rejects=lambda n: True):
 
 
 def _slow_cells(monkeypatch, seconds, before=lambda: None):
-    """Make every Horn cell call ``before`` and wait; return the real ``run_cell``."""
+    """Make every Horn cell call ``before`` and wait.
+
+    Return the real ``run_cell``.
+    """
     sweep = bt.sweep
     run_cell = sweep.run_cell
 
@@ -520,7 +546,8 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
         and len(bt.HORN_ARMS) == 8
     )
     rungs = tmp_path / "rungs"
-    # A rung rendered with the paper arms only (an earlier version of this module) gains the rest.
+    # A rung rendered with the paper arms only (an earlier version of this
+    # module) gains the rest.
     rung = bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=paper_arms)
     assert not (rung / "s0100" / "fwd").exists()
     paper = {
@@ -538,7 +565,8 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
     assert horn_repro.verify_rung(rung, 2, [100]) == []
     with pytest.raises(ValueError, match="bad arm"):
         bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=("nope",))
-    # A fresh rung asked for one ablation arm also gets the paper arms the digest check reads.
+    # A fresh rung asked for one ablation arm also gets the paper arms the
+    # digest check reads.
     fresh = bt.render_horn_rung(
         2, [100], rungs_dir=tmp_path / "fresh", arms=("tjunk",)
     )
@@ -563,7 +591,8 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
 def test_horn_cells_send_the_iclr_sampling_and_their_rows_load_and_resume(
     mantle, tmp_path
 ):
-    # U+2028, U+2029 and U+0085 end a line for ``str.splitlines``; the row readers split on ``\n`` only.
+    # U+2028, U+2029 and U+0085 end a line for ``str.splitlines``; the row
+    # readers split on ``\n`` only.
     reasoning = "a ∧ b → c\u2028two\u2029three\x85done"
     rung, out = (
         _proof_response(mantle, tmp_path, reasoning=reasoning),
@@ -584,7 +613,8 @@ def test_horn_cells_send_the_iclr_sampling_and_their_rows_load_and_resume(
         body["reasoning_effort"],
     ) == (0.7, 0, True, "high")
     assert mantle.requests[-1]["path"] == "/v1/chat/completions"
-    # The ICLR budget: the protocol's cap, cut so that prompt and output fit its context.
+    # The ICLR budget: the protocol's cap, cut so that prompt and output fit its
+    # context.
     iclr = json.loads(
         (REPO_ROOT / "smolbench/deduction/horn/iclr.json").read_text()
     )
@@ -634,7 +664,8 @@ def test_horn_s3_uploads_parts_and_a_fresh_machine_resumes_with_no_requests(
         == 8
         == len(mantle.requests)
     )
-    # 8 new rows with a push every 3: parts of 3 and 3, then the remaining 2 at the end.
+    # 8 new rows with a push every 3: parts of 3 and 3, then the remaining 2 at
+    # the end.
     parts = _parts(fake_s3)
     assert len(parts) == 3
     assert all(
@@ -702,7 +733,10 @@ def _swap(old, new):
 
 @pytest.fixture(name="prompts")
 def fixture_prompts(rs, monkeypatch):
-    """Seed 0 prompts of this branch, and the released ones, whose ``extens`` had the listing only."""
+    """Seed 0 prompts of this branch, and the released ones.
+
+    The released ones' ``extens`` had the listing only.
+    """
     quizzes = bt.induction_quizzes(0, "deepseek-v3.1")
     mine = {
         a: [SimpleNamespace(prompt=q.prompt) for q in quizzes[a]]
@@ -735,12 +769,14 @@ def test_check_induction_prompts_names_the_arm_and_index_of_a_mismatch(prompts):
     last_rule = re.findall(
         r"Every \d+ positions write \w+\.\n", mine["intens"][5].prompt
     )[-1]
-    # The stream reference is the first question with the most added lines; 3 is not it.
+    # The stream reference is the first question with the most added lines; 3 is
+    # not it.
     counts = [len(lines) for lines in added]
     assert counts.index(max(counts)) != 3
     cases = [
         ("intens", 3, lambda p: p + " ", ""),
-        # A rules block that is not the intens prompt's, cut short (still a prefix of it), or absent.
+        # A rules block that is not the intens prompt's, cut short (still a
+        # prefix of it), or absent.
         ("extens", 2, _swap("write ", "write Z"), "rules block"),
         ("extens", 5, _swap(last_rule, ""), "rules block"),
         ("extens", 0, lambda _p: released["extens"][0], "rules block"),
@@ -773,7 +809,8 @@ def test_check_induction_prompts_names_the_arm_and_index_of_a_mismatch(prompts):
             _swap("\nQuestion:", "\x0b\x0b\x0b\nQuestion:"),
             "token count",
         ),
-        # The whitespace-only control (noise_intens) has the right count but no related text.
+        # The whitespace-only control (noise_intens) has the right count but no
+        # related text.
         (
             "related_intens",
             3,
@@ -858,7 +895,7 @@ def test_horn_deadline_in_the_past_starts_no_cell_and_writes_no_row(
     assert "8 of 8 cells left unstarted" in capsys.readouterr().out
 
 
-def test_horn_deadline_passing_mid_run_keeps_started_cells_and_a_rerun_sends_the_rest(
+def test_horn_deadline_passing_mid_run_keeps_started_cells_rerun_sends_rest(
     mantle, fake_s3, tmp_path, monkeypatch, capsys
 ):
     rung = _proof_response(mantle, tmp_path, reasoning="plan")
@@ -906,7 +943,8 @@ def test_horn_stops_after_consecutive_failures_pushes_and_a_later_run_completes(
     assert {json.loads(line)["verdict"] for line in _lines(out)} == {
         "exception"
     }
-    # Exception rows are not done: the rerun repeats those cells and sends the never-started ones.
+    # Exception rows are not done: the rerun repeats those cells and sends the
+    # never-started ones.
     rejecting[0] = False
     assert [r["verdict"] for r in _horn_run(rung, out, s3_uri=URI)] == [
         "success"
@@ -918,7 +956,8 @@ def test_horn_failure_count_resets_on_a_success_and_zero_disables_the_limit(
     mantle, tmp_path, monkeypatch
 ):
     rung = _proof_response(mantle, tmp_path, reasoning="plan")
-    # With one worker the rows come back in request order: two failures, a success, and so on.
+    # With one worker the rows come back in request order: two failures, a
+    # success, and so on.
     _reject(mantle, monkeypatch, lambda n: n % 3 != 2)
     rows = _horn_run(
         rung, tmp_path / "a.jsonl", concurrency=1, max_consecutive_failures=3
@@ -940,7 +979,7 @@ def test_horn_failure_count_resets_on_a_success_and_zero_disables_the_limit(
     assert [r["verdict"] for r in rows] == ["exception"] * 8
 
 
-def test_horn_stop_is_reported_when_the_final_push_fails_and_a_repeated_arm_runs_once(
+def test_horn_stop_is_reported_when_final_push_fails_repeated_arm_runs_once(
     mantle, fake_s3, tmp_path, monkeypatch
 ):
     del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
@@ -983,7 +1022,8 @@ def test_horn_periodic_push_failure_is_survived_and_the_final_one_is_raised(
         and len(in_bucket) == 8
     )
 
-    # A failing final push raises, with every row already on disk for the next run to push.
+    # A failing final push raises, with every row already on disk for the next
+    # run to push.
     fake_s3.objects.clear()
     failures[0] = 99
     other = tmp_path / "b.jsonl"
@@ -1042,7 +1082,7 @@ def test_horn_refuses_bad_arguments_before_sending(mantle, tmp_path, kw, word):
     assert mantle.requests == [] and not (tmp_path / "a.jsonl").exists()
 
 
-def test_horn_rep_indices_run_only_those_replicates_and_a_later_call_sends_the_rest(
+def test_horn_rep_indices_run_only_those_replicates_later_call_sends_rest(
     mantle, tmp_path, capsys
 ):
     rung, out = (
@@ -1053,7 +1093,8 @@ def test_horn_rep_indices_run_only_those_replicates_and_a_later_call_sends_the_r
     assert len(rows) == 8 == len(mantle.requests) and {
         r["rep"] for r in rows
     } == {1}
-    # The decoding seed is the replicate index, also when a filter picks the replicate.
+    # The decoding seed is the replicate index, also when a filter picks the
+    # replicate.
     assert {r["body"]["seed"] for r in mantle.requests} == {1}
     assert (
         "0 of 8 cells of this call are already done" in capsys.readouterr().out
@@ -1093,7 +1134,7 @@ def _times_stored(fake_s3):
     )
 
 
-def test_two_processes_of_one_model_fill_the_store_once_and_every_file_after_a_pull(
+def test_two_processes_of_one_model_fill_store_once_every_file_after_pull(
     mantle, fake_s3, tmp_path, monkeypatch, capsys
 ):
     rung = _proof_response(mantle, tmp_path, reasoning="plan")
@@ -1120,7 +1161,8 @@ def test_two_processes_of_one_model_fill_the_store_once_and_every_file_after_a_p
         assert f"0 of {n} cells of this call are already done" in printed
         assert f"0 of {n} rows written by this call duplicate" in printed
 
-    # The second process pulled the first one's rows; the first file lacks the second's until a pull.
+    # The second process pulled the first one's rows; the first file lacks the
+    # second's until a pull.
     assert (len(_lines(out1)), len(_lines(out2))) == (16, 24)
     assert [
         bt.pull_horn_rows(NEMO.key, URI, out=out) for out in (out1, out2)
@@ -1128,7 +1170,8 @@ def test_two_processes_of_one_model_fill_the_store_once_and_every_file_after_a_p
     assert (
         sorted(_lines(out1)) == _bucket_lines(fake_s3) == sorted(_lines(out2))
     )
-    # The reports read the main file, which no labelled run writes: a pull fills it with every row.
+    # The reports read the main file, which no labelled run writes: a pull fills
+    # it with every row.
     main = bt.horn_rows_path(NEMO.key, tmp_path)
     assert (
         not main.exists()
@@ -1147,7 +1190,7 @@ def test_two_processes_of_one_model_fill_the_store_once_and_every_file_after_a_p
     )
 
 
-def test_a_second_process_started_while_the_first_pushes_sees_the_rows_pushed_so_far(
+def test_second_process_started_while_first_pushes_sees_rows_pushed_so_far(
     mantle, fake_s3, tmp_path, monkeypatch
 ):
     monkeypatch.setenv(
@@ -1191,7 +1234,8 @@ def test_overlapping_processes_report_the_duplicate_rows(
     mantle, fake_s3, tmp_path, monkeypatch, capsys
 ):
     rung = _proof_response(mantle, tmp_path, reasoning="plan")
-    # Process A keeps replicate 1 local; its rows reach the bucket while process B runs 1 and 2.
+    # Process A keeps replicate 1 local; its rows reach the bucket while process
+    # B runs 1 and 2.
     out_a = tmp_path / "a.jsonl"
     rows_a, pushed = _horn_run(rung, out_a, reps=3, rep_indices=[1]), []
     _slow_cells(
@@ -1253,7 +1297,8 @@ def test_an_exception_row_does_not_make_a_retry_a_duplicate(fake_s3, tmp_path):
 def _ramp_run(mantle, tmp_path, monkeypatch, sleep, **kw):
     """Run the cells of one theory, each holding for ``sleep`` seconds.
 
-    Returns the rows and, as each cell began, (cells in flight, seconds since the ramp started).
+    Returns the rows and, as each cell began, (cells in flight, seconds since
+    the ramp started).
     """
     rung = _proof_response(mantle, tmp_path, reasoning="plan")
     sweep, run_cell, clock = bt.sweep, bt.sweep.run_cell, bt._ramp_clock
@@ -1372,9 +1417,11 @@ def test_horn_reference_gives_published_rates_and_output_lengths(tmp_path):
         (101, 1, "invalid_step", 10),
     ]
     cells.write_text(
-        "model,model_id,m,arm,seed,rep,verdict,route,steps,finish_reason,completion_tokens,batch\n"
+        "model,model_id,m,arm,seed,rep,verdict,route,steps,finish_reason,"
+        "completion_tokens,batch\n"
         + "".join(
-            f"{deep},x,64,lem,{seed},{rep},{verdict},short,1,stop,{tokens},2026-09\n"
+            f"{deep},x,64,lem,{seed},{rep},{verdict},short,1,stop,"
+            f"{tokens},2026-09\n"
             for seed, rep, verdict, tokens in lem
         )
         + "glm-4.7,x,48,lem,100,0,success,short,1,stop,10,2026-09\n",
@@ -1390,7 +1437,8 @@ def test_horn_reference_gives_published_rates_and_output_lengths(tmp_path):
         }
     }
 
-    # The committed cells: the paper table's rates, with outputs above the model cards' caps.
+    # The committed cells: the paper table's rates, with outputs above the model
+    # cards' caps.
     real = bt.horn_reference(list(bt.TRIO))
     assert {k for k, _ in real} == {deep, nemo}
     assert {arm for _, arm in real} == {

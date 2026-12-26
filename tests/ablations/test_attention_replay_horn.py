@@ -1,4 +1,4 @@
-"""Offline replay of the deduction (Horn) transcripts through the attention capture."""
+"""Offline replay of deduction (Horn) transcripts through attention capture."""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -201,7 +201,8 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
         assert prompt.index(HORN_SYSTEM) < prompt.index(
             query
         ), "the system turn comes first"
-        # System text is class 2, like the template; the query has no pad class in this study.
+        # System text is class 2, like the template; the query has no pad
+        # class in this study.
         starts = np.cumsum([0] + [len(piece) for piece in pieces])
         for text, classes in ((HORN_SYSTEM, {2}), (query, {0, 2})):
             lo = prompt.index(text)
@@ -215,9 +216,9 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
             and 1 not in job.classes
         )
         completion = "".join(tok.decode_tokens(job.completion_token_ids))
-        assert (
-            completion
-            == "<|channel>thought\nI see a(x).<channel|>derive b(x) from a(x)<turn|>"
+        assert completion == (
+            "<|channel>thought\nI see a(x).<channel|>"
+            "derive b(x) from a(x)<turn|>"
         )
         assert (
             job.job_id == f"horn.m20.{item.run.arm}.s{item.seed}.rep0"
@@ -241,7 +242,8 @@ def test_the_real_templates_render_the_system_turn(model, monkeypatch) -> None:
     tok, template = cached_checkpoint(model, monkeypatch)
     if template is None:
         pytest.skip(f"{model} chat template not cached")
-    # Some byte-level tokenizers split U+2227 into tokens whose offsets overlap: no obstacle here.
+    # Some byte-level tokenizers split U+2227 into tokens whose offsets
+    # overlap: no obstacle here.
     query = HORN_PROMPTS["pad"] + "Rule: c(x) from a(x) \u2227 b(x).\n"
     fmt = ar.REASONING_FORMATS[model]
     r = ar.rebuild_sequence(
@@ -264,8 +266,9 @@ def test_one_job_per_cell_with_the_earliest_generation(tmp_path) -> None:
     horn = _basic(
         tmp_path,
         [
-            # Cell (lem, 100, 0): a later row first in the file, then the earliest, then an exception
-            # row earlier than both (it holds no generation and never counts).
+            # Cell (lem, 100, 0): a later row first in the file, then the
+            # earliest, then an exception row earlier than both (it holds no
+            # generation and never counts).
             horn_row(
                 100, "lem", ts="2026-11-16T09:00:00Z", completion_tokens=999
             ),
@@ -437,7 +440,8 @@ def test_the_replay_captures_summaries_under_the_deduction_layout_and_resumes(
         (e["job_id"], e["status"], e["seed"], e["rep"])
         for e in manifest["jobs"]
     ] == [(A, "verified", 100, 0), (B, "verified", 101, 0)]
-    # The tag names the study, so a concurrent induction run of the model gets its own box.
+    # The tag names the study, so a concurrent induction run of the model gets
+    # its own box.
     tag = f"smolbench-rebuttal-attention-horn-{GEMMA}"
     assert box.provisions == [
         (tag, str(tmp_path / "state" / f".ec2_state--{tag}.json"))
@@ -445,7 +449,8 @@ def test_the_replay_captures_summaries_under_the_deduction_layout_and_resumes(
     assert box.calls[-1] == "shutdown" and box.serve_kwargs == [
         {"max_model_len": None}
     ]
-    # Resume: everything is stored, so nothing is sent and no box is provisioned.
+    # Resume: everything is stored, so nothing is sent and no box is
+    # provisioned.
     second = CaptureBox(s3)
     again = run(second)
     assert (
@@ -502,7 +507,8 @@ def test_mass_mode_is_refused_for_the_deduction_replay_with_its_size(
     box = CaptureBox(FakeAws())
     with pytest.raises(ValueError) as info:
         run(box, mode="mass", s3_client_factory=refuse_s3_client)
-    # Planned after the refused replay, which aligned the provider's tp with the box's.
+    # Planned after the refused replay, which aligned the provider's tp with the
+    # box's.
     mass_bytes = horn_plan(horn, mode="mass").est_capture_bytes
     assert f"{mass_bytes} bytes" in str(info.value) and not box.calls
     box = CaptureBox(FakeAws())
@@ -559,7 +565,8 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
     assert lem["prompt_entropy_mean"] == pytest.approx(
         np.mean(per_job), rel=1e-12
     )
-    # An entry verifies the cell of its own folder only: one of another arm or without the prefix is an error.
+    # An entry verifies the cell of its own folder only: one of another arm or
+    # without the prefix is an error.
     manifest = next(
         (mirror / f"deduction/horn/{GEMMA}/m20/pad").glob("manifest--*.json")
     )
@@ -570,7 +577,8 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
         )
         with pytest.raises(
             ValueError,
-            match=f"{manifest.name}: .*job id '{foreign}' does not start with 'horn.m20.pad.'",
+            match=f"{manifest.name}: .*job id '{foreign}' "
+            "does not start with 'horn.m20.pad.'",
         ):
             ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)
     manifest.write_text(json.dumps({"jobs": [entry]}))
@@ -640,7 +648,7 @@ def test_bad_serve_settings_are_refused_before_any_aws_call(run, kw) -> None:
     assert not box.calls
 
 
-def test_fill_completes_partial_jobs_under_its_settings_and_a_plain_run_leaves_them(
+def test_fill_completes_partial_jobs_under_its_settings_plain_run_leaves_them(
     horn, run
 ) -> None:
     s3, jobs = FakeAws(), {
@@ -662,7 +670,8 @@ def test_fill_completes_partial_jobs_under_its_settings_and_a_plain_run_leaves_t
     )
     assert B in report.skipped_existing
     before = dict(s3.objects)
-    # Ranks of this fill gate at 0.04, which only the looser tolerance it asks for admits.
+    # Ranks of this fill gate at 0.04, which only the looser tolerance it asks
+    # for admits.
     box = CaptureBox(s3, gate_max_rel=0.04)
     settings = {
         "fill": True,
@@ -678,7 +687,8 @@ def test_fill_completes_partial_jobs_under_its_settings_and_a_plain_run_leaves_t
         == [B, C]
     ), report.audit_failures
     assert set(report.skipped_existing) == {A} and report.partial == []
-    # Every rank got URLs, existing ones included, and nothing that existed was replaced.
+    # Every rank got URLs, existing ones included, and nothing that existed was
+    # replaced.
     assert all(len(line["put_urls"]) == 2 for line in box.sent.values())
     assert {key: s3.objects[key] for key in before} == before
     assert box.serve_kwargs == [settings | {"max_model_len": 4096}]
@@ -694,7 +704,8 @@ def test_fill_completes_partial_jobs_under_its_settings_and_a_plain_run_leaves_t
         "verified",
         "verified",
     )
-    # Without the flags the serve is told nothing and the manifest records the defaults.
+    # Without the flags the serve is told nothing and the manifest records the
+    # defaults.
     s3 = FakeAws({key: b"x" for key in attention.rank_keys(jobs[B].key, 1)})
     box = CaptureBox(s3)
     report = run(box)
@@ -760,7 +771,8 @@ def test_an_earlier_failed_job_completed_by_fill_is_read_as_verified(
 def test_engine_death_shuts_down_saves_the_log_tail_and_reports_unsent_jobs(
     tmp_path, run
 ) -> None:
-    # batch_size 2, longest first: the second job of the first batch kills the engine.
+    # batch_size 2, longest first: the second job of the first batch kills the
+    # engine.
     probe = CaptureBox(FakeAws())
     run(probe, batch_size=2)
     first, second = (

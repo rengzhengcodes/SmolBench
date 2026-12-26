@@ -1,12 +1,14 @@
 """Monte Carlo study of test and correction choices for the induction study.
 
-PART 2 prints the study's measured design effect (`study_design_effect`) beside each
-simulated `icc` block's; they differ in kind because `icc` is a latent share and
-`design_effect` an observed variance ratio.
+PART 2 prints the study's measured design effect (`study_design_effect`) beside
+each simulated `icc` block's; they differ in kind because `icc` is a latent
+share and `design_effect` an observed variance ratio.
 
-Rejection boundary: p-value tests reject at ``p <= alpha`` (`study_design.apply_corrections`;
-``test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary`` pins it); tests decided
-on a chi-square statistic use ``stat > crit``, equivalent for a continuous statistic.
+Rejection boundary: p-value tests reject at ``p <= alpha``
+(`study_design.apply_corrections`;
+``test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary``
+pins it); tests decided on a chi-square statistic use ``stat > crit``,
+equivalent for a continuous statistic.
 """
 
 import functools
@@ -151,7 +153,10 @@ def trend_stat(succ: np.ndarray, n: int) -> np.ndarray:
 
 
 def _binary_phi(marks: np.ndarray) -> float:
-    """Mean within-replicate correlation between distinct items on the last axis."""
+    """Mean within-replicate correlation between distinct items.
+
+    The items are on the last axis.
+    """
     x = marks.astype(np.float64)
     mu = x.mean()
     cx = x - mu
@@ -173,7 +178,8 @@ def paired_marks(
     """Simulate matched marks from a latent bivariate normal.
 
     Skips zero-`icc` clustering draws to preserve RNG order. Replicate and item
-    latents both correlate at `rho`, avoiding attenuation to ``(1 - icc) * rho``.
+    latents both correlate at `rho`, avoiding attenuation to
+    ``(1 - icc) * rho``.
 
     Args:
         p_a: Marginal mark rate for arm A.
@@ -206,7 +212,9 @@ def paired_marks(
 def part1(
     rng: np.random.Generator, n_sims: int = 20000, step: float = 0.0025
 ) -> dict:
-    """Find minimum detectable differences at each ceiling at ``POWER_TARGETS[0]`` power.
+    """Find minimum detectable differences at each ceiling.
+
+    The differences are those detectable at ``POWER_TARGETS[0]`` power.
 
     Args:
         step: Accuracy-gap increment to scan.
@@ -215,7 +223,8 @@ def part1(
         Simulation count, grid step, and minimum-detectable-difference rows.
     """
     _log(
-        f"\n=== PART 1: minimum detectable difference ({POWER_TARGETS[0]:.0%} power) ==="
+        "\n=== PART 1: minimum detectable difference "
+        f"({POWER_TARGETS[0]:.0%} power) ==="
     )
     rows = []
     for p_a in (0.99, 0.97, 0.95, 0.90, 0.70, 0.50):
@@ -241,7 +250,8 @@ def part1(
         row["ratio"] = mdd_bonf / mdd_naive if mdd_bonf and mdd_naive else None
         rows.append(row)
         _log(
-            f"  p_A={p_a:.2f}  MDD(alpha={ALPHA_PRIMARY:.2e})={row["mdd_bonf"]}  "
+            f"  p_A={p_a:.2f}  "
+            f"MDD(alpha={ALPHA_PRIMARY:.2e})={row["mdd_bonf"]}  "
             f"MDD(alpha={ALPHA})={row["mdd_naive"]}  ratio={row["ratio"]}"
         )
     return {"n_sims": n_sims, "grid_step": step, "rows": rows}
@@ -270,7 +280,8 @@ def part3(
     ):
         # p=0.70 re-runs only the independent variant: a shared latent cancels
         # in the paired CMH statistic, which the p=0.90 rows show at every icc;
-        # the independent-latent inflation is what grows as p leaves the ceiling.
+        # the independent-latent inflation is what grows as p leaves the
+        # ceiling.
         if p == 0.70 and variant == "shared":
             continue
         thr = norm.ppf(p)
@@ -317,13 +328,13 @@ def part3(
 
 
 def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
-    """Compare the 1-df trend test against the 2-df omnibus and 3 pairwise tests.
+    """Compare the 1-df trend test with the 2-df omnibus and 3 pairwise tests.
 
-    Six monotone and non-monotone scenarios span small, mid, and ceiling effects.
-    Family-local alphas (Bonferroni over the three pairwise tests, uncorrected
-    trend and omnibus) isolate test choice from correction. `trend_studywide` uses
-    PART 4's ``ALPHA / N_REDUCED`` family; ``ALPHA / N_LADDERS`` is sensitivity-only
-    because it is not pre-registered.
+    Six monotone and non-monotone scenarios span small, mid, and ceiling
+    effects. Family-local alphas (Bonferroni over the three pairwise tests,
+    uncorrected trend and omnibus) isolate test choice from correction.
+    `trend_studywide` uses PART 4's ``ALPHA / N_REDUCED`` family;
+    ``ALPHA / N_LADDERS`` is sensitivity-only because it is not pre-registered.
 
     Returns:
         Rejection-rate rows, simulation count, and correction thresholds.
@@ -362,7 +373,8 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
             "label": label,
             "rates": rates,
             "trend_studywide": reject_rate(tr, alpha_trend_studywide, 1),
-            # Same statistic at the narrower, not pre-registered, trend-only alpha.
+            # Same statistic at the narrower, not pre-registered, trend-only
+            # alpha.
             "trend_trend_only_family": reject_rate(tr, alpha_trend_only, 1),
             "gcmh_studywide": reject_rate(gc, ALPHA_OMNIBUS, N_RUNGS - 1),
             "pairwise_any_studywide": reject_rate(pair_max, ALPHA_PRIMARY, 1),
@@ -384,7 +396,8 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
             f"    sensitivity: trend[a={ALPHA}/{N_LADDERS}, trend-only family, "
             f"not pre-registered]={res["trend_trend_only_family"]:.4f}\n"
             f"    local a={ALPHA}: trend={res["trend_local05"]:.4f} "
-            f"gcmh={res["gcmh_local05"]:.4f} any-pairwise={res["pairwise_any_local"]:.4f}"
+            f"gcmh={res["gcmh_local05"]:.4f} "
+            f"any-pairwise={res["pairwise_any_local"]:.4f}"
         )
     return {
         "rows": rows,
@@ -409,8 +422,9 @@ def _paired_powers(
     """Compute unpaired and paired power on identical simulated marks.
 
     Item-level McNemar assumes independent marks, so it is anticonservative
-    at ``icc > 0`` (PART 3); the study's primary test uses seed-level sign-flips.
-    Disabling diagnostics leaves both powers unchanged and saves time.
+    at ``icc > 0`` (PART 3); the study's primary test uses seed-level
+    sign-flips. Disabling diagnostics leaves both powers unchanged and saves
+    time.
 
     Args:
         p_a: Arm A marginal mark rate.
@@ -442,8 +456,8 @@ def _paired_powers(
 def study_design_effect(results_dir: Path) -> Optional[float]:
     """Read the study's measured design effect.
 
-    Returns ``None`` when no study replicate lane exists (a checkpoint JSON alone
-    does not count); propagates failures once data is present.
+    Returns ``None`` when no study replicate lane exists (a checkpoint JSON
+    alone does not count); propagates failures once data is present.
 
     Args:
         results_dir: Study replicate tree.
@@ -474,17 +488,21 @@ def study_design_effect(results_dir: Path) -> Optional[float]:
 def _pairing_gain_rows(
     rng: np.random.Generator, icc: float, n_sims: int, search_sims: int
 ) -> list[dict]:
-    """Compute power rows for one `icc`, each with its eq_R grid search, printed as computed.
+    """Compute power rows for one `icc`, each with its eq_R grid search.
+
+    The rows are printed as computed.
 
     Args:
         icc: Within-replicate latent correlation of the simulated marks.
-        n_sims: Simulations per row for the study-depth paired and unpaired powers.
+        n_sims: Simulations per row for the study-depth paired and unpaired
+            powers.
         search_sims: Simulations per `EQ_R_GRID` depth in the eq_R search.
 
     Returns:
-        One row per ``(p_a, delta, rho)`` scenario with ``p_a``, ``delta``, ``rho``,
-        ``power_unpaired``, ``power_paired``, ``eq_R``, ``eq_r_advanced``, ``cap``,
-        ``phi_binary``, ``agreement``, ``eq_ratio``, and ``icc``.
+        One row per ``(p_a, delta, rho)`` scenario with ``p_a``, ``delta``,
+        ``rho``, ``power_unpaired``, ``power_paired``, ``eq_R``,
+        ``eq_r_advanced``, ``cap``, ``phi_binary``, ``agreement``,
+        ``eq_ratio``, and ``icc``.
     """
     rows = []
     for p_a, delta, rho in product(
@@ -498,7 +516,8 @@ def _pairing_gain_rows(
         unp, pair, phi, agree = _paired_powers(
             p_a, delta, rho, N_REPLICATES, n_sims, rng, icc=icc
         )
-        # Smallest R where the unpaired test matches paired power at study depth.
+        # Smallest R where the unpaired test matches paired power at study
+        # depth.
         within_tol = pair <= unp + EQ_R_TOL
         eq_r = N_REPLICATES if within_tol else None
         if not within_tol:
@@ -549,7 +568,8 @@ def part2(
 
     McNemar is anticonservative at ``icc > 0``, biasing ``eq_R`` upward;
     compare each simulated design effect with the study estimate. Power gaps
-    within `EQ_R_TOL` (Monte-Carlo error) are reported unsearched at `N_REPLICATES`.
+    within `EQ_R_TOL` (Monte-Carlo error) are reported unsearched at
+    `N_REPLICATES`.
 
     Args:
         results_dir: Study replicate tree for the measured design effect.
@@ -580,7 +600,8 @@ def part2(
     icc_blocks = {}
     for icc in ICC_GRID:
         _log(f"\n--- PART 2 table, icc={icc} ---")
-        # Rows, nulls, then the design effect: the RNG draw order main() checkpoints.
+        # Rows, nulls, then the design effect: the RNG draw order main()
+        # checkpoints.
         rows = _pairing_gain_rows(rng, icc, n_sims, search_sims)
         # Type-I rates at p_a = p_b = 0.90. 60000 draws give ~14 expected null
         # rejections at ALPHA_PRIMARY, enough to resolve the McNemar inflation.
@@ -598,7 +619,8 @@ def part2(
             )
             nulls[rho] = {"unpaired_t1": u, "mcnemar_t1": p}
             _log(
-                f"  icc={icc} NULL rho={rho}: unpaired T1={u:.6f} mcnemar T1={p:.6f}"
+                f"  icc={icc} NULL rho={rho}: unpaired T1={u:.6f} "
+                f"mcnemar T1={p:.6f}"
             )
         # The median design effect of the same null at rho = 0.5.
         ma, mb = paired_marks(
@@ -674,13 +696,15 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
         Correction summaries and the simulated true-rate configuration.
 
     Raises:
-        RuntimeError: If contrast counts disagree with the study correction denominators.
+        RuntimeError: If contrast counts disagree with the study correction
+            denominators.
     """
     _log("\n=== PART 4: correction cost ===")
-    # Family 0 is a ceiling ladder at every info (12 ladder effects). Ladders (1, info 1)
-    # and (2, info 1) plant mid-range effects (6 ladder effects), and because only
-    # info 1 moves there, the info-arm contrasts of rungs 1 and 2 that touch info 1
-    # are also true effects (12); the remaining 180 contrasts are null.
+    # Family 0 is a ceiling ladder at every info (12 ladder effects). Ladders
+    # (1, info 1) and (2, info 1) plant mid-range effects (6 ladder effects),
+    # and because only info 1 moves there, the info-arm contrasts of rungs 1 and
+    # 2 that touch info 1 are also true effects (12); the remaining 180
+    # contrasts are null.
     rates = np.empty((N_FAMILIES, N_RUNGS, N_INFOS))
     # Broadcasting raises if the family count ever disagrees with these rates.
     rates[:] = np.array([0.99, 0.97, 0.95, 0.92, 0.85, 0.75, 0.62])[
@@ -689,7 +713,8 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     rates[0] = np.array([0.99, 0.96, 0.925])[:, None]
     rates[1, :, 1] = [0.97, 0.91, 0.83]
     rates[2, :, 1] = [0.95, 0.86, 0.74]
-    # MODELS is family-major, so the cells enumerate in the index order of `rates`.
+    # MODELS is family-major, so the cells enumerate in the index order of
+    # `rates`.
     index = dict(
         zip(product(MODELS, INFOS), np.ndindex(rates.shape), strict=True)
     )
@@ -701,7 +726,8 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     ladder_nonflat = np.ptp(rates, axis=1).ravel() > 0  # axis 1: rungs
     _log(
         f"  config: {n_true} true effects ({n_true_ladder} ladder, "
-        f"{n_true - n_true_ladder} info-arm) / {int(is_null.sum())} true nulls; "
+        f"{n_true - n_true_ladder} info-arm) / {int(is_null.sum())} true "
+        "nulls; "
         f"non-flat ladders = {int(ladder_nonflat.sum())}/{N_LADDERS}\n"
         f"  true-effect deltas: {np.sort(true_diff[~is_null])}"
     )
@@ -728,8 +754,8 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
     # family that is not N_PRIMARY long fails here too. Raise survives ``-O``.
     if pv_red.shape[1] != N_REDUCED:
         raise RuntimeError(
-            f"PART 4 built {pv_red.shape[1]} reduced tests but N_REDUCED = {N_REDUCED}; "
-            "PART 5's study-wide alpha would be wrong."
+            f"PART 4 built {pv_red.shape[1]} reduced tests but N_REDUCED = "
+            f"{N_REDUCED}; PART 5's study-wide alpha would be wrong."
         )
 
     summaries = {}
@@ -776,7 +802,8 @@ def main(results_dir: Path = RESULTS_DIR) -> None:
     Part-number seeds keep reordering from changing draws.
 
     Args:
-        results_dir: Study replicate tree; the checkpoint is written inside it as ``OUT_NAME``.
+        results_dir: Study replicate tree; the checkpoint is written inside it
+            as ``OUT_NAME``.
     """
     t0 = time.time()
     out: dict[str, dict] = {}

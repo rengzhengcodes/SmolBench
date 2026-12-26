@@ -27,7 +27,8 @@ _ENV = {
     "VLLM_PLUGINS": "smolbench_attn",
     "SMOLBENCH_ATTN_DIR": "/root/.cache/huggingface/attn",
     "SMOLBENCH_ATTN_MODEL": MODEL,
-    # Always set: one prefill of a long cell can outlast vLLM's own 300 s bound on a model step.
+    # Always set: one prefill of a long cell can outlast vLLM's own 300 s bound
+    # on a model step.
     "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "3600",
 }
 _GOOD_SETTINGS = {
@@ -47,7 +48,10 @@ _BAD_SETTINGS = {
 
 @pytest.fixture(name="calls")
 def fixture_calls(monkeypatch):
-    """Stub the agent round-trip and return the list of (method, path, payload) calls."""
+    """Stub the agent round-trip and return the list of calls.
+
+    Each call is (method, path, payload).
+    """
     state, made = dict(_STATE), []
 
     def fake_agent(unused_state, method, path, payload=None, **_kw):
@@ -69,7 +73,8 @@ def fixture_calls(monkeypatch):
     for name, stub in stubs.items():
         monkeypatch.setattr(ec2, name, stub)
     monkeypatch.setattr(client, "list_models", lambda: [MODEL])
-    # serve_model imports the reader when it serves, so the payloads module is the place to patch.
+    # serve_model imports the reader when it serves, so the payloads module is
+    # the place to patch.
     monkeypatch.setattr(
         payloads, "attention_capture_plugin_py", lambda: "PLUGIN SOURCE\n"
     )
@@ -94,7 +99,10 @@ def fixture_spec_args(monkeypatch):
 
 
 def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
-    """Default settings: the study's own args plus the ceiling, the plugin's env and its package."""
+    """Default settings ship the study's own args plus three additions.
+
+    The additions are the ceiling, the plugin's env and its package.
+    """
     spec_before = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
     _serve()
     _serve(capture={})
@@ -116,8 +124,15 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
         "env": _ENV,
         "files": {
             "attn_plugin/smolbench_attn/__init__.py": "PLUGIN SOURCE\n",
-            f"{dist}/METADATA": "Metadata-Version: 2.1\nName: smolbench-attn\nVersion: 0.1\n",
-            f"{dist}/entry_points.txt": "[vllm.general_plugins]\nsmolbench_attn = smolbench_attn:register\n",
+            f"{dist}/METADATA": (
+                "Metadata-Version: 2.1\n"
+                "Name: smolbench-attn\n"
+                "Version: 0.1\n"
+            ),
+            f"{dist}/entry_points.txt": (
+                "[vllm.general_plugins]\n"
+                "smolbench_attn = smolbench_attn:register\n"
+            ),
         },
     }
     assert capture["vllm_args"].count("--enforce-eager") == 1
@@ -125,7 +140,10 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
 
 
 def test_the_plugin_asset_is_read_lazily_not_at_import():
-    """``payloads`` must import when the plugin asset is absent: every eval imports it."""
+    """``payloads`` must import when the plugin asset is absent.
+
+    That is because every eval imports ``payloads``.
+    """
     assert "SMOLBENCH_ATTN_DIR" in payloads.attention_capture_plugin_py()
 
     def reads(tree):
@@ -149,7 +167,8 @@ def test_the_plugin_asset_is_read_lazily_not_at_import():
 
 
 def test_a_capture_serve_is_not_satisfied_by_a_generation_serve(calls):
-    # generation, the same again (skipped), capture (swaps), generation (swaps back)
+    # generation, the same again (skipped), capture (swaps), generation (swaps
+    # back)
     for capture, serves in ((None, 1), (None, 0), ({}, 1), (None, 1)):
         calls.clear()
         _serve(capture=capture)
@@ -279,7 +298,11 @@ def test_a_capture_serve_refuses_a_spec_that_would_corrupt_the_capture(
 
 @pytest.mark.parametrize("case", _UNFIT_SPECS)
 def test_a_refused_apply_leaves_the_payload_unchanged(case):
-    """Without ``--enforce-eager`` and with a new GPU share, so there are edits to leak."""
+    """There are edits to leak when the apply is refused.
+
+    That is because the case is without ``--enforce-eager`` and with a new GPU
+    share.
+    """
     removed, added, kwargs, _ = _UNFIT_SPECS[case]
     args = [
         a
@@ -361,8 +384,11 @@ def test_a_capture_serve_adds_only_the_flags_a_spec_lacks(calls, spec_args):
 def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(
     calls,
 ):
-    """The ceiling follows the context, or vLLM would split the prefill the plugin records; the
-    override holds for its own serve only."""
+    """The ceiling follows the context.
+
+    Otherwise vLLM would split the prefill the plugin records. The override
+    holds for its own serve only.
+    """
     for kwargs, context in (
         ({"max_model_len": 49152}, 49152),
         ({}, 131072),
@@ -388,7 +414,8 @@ def test_a_capture_serve_carries_the_optional_settings_when_given(calls):
         "SMOLBENCH_ATTN_GATE_TOL": "0.05",
         "SMOLBENCH_ATTN_FILL": "1",
     }
-    # Replaced in the payload copy, never appended a second time; the global spec is untouched.
+    # Replaced in the payload copy, never appended a second time; the global
+    # spec is untouched.
     args = payload["vllm_args"]
     assert args.count("--gpu-memory-utilization") == 1
     assert args[args.index("--gpu-memory-utilization") + 1] == "0.95"

@@ -77,7 +77,7 @@ def test_the_archetype_tags_are_a_snapshot() -> None:
 def test_each_experiment_exports_its_own_tag_and_state_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two shards sharing a tag or a state file would clobber each other's box."""
+    """Two shards sharing a tag or state file would clobber each other's box."""
     monkeypatch.setattr(
         os, "environ", {**os.environ, "EC2_EXPERIMENT_TAG": "scaling-driver"}
     )

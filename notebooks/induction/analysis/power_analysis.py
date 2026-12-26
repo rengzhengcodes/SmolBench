@@ -1,15 +1,15 @@
 """Power analysis for the harmonic-stratified family-ladder study.
 
 Tier-2 ladder contrasts require their family's omnibus gate; Tier 3 uses rank-1
-BH sizing. Rates shrink toward condition means because sparse pilot harmonics can
-degenerate.
+BH sizing. Rates shrink toward condition means because sparse pilot harmonics
+can degenerate.
 
 Every sizing here powers the pre-registered harmonic-stratified CMH test on
 independent per-harmonic Bernoulli streams. The study's PRIMARY inference is the
-exact seed-level sign-flip (`study_design.signflip_exact_p`), whose power depends
-on within-seed dependence a one-replicate pilot cannot estimate; these tables are
-therefore the pre-registration sizing check and a descriptive sensitivity
-analysis, not a power statement about the sign-flip test.
+exact seed-level sign-flip (`study_design.signflip_exact_p`), whose power
+depends on within-seed dependence a one-replicate pilot cannot estimate; these
+tables are therefore the pre-registration sizing check and a descriptive
+sensitivity analysis, not a power statement about the sign-flip test.
 """
 
 import functools
@@ -69,10 +69,11 @@ N_SIMS = 10_000  # Monte Carlo SE of a power estimate <= 0.005.
 N_SIMS_OMNIBUS_DIAGNOSTIC = 200
 #: Search ceiling only: still-unpowered contrasts are censored, not sized.
 MAX_REPLICATES = 200
-#: R(80%) above which a PRIMARY contrast is reported as a near tie; a report grouping,
-#: not an inferential threshold (saturated rates give R=1).
+#: R(80%) above which a PRIMARY contrast is reported as a near tie; a report
+#: grouping, not an inferential threshold (saturated rates give R=1).
 NEAR_TIE_R = 20
-#: c in p_k = (y_k + c*p_bar)/(1+c); c=1 pulls a one-replicate rate halfway to its mean.
+#: c in p_k = (y_k + c*p_bar)/(1+c); c=1 pulls a one-replicate rate halfway to
+#: its mean.
 SHRINKAGE = 1.0
 #: The power every recommendation and TOST search aims at, and its printed form.
 SIZING_TARGET = POWER_TARGETS[0]
@@ -81,21 +82,23 @@ SIZING_PCT = f"{SIZING_TARGET:.0%}"
 # Degrees of freedom of the model-by-info interaction diagnostic.
 DF_INTERACTION = (len(MODELS) - 1) * (N_INFOS - 1)
 
-#: One length-`N_HARMONICS` vector per ``(model tag, info)`` cell: pilot marks or
-#: per-harmonic rates.
+#: One length-`N_HARMONICS` vector per ``(model tag, info)`` cell: pilot marks
+#: or per-harmonic rates.
 CellVectors = dict[CellKey, np.ndarray]
 
 
 def load_outcomes(results_dir: Path = RESULTS_DIR) -> CellVectors:
     """Return `N_HARMONICS` 0/1 pilot outcomes per ``(model, info)`` cell.
 
-    Only ``Mark.score`` is read: a harmonic counts as a success when its score is 1.
+    Only ``Mark.score`` is read: a harmonic counts as a success when its score
+    is 1.
 
     Args:
         results_dir: Local results tree in the ``rep_<seed>.yaml`` layout.
 
     Raises:
-        SystemExit: If a pilot replicate is missing or does not have `N_HARMONICS` marks.
+        SystemExit: If a pilot replicate is missing or does not have
+            `N_HARMONICS` marks.
     """
     pilot = load_marks(results_dir, only_seed=BASE_SEED)
     return {
@@ -109,15 +112,17 @@ def shrunk_rates(y: np.ndarray) -> np.ndarray:
     return (y + SHRINKAGE * y.mean()) / (1.0 + SHRINKAGE)
 
 
-#: Power target -> smallest R from which power stays at or above it; ``None`` when
-#: the target is not sustained within `MAX_REPLICATES`.
+#: Power target -> smallest R from which power stays at or above it; ``None``
+#: when the target is not sustained within `MAX_REPLICATES`.
 _Needed = Mapping[float, Optional[int]]
 
 
 def _cumulative_successes(
     rng: np.random.Generator, rates: np.ndarray, n_sims: int
 ) -> np.ndarray:
-    """Return cumulative successes of one `MAX_REPLICATES`-long Bernoulli stream per harmonic.
+    """Return cumulative successes of one Bernoulli stream per harmonic.
+
+    Each stream is `MAX_REPLICATES` long.
 
     Returns:
         Cumulative successes shaped ``(n_sims, MAX_REPLICATES, rates.size)``.
@@ -290,10 +295,12 @@ def omnibus_power(
 ) -> float:
     """Estimate a family's Tier-1 omnibus-gate power.
 
-    Use uniform trials across rungs and strata because generalized CMH requires it.
+    Use uniform trials across rungs and strata because generalized CMH requires
+    it.
 
     Args:
-        rates: Shrunk-toward-mean rates keyed like `load_outcomes`'s return value.
+        rates: Shrunk-toward-mean rates keyed like `load_outcomes`'s return
+            value.
         n_reps: Replicates per rung and stratum.
 
     Returns:
@@ -328,8 +335,9 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
     """
     # Isolate diagnostic draws from sizing draws.
     rng = np.random.default_rng(SEED + 1)
-    # Dummy-coded designs, fixed across simulations: one row per cell, model-major
-    # and harmonic-minor; dropping column 0 of each block makes level 0 the reference.
+    # Dummy-coded designs, fixed across simulations: one row per cell,
+    # model-major and harmonic-minor; dropping column 0 of each block makes
+    # level 0 the reference.
     cells = [
         (m, i, k) for m in MODELS for i in INFOS for k in range(N_HARMONICS)
     ]
@@ -368,7 +376,8 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
     return reject_rate(np.array(lr), ALPHA, df_extra)
 
 
-#: A `Contrast` with its R per power target under the shrunk, then the pooled, rates.
+#: A `Contrast` with its R per power target under the shrunk, then the pooled,
+#: rates.
 _SizingResult = tuple[str, CellKey, CellKey, _Needed, _Needed]
 
 
@@ -400,7 +409,10 @@ def _compute_sizing_results(
 
 
 def fmt_r(r: Optional[int]) -> str:
-    """Format a replicate count; ``None`` means the scan cap was reached short of the target."""
+    """Format a replicate count.
+
+    ``None`` means the scan cap was reached short of the target.
+    """
     return f">{MAX_REPLICATES}" if r is None else str(r)
 
 
@@ -412,7 +424,8 @@ def _print_sizing_table(
     """Print the sizing column header, then one line per contrast.
 
     Args:
-        outcomes: Pilot 0/1 marks keyed by ``(model, info)`` cell, for the rates column.
+        outcomes: Pilot 0/1 marks keyed by ``(model, info)`` cell, for the
+            rates column.
         captions: Row index -> caption printed above that row, or after the
             last row when there are fewer.
     """
@@ -458,7 +471,10 @@ def render_observed_accuracy(outcomes: CellVectors) -> None:
 
 
 def render_design_banner() -> None:
-    """Print the design banner: contrast tiers, their thresholds, and the sizing assumptions."""
+    """Print the design banner.
+
+    It gives the contrast tiers, their thresholds, and the sizing assumptions.
+    """
     print(
         f"Design: three pre-registered contrast tiers over the "
         f"{N_FAMILIES}-family x {N_RUNGS}-rung "
@@ -468,15 +484,17 @@ def render_design_banner() -> None:
         f"  Tier 2 (PRIMARY pairwise):      {N_PRIMARY} tests, "
         f"alpha = {ALPHA}/{N_PRIMARY} = {ALPHA_PRIMARY:.6f} (Bonferroni)\n"
         f"  Tier 3 (SECONDARY pairwise):    {N_SECONDARY} tests, "
-        f"Benjamini-Hochberg q = {Q_SECONDARY}, sized at the conservative rank-1 "
-        f"threshold alpha = {Q_SECONDARY}/{N_SECONDARY} = {ALPHA_SECONDARY:.6f} "
+        f"Benjamini-Hochberg q = {Q_SECONDARY}, sized at the conservative "
+        f"rank-1 threshold alpha = {Q_SECONDARY}/{N_SECONDARY} = "
+        f"{ALPHA_SECONDARY:.6f} "
         "(an UPPER BOUND on the R BH will actually need)\n"
         f"{N_SIMS} sims per point, seed={SEED}.\n"
         "Sizing test: harmonic-stratified CMH on independent per-harmonic "
         "Bernoulli streams (the pre-registered sizing). The PRIMARY inference "
-        "is the exact seed-level sign-flip (study_design.signflip_exact_p); all R "
-        "figures below are descriptive sensitivity for that test, whose power "
-        "also depends on within-seed dependence the R=1 pilot cannot estimate.\n"
+        "is the exact seed-level sign-flip (study_design.signflip_exact_p); "
+        "all R figures below are descriptive sensitivity for that test, whose "
+        "power also depends on within-seed dependence the R=1 pilot cannot "
+        "estimate.\n"
         f"Assumed rates: per-harmonic outcomes shrunk toward condition mean "
         f"(c={SHRINKAGE}); 'pooled' column = sensitivity with "
         "condition-mean rates only.\n"
@@ -487,7 +505,8 @@ def primary_contrasts_table(rates: CellVectors, pooled: CellVectors) -> dict:
     """Build PRIMARY sizing data and recommendation inputs.
 
     `r_star` is the smallest R that powers every contrast that is powerable
-    within `MAX_REPLICATES`; `n_censored` counts the contrasts it leaves unpowered.
+    within `MAX_REPLICATES`; `n_censored` counts the contrasts it leaves
+    unpowered.
 
     Args:
         rates: Shrunk-rate assumption for PRIMARY sizing.
@@ -531,11 +550,15 @@ def render_primary_contrasts_table(data: dict, outcomes: CellVectors) -> None:
 
 
 def render_omnibus_gates(rates: CellVectors, r_star: int) -> None:
-    """Print each family's Tier 1 omnibus-gate power at recommended R and at R=1."""
+    """Print each family's Tier 1 omnibus-gate power.
+
+    The power is given at recommended R and at R=1.
+    """
     print(
-        f"Tier 1 -- family omnibus gates: generalized CMH test (df={N_RUNGS - 1}) of "
-        f"whether a family's {N_RUNGS} rungs differ at all, stratified by harmonic x "
-        f"info (K={N_HARMONICS * N_INFOS}). alpha = {ALPHA_OMNIBUS:.5f}.\n"
+        "Tier 1 -- family omnibus gates: generalized CMH test "
+        f"(df={N_RUNGS - 1}) of whether a family's {N_RUNGS} rungs differ at "
+        f"all, stratified by harmonic x info (K={N_HARMONICS * N_INFOS}). "
+        f"alpha = {ALPHA_OMNIBUS:.5f}.\n"
         "A family's omnibus gate must reject before that family's Tier-2 "
         "ladder contrasts are reported as gated (rather than ungated) -- an "
         "ungated ladder contrast risks chasing noise the family-level test "
@@ -556,7 +579,10 @@ def render_omnibus_gates(rates: CellVectors, r_star: int) -> None:
 def render_secondary_contrasts_table(
     rates: CellVectors, pooled: CellVectors, outcomes: CellVectors
 ) -> None:
-    """Print the Tier 3 SECONDARY sizing table under the shrunk and the pooled rates."""
+    """Print the Tier 3 SECONDARY sizing table.
+
+    The sizes are given under the shrunk and the pooled rates.
+    """
     results = _compute_sizing_results(
         build_secondary_contrasts(), rates, pooled, ALPHA_SECONDARY
     )
@@ -568,7 +594,10 @@ def render_secondary_contrasts_table(
 
 
 def render_recommended_replicates(primary: dict) -> None:
-    """Print the recommended-R section from `primary_contrasts_table`'s result."""
+    """Print the recommended-R section.
+
+    It is printed from `primary_contrasts_table`'s result.
+    """
     r_star, n_censored = primary["r_star"], primary["n_censored"]
     n_primary = len(primary["results"])
     print(
@@ -597,9 +626,9 @@ def render_recommended_replicates(primary: dict) -> None:
         )
     print(
         f"  The study itself collects R={N_REPLICATES} (study_config.toml "
-        "[study].n_replicates, uniform across checkpoints); this prospective figure is "
-        "the sizing check that decision was made against, not a superseding "
-        "value.\n"
+        "[study].n_replicates, uniform across checkpoints); this prospective "
+        "figure is the sizing check that decision was made against, not a "
+        "superseding value.\n"
         "  This R powers the CMH sizing test, not the PRIMARY seed sign-flip; "
         "nine harmonics sharing a seed give R independent units, not 9R, so "
         "the sign-flip may need more replicates than shown here.\n"
@@ -612,7 +641,10 @@ def render_recommended_replicates(primary: dict) -> None:
 def render_equivalence_checks(
     primary_results: list[_SizingResult], rates: CellVectors, r_star: int
 ) -> None:
-    """Print the Fisher cross-check at `r_star` and TOST sizing for near-tie PRIMARY contrasts.
+    """Print the Fisher cross-check and the TOST sizing.
+
+    The cross-check is at `r_star`; the TOST sizing is for near-tie PRIMARY
+    contrasts.
 
     Args:
         primary_results: PRIMARY sizing results in input order.
@@ -679,9 +711,11 @@ def render_interaction_diagnostic(rates: CellVectors, r_star: int) -> None:
     print(
         f"\nOmnibus model x info-type interaction (logit LR test, harmonic "
         f"fixed effects, alpha={ALPHA}, df={DF_INTERACTION}, "
-        f"{N_SIMS_OMNIBUS_DIAGNOSTIC} sims; design-level diagnostic, not a gate) "
-        f"at R={r_star}: power = {omnibus_interaction_power(rates, r_star):.3f}\n"
-        f"  ... at the current R=1: power = {omnibus_interaction_power(rates, 1):.3f}"
+        f"{N_SIMS_OMNIBUS_DIAGNOSTIC} sims; design-level diagnostic, not a "
+        f"gate) at R={r_star}: "
+        f"power = {omnibus_interaction_power(rates, r_star):.3f}\n"
+        "  ... at the current R=1: "
+        f"power = {omnibus_interaction_power(rates, 1):.3f}"
     )
 
 

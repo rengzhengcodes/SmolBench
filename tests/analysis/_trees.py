@@ -1,4 +1,7 @@
-"""Synthetic results trees and script handles shared by the analysis tests (not a conftest, to not shadow)."""
+"""Synthetic results trees and script handles shared by the analysis tests.
+
+This is not a conftest, to not shadow.
+"""
 
 import contextlib
 import hashlib
@@ -62,12 +65,16 @@ def run_captured(fn: Callable[[], object]) -> str:
 def build_tree(
     root: Path, depth: int, rate: float = 0.90, invalid: float = 0.0
 ) -> None:
-    """Write ``{model}_{info}/rep_{seed}.yaml`` for every cell: `rate` correct, 0.10 on the zero arm."""
+    """Write ``{model}_{info}/rep_{seed}.yaml`` for every cell.
+
+    A cell is `rate` correct, 0.10 on the zero arm.
+    """
     for model, info in product(MODELS, INFOS):
         cell_dir = root / f"{model}_{info}"
         cell_dir.mkdir(parents=True, exist_ok=True)
         for seed in range(depth):
-            # Not hash(), which is randomized: report assertions must be reproducible.
+            # Not hash(), which is randomized: report assertions must be
+            # reproducible.
             digest = hashlib.blake2b(
                 f"{model}/{info}/{seed}".encode(), digest_size=4
             ).digest()

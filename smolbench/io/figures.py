@@ -1,10 +1,12 @@
 """The study figures: drawing, styling and saving.
 
-Used by ``notebooks/deduction/analysis/`` and ``notebooks/ablations/plot_entropy.py``. Each
-``*_figure`` function takes the numbers and labels to draw, saves ``<out>/<stem>.pdf`` and
-``.png`` and returns both paths. ``out`` must exist.
+Used by ``notebooks/deduction/analysis/`` and
+``notebooks/ablations/plot_entropy.py``. Each ``*_figure`` function takes the
+numbers and labels to draw, saves ``<out>/<stem>.pdf`` and ``.png`` and returns
+both paths. ``out`` must exist.
 
-matplotlib is imported inside each function, so importing this module does not need it.
+matplotlib is imported inside each function, so importing this module does not
+need it.
 """
 
 from collections.abc import Mapping, Sequence
@@ -14,7 +16,8 @@ from types import ModuleType
 
 import numpy as np
 
-#: Series colours, slots 1-4 of the validated default palette, and their markers.
+#: Series colours, slots 1-4 of the validated default palette, and their
+#: markers.
 SERIES_COLOR = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100")
 SERIES_MARKER = ("o", "s", "^", "D")
 INK = "#0b0b0b"
@@ -67,7 +70,7 @@ def save_fig(
     return [pdf, png]
 
 
-# --------------------------------------------------------------------- family ladders
+# --------------------------------------------------------------- family ladders
 
 #: One model on a ladder line: x position, value, and both interval ends.
 Point = tuple[int, float, float, float]
@@ -128,10 +131,11 @@ def ladder_figure(
     ylabel: str,
     title: str,
 ) -> list[Path]:
-    """Draw one panel per family ladder, up to seven, with the legend in the last panel.
+    """Draw one panel per family ladder, up to seven.
 
-    The legend names every series that a panel draws. Its order is that of the
-    first panel, or with ``bands`` of the first panel that holds every series.
+    The legend is in the last panel. The legend names every series that a panel
+    draws. Its order is that of the first panel, or with ``bands`` of the first
+    panel that holds every series.
 
     Args:
         panels: Family -> the tick label of each model, and legend label ->
@@ -184,7 +188,7 @@ def ladder_figure(
     return save_fig(fig, out, stem, dpi=200)
 
 
-# ----------------------------------------------------------------------- proof routes
+# ----------------------------------------------------------------- proof routes
 
 
 def routes_figure(
@@ -201,9 +205,10 @@ def routes_figure(
     Args:
         names: Model names along both x axes.
         shares: Label -> % of attempts per model, stacked bottom to top.
-        reference: Label and % per model (NaN for none), drawn as a dash over the bars.
-        lengths: Label -> per model, the steps/m of its successes. Boxplots show the
-            median, quartiles and 1.5 IQR whiskers, no outliers.
+        reference: Label and % per model (NaN for none), drawn as a dash over
+            the bars.
+        lengths: Label -> per model, the steps/m of its successes. Boxplots show
+            the median, quartiles and 1.5 IQR whiskers, no outliers.
         y_clip: Upper limit of the right panel.
     """
     plt = _pyplot()
@@ -272,7 +277,9 @@ def _stack(
     annotate: bool = False,
     **style,
 ) -> None:
-    """Stack the ``segments`` (``OUTCOME_STYLE`` key -> label) of ``bars[i]`` at ``xs[i]``.
+    """Stack the ``segments`` of ``bars[i]`` at ``xs[i]``.
+
+    ``segments`` is ``OUTCOME_STYLE`` key -> label.
 
     Args:
         annotate: If true, label segments of 4% or more with their value.
@@ -352,7 +359,9 @@ def grouped_outcome_figure(
     out: Path,
     stem: str,
 ) -> list[Path]:
-    """Draw three stacked bars per group, with a dotted line before the last group (the mean).
+    """Draw three stacked bars per group.
+
+    A dotted line is drawn before the last group (the mean).
 
     Args:
         groups: Tick label -> arm -> segment -> %. An absent arm leaves a gap.
@@ -397,7 +406,7 @@ def grouped_outcome_figure(
     return save_fig(fig, out, stem, dpi=150, bbox_inches="tight")
 
 
-# ------------------------------------------------------------------- reasoning length
+# ------------------------------------------------------------- reasoning length
 
 
 def ratio_figure(
@@ -429,7 +438,7 @@ def ratio_figure(
     return save_fig(fig, out, stem, bbox_inches="tight")
 
 
-# ------------------------------------------------------------------ attention entropy
+# ------------------------------------------------------------ attention entropy
 
 
 def interval_grid_figure(
@@ -447,14 +456,16 @@ def interval_grid_figure(
         columns: Title of each column of panels.
         rows: y-axis label of each row of panels.
         conditions: Tick label of each bar.
-        cells: ``cells[row][column][condition]`` with ``mean``, ``lower`` and ``upper``.
+        cells: ``cells[row][column][condition]`` with ``mean``, ``lower`` and
+            ``upper``.
     """
     plt = _pyplot()
 
-    # Design: bars from a zero baseline in the default matplotlib colour cycle, one colour
-    # per condition, the same in every panel. The tick labels name the conditions, so
-    # colour is never the only cue. Each bar is labelled with its mean and its interval,
-    # because most intervals are too narrow to read off the error bar.
+    # Design: bars from a zero baseline in the default matplotlib colour cycle,
+    # one colour per condition, the same in every panel. The tick labels name
+    # the conditions, so colour is never the only cue. Each bar is labelled with
+    # its mean and its interval, because most intervals are too narrow to read
+    # off the error bar.
     colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     fig, axes = plt.subplots(
         len(rows),
@@ -491,7 +502,10 @@ def interval_grid_figure(
                     capthick=1.2,
                 )
                 ax.annotate(
-                    f"{cell["mean"]:.3f}\n[{cell["lower"]:.3f}, {cell["upper"]:.3f}]",
+                    (
+                        f"{cell["mean"]:.3f}\n[{cell["lower"]:.3f}, "
+                        f"{cell["upper"]:.3f}]"
+                    ),
                     (x, cell["upper"]),
                     textcoords="offset points",
                     xytext=(0, 3),

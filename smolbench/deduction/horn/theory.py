@@ -34,8 +34,8 @@ class Rule:
         kind: ``lemma`` or ``axiom`` (``disc`` for rules added by the ``disc``
             arm).
         link: 1-based lemma index (``<= m`` means on the chain).
-        depth: Tree depth of the head node for an ``axiom`` (0 is the root, which
-            shares the lemma's head); 0 for a lemma; -1 otherwise.
+        depth: Tree depth of the head node for an ``axiom`` (0 is the root,
+            which shares the lemma's head); 0 for a lemma; -1 otherwise.
     """
 
     key: str
@@ -173,7 +173,10 @@ class Theory:
 def fresh_words(
     rng: random.Random, used: set[str], syllables: int = 2
 ) -> Iterator[str]:
-    """Yield CVCV(C) pseudo-words that are not in ``used``, adding each to it."""
+    """Yield CVCV(C) pseudo-words that are not in ``used``.
+
+    Each word is added to ``used``.
+    """
     while True:
         w = "".join(
             rng.choice(_CONSONANTS) + rng.choice(_VOWELS)
@@ -250,8 +253,8 @@ def generate(
 
     # Open alternatives: a second route into a head already on the way to the
     # goal. One premise sits just below the head (no level is skipped); a
-    # second, if any, is any lower predicate. All of ``level`` is derivable here,
-    # and its insertion order decides the draws.
+    # second, if any, is any lower predicate. All of ``level`` is derivable
+    # here, and its insertion order decides the draws.
     guard = 0
     while len(library) < m + n_extra and guard < 50 * (n_extra + 1):
         guard += 1

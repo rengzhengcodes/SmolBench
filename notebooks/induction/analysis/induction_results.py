@@ -1,27 +1,31 @@
 """Accuracy table for the induction study, from a results folder.
 
-    python notebooks/induction/analysis/induction_results.py notebooks/induction/analysis/configs/iclr.yaml table
+    python notebooks/induction/analysis/induction_results.py \\
+        notebooks/induction/analysis/configs/iclr.yaml table
 
-Reads ``<data>/induction/<model>/seed=<seed>/<arm>--<run stamp>.yaml``: the released
-results, or a ``run_study.py`` run, as a ``fetch`` run of ``smolbench.induction.repro``
-downloads them. Checks the folder against the published runs (``skip_check: true`` for
-your own run), then writes:
+Reads ``<data>/induction/<model>/seed=<seed>/<arm>--<run stamp>.yaml``: the
+released results, or a ``run_study.py`` run, as a ``fetch`` run of
+``smolbench.induction.repro`` downloads them. Checks the folder against the
+published runs (``skip_check: true`` for your own run), then writes:
 
-* ``induction_table.tex``: the paper table (``tab:induction-results``) three times, with
-  the ``±`` as one sample standard deviation across seeds, two, and the half-width of the
-  95% t confidence interval for the mean (labels ``-2sd`` and ``-ci95``). One row per
-  model, ladder order, the accuracy of the high-density (``intens``), high-density +
-  irrelevant (``noise_intens``) and low-density (``extens``) arms, and the two deltas
-  against low density.
-* ``induction_table.md``: the same three tables in markdown, with the seeds per model.
+* ``induction_table.tex``: the paper table (``tab:induction-results``) three
+  times, with the ``±`` as one sample standard deviation across seeds, two, and
+  the half-width of the 95% t confidence interval for the mean (labels ``-2sd``
+  and ``-ci95``). One row per model, ladder order, the accuracy of the
+  high-density (``intens``), high-density + irrelevant (``noise_intens``) and
+  low-density (``extens``) arms, and the two deltas against low density.
+* ``induction_table.md``: the same three tables in markdown, with the seeds per
+  model.
 * ``induction_summary.json``: every number in the tables.
 
-Each output opens with ``CAPTION_NOTE``: the submission's table was improperly captioned.
+Each output opens with ``CAPTION_NOTE``: the submission's table was improperly
+captioned.
 
-Statistics (``smolbench.induction.repro``). A replicate's accuracy is the fraction of its 9
-marks scored correct; a ``null`` score is wrong. A cell is the mean over seeds and the
-sample standard deviation over seeds. Bold marks the row's highest mean, ties included. A
-delta is ``100 x (a - b)`` in points from the means rounded to three decimals, as printed.
+Statistics (``smolbench.induction.repro``). A replicate's accuracy is the
+fraction of its 9 marks scored correct; a ``null`` score is wrong. A cell is the
+mean over seeds and the sample standard deviation over seeds. Bold marks the
+row's highest mean, ties included. A delta is ``100 x (a - b)`` in points from
+the means rounded to three decimals, as printed.
 
 ``TableRun`` lists the keys of a run.
 """
@@ -43,7 +47,8 @@ from smolbench.induction.repro import (
 )
 
 ARMS = ("intens", "noise_intens", "extens")
-#: Spread key -> (heading, what ± means in the caption, table label), in output order.
+#: Spread key -> (heading, what ± means in the caption, table label), in output
+#: order.
 SPREADS = {
     "sd": (
         "1 SD",
@@ -57,21 +62,25 @@ SPREADS = {
     ),
     "ci": (
         "95% CI",
-        r"$\pm$ the half-width of the $95\%$ $t$ confidence interval for the mean",
+        (
+            r"$\pm$ the half-width of the $95\%$ $t$ confidence interval "
+            r"for the mean"
+        ),
         "tab:induction-results-ci95",
     ),
 }
-#: Opens every output: the published ± is the 1 SD table's, under a wrong caption.
+#: Opens every output: the published ± is the 1 SD table's, under a wrong
+#: caption.
 CAPTION_NOTE = (
-    "The induction table in the ICLR 2027 submission was improperly captioned. Its ± is "
-    "one sample standard deviation across seeds, as in the 1 SD table here; the captions "
-    "below state what each ± is."
+    "The induction table in the ICLR 2027 submission was improperly "
+    "captioned. Its ± is one sample standard deviation across seeds, as in "
+    "the 1 SD table here; the captions below state what each ± is."
 )
 CAPTION = (
-    "For induction, LLMs with high density information generally outperform low "
-    "density information, even when context length is accounted for by appending "
-    "irrelevant information to high density information. Each cell is the mean "
-    "accuracy over {n} seeds {spread}."
+    "For induction, LLMs with high density information generally outperform "
+    "low density information, even when context length is accounted for by "
+    "appending irrelevant information to high density information. Each cell "
+    "is the mean accuracy over {n} seeds {spread}."
 )
 
 
@@ -84,9 +93,9 @@ def spread_of(sd: float, n: int, spread: str) -> float:
         spread: A ``SPREADS`` key.
 
     Returns:
-        ``sd``, ``2 * sd``, or the 95% t half-width ``t * sd / sqrt(n)``, with the
-        two-sided t quantile for ``n - 1`` degrees of freedom rounded to three decimals
-        (2.045 for 30 seeds).
+        ``sd``, ``2 * sd``, or the 95% t half-width ``t * sd / sqrt(n)``, with
+        the two-sided t quantile for ``n - 1`` degrees of freedom rounded to
+        three decimals (2.045 for 30 seeds).
 
     Raises:
         ValueError: If ``spread`` is not a ``SPREADS`` key.
@@ -116,8 +125,8 @@ def summarise(
 
     Returns:
         Mapping of model to ``{"name", "family", "n", "arms", "deltas"}``. Each
-        ``arms[arm]`` holds ``mean`` and the ``±`` spread under every ``SPREADS`` key
-        (including ``sd``).
+        ``arms[arm]`` holds ``mean`` and the ``±`` spread under every
+        ``SPREADS`` key (including ``sd``).
 
     Raises:
         KeyError: If a model lacks one of ``ARMS``.
@@ -146,7 +155,8 @@ def summarise(
 def latex_tables(summary: dict[str, dict]) -> str:
     """Return the contents of ``induction_table.tex``.
 
-    ``CAPTION_NOTE`` as a comment, then the LaTeX table for each ``SPREADS`` key.
+    ``CAPTION_NOTE`` as a comment, then the LaTeX table for each ``SPREADS``
+    key.
 
     Args:
         summary: Output of ``summarise``; every model needs all three arms.
@@ -173,7 +183,10 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
     Raises:
         KeyError: If a model lacks an arm or a delta of the table.
     """
-    head = "| Model | n | high density | high density + irrelevant | low density | Δ (high − low) | Δ (irrelevant − low) |"
+    head = (
+        "| Model | n | high density | high density + irrelevant | "
+        "low density | Δ (high − low) | Δ (irrelevant − low) |"
+    )
     lines = [head, "|---|---:|---:|---:|---:|---:|---:|"]
     for s in summary.values():
         cells = [s["name"], str(s["n"])]
@@ -263,7 +276,8 @@ def main(argv: list[str] | None = None) -> int:
             for p in problems[:20]:
                 print(f"data: {p}")
             print(
-                f"data: {len(problems)} problems; set skip_check: true for your own run"
+                f"data: {len(problems)} problems; set skip_check: true for "
+                "your own run"
             )
             return 1
         print(f"data: {a.data} matches the published runs")

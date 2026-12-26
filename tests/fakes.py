@@ -1,9 +1,10 @@
 """The fakes and helpers that more than one test file uses.
 
-``FakeAws`` is the one in-memory AWS client (S3 over a dict, every other operation from
-scripted replies), ``CaptureBox`` the one fake capture instance, ``CharTokenizer`` the one
-stub tokenizer of the replay tests. The rest builds what those tests feed them: synthetic
-captures, stored runs, Horn cells and the stubbed calls of ``notebooks/ablations/attention_replay.py``.
+``FakeAws`` is the one in-memory AWS client (S3 over a dict, every other
+operation from scripted replies), ``CaptureBox`` the one fake capture instance,
+``CharTokenizer`` the one stub tokenizer of the replay tests. The rest builds
+what those tests feed them: synthetic captures, stored runs, Horn cells and the
+stubbed calls of ``notebooks/ablations/attention_replay.py``.
 """
 
 # Tests read private members of the code under test.
@@ -81,7 +82,8 @@ def client_error(
     )
 
 
-#: S3 operation -> (arguments boto3 needs, further arguments the repository sends).
+#: S3 operation -> (arguments boto3 needs, further arguments the repository
+#: sends).
 _S3_ARGUMENTS = {
     "put_object": ({"Bucket", "Key", "Body"}, {"IfNoneMatch", "ContentType"}),
     "copy_object": ({"Bucket", "Key", "CopySource"}, {"TaggingDirective"}),
@@ -93,7 +95,10 @@ _S3_ARGUMENTS = {
 
 
 def _check_s3_arguments(operation: str, kwargs: dict) -> None:
-    """Refuse a call boto3 would refuse: a missing, empty or misspelled argument."""
+    """Refuse a call boto3 would refuse.
+
+    Such a call has a missing, empty or misspelled argument.
+    """
     required, optional = _S3_ARGUMENTS[operation]
     missing, unknown = {
         n for n in required if not kwargs.get(n) and n != "Body"
@@ -104,7 +109,8 @@ def _check_s3_arguments(operation: str, kwargs: dict) -> None:
         or ("Body" in required and not isinstance(kwargs.get("Body"), bytes))
     ):
         raise TypeError(
-            f"{operation}: missing {sorted(missing)}, unknown {sorted(unknown)}, got {sorted(kwargs)}"
+            f"{operation}: missing {sorted(missing)}, "
+            f"unknown {sorted(unknown)}, got {sorted(kwargs)}"
         )
 
 
@@ -124,17 +130,19 @@ def set_fake_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class FakeAws:
-    """In-memory AWS client: S3 over ``objects``, every other operation from ``replies``.
+    """In-memory AWS client: S3 over ``objects``, the rest from ``replies``.
 
-    An S3 call with a missing or unknown argument is a ``TypeError``, as in boto3. ``objects`` is
-    one ``bucket``, the one the first S3 call names unless a test sets it: a call that names (or
-    copies from) another fails the test. A listing is one page unless ``page_size`` is set.
+    An S3 call with a missing or unknown argument is a ``TypeError``, as in
+    boto3. ``objects`` is one ``bucket``, the one the first S3 call names unless
+    a test sets it: a call that names (or copies from) another fails the test. A
+    listing is one page unless ``page_size`` is set.
 
-    ``calls`` holds every ``(operation, kwargs)`` in order (a refused put is not a call), and
-    ``sent(operation)`` the kwargs of one operation. A reply is a value, an exception to raise
-    or a function of the kwargs; an operation without one answers ``default(operation,
-    **kwargs)``, or is an ``AttributeError`` when there is no default. ``append_only`` makes a
-    write to an existing key fail the test, and ``etags`` overrides an object's ETag.
+    ``calls`` holds every ``(operation, kwargs)`` in order (a refused put is not
+    a call), and ``sent(operation)`` the kwargs of one operation. A reply is a
+    value, an exception to raise or a function of the kwargs; an operation
+    without one answers ``default(operation, **kwargs)``, or is an
+    ``AttributeError`` when there is no default. ``append_only`` makes a write
+    to an existing key fail the test, and ``etags`` overrides an object's ETag.
     """
 
     def __init__(
@@ -237,7 +245,8 @@ class FakeAws:
         keys = sorted(
             k for k in self.objects if k.startswith(kwargs.get("Prefix", ""))
         )
-        # The token is the index of the next page's first key, as an opaque string.
+        # The token is the index of the next page's first key, as an opaque
+        # string.
         start = int(kwargs.get("ContinuationToken", 0))
         stop = min(
             [len(keys)]
@@ -284,19 +293,26 @@ class FakeAws:
         assert op == "put_object"
         self._check("presign", Params)
         self.calls.append(("presign", Params))
-        # Mirror a SigV4 URL: the signed-headers list names If-None-Match only when the
-        # condition was passed, as boto3 does under signature_version="s3v4".
+        # Mirror a SigV4 URL: the signed-headers list names If-None-Match only
+        # when the condition was passed, as boto3 does under
+        # signature_version="s3v4".
         signed = "content-type%3Bhost" + (
             "%3Bif-none-match" if Params.get("IfNoneMatch") == "*" else ""
         )
-        return f"https://signed/{Params["Key"]}?ttl={ExpiresIn}&X-Amz-SignedHeaders={signed}"
+        return (
+            f"https://signed/{Params["Key"]}?ttl={ExpiresIn}"
+            f"&X-Amz-SignedHeaders={signed}"
+        )
 
 
 # ------------------------------------------------------------------ quizzes
 
 
 def make_quizzes(seed: int, model: str) -> dict[str, tuple[Numeric, ...]]:
-    """Two ``intens`` questions and one ``extens`` question: uneven, to test pooled slicing."""
+    """Two ``intens`` questions and one ``extens`` question.
+
+    The counts are uneven, to test pooled slicing.
+    """
     return {
         "intens": (
             Numeric(prompt=f"i1/{seed}/{model}", answer=1),
@@ -325,7 +341,10 @@ def stub_study() -> dict[str, Any]:
 def graded_marks(
     quiz: Sequence[Numeric], model: str, *, right: bool = True
 ) -> Marks:
-    """The marks of a model that answers every question of ``quiz`` correctly, or with "0"."""
+    """The marks of a model on ``quiz``.
+
+    The model answers every question of ``quiz`` correctly, or with "0".
+    """
     rows = (
         (q.prompt, q.answer, str(q.answer) if right else "0", int(right))
         for q in quiz
@@ -333,7 +352,7 @@ def graded_marks(
     return compliant_marks(model, rows)
 
 
-# ------------------------------------------------------------------ synthetic captures
+# ----------------------------------------------------------- synthetic captures
 
 #: A global layer without and one with a sink: the layers of ``CONFIG``.
 TWO_LAYERS = ((0, False), (0, True))
@@ -352,15 +371,18 @@ def summarize_rows(
     query_start,
     prompt_entropy_by_class=None,
 ) -> dict:
-    """The summary-mode definition, applied to per-row arrays ``[L, P, H(, 4)]`` in float64.
+    """The summary-mode definition, applied to per-row arrays in float64.
 
-    This is the reference the plugin's summary must match: the sums over the response rows of
-    the mass-mode per-row statistics, with ``prompt_entropy`` summed and counted where it is
-    defined (not NaN), the pad ratio (``whitespace_ratio``'s per-row quantity) summed and
-    counted where its baseline is positive, and the three chain-rule sums over the rows where
-    ``prompt_entropy`` is defined. Version 4: the same sums restricted to the answer rows (row
-    token class 4) and ``rows_answer``; with ``prompt_entropy_by_class`` (``[L, P, H, 3]``, NaN
-    where ``prompt_entropy`` is) also the class split, over all rows and over the answer rows.
+    This is the reference the plugin's summary must match: the sums over the
+    response rows of the mass-mode per-row statistics, with ``prompt_entropy``
+    summed and counted where it is defined (not NaN), the pad ratio
+    (``whitespace_ratio``'s per-row quantity) summed and counted where its
+    baseline is positive, and the three chain-rule sums over the rows where
+    ``prompt_entropy`` is defined. Version 4: the same sums restricted to the
+    answer rows (row token class 4) and ``rows_answer``; with
+    ``prompt_entropy_by_class`` (``[L, P, H, 3]``, NaN where ``prompt_entropy``
+    is) also the class split, over all rows and over the answer rows. The
+    per-row arrays are ``[L, P, H(, 4)]``.
     """
     mass, entropy, sink, pe = (
         np.asarray(a, np.float64) for a in (mass, entropy, sink, prompt_entropy)
@@ -426,15 +448,17 @@ def synthetic_capture(
     scale: float | tuple[float, ...] = 1.5,
     boost: float = 0.0,
 ) -> dict:
-    """One sequence's attention statistics from real softmax rows of 4 heads, as the plugin computes them.
+    """One sequence's attention statistics from real softmax rows of 4 heads.
 
-    ``layers`` holds ``(sliding window, has sink)`` per layer (window 0 = global). ``classes``
-    labels every token: 0 informative prompt token, 1 pad, 2 the last prompt token, 3 a
-    response token, 4 an answer token; the prompt ends at ``query_start``. ``scale`` is the
-    spread of the logits, one value or a cycle over heads, and ``boost`` favours response
-    keys. Returns the float16 mass-mode rows, the summary of the UNROUNDED rows (what the
-    plugin's summary mode stores) and ``summary_f16``, the summary of the float16 rows, which
-    holds the same numbers as a mass capture exactly.
+    They are computed as the plugin computes them. ``layers`` holds ``(sliding
+    window, has sink)`` per layer (window 0 = global). ``classes`` labels every
+    token: 0 informative prompt token, 1 pad, 2 the last prompt token, 3 a
+    response token, 4 an answer token; the prompt ends at ``query_start``.
+    ``scale`` is the spread of the logits, one value or a cycle over heads, and
+    ``boost`` favours response keys. Returns the float16 mass-mode rows, the
+    summary of the UNROUNDED rows (what the plugin's summary mode stores) and
+    ``summary_f16``, the summary of the float16 rows, which holds the same
+    numbers as a mass capture exactly.
     """
     rng = np.random.default_rng(seed)
     classes = np.asarray(classes, np.uint8)
@@ -503,11 +527,12 @@ def capture_npz(
     version: int = 4,
     summary: str = "summary",
 ) -> bytes:
-    """One rank's upload of ``cap`` in the plugin's layout: ``kind`` is "mass" or "summary".
+    """One rank's upload of ``cap`` in the plugin's layout.
 
-    ``summary`` picks the summary stored ("summary" or "summary_f16"). ``version`` is the summary
-    capture version: 4 (what the plugin writes) adds the class split and the answer sums, 3 is
-    the layout of the stored earlier captures.
+    ``kind`` is "mass" or "summary". ``summary`` picks the summary stored
+    ("summary" or "summary_f16"). ``version`` is the summary capture version: 4
+    (what the plugin writes) adds the class split and the answer sums, 3 is the
+    layout of the stored earlier captures.
     """
     n_layers, _, heads = cap["entropy"].shape
     local = slice(rank * (heads // tp), (rank + 1) * (heads // tp))
@@ -547,7 +572,10 @@ def npz_bytes(arrays: dict) -> bytes:
 
 
 def edit_npz(blob: bytes, **changes: Any) -> bytes:
-    """Rewrite one npz: each change is a new array, a callable of the old one, or None (drop)."""
+    """Rewrite one npz.
+
+    Each change is a new array, a callable of the old one, or None (drop).
+    """
     arrays = dict(np.load(io.BytesIO(blob)))
     for name, change in changes.items():
         if change is None:
@@ -562,7 +590,10 @@ def edit_npz(blob: bytes, **changes: Any) -> bytes:
 def job_capture(
     job: attention.Job, seed: int = 0, *, layers=TWO_LAYERS, **kw: Any
 ) -> dict:
-    """A synthetic capture of a planned job; the default layers fit ``CONFIG``."""
+    """A synthetic capture of a planned job.
+
+    The default layers fit ``CONFIG``.
+    """
     return synthetic_capture(
         seed,
         query_start=int(job.query_start),
@@ -632,7 +663,8 @@ def store_capture(
 ) -> None:
     """Store a job's per-rank objects as an earlier two-rank run would have.
 
-    ``corrupt(rank, blob)`` edits an npz before its meta is written; ``meta`` overrides meta fields.
+    ``corrupt(rank, blob)`` edits an npz before its meta is written; ``meta``
+    overrides meta fields.
     """
     cap = cap or job_capture(job)
     for rank in ranks:
@@ -696,30 +728,32 @@ def load_stored(s3: FakeAws, tp: int = 2) -> dict:
     )
 
 
-# ------------------------------------------------------------------ the capture instance
+# --------------------------------------------------------- the capture instance
 
 
 @dataclasses.dataclass(eq=False, repr=False)
 class CaptureBox:
-    """Fake EC2 provider: records the lifecycle calls; ``/attn`` uploads as the plugin does.
+    """Fake EC2 provider that records the lifecycle calls.
 
-    Provision and serve take only the arguments of the real provider. ``provisions`` holds the
-    (experiment tag, state file) of each provision, ``serve_kwargs`` each
-    serve's context and the capture settings that were set (an unset one is
-    ``None`` or ``False``), and ``shutdowns`` each shutdown's ``wait`` and the
-    SIGINT handler then in force.
+    ``/attn`` uploads as the plugin does. Provision and serve take only the
+    arguments of the real provider. ``provisions`` holds the (experiment tag,
+    state file) of each provision, ``serve_kwargs`` each serve's context and the
+    capture settings that were set (an unset one is ``None`` or ``False``), and
+    ``shutdowns`` each shutdown's ``wait`` and the SIGINT handler then in force.
 
-    Every upload goes through the minted URL and honours the condition that URL signed. In fill
-    mode (what the serve was told, or ``fill`` for a box used without a serve) a rank whose npz
-    existed keeps it and writes ``npz_put: "existing"`` with this run's own size; otherwise an
-    object that exists fails the rank, and its meta is not uploaded after a refused npz. The box
-    counts the tokens it was sent: ``classes`` of another length never arm the ranks.
-    A rank gates at ``gate_max_rel`` against the tolerance the serve was given (0.03 unless
-    set). Failures by job id: ``lost`` ranks neither upload nor report, ``gate_failures`` report
-    rank 0 not ok, ``bad_shape`` uploads miss a row, ``agent_errors`` never reach the ranks.
-    ``full_status`` is what ``attn_full_status`` answers, or raises; without it the call is an
-    error. ``provision_exc`` and ``attn_exc`` break their calls and ``shutdown_script`` lists
-    what each shutdown raises (None = nothing).
+    Every upload goes through the minted URL and honours the condition that URL
+    signed. In fill mode (what the serve was told, or ``fill`` for a box used
+    without a serve) a rank whose npz existed keeps it and writes
+    ``npz_put: "existing"`` with this run's own size; otherwise an object that
+    exists fails the rank, and its meta is not uploaded after a refused npz. The
+    box counts the tokens it was sent: ``classes`` of another length never arm
+    the ranks. A rank gates at ``gate_max_rel`` against the tolerance the serve
+    was given (0.03 unless set). Failures by job id: ``lost`` ranks neither
+    upload nor report, ``gate_failures`` report rank 0 not ok, ``bad_shape``
+    uploads miss a row, ``agent_errors`` never reach the ranks. ``full_status``
+    is what ``attn_full_status`` answers, or raises; without it the call is an
+    error. ``provision_exc`` and ``attn_exc`` break their calls and
+    ``shutdown_script`` lists what each shutdown raises (None = nothing).
     """
 
     s3: FakeAws
@@ -749,7 +783,10 @@ class CaptureBox:
 
     @property
     def sent(self) -> dict[str, dict]:
-        """Every job line sent to the box, by job id, in order; no job may be sent twice."""
+        """Every job line sent to the box, by job id, in order.
+
+        No job may be sent twice.
+        """
         lines = [line for batch in self.batches for line in batch["jobs"]]
         by_id = {line["job_id"]: line for line in lines}
         assert len(by_id) == len(lines), "a job was sent twice"
@@ -798,7 +835,10 @@ class CaptureBox:
         yield model
 
     def _put(self, url: str, body: bytes) -> int | str:
-        """The status of the plugin's ``_put``: 200, or for an object that exists 412 or its fill-mode answer."""
+        """The status of the plugin's ``_put``.
+
+        200, or for an object that exists 412 or its fill-mode answer.
+        """
         key, query = url.split("signed/", 1)[1].split("?", 1)
         condition = {"IfNoneMatch": "*"} if "if-none-match" in query else {}
         try:
@@ -883,7 +923,8 @@ class CaptureBox:
         results = {}
         for seed, line in enumerate(payload["jobs"]):
             jid, n_prompt = line["job_id"], len(line["prompt_token_ids"])
-            # The real box cannot see a wrong split of prompt and completion: refuse it here.
+            # The real box cannot see a wrong split of prompt and completion:
+            # refuse it here.
             assert (
                 line["query_start"] == n_prompt
             ), f"{jid}: query_start is not the prompt length {n_prompt}"
@@ -925,7 +966,7 @@ class CaptureBox:
             raise step
 
 
-# ------------------------------------------------------------------ tokenizer and chat templates
+# ------------------------------------------------- tokenizer and chat templates
 
 GEMMA_SPECIALS = (
     "<bos>",
@@ -935,13 +976,17 @@ GEMMA_SPECIALS = (
     "<|channel>",
     "<channel|>",
 )
-#: Renders the system message inside the system turn, after the thinking marker, as the real
-#: Gemma-4 template does.
+#: Renders the system message inside the system turn, after the thinking marker,
+#: as the real Gemma-4 template does.
 GEMMA_TEMPLATE = (
-    "{{ bos_token }}<|turn>system\n{% if enable_thinking %}<|think|>\n{% endif %}"
-    "{% for m in messages %}{% if m['role'] == 'system' %}{{ m['content'] | trim }}{% endif %}{% endfor %}"
-    "<turn|>\n{% for m in messages %}{% if m['role'] == 'user' %}<|turn>user\n{{ m['content'] | trim }}"
-    "<turn|>\n{% endif %}{% endfor %}{% if add_generation_prompt %}<|turn>model\n{% endif %}"
+    "{{ bos_token }}<|turn>system\n"
+    "{% if enable_thinking %}<|think|>\n{% endif %}"
+    "{% for m in messages %}{% if m['role'] == 'system' %}"
+    "{{ m['content'] | trim }}{% endif %}{% endfor %}"
+    "<turn|>\n{% for m in messages %}{% if m['role'] == 'user' %}"
+    "<|turn>user\n{{ m['content'] | trim }}"
+    "<turn|>\n{% endif %}{% endfor %}"
+    "{% if add_generation_prompt %}<|turn>model\n{% endif %}"
 )
 DS_SPECIALS = (
     "<｜begin▁of▁sentence｜>",
@@ -952,13 +997,15 @@ DS_SPECIALS = (
     "<｜end▁of▁sentence｜>",
 )
 DS_TEMPLATE = (
-    "{{ bos_token }}{% for m in messages %}<｜User｜>{{ m['content'] }}{% endfor %}"
-    "{% if add_generation_prompt %}<｜Assistant｜>{% if thinking %}<think>{% endif %}{% endif %}"
+    "{{ bos_token }}{% for m in messages %}"
+    "<｜User｜>{{ m['content'] }}{% endfor %}"
+    "{% if add_generation_prompt %}<｜Assistant｜>"
+    "{% if thinking %}<think>{% endif %}{% endif %}"
 )
 
 
 class CharTokenizer:
-    """Deterministic stub: each listed special string is one token, every other char one token."""
+    """Deterministic stub: one token per listed special string or other char."""
 
     def __init__(self, specials: tuple[str, ...] = GEMMA_SPECIALS) -> None:
         self.specials = tuple(sorted(specials, key=len, reverse=True))
@@ -984,7 +1031,7 @@ class CharTokenizer:
         return self.encode_ids(token)[0] if token in self.specials else None
 
 
-# ------------------------------------------------------------------ notebooks/ablations/attention_replay.py
+# -------------------------------------- notebooks/ablations/attention_replay.py
 
 S3_PREFIX = "bedrock-trio/attention"
 S3_URI = f"s3://bucket/{S3_PREFIX}"
@@ -995,7 +1042,10 @@ PAD = " \t" * 40  # an 80-character whitespace run, like the noise arm's pad
 
 @functools.cache
 def attention_replay() -> ModuleType:
-    """The replay driver, loaded once: every test file and helper shares this copy."""
+    """The replay driver, loaded once.
+
+    Every test file and helper shares this copy.
+    """
     module = load_by_path(
         "notebooks/ablations/attention_replay.py", "attention_replay_under_test"
     )
@@ -1017,7 +1067,8 @@ def chat_template(model: str = GEMMA) -> Any:
 def cached_checkpoint(model: str, monkeypatch: Any) -> tuple[Any, Any]:
     """The real tokenizer and chat template from the local Hugging Face cache.
 
-    Skips the test when the tokenizer is not cached; the template is then None when only it is missing.
+    Skips the test when the tokenizer is not cached; the template is then None
+    when only it is missing.
     """
     # Looked up before the setenv: the package loads its parts on first use, and
     # its constants module reads HF_HUB_OFFLINE then.
@@ -1043,7 +1094,10 @@ def cached_checkpoint(model: str, monkeypatch: Any) -> tuple[Any, Any]:
 
 
 def stubs() -> dict:
-    """The keyword arguments that keep the driver off the hub: tokenizer, template, config."""
+    """The keyword arguments that keep the driver off the hub.
+
+    They are the tokenizer, template and config.
+    """
     toks = {
         m: CharTokenizer(DS_SPECIALS if m == DSV31 else GEMMA_SPECIALS)
         for m in (GEMMA, NEMO, DSV31)
@@ -1117,7 +1171,10 @@ def audit(
     factory: Callable[[], FakeAws] | None = None,
     **kw: Any,
 ) -> dict:
-    """``audit_captures`` of two-rank Gemma captures with ``layers`` layers of 4 heads."""
+    """``audit_captures`` of two-rank Gemma captures.
+
+    The captures have ``layers`` layers of 4 heads.
+    """
     return attention_replay().audit_captures(
         factory or (lambda: s3),
         "b",
@@ -1140,7 +1197,10 @@ def write_run(
     seed: int = 0,
     reasoning: str | None = "r",
 ) -> Path:
-    """Write one stored induction run; a mark is a query or ``(query, reasoning, response)``."""
+    """Write one stored induction run.
+
+    A mark is a query or ``(query, reasoning, response)``.
+    """
     rows = [(m, reasoning, "1") if isinstance(m, str) else m for m in marks]
     path = root / "induction" / model / f"seed={seed}" / f"{arm}--{stamp}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1155,8 +1215,11 @@ def read_mirrored(
     *,
     summary: str = "summary",
 ) -> dict:
-    """Write captures ``(capture, kind, summary version)`` as marks 0, 1, ... of one verified run of a
-    local mirror, and return what ``read_captures`` makes of that ``intens`` arm.
+    """Write captures to a local mirror and read them back.
+
+    The captures ``(capture, kind, summary version)`` are written as marks 0, 1,
+    ... of one verified run of the mirror. Returns what ``read_captures`` makes
+    of that ``intens`` arm.
     """
     run_dir = root / "induction" / GEMMA / "seed=0" / f"intens--{STAMP_A}"
     run_dir.mkdir(parents=True)
@@ -1178,7 +1241,10 @@ def read_mirrored(
 
 
 def write_results(root: Path, model: str = GEMMA) -> None:
-    """Three marks in two arms, plus a later ``intens`` run that must be ignored: the earliest wins."""
+    """Three marks in two arms, plus a later ``intens`` run.
+
+    The later run must be ignored: the earliest wins.
+    """
     write_run(root, "intens", ["ab", "abcd"], model=model)
     write_run(root, "intens", ["zzzzzzzz"], model=model, stamp=STAMP_B)
     write_run(
@@ -1186,12 +1252,15 @@ def write_results(root: Path, model: str = GEMMA) -> None:
     )
 
 
-# ------------------------------------------------------------------ deduction (Horn) cells
+# ------------------------------------------------------- deduction (Horn) cells
 
 HORN_SYSTEM = "You are a careful prover. Answer in the format."
 HORN_PROMPTS = {
     "lem": "Facts: a(x).\nRules: b(x) from a(x).\nGoal: b(x).\n",
-    "pad": "Facts: a(x).\nRules: b(x) from a(x).\nLorem ipsum dolor sit amet.\nGoal: b(x).\n",
+    "pad": (
+        "Facts: a(x).\nRules: b(x) from a(x).\nLorem ipsum dolor sit "
+        "amet.\nGoal: b(x).\n"
+    ),
 }
 
 
@@ -1211,7 +1280,10 @@ def write_rung(root: Path) -> Path:
 def horn_row(
     seed: int, arm: str, rep: int = 0, *, prompt: str | None = None, **over: Any
 ) -> dict:
-    """One successful cell; ``prompt`` defaults to the text ``write_rung`` writes."""
+    """One successful cell.
+
+    ``prompt`` defaults to the text ``write_rung`` writes.
+    """
     prompt = prompt or HORN_PROMPTS[arm] + f"Seed {seed}.\n"
     return {
         "model": "google.gemma-4-31b",
@@ -1235,7 +1307,10 @@ def horn_row(
 
 
 def write_rows(path: Path, rows: Sequence[dict], *, torn: str = "") -> Path:
-    """Write a rows file; ``torn`` is a last line without its newline (a writer cut off mid-row)."""
+    """Write a rows file.
+
+    ``torn`` is a last line without its newline (a writer cut off mid-row).
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "".join(json.dumps(r) + "\n" for r in rows) + torn, encoding="utf-8"
@@ -1244,7 +1319,10 @@ def write_rows(path: Path, rows: Sequence[dict], *, torn: str = "") -> Path:
 
 
 def horn_plan(horn: dict, **kw: Any) -> Any:
-    """Plan the deduction cells; ``horn`` holds the ``study``, ``horn_rows`` and ``rungs_dir`` arguments."""
+    """Plan the deduction cells.
+
+    ``horn`` holds the ``study``, ``horn_rows`` and ``rungs_dir`` arguments.
+    """
     return attention_replay().plan_replay(
         models=[GEMMA], s3_uri=S3_URI, **horn, **stubs(), **kw
     )[GEMMA]
@@ -1258,9 +1336,13 @@ def horn_replay(
     monkeypatch: Any,
     **kw: Any,
 ) -> Any:
-    """``replay`` of the deduction cells, with the state files under ``tmp_path``."""
+    """``replay`` of the deduction cells.
+
+    The state files are under ``tmp_path``.
+    """
     monkeypatch.setattr(attention_replay(), "STATE_DIR", tmp_path / "state")
-    # The resume check expects every rank of the plan's tp (derived from the real specs
-    # before any box exists); align it with the fake box's tp so a complete job is complete.
+    # The resume check expects every rank of the plan's tp (derived from the
+    # real specs before any box exists); align it with the fake box's tp so a
+    # complete job is complete.
     monkeypatch.setattr(specs, "derive_tp", lambda *a, **k: box.tp)
     return replay(Path("unused"), box, s3, **horn, **kw)

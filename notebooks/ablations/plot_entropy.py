@@ -1,20 +1,25 @@
-"""Plot the mean prompt entropy per model, study and condition with 95% intervals.
+"""Plot the mean prompt entropy per model, study and condition.
+
+The means are plotted with 95% intervals.
 
 Usage::
 
     python notebooks/ablations/plot_entropy.py  # plot from the stored intervals
-    python notebooks/ablations/plot_entropy.py notebooks/ablations/configs/plot_entropy.yaml recompute
+    python notebooks/ablations/plot_entropy.py \\
+        notebooks/ablations/configs/plot_entropy.yaml recompute
 
-The second run (``recompute: true``) first reads the local mirror of the attention captures
-(``results/attention-v2``, see ``attention_replay.pull_captures``), bootstraps the
-intervals with ``attention_replay.entropy_ci`` and writes
-``results/attention_ci--<model>.json``. Without it the figure is drawn from those files.
-The figure goes to ``figures/entropy_ci.pdf`` and ``figures/entropy_ci.png``.
+The second run (``recompute: true``) first reads the local mirror of the
+attention captures (``results/attention-v2``, see
+``attention_replay.pull_captures``), bootstraps the intervals with
+``attention_replay.entropy_ci`` and writes
+``results/attention_ci--<model>.json``. Without it the figure is drawn from
+those files. The figure goes to ``figures/entropy_ci.pdf`` and
+``figures/entropy_ci.png``.
 
-Each panel is one model and one study, induction in the first row. A bar is the mean,
-over responses, of the Shannon entropy (nats) of a response token's attention on the
-input prompt; the error bar and the bracket in the label are the 95% bootstrap interval
-that resamples seeds. Gemma 4 31B is shown over its
+Each panel is one model and one study, induction in the first row. A bar is the
+mean, over responses, of the Shannon entropy (nats) of a response token's
+attention on the input prompt; the error bar and the bracket in the label are
+the 95% bootstrap interval that resamples seeds. Gemma 4 31B is shown over its
 global-attention layers and the other models over all attention layers.
 """
 
@@ -45,7 +50,8 @@ CONDITIONS: tuple[tuple[str, str, str], ...] = (
     ("high density\n+ related", "related_intens", "tjunk"),
     ("low density", "extens", "both"),
 )
-#: Study key in the interval files, row title and index of its arm in ``CONDITIONS``.
+#: Study key in the interval files, row title and index of its arm in
+#: ``CONDITIONS``.
 STUDIES: tuple[tuple[str, str, int], ...] = (
     ("induction", "Induction", 1),
     ("horn", "Deduction", 2),
@@ -61,13 +67,14 @@ class PlotRun(RunModel):
 
 
 def recompute(models: tuple[tuple[str, str, str], ...] = MODELS) -> None:
-    """Bootstrap intervals from the capture mirror and write one JSON file per model.
+    """Bootstrap intervals from the capture mirror and write them as JSON.
 
-    Reads results/attention-v2 via attention_replay.read_entropy_table and writes
+    Writes one JSON file per model. Reads results/attention-v2 via
+    attention_replay.read_entropy_table and writes
     results/attention_ci--<model>.json. Requires the cached model configuration.
     """
-    # Late on purpose: plotting from the stored intervals must not load the replay driver,
-    # which brings in the Bedrock and GPU-serving modules.
+    # Late on purpose: plotting from the stored intervals must not load the
+    # replay driver, which brings in the Bedrock and GPU-serving modules.
     import attention_replay as ar  # pylint: disable=import-outside-toplevel
 
     for key, _, layers in models:
@@ -104,7 +111,10 @@ def load_intervals(key: str) -> dict[str, dict[str, float]]:
 
 
 def plot(out_dir: Path = FIGURES_DIR) -> list[Path]:
-    """Draw entropy_ci.pdf and entropy_ci.png under out_dir and return their paths."""
+    """Draw entropy_ci.pdf and entropy_ci.png under out_dir.
+
+    Return their paths.
+    """
     use_agg()
     intervals = [load_intervals(key) for key, _, _ in MODELS]
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -125,14 +135,20 @@ def plot(out_dir: Path = FIGURES_DIR) -> list[Path]:
             ]
             for study, _, arm_index in STUDIES
         ],
-        title="Mean prompt entropy of response tokens (label: mean [95% bootstrap interval])",
+        title=(
+            "Mean prompt entropy of response tokens "
+            "(label: mean [95% bootstrap interval])"
+        ),
         out=out_dir,
         stem="entropy_ci",
     )
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Run the plot that ``[<config.yaml> [<run-name>]]`` describes and return the exit status."""
+    """Run the plot that the arguments describe and return the exit status.
+
+    The arguments are ``[<config.yaml> [<run-name>]]``.
+    """
     if run_from_argv(PlotRun, argv).recompute:
         recompute()
     for path in plot():

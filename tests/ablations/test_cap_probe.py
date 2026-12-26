@@ -1,4 +1,7 @@
-"""Offline tests for ``notebooks/ablations/cap_probe.py``: the mantle stub and a fake Converse client."""
+"""Offline tests for ``notebooks/ablations/cap_probe.py``.
+
+They use the mantle stub and a fake Converse client.
+"""
 
 import json
 import os
@@ -21,7 +24,10 @@ from tests.fakes import FakeAws
 
 @pytest.fixture(name="probe")
 def fixture_probe(mantle, tmp_path, monkeypatch):
-    """The script on the suite's ``bedrock_trio``, writing under ``tmp_path``."""
+    """The script on the suite's ``bedrock_trio``.
+
+    It writes under ``tmp_path``.
+    """
     del mantle  # Unused: requested to point every mantle URL at the stub.
     monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
     monkeypatch.setattr(bt, "horn_m", lambda _key: 2)
@@ -44,7 +50,10 @@ def fixture_probe(mantle, tmp_path, monkeypatch):
 
 @pytest.fixture(name="argv")
 def fixture_argv(tmp_path):
-    """The command line of a run file whose one entry is a probe; JSON is YAML."""
+    """The command line of a run file whose one entry is a probe.
+
+    JSON is YAML.
+    """
 
     def write(transport, region, arm="tjunk", **extra):
         keys = {
@@ -63,14 +72,15 @@ def fixture_argv(tmp_path):
     return write
 
 
-def test_the_mantle_probe_reports_a_completion_over_the_card_cap_pushes_it_and_resumes(
+def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
     probe, argv, mantle, fake_s3, tmp_path, capsys
 ):
     assert (
         probe.main(argv("mantle", "us-east-1", render_only=True)) == 0
         and mantle.requests == []
     )
-    # The digest check reads the four paper arms, so they are rendered beside the probe's.
+    # The digest check reads the four paper arms, so they are rendered beside
+    # the probe's.
     arms = {
         p.name
         for p in (tmp_path / "rungs" / "m2" / "s0100").iterdir()
@@ -99,7 +109,8 @@ def test_the_mantle_probe_reports_a_completion_over_the_card_cap_pushes_it_and_r
     out = tmp_path / "cap_probe" / f"{label}.jsonl"
     (key,) = fake_s3.objects
     assert re.fullmatch(
-        rf"bedrock-trio/probes/cap-probe--{re.escape(label)}--\d{{8}}T\d{{6}}\.\d{{6}}Z\.jsonl",
+        rf"bedrock-trio/probes/cap-probe--{re.escape(label)}--"
+        r"\d{8}T\d{6}\.\d{6}Z\.jsonl",
         key,
     )
     assert fake_s3.objects[key] == out.read_bytes()

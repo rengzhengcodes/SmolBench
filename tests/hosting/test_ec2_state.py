@@ -1,4 +1,7 @@
-"""The EC2 state file: it holds an API key and a control token, and names the box to terminate."""
+"""The EC2 state file.
+
+It holds an API key and a control token, and names the box to terminate.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -62,7 +65,8 @@ def test_the_state_file_is_read_from_the_environment_at_call_time(
     for name in ("a.json", "b.json"):
         monkeypatch.setenv("EC2_STATE_FILE", str(tmp_path / name))
         assert ec2.state_path() == tmp_path / name
-    # The default is the repository's own file, wherever the caller's working directory is.
+    # The default is the repository's own file, wherever the caller's
+    # working directory is.
     monkeypatch.delenv("EC2_STATE_FILE")
     monkeypatch.chdir(tmp_path)
     assert (
@@ -91,7 +95,8 @@ def test_missing_or_corrupt_state_degrades_to_none(state_file):
 def test_clear_state_is_ownership_scoped(
     state_file, saved_id, clear_arg, survives
 ):
-    del state_file  # Unused: requested so that EC2_STATE_FILE names a temporary file.
+    # Unused: requested so that EC2_STATE_FILE names a temporary file.
+    del state_file
     ec2._save_state({"instance_id": saved_id})
     assert ec2._require_state() == {"instance_id": saved_id}
     ec2._clear_state(clear_arg)

@@ -82,7 +82,8 @@ def test_theory_invariants(seed):
             tree[0].depth,
         ) == (lm.head, 0)
         assert lm.head in closure(tree, set(lm.body))
-    # the chain alone proves the goal, and an alternative gives it a second route
+    # the chain alone proves the goal, and an alternative gives it a second
+    # route
     assert th.goal in closure(th.lemmas()[: th.m], set(th.facts))
     assert any(lm.role == "open" and lm.head == th.goal for lm in th.library)
 
@@ -122,7 +123,10 @@ def test_a_rung_with_a_fractional_alternative_count_is_refused():
     "seed,height,n_extra", [(0, 2, 8), (1, 2, 8), (2, 3, 6), (11, 2, 40)]
 )
 def test_every_arm_certifies_and_matches_both(seed, height, n_extra, tok):
-    """Every arm keeps the lemma route, ``both``'s lines and (``rep`` aside) its tokens and lemma positions."""
+    """Every arm keeps the lemma route and ``both``'s lines.
+
+    Every arm (``rep`` aside) also keeps ``both``'s tokens and lemma positions.
+    """
     th = generate(seed, m=4, height=height, n_extra=n_extra)
     lem, both = render(th, "lem", tok), render(th, "both", tok)
     slots = len(th.tree_keys())
@@ -166,7 +170,10 @@ def test_every_arm_certifies_and_matches_both(seed, height, n_extra, tok):
 
 
 def test_renamed_arms_cut_one_end_each(tok):
-    """disc renames the leaves, fwd the root head, tjunk both; the root rule's body stays."""
+    """disc renames the leaves, fwd the root head, tjunk both.
+
+    The root rule's body stays.
+    """
     th = generate(4, m=3, height=2, n_extra=5)
     shown = {arm: render(th, arm, tok) for arm in ("disc", "fwd", "tjunk")}
     roots = {
@@ -197,13 +204,17 @@ def test_renamed_arms_cut_one_end_each(tok):
         "fwd": {lm.index for lm in th.library},
         "tjunk": set(),
     }
-    # a step through a disc root rule fails on its underived premises and counts as entering a tree
+    # a step through a disc root rule fails on its underived premises and counts
+    # as entering a tree
     v = verify(th, shown["disc"], _step(roots["disc"][1], th.constant))
     assert "premise not derived" in v.reason and v.route == "long"
 
 
 def test_rep_and_marked_lemma_text(tok):
-    """rep repeats each lemma in its tree slots; marked-lemma only tags both's lemma lines."""
+    """rep repeats each lemma in its tree slots.
+
+    marked-lemma only tags both's lemma lines.
+    """
     th = generate(6, m=3, height=2, n_extra=4)
     library = (
         render(th, "rep", tok)
@@ -313,7 +324,10 @@ def test_from_json_loads_recorded_theories_and_rejects_retired_setups():
 
 
 def test_parse_tolerates_fences_numbering_and_prose():
-    text = "Let me think.\n```\n1. derive a(c) from b(c), d(c)\nStep 2: derive e(c) from a(c) by R5.\n```\n"
+    text = (
+        "Let me think.\n```\n1. derive a(c) from b(c), d(c)\n"
+        "Step 2: derive e(c) from a(c) by R5.\n```\n"
+    )
     steps, gave_up, ignored = parse(text)
     assert [s.head for s in steps] == ["a(c)", "e(c)"]
     assert [s.body for s in steps] == [("b(c)", "d(c)"), ("a(c)",)]
@@ -335,7 +349,10 @@ def test_parse_tolerates_fences_numbering_and_prose():
 
 
 def test_fwd_trees_fire_but_reach_nothing(tok):
-    """A fwd tree is followable to its root, a dead end: the goal still needs the lemma route."""
+    """A fwd tree is followable to its root, a dead end.
+
+    The goal still needs the lemma route.
+    """
     th = generate(5, m=3, height=2, n_extra=4)
     r = render(th, "fwd", tok)
     link = 1  # the first chain lemma's body atoms are facts

@@ -1,4 +1,7 @@
-"""Labelling the added lines of a deduction (Horn) prompt as class 1, offline."""
+"""Labelling the added lines of a deduction (Horn) prompt as class 1.
+
+The tests run offline.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -81,10 +84,12 @@ def _rebuild(
 
 
 def _check_classes(tok, query: str, spans, labelled, default) -> int:
-    """Check class 1 against a character mask of the added lines, independently of the mapping code.
+    """Check class 1 against a character mask of the added lines.
 
-    A token is class 1 exactly when all its characters are added; every other token keeps the
-    class it has in ``default``, the rebuild without labels. Returns the class-1 count.
+    The check is made independently of the mapping code. A token is class 1
+    exactly when all its characters are added; every other token keeps the class
+    it has in ``default``, the rebuild without labels. Returns the class-1
+    count.
     """
     text, body = (
         labelled.prompt_text,
@@ -115,7 +120,10 @@ def _check_classes(tok, query: str, spans, labelled, default) -> int:
 
 
 class WordTokenizer(CharTokenizer):
-    """A word glued to the newline BEFORE it is one token, so such tokens straddle line edges."""
+    """A word glued to the newline BEFORE it is one token.
+
+    So such tokens straddle line edges.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -125,9 +133,10 @@ class WordTokenizer(CharTokenizer):
 
 
 class SplitConjunctionTokenizer(CharTokenizer):
-    """`` ∧`` becomes two tokens with OVERLAPPING offsets, ``(i, i + 2)`` and ``(i + 1, i + 2)``.
+    """`` ∧`` becomes two tokens with OVERLAPPING offsets.
 
-    Real byte-level tokenizers split U+2227 this way.
+    The offsets are ``(i, i + 2)`` and ``(i + 1, i + 2)``. Real byte-level
+    tokenizers split U+2227 this way.
     """
 
     def encode_offsets(self, text):
@@ -195,7 +204,8 @@ def test_one_span_in_pad_spans_equals_pad_span_and_bad_spans_are_refused() -> (
         range(8), [0, 0], _decode(pieces), pad_spans=spans
     )
     assert classes == [0, 1, 1, 0, 1, 1, 1, 0, 3, 3]
-    # A token that crosses from a span into text outside every span is not class 1; no span labels nothing.
+    # A token that crosses from a span into text outside every span is not
+    # class 1; no span labels nothing.
     assert attention.token_classes(
         range(3), [], _decode(["ab", "cd", "ef"]), pad_spans=[(0, 3)]
     ) == [1, 0, 0]
@@ -215,9 +225,7 @@ def test_one_span_in_pad_spans_equals_pad_span_and_bad_spans_are_refused() -> (
             attention.token_classes([0], [], _decode(["ab"]), pad_spans=spans)
 
 
-def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_are_refused() -> (
-    None
-):
+def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_refused():
     kw = {"template": chat_template(DSV31), "fmt": ar.REASONING_FORMATS[DSV31]}
     tok = CharTokenizer(
         DS_SPECIALS + ("cd",)
@@ -228,7 +236,8 @@ def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_are_refused()
     assert r.classes.count(1) == 1 and any(
         "1 straddle" in note for note in r.notes
     ), r.notes
-    # Overlapping offsets: the single-span mapping needs the query's tokens to tile it, the other does not.
+    # Overlapping offsets: the single-span mapping needs the query's
+    # tokens to tile it, the other does not.
     query = "Facts\nlem(x) ∧ a(x)\nadd(x) ∧ b(x)\nlem2(x)\nadd2 ∧ c\nGoal\n"
     spans = [
         (query.index(line), query.index(line) + len(line))
@@ -291,7 +300,8 @@ def test_the_added_lines_are_the_tree_slots_and_the_same_in_every_padded_arm(
         ] == lemmas
     if (rung, seed) == ("m64", 100):
         assert sum(slots) == 1614 - 462 == 1152
-    # The pad arm's added lines are exactly its lorem-ipsum lines; both's are the real tree rules.
+    # The pad arm's added lines are exactly its lorem-ipsum lines; both's are
+    # the real tree rules.
     lorem = set(horn_render._LOREM)
     assert slots == [set(line.split()) <= lorem for line, _ in found["pad"]]
     theory = Theory.from_json(
@@ -332,7 +342,9 @@ def test_the_real_prompts_label_exactly_the_added_lines(
             make_tokenizer is CharTokenizer
         ):  # every added character, spaces and newlines included
             assert straddling == 0 and n == sum(hi - lo for lo, hi in spans)
-        else:  # "\n<word>" tokens cross from a lemma line into an added one and back
+        else:
+            # "\n<word>" tokens cross from a lemma line into an added one and
+            # back
             assert (straddling > 0) == (arm != "lem")
         assert (n == 0) == (arm == "lem")
 
@@ -353,7 +365,8 @@ def test_the_real_tokenizers_label_exactly_the_added_lines(
         )
         counts[arm] = _check_classes(tok, query, spans, labelled, default)
     assert counts["lem"] == 0 and min(counts[arm] for arm in ARMS[1:]) > 0
-    # The renamed tree rules are token-matched to the real ones, so the two counts are close.
+    # The renamed tree rules are token-matched to the real ones, so the two
+    # counts are close.
     assert abs(counts["tjunk"] - counts["both"]) <= 0.02 * counts["both"]
 
 
@@ -422,7 +435,10 @@ def test_the_labels_change_only_the_added_lines_and_the_plan_counts_them(
 
 
 def _expected_job(cap: dict, kind: str) -> tuple:
-    """Mass by class and pooled pad ratio over all layers, then over the global ones, by definition."""
+    """Mass by class and pooled pad ratio, by definition.
+
+    Both are taken over all layers, then over the global ones.
+    """
     if kind == "mass":
         layer_mass = (
             cap["mass"].astype(np.float64).mean(axis=(1, 2))
@@ -504,7 +520,8 @@ def test_the_reader_reports_mass_by_class_and_per_job_ratios_for_horn_arms(
     # An arm without class-1 tokens: zero pad mass, undefined ratios.
     assert lem["mass_mean"][1] == 0 == lem["pad_tokens_mean"]
     assert np.isnan(lem["ratio_mean"]) and np.isnan(lem["ratio_per_job"][0])
-    # Without the window array every layer counts as global for mass and ratio, and none for entropy.
+    # Without the window array every layer counts as global for mass and
+    # ratio, and none for entropy.
     pad = read(tmp_path / "b", sliding_window=None)["pad"]
     np.testing.assert_array_equal(pad["mass_global_mean"], pad["mass_mean"])
     np.testing.assert_array_equal(
@@ -615,7 +632,8 @@ def test_every_manifest_of_a_labelled_run_records_the_flag(
         "label_added_lines" not in json.loads(s3b.objects[k])
         for k in plain.manifests
     )
-    # The post-hoc audit of the labelled captures passes, and its manifests carry the flag too.
+    # The post-hoc audit of the labelled captures passes, and its manifests
+    # carry the flag too.
     s3.objects = {k: v for k, v in s3.objects.items() if "manifest--" not in k}
     audit = audit_existing(Path("unused"), s3, **horn, label_added_lines=True)
     assert len(audit.verified) == 2 and not audit.audit_failures
@@ -623,11 +641,13 @@ def test_every_manifest_of_a_labelled_run_records_the_flag(
         json.loads(s3.objects[k])["label_added_lines"] is True
         for k in audit.manifests
     )
-    # Audited against the default classes, the labelled pad capture does not match.
+    # Audited against the default classes, the labelled pad capture does not
+    # match.
     s3.objects = {k: v for k, v in s3.objects.items() if "manifest--" not in k}
     mismatch = audit_existing(Path("unused"), s3, **horn)
     assert list(mismatch.audit_failures) == ["horn.m20.pad.s100.rep0"]
-    # A padded arm whose added lines label no token is a plan error, never planned unlabelled.
+    # A padded arm whose added lines label no token is a plan error, never
+    # planned unlabelled.
     with monkeypatch.context() as patch:
         patch.setattr(ar, "_horn_added_line_spans", lambda *_args: [])
         plan = horn_plan(horn, label_added_lines=True)
@@ -636,7 +656,8 @@ def test_every_manifest_of_a_labelled_run_records_the_flag(
         and len(plan.errors) == 1
         and "no class-1 token" in plan.errors[0]
     )
-    # Without theory.json no cell can be labelled; the default plan does not read it at all.
+    # Without theory.json no cell can be labelled; the default plan does not
+    # read it at all.
     (rungs / "m20" / "s0100" / "theory.json").unlink()
     plan = horn_plan(horn, label_added_lines=True)
     assert (

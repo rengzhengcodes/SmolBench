@@ -1,4 +1,7 @@
-"""The shared bucket template: clients, error codes and the access-failure rule, offline."""
+"""The shared bucket template, offline.
+
+Clients, error codes and the access-failure rule.
+"""
 
 import pytest
 from botocore import UNSIGNED
@@ -11,7 +14,10 @@ from tests.fakes import FakeAws, client_error, raiser, set_fake_key
 
 @pytest.fixture(name="fake_key")
 def fixture_fake_key(monkeypatch):
-    """Credentials that let boto3 build a client without a lookup; they reach nothing."""
+    """Credentials that let boto3 build a client without a lookup.
+
+    They reach nothing.
+    """
     set_fake_key(monkeypatch)
 
 
@@ -45,7 +51,7 @@ def test_the_clients_are_built_for_their_region(fake_key):
 
 
 def test_error_code_degrades_instead_of_raising():
-    """It runs inside except blocks, where a new exception would mask the AWS error."""
+    """It runs inside except blocks, where a raise would mask the AWS error."""
     assert (
         s3.error_code(client_error("EntityAlreadyExists"))
         == "EntityAlreadyExists"

@@ -1,8 +1,9 @@
 """Tokenize prompts for model-specific length controls.
 
-Whitespace padding isolates length without adding content because character matching over-pads
-(measured 1.62x the target at the production config). Failed tokenizer loads raise because
-fallback counts would break byte-for-byte regeneration.
+Whitespace padding isolates length without adding content because character
+matching over-pads (measured 1.62x the target at the production config). Failed
+tokenizer loads raise because fallback counts would break byte-for-byte
+regeneration.
 """
 
 import functools
@@ -15,7 +16,10 @@ from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
 
 class Tokenizer(Protocol):
-    """Structural interface so the offline suite can substitute a deterministic stub."""
+    """Structural interface of a tokenizer.
+
+    It is structural so the offline suite can substitute a deterministic stub.
+    """
 
     #: Human-readable identity for logs and errors.
     name: str
@@ -65,12 +69,11 @@ class HFTokenizer:
         """
         try:
             # Late, so that importing this module loads neither heavy package.
-            from huggingface_hub import (  # pylint: disable=import-outside-toplevel
-                hf_hub_download,
-            )
-            from tokenizers import (  # pylint: disable=import-outside-toplevel
-                Tokenizer as HFTokenizerImpl,
-            )
+            # pylint: disable-next=import-outside-toplevel
+            from huggingface_hub import hf_hub_download
+
+            # pylint: disable-next=import-outside-toplevel
+            from tokenizers import Tokenizer as HFTokenizerImpl
         except ImportError as exc:  # pragma: no cover -- both are core deps
             raise ImportError(
                 "HFTokenizer needs `huggingface_hub` and `tokenizers` "
@@ -116,11 +119,11 @@ class HFTokenizer:
         return list(self._tokenizer.encode(text, add_special_tokens=False).ids)
 
     def encode_offsets(self, text: str) -> "list[tuple[int, int]]":
-        """Return each token's character span in ``text``, adding no special tokens.
+        """Return each token's character span in ``text``.
 
-        Offsets are character (not byte) positions into ``text``, so a token
-        that covers only part of a multi-byte character still has a well-defined
-        span; decoding such a token alone would not.
+        Adds no special tokens. Offsets are character (not byte) positions into
+        ``text``, so a token that covers only part of a multi-byte character
+        still has a well-defined span; decoding such a token alone would not.
 
         Returns:
             One ``(start, end)`` pair per id of ``encode_ids(text)``, in the
@@ -288,7 +291,8 @@ def token_matched_noise_prompt(
         unit if unit is not None else choose_whitespace_unit(tokenizer)
     )
 
-    # Re-measure each estimate and bracket it to prevent merge-driven oscillation.
+    # Re-measure each estimate and bracket it to prevent merge-driven
+    # oscillation.
     n: int = target_tokens - base_tokens
     lo: int = 0  # f(0) = base_tokens < target_tokens, per the guard above
     hi: Optional[int] = None

@@ -1,4 +1,7 @@
-"""Offline tests of the driver ``notebooks/ablations/run_attention.py``, run against the shared fakes."""
+"""Offline tests of the driver ``notebooks/ablations/run_attention.py``.
+
+They run against the shared fakes.
+"""
 
 import functools
 import inspect
@@ -45,13 +48,17 @@ RAN = AssertionError("the capture path was reached")
 
 @pytest.fixture(name="cli")
 def fixture_cli(monkeypatch):
-    # The module shares ``ar`` with the fakes; ``snapshot_env`` stops its ``EC2_*`` defaults from leaking.
+    # The module shares ``ar`` with the fakes; ``snapshot_env`` stops its
+    # ``EC2_*`` defaults from leaking.
     monkeypatch.setitem(sys.modules, "attention_replay", ar)
     return load_by_path(CLI_PATH, "run_attention_under_test", snapshot_env=True)
 
 
 def _main(cli, tmp_path, *switches, **keys) -> int:
-    """Run a run file whose one entry holds ``keys``, for Gemma unless they name a model."""
+    """Run a run file whose one entry holds ``keys``.
+
+    The run is for Gemma unless they name a model.
+    """
     config = tmp_path / "config.yaml"  # JSON is YAML
     config.write_text(
         json.dumps({"runs": {"one": {"model": GEMMA} | keys}}, default=str)
@@ -92,7 +99,10 @@ def _boxed(monkeypatch, cli, **box_kw) -> tuple[FakeAws, CaptureBox, dict]:
 
 
 def _record(monkeypatch, cli, name, report=None) -> dict:
-    """Replace ``cli.ar.<name>`` by a recorder that returns ``report`` and takes only what the real one takes."""
+    """Replace ``cli.ar.<name>`` by a recorder that returns ``report``.
+
+    The recorder takes only what the real one takes.
+    """
     seen, real = {}, getattr(ar, name)
 
     @functools.wraps(real)
@@ -114,7 +124,10 @@ def _root(tmp_path, model=GEMMA):
 
 
 def _horn(tmp_path, torn="") -> dict:
-    """The keys of a deduction run over eight cells whose rows sit at the default place."""
+    """The keys of a deduction run over eight cells.
+
+    The rows of the cells sit at the default place.
+    """
     write_rows(
         tmp_path / "results" / "horn" / f"{GEMMA}.jsonl",
         [
@@ -140,7 +153,8 @@ def _saved(tmp_path, kind="report", folder="results") -> list:
     "env, want",
     [
         ({}, ["s3://smolbench-model-cache-414266451290/hf", "us-west-2", 240]),
-        # What the caller exported wins; only the variable left unset takes the default.
+        # What the caller exported wins; only the variable left unset takes the
+        # default.
         (
             {
                 "EC2_S3_MODEL_CACHE": "s3://mine/cache",
@@ -153,11 +167,14 @@ def _saved(tmp_path, kind="report", folder="results") -> list:
 def test_the_provider_defaults_are_set_before_the_provider_is_imported(
     env, want
 ) -> None:
-    """The provider reads its environment on import, so only a fresh process shows the order.
+    """Only a fresh process shows the order.
 
-    Network and AWS calls raise there first: the module must import without touching either.
+    This is so because the provider reads its environment on import. Network
+    and AWS calls raise there first: the module must import without touching
+    either.
     """
-    script = textwrap.dedent(f"""
+    script = textwrap.dedent(
+        f"""
         import importlib.util, json, socket, sys
         sys.path[:0] = [{str(REPO_ROOT)!r}]
 
@@ -168,16 +185,21 @@ def test_the_provider_defaults_are_set_before_the_provider_is_imported(
         import botocore.client
         botocore.client.ClientCreator.create_client = refuse
         assert "smolbench.hosting.lifecycle" not in sys.modules
-        spec = importlib.util.spec_from_file_location("run_attention_probe", {str(CLI_PATH)!r})
+        spec = importlib.util.spec_from_file_location("run_attention_probe", """
+        f"""{str(CLI_PATH)!r})
         module = importlib.util.module_from_spec(spec)
         sys.modules["run_attention_probe"] = module
         spec.loader.exec_module(module)
-        assert not {{"boto3", "smolbench.hosting.lifecycle", "smolbench.serving.ec2"}} & set(sys.modules)
+        assert not {{"boto3", "smolbench.hosting.lifecycle","""
+        """ "smolbench.serving.ec2"} & set(sys.modules)
         from smolbench.serving import provider
-        cache = provider.model_cache_uri()  # the driver's own way to the lifecycle
+        cache = provider.model_cache_uri()  """
+        """# the driver's own way to the lifecycle
         from smolbench.hosting import lifecycle as ec2
-        print(json.dumps([cache, ec2.EC2_S3_CACHE_REGION, ec2.EC2_MAX_LIFETIME_MIN]))
-    """)
+        print(json.dumps([cache, ec2.EC2_S3_CACHE_REGION, """
+        """ec2.EC2_MAX_LIFETIME_MIN]))
+    """
+    )
     clean = {
         k: v
         for k, v in os.environ.items()
@@ -241,7 +263,8 @@ AUDIT = {"audit_only": True}
             True,
             {},
         ),  # the launch decision is a word of the command line, never a key
-        # Valid values in the wrong place: deduction keys in the induction study, serve keys in an audit.
+        # Valid values in the wrong place: deduction keys in the induction
+        # study, serve keys in an audit.
         ("horn_rows", "x.jsonl", {}),
         ("rungs_dir", "r", {}),
         ("arms", ["intens"], {}),
@@ -340,7 +363,8 @@ def test_without_approved_the_plan_is_printed_and_nothing_is_built(
         out.index("serve settings") :
     ]  # the defaults --approved would launch with
     assert "3600" in settings and "0.03" in settings
-    # The plan got what the run would: seeds, root, labels and the default destination.
+    # The plan got what the run would: seeds, root, labels and the default
+    # destination.
     want = {
         "args": (root, [GEMMA]),
         "seeds": [0, 1],
@@ -447,7 +471,7 @@ def test_an_approved_run_passes_every_key_and_names_its_report(
     assert path.name.startswith(f"attention_report--horn--{GEMMA}--")
 
 
-def test_an_approved_run_prints_and_saves_its_counts_and_maps_failures_to_exit_codes(
+def test_approved_run_prints_saves_its_counts_maps_failures_to_exit_codes(
     cli, tmp_path, monkeypatch, capsys
 ) -> None:
     s3, box, _ = _boxed(monkeypatch, cli)
@@ -465,8 +489,8 @@ def test_an_approved_run_prints_and_saves_its_counts_and_maps_failures_to_exit_c
     assert main("ok") == 0
     out = capsys.readouterr().out
     assert (
-        f"{GEMMA}: 3 verified, 0 failed, 0 failed the audit, 0 already stored, 0 partial, 2 manifests"
-        in out
+        f"{GEMMA}: 3 verified, 0 failed, 0 failed the audit, "
+        "0 already stored, 0 partial, 2 manifests" in out
     )
     assert (
         "arm intens: 0 over the" in out
@@ -587,7 +611,8 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
         == 3
     )
 
-    # Three captures under the default destination with no manifest: the audit never ran.
+    # Three captures under the default destination with no manifest: the audit
+    # never ran.
     jobs = [
         item.job for item in build_jobs(root, ar.parse_s3_uri(s3_uri)[1])[0]
     ]
@@ -597,8 +622,8 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
     assert _main(audit_cli, tmp_path, *switches, **keys) == 3
     out = capsys.readouterr().out
     assert (
-        f"{GEMMA}: 2 verified, 0 failed, 1 failed the audit, 0 already stored, 0 partial, 2 manifests"
-        in out
+        f"{GEMMA}: 2 verified, 0 failed, 1 failed the audit, "
+        "0 already stored, 0 partial, 2 manifests" in out
     )
     assert jobs[1].job_id in out
     # Defaults: every array, 8 workers, every seed, the notebook's destination.
@@ -767,7 +792,10 @@ def test_an_engine_death_is_printed_and_exits_3(
     report = ar.ReplayReport(
         GEMMA,
         failed={
-            "a": "engine died during this job: 'HTTP Error 500: Internal Server Error'"
+            "a": (
+                "engine died during this job: "
+                "'HTTP Error 500: Internal Server Error'"
+            )
         },
         not_sent=["b", "c"],
         engine_died="a: HTTP Error 500: Internal Server Error",

@@ -1,4 +1,7 @@
-"""Replicate results store: local tree, S3 append-only log, env resolution, sync_down."""
+"""Replicate results store.
+
+Local tree, S3 append-only log, env resolution, sync_down.
+"""
 
 import dataclasses
 import hashlib
@@ -96,7 +99,10 @@ def fixture_fake_repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 def test_local_layout_is_the_unchanged_analysis_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keyed by tag/info/seed only; model and run_ts do not appear, last write wins."""
+    """Keyed by tag/info/seed only; last write wins.
+
+    model and run_ts do not appear.
+    """
     store = LocalResultsStore(tmp_path)
     assert not store.exists(ADDR)
     store.dump_marks(RIGHT, ADDR, TS1)
@@ -140,7 +146,10 @@ def test_local_layout_is_the_unchanged_analysis_tree(
 
 
 def test_s3_log_is_append_only_and_earliest_wins(fake_s3: FakeAws) -> None:
-    """Pinned key scheme; a re-run adds a key; reads and list_seeds take the earliest."""
+    """A re-run adds a key; reads and list_seeds take the earliest.
+
+    Pinned key scheme.
+    """
     store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
     with pytest.raises(FileNotFoundError):
         store.load_marks(ADDR)
@@ -291,7 +300,10 @@ def test_sync_down_translates_and_guards(
     fake_s3: FakeAws,
     tmp_path: Path,
 ) -> None:
-    """model -> tag, into ``{prefix}{tag}_{info}/rep_{seed}.yaml``, earliest run only."""
+    """model -> tag, earliest run only.
+
+    The run goes into ``{prefix}{tag}_{info}/rep_{seed}.yaml``.
+    """
     del s3_env  # Unused: the fixture points the results store at S3.
     results = fake_repo / "notebooks/periodic/results"
     body, rerun = marks_to_yaml(RIGHT).encode(), marks_to_yaml(WRONG).encode()
@@ -384,7 +396,10 @@ def test_harness_runs_summarizes_and_syncs_down(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The store is the cached log store; a run logs only to S3; sync_down lands it."""
+    """The store is the cached log store; a run logs only to S3.
+
+    sync_down lands it.
+    """
     del s3_env  # Unused: the fixture points the results store at S3.
     evaluated: list[tuple[int, int]] = []
 
@@ -434,12 +449,12 @@ def test_harness_runs_summarizes_and_syncs_down(
     harness.summarize("stub-model")
     out = capsys.readouterr().out
     assert (
-        "decode/intens: 2/2 replicates -- correct=4 incorrect=0 invalid=0 acc=1.000"
-        in out
+        "decode/intens: 2/2 replicates -- "
+        "correct=4 incorrect=0 invalid=0 acc=1.000" in out
     )
     assert (
-        "decode/extens: 0/2 replicates -- correct=0 incorrect=0 invalid=0 acc=n/a"
-        in out
+        "decode/extens: 0/2 replicates -- "
+        "correct=0 incorrect=0 invalid=0 acc=n/a" in out
     )
     fake_s3.objects.clear()
     stamps = iter(
@@ -502,7 +517,10 @@ def test_superseded_runs_are_retired_and_markers_are_not_runs(
 def test_the_earliest_survivor_is_read_and_the_marker_names_one_run(
     fake_s3: FakeAws,
 ) -> None:
-    """Two writes inside one second are two runs, and a marker retires exactly one of them."""
+    """Two writes inside one second are two runs.
+
+    A marker retires exactly one of them.
+    """
     store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
     early, late = TS1.replace(microsecond=100_000), TS1.replace(
         microsecond=900_000
@@ -515,7 +533,10 @@ def test_the_earliest_survivor_is_read_and_the_marker_names_one_run(
     ]
     assert store.load_marks(ADDR) == RIGHT
     runs = dict(fake_s3.objects)
-    marker = "periodic_moe/stub-model/seed=1776/intens--20260810T193000.100000Z.superseded"
+    marker = (
+        "periodic_moe/stub-model/seed=1776/"
+        "intens--20260810T193000.100000Z.superseded"
+    )
     assert store.supersede(ADDR, format_run_ts(early), "re-collected") == marker
     body = json.loads(fake_s3.objects[marker])
     assert (
@@ -534,7 +555,10 @@ def test_the_earliest_survivor_is_read_and_the_marker_names_one_run(
 def test_an_info_name_may_hold_the_separator(
     s3_env: None, fake_repo: Path, fake_s3: FakeAws
 ) -> None:
-    """Every reader resolves ``intens--v2`` to its own earliest survivor, and ``intens`` to its own."""
+    """Every reader resolves an info name to its own earliest survivor.
+
+    ``intens--v2`` resolves to its own, and ``intens`` to its own.
+    """
     del s3_env  # Unused: the fixture points the results store at S3.
     del fake_s3  # Unused: the fixture replaces the S3 client with a fake.
     results = fake_repo / "notebooks/periodic_moe/results"
@@ -567,7 +591,11 @@ def test_all_four_readers_resolve_one_tree_alike(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The S3 store, its ``exists``, ``repro.select_runs`` and ``find_runs`` share one naming rule."""
+    """The S3 store, ``select_runs`` and ``find_runs`` share one naming rule.
+
+    The store's ``exists`` shares it too; ``select_runs`` is
+    ``repro.select_runs``.
+    """
     del s3_env  # Unused: the fixture points the results store at S3.
     arms = ("intens", "intens--v2", "extens")
     expected = {
@@ -625,7 +653,8 @@ def test_all_four_readers_resolve_one_tree_alike(
         )
         for seed in range(9):
             addr = ReplicateAddress(tag="g", info=arm, seed=seed, model=GEMMA)
-            # Only ``exists`` counts a retired run, so that resume does not pay for it again.
+            # Only ``exists`` counts a retired run, so that resume does not pay
+            # for it again.
             assert store.exists(addr) == (
                 (seed, arm) in expected or (seed, arm) == (5, "extens")
             ), addr
@@ -646,7 +675,10 @@ def test_all_four_readers_resolve_one_tree_alike(
 
 
 def test_a_malformed_seed_key_in_the_log_is_skipped(fake_s3: FakeAws) -> None:
-    """A stray object cannot stop a lane; the local readers refuse such a folder."""
+    """A stray object cannot stop a lane.
+
+    The local readers refuse such a folder.
+    """
     store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
     store.dump_marks(RIGHT, ADDR, TS1)
     for folder in ("seed=x", "seed=", "1776", "seed=1776/nested"):
@@ -670,7 +702,8 @@ def test_sync_down_skips_superseded_runs(
     store = resolve_store(results)
     address = dataclasses.replace(ADDR, seed=1)
     store.supersede(address, STAMP1, "re-collected")
-    # A marker without a run retires nothing, so the local file of that cell stays.
+    # A marker without a run retires nothing, so the local file of that cell
+    # stays.
     fake_s3.objects["periodic_moe/stub-model/seed=2/intens--x.superseded"] = (
         b"{}"
     )

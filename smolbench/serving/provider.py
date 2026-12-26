@@ -1,20 +1,24 @@
-"""The one door to model serving: ask a model, run its EC2 instance, and submit jobs to the fleet.
+"""The one door to model serving.
 
-``complete`` and ``evaluate`` go to the backend named by INFERENCE_PROVIDER, set in keys.env
-(default "ec2"). "aws" (alias "bedrock") selects Bedrock (AWS_INFERENCE_BASE_URL overrides the
-URL); "ec2" selects a self-provisioned vLLM spot instance whose endpoint is resolved at call time
-from the state file written by ``provision_spot_instance``.
+Ask a model, run its EC2 instance, and submit jobs to the fleet.
 
-Every other function is about EC2, whatever INFERENCE_PROVIDER says, and only delegates to
-``smolbench.hosting``. The instance functions add what that layer may not import: the model's
-deploy spec and the chat client. Lanes are started through hosting's own class,
-``LaneFleet``; the fleet functions pass a caller's job payloads on. Code outside
-``serving`` and ``hosting`` calls these.
+``complete`` and ``evaluate`` go to the backend named by INFERENCE_PROVIDER,
+set in keys.env (default "ec2"). "aws" (alias "bedrock") selects Bedrock
+(AWS_INFERENCE_BASE_URL overrides the URL); "ec2" selects a self-provisioned
+vLLM spot instance whose endpoint is resolved at call time from the state file
+written by ``provision_spot_instance``.
 
-Dispatch happens at call time: the env var is read and the backend imported on each call, so a
-notebook only needs its env configured before the first call. Importing this module imports
-neither backend nor the lifecycle, whose EC2_* settings freeze when it is imported. To mix
-providers per model in one process, import the backend module (``smolbench.serving.bedrock`` or
+Every other function is about EC2, whatever INFERENCE_PROVIDER says, and only
+delegates to ``smolbench.hosting``. The instance functions add what that layer
+may not import: the model's deploy spec and the chat client. Lanes are started
+through hosting's own class, ``LaneFleet``; the fleet functions pass a caller's
+job payloads on. Code outside ``serving`` and ``hosting`` calls these.
+
+Dispatch happens at call time: the env var is read and the backend imported on
+each call, so a notebook only needs its env configured before the first call.
+Importing this module imports neither backend nor the lifecycle, whose EC2_*
+settings freeze when it is imported. To mix providers per model in one process,
+import the backend module (``smolbench.serving.bedrock`` or
 ``smolbench.serving.ec2``) directly.
 """
 
@@ -54,7 +58,8 @@ def provider_module() -> ModuleType:
     name = os.getenv("INFERENCE_PROVIDER", "ec2").lower()
     if name not in _PROVIDER_MODULES:
         raise ValueError(
-            f"Unknown INFERENCE_PROVIDER={name!r}. Valid options: 'aws'/'bedrock', 'ec2'."
+            f"Unknown INFERENCE_PROVIDER={name!r}. "
+            "Valid options: 'aws'/'bedrock', 'ec2'."
         )
     return importlib.import_module(_PROVIDER_MODULES[name])
 
@@ -62,7 +67,8 @@ def provider_module() -> ModuleType:
 def complete(*args, **kwargs):
     """Query the active provider and return the full ChatResult.
 
-    Returns usage, server-reported model, and finish_reason; see ChatClient.complete.
+    Returns usage, server-reported model, and finish_reason; see
+    ChatClient.complete.
     """
     return provider_module().complete(*args, **kwargs)
 
@@ -80,10 +86,10 @@ def evaluate(*args, **kwargs):
 def _ec2() -> ModuleType:
     """Return ``serving.ec2``, imported on first use.
 
-    Its import also imports the lifecycle, so both freeze their EC2_* settings at the same
-    moment. The functions below reach the lifecycle through its attribute there, and each
-    lifecycle function as an attribute of that module, so a test that replaces one catches
-    every call.
+    Its import also imports the lifecycle, so both freeze their EC2_* settings
+    at the same moment. The functions below reach the lifecycle through its
+    attribute there, and each lifecycle function as an attribute of that module,
+    so a test that replaces one catches every call.
     """
     return importlib.import_module("smolbench.serving.ec2")
 
@@ -94,7 +100,10 @@ def provision_spot_instance(
         tuple[str, ...]
     ] = None,
 ) -> dict[str, Any]:
-    """Provision or reattach to the experiment's instance; see ``lifecycle.provision_spot_instance``."""
+    """Provision or reattach to the experiment's instance.
+
+    See ``lifecycle.provision_spot_instance``.
+    """
     return _ec2().lifecycle.provision_spot_instance(instance_types)
 
 
@@ -105,7 +114,10 @@ def serve_model(
     max_model_len: Optional[int] = None,
     force: bool = False,
 ) -> ContextManager[str]:
-    """Serve the roster entry ``model`` for a ``with`` body; see ``lifecycle.serve_model``."""
+    """Serve the roster entry ``model`` for a ``with`` body.
+
+    See ``lifecycle.serve_model``.
+    """
     ec2 = _ec2()
     if capture is not None:  # Names are checked and values fixed at the call.
         settings = inspect.signature(ec2.lifecycle.CaptureSettings)
@@ -122,7 +134,10 @@ def serve_model(
 
 
 def server_config(model: str) -> Optional[dict[str, Any]]:
-    """Return a serving-stack snapshot for ``model``, never raising; see ``lifecycle.server_config``."""
+    """Return a serving-stack snapshot for ``model``, never raising.
+
+    See ``lifecycle.server_config``.
+    """
     ec2 = _ec2()
     return ec2.lifecycle.server_config(
         model,
@@ -133,19 +148,28 @@ def server_config(model: str) -> Optional[dict[str, Any]]:
 
 
 def shutdown_instance(wait: bool = True) -> None:
-    """Terminate the experiment's instance and clear its state; see ``lifecycle.shutdown_instance``."""
+    """Terminate the experiment's instance and clear its state.
+
+    See ``lifecycle.shutdown_instance``.
+    """
     _ec2().lifecycle.shutdown_instance(wait)
 
 
 def agent_status() -> dict[str, Any]:
-    """Return the control agent's view of the instance; see ``lifecycle.agent_status``."""
+    """Return the control agent's view of the instance.
+
+    See ``lifecycle.agent_status``.
+    """
     return _ec2().lifecycle.agent_status()
 
 
 def attn_start(
     state: dict[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
-    """Hand the instance one batch of capture jobs; see ``lifecycle.attn_start``."""
+    """Hand the instance one batch of capture jobs.
+
+    See ``lifecycle.attn_start``.
+    """
     return _ec2().lifecycle.attn_start(state, payload)
 
 
@@ -155,27 +179,39 @@ def attn_status(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def attn_full_status(state: dict[str, Any]) -> dict[str, Any]:
-    """Return the agent's complete ``/status`` reply; see ``lifecycle.attn_full_status``."""
+    """Return the agent's complete ``/status`` reply.
+
+    See ``lifecycle.attn_full_status``.
+    """
     return _ec2().lifecycle.attn_full_status(state)
 
 
 def check_capture_settings(*args: Any, **kwargs: Any) -> None:
-    """Raise ``ValueError`` for a setting a capture serve would refuse; see ``lifecycle.CaptureSettings``."""
+    """Raise ``ValueError`` for a setting a capture serve would refuse.
+
+    See ``lifecycle.CaptureSettings``.
+    """
     _ec2().lifecycle.CaptureSettings(*args, **kwargs)
 
 
 def default_capture_execute_timeout_s() -> int:
-    """Return the step bound, in seconds, of a capture serve that is given none."""
+    """Return the step bound, in seconds, of a capture serve given none."""
     return _ec2().lifecycle.DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S
 
 
 def get_model_context_length(model: str) -> int:
-    """Return the context window ``model`` is served with; see ``ec2.get_model_context_length``."""
+    """Return the context window ``model`` is served with.
+
+    See ``ec2.get_model_context_length``.
+    """
     return _ec2().get_model_context_length(model)
 
 
 def derive_tp(model: str, instance_type: str, spec: Mapping[str, Any]) -> int:
-    """Return the tensor-parallel degree of ``model`` on ``instance_type``; see ``vllm.derive_tp``."""
+    """Return the tensor-parallel degree of ``model`` on ``instance_type``.
+
+    See ``vllm.derive_tp``.
+    """
     return vllm.derive_tp(model, instance_type, spec)
 
 
@@ -200,7 +236,10 @@ def regions() -> tuple[str, ...]:
 
 
 def model_cache_uri() -> str:
-    """Return the ``s3://`` URI of the weights cache (EC2_S3_MODEL_CACHE); empty means there is none."""
+    """Return the ``s3://`` URI of the weights cache (EC2_S3_MODEL_CACHE).
+
+    Empty means there is none.
+    """
     return _ec2().lifecycle.EC2_S3_MODEL_CACHE
 
 
@@ -212,13 +251,17 @@ def model_cache_uri() -> str:
 def fleet_image() -> str:
     """Return the default vLLM image of the fleet's instances.
 
-    Loads the lifecycle, which freezes its ``EC2_*`` settings, so call it after setting them.
+    Loads the lifecycle, which freezes its ``EC2_*`` settings, so call it after
+    setting them.
     """
     return _ec2().lifecycle.EC2_VLLM_IMAGE
 
 
 def gpu_info(instance_type: str) -> Optional[tuple[str, int]]:
-    """Return the GPU name and count of an instance type. See `instances.gpu_info`."""
+    """Return the GPU name and count of an instance type.
+
+    See `instances.gpu_info`.
+    """
     return instances.gpu_info(instance_type)
 
 
@@ -229,7 +272,10 @@ LaneFleet = lanes.LaneFleet
 def submit_shards(
     name: str, jobs: Sequence[ShardJob], log_dir: Path
 ) -> dict[str, str]:
-    """Run one box per shard until every shard completes or halts. See `shards.run_shards`."""
+    """Run one box per shard until every shard completes or halts.
+
+    See `shards.run_shards`.
+    """
     return shards.run_shards(name, jobs, log_dir)
 
 
@@ -239,10 +285,16 @@ def fleet_status() -> list[dict]:
 
 
 def format_fleet_status(rows: Sequence[dict]) -> str:
-    """Render the rows of `fleet_status` as a table. See `status.format_fleet_table`."""
+    """Render the rows of `fleet_status` as a table.
+
+    See `status.format_fleet_table`.
+    """
     return status.format_fleet_table(rows)
 
 
 def teardown_fleet(rows: list[dict]) -> list[dict]:
-    """Terminate the fleet instances among `rows`. See `teardown.terminate_fleet`."""
+    """Terminate the fleet instances among `rows`.
+
+    See `teardown.terminate_fleet`.
+    """
     return teardown.terminate_fleet(rows)

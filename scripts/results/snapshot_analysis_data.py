@@ -1,12 +1,14 @@
 """Publish an analysis-ready induction snapshot to S3.
 
 Copy into ``<dest>/induction/<model>/...``, sources unmodified; matching-size
-objects resume safely. Server-side copying keeps ~4.5 GB across ~55k objects
-off this host. Include superseded, stale, and broken files as the repair audit trail.
-Write ``<dest>/MANIFEST.json`` with computed counts only, no prose.
-    scripts/results/snapshot_analysis_data.py [<config.yaml> [<run-name>]] [--dry-run]
+objects resume safely. Server-side copying keeps ~4.5 GB across ~55k objects off
+this host. Include superseded, stale, and broken files as the repair audit
+trail. Write ``<dest>/MANIFEST.json`` with computed counts only, no prose.
+    scripts/results/snapshot_analysis_data.py [<config.yaml> [<run-name>]] \\
+        [--dry-run]
 
-``SnapshotRun`` lists the keys of a run file. ``--dry-run`` lists the objects and writes nothing.
+``SnapshotRun`` lists the keys of a run file. ``--dry-run`` lists the objects
+and writes nothing.
 """
 
 import collections

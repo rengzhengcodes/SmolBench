@@ -1,4 +1,7 @@
-"""Offline tests of the Bedrock-transcript attention replay driver (``notebooks/ablations/attention_replay.py``)."""
+"""Offline tests of the Bedrock-transcript attention replay driver.
+
+The driver is ``notebooks/ablations/attention_replay.py``.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -94,12 +97,14 @@ def test_rebuild_labels_template_query_pad_and_completion_tokens() -> None:
         + query
         + "<｜Assistant｜><think>"
     )
-    # The template opened the thinking block, so the completion does not repeat it.
+    # The template opened the thinking block, so the completion does not
+    # repeat it.
     assert r.completion_text == "think</think>42<｜end▁of▁sentence｜>"
     assert len(r.completion_ids) == 5 + 1 + 2 + 1 and len(r.classes) == len(
         r.prompt_ids
     ) + len(r.completion_ids)
-    # Template tokens and the space in "Rule: x" are 2, visible query characters 0, the run 1.
+    # Template tokens and the space in "Rule: x" are 2, visible query
+    # characters 0, the run 1.
     runs = [(c, len(list(group))) for c, group in groupby(r.classes)]
     assert runs == [
         (2, 2),
@@ -113,9 +118,7 @@ def test_rebuild_labels_template_query_pad_and_completion_tokens() -> None:
     ]
 
 
-def test_rebuild_opens_the_thinking_block_and_shifts_the_pad_when_the_template_strips_the_query() -> (
-    None
-):
+def test_rebuild_opens_thinking_block_shifts_pad_when_template_strips_query():
     tok = CharTokenizer()
     r = ar.rebuild_sequence(
         "  headXYZtail  ",
@@ -160,9 +163,7 @@ def test_a_pad_range_in_whitespace_the_template_stripped_is_refused(
         )
 
 
-def test_rebuild_sequence_rejects_a_wrong_format_guess_bad_pad_span_and_repeated_query() -> (
-    None
-):
+def test_rebuild_rejects_wrong_format_guess_bad_pad_span_and_repeated_query():
     with pytest.raises(
         ar.ReasoningFormatError
     ):  # no <|channel> / <channel|> / <turn|> specials
@@ -204,14 +205,19 @@ def test_rebuild_sequence_rejects_a_wrong_format_guess_bad_pad_span_and_repeated
 def test_real_tokenizer_delimiters_and_class_boundaries(
     model: str, monkeypatch
 ) -> None:
-    """With a stand-in template using the real special tokens, and the real one when it is cached."""
+    """With a stand-in template, and the real one when it is cached.
+
+    The stand-in template uses the real special tokens.
+    """
     tok, cached = cached_checkpoint(model, monkeypatch)
     stand_in = (
         chat_template(model)
         if model != NEMO
         else ar.ChatTemplate(
-            "{% for m in messages %}<|im_start|>user\n{{ m['content'] }}<|im_end|>\n{% endfor %}"
-            "{% if add_generation_prompt %}<|im_start|>assistant\n<think>\n{% endif %}"
+            "{% for m in messages %}<|im_start|>user\n"
+            "{{ m['content'] }}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n<think>\n"
+            "{% endif %}"
         )
     )
     fmt, query = (
@@ -268,7 +274,8 @@ def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(
     )
     with pytest.raises(ar.TemplateUnavailable, match="chat_template.jinja"):
         ar.load_chat_template("any", local_files_only=True)
-    # The hub's cached "not in the repo" marker is a real answer, so the config entry decides.
+    # The hub's cached "not in the repo" marker is a real answer, so the
+    # config entry decides.
     marker = (
         tmp_path
         / "models--org--tpl"
@@ -389,8 +396,9 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
         plan.unreasoned_marks,
         plan.errors,
     ) == (2, 3, 3, 1, [])
-    # Each sequence: BOS, <｜User｜>, the query, <｜Assistant｜>, <think>; then "r" (or nothing),
-    # </think>, "1" and the end of the turn: (tokens, completion tokens) per mark.
+    # Each sequence: BOS, <｜User｜>, the query, <｜Assistant｜>, <think>; then "r"
+    # (or nothing), </think>, "1" and the end of the turn: (tokens, completion
+    # tokens) per mark.
     lengths = [(2 + 2 + 2 + 4, 4), (2 + 4 + 2 + 4, 4), (2 + 83 + 2 + 3, 3)]
     assert plan.per_arm["intens"] == {
         "marks": 2,
@@ -406,7 +414,8 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
         plan.instance_types == ar.INSTANCE_TYPES[DSV31]
         and plan.tp_estimate == 8
     )
-    # 61 attention layers (the unloaded MTP layer excluded), 128 heads, 7 float16 values a row and head.
+    # 61 attention layers (the unloaded MTP layer excluded), 128 heads, 7
+    # float16 values a row and head.
     assert plan.est_capture_bytes == sum(
         61 * c * 128 * 7 * 2 + 8 * n for n, c in lengths
     )
@@ -433,7 +442,7 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
     )
 
 
-def test_a_missing_or_damaged_vendored_config_file_is_not_replaced_by_a_download(
+def test_missing_or_damaged_vendored_config_file_is_not_replaced_by_download(
     tmp_path, monkeypatch
 ) -> None:
     path = tmp_path / "arch_configs_raw.json"
@@ -450,7 +459,7 @@ def test_a_missing_or_damaged_vendored_config_file_is_not_replaced_by_a_download
     assert ar.load_model_config(GEMMA)[0] == CONFIG
 
 
-def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_and_never_sent(
+def test_deepseek_serves_shorter_context_longer_job_counted_per_arm_never_sent(
     tmp_path,
 ) -> None:
     assert (
@@ -469,7 +478,8 @@ def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_a
         and plan.over_context == 1
         and plan.capture_max_model_len == 49152
     )
-    # Exclusions that differ by arm would bias a mean over responses, so each arm has its count.
+    # Exclusions that differ by arm would bias a mean over responses, so each
+    # arm has its count.
     assert {
         arm: s["over_context"] for arm, s in plan.per_arm.items() if s["marks"]
     } == {"intens": 1, "noise_intens": 0}
@@ -499,7 +509,8 @@ def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_a
             (GEMMA, {"approved": bad}, ar.ApprovalRequired)
             for bad in (False, None, 1, "yes", "True")
         ),
-        # The approval gate comes first; then only the True singleton lifts the serve refusal.
+        # The approval gate comes first; then only the True singleton lifts the
+        # serve refusal.
         (DSV31, {"approved": False}, ar.ApprovalRequired),
         (DSV31, {}, ar.ServeUnverified),
         *(
@@ -533,7 +544,8 @@ def test_find_runs_reads_only_the_models_own_folder(tmp_path: Path) -> None:
     write_run(tmp_path, "intens", ["ab"], seed=3)
     superseded = write_run(tmp_path, "extens", ["ab"], seed=3)
     superseded.with_suffix(".superseded").touch()
-    # Neither another arm that holds "--" nor an empty stamp is an "intens" or "extens" run.
+    # Neither another arm that holds "--" nor an empty stamp is an "intens" or
+    # "extens" run.
     for name in ("intens--a--0.yaml", "extens--.yaml"):
         (superseded.parent / name).touch()
     other = (
@@ -578,7 +590,10 @@ def test_looks_misdecoded_flags_utf8_read_as_latin1_and_passes_clean_text(
 
 
 def test_a_misdecoded_mark_is_reported_and_not_planned(tmp_path: Path) -> None:
-    """One bad field drops that mark into the error list; the run's other marks still plan."""
+    """One bad field drops that mark into the error list.
+
+    The run's other marks still plan.
+    """
     rows = [
         ("ab", "r", "1"),
         ("ab", "r", "â\u0086\u0092"),  # q1: "→" read as latin-1
@@ -606,8 +621,12 @@ def _replay_fakes(tmp_path: Path, **box_kw) -> tuple[FakeAws, CaptureBox]:
 
 def test_replay_resumes_and_never_writes_a_key_twice(tmp_path) -> None:
     s3, box = _replay_fakes(tmp_path)
-    # A capture from an earlier invocation already sits under the first intens mark.
-    existing = f"bedrock-trio/attention/induction/{GEMMA}/seed=0/intens--{STAMP_A}/q0.r0.npz"
+    # A capture from an earlier invocation already sits under the first intens
+    # mark.
+    existing = (
+        f"bedrock-trio/attention/induction/{GEMMA}/seed=0/"
+        f"intens--{STAMP_A}/q0.r0.npz"
+    )
     s3.objects[existing] = b"earlier"
     report = replay(tmp_path, box, s3)
     assert box.calls == [
@@ -631,14 +650,16 @@ def test_replay_resumes_and_never_writes_a_key_twice(tmp_path) -> None:
         manifest["mode"] == "mass"
         and manifest["capture"] == attention.CAPTURE_MARKER
     )
-    # The captured classes are the rebuilt ones: query rows start at the first completion token.
+    # The captured classes are the rebuilt ones: query rows start at the first
+    # completion token.
     for key in s3.objects:
         if key.endswith(".r0.npz") and key != existing:
             arrays = np.load(io.BytesIO(s3.objects[key]))
             assert arrays["classes"].tolist().index(3) == int(
                 arrays["query_start"]
             )
-    # Second invocation: everything exists, so nothing is provisioned and nothing is written.
+    # Second invocation: everything exists, so nothing is provisioned and
+    # nothing is written.
     puts_before, second_box = list(s3.puts), CaptureBox(s3)
     again = replay(tmp_path, second_box, s3)
     assert not second_box.calls and s3.puts == puts_before
@@ -676,18 +697,30 @@ def test_replay_refuses_a_missing_weight_mirror(tmp_path) -> None:
 def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(
     tmp_path, monkeypatch
 ) -> None:
-    """Every call on the instance is intercepted at the lifecycle; a missed one would reach AWS or the network."""
+    """Every call on the instance is intercepted at the lifecycle.
+
+    A missed one would reach AWS or the network.
+    """
     s3, box = _replay_fakes(tmp_path)
     monkeypatch.setattr(ar, "STATE_DIR", tmp_path / "state")
+
+    def fake_serve_model(
+        model, spec, heads, list_models, *, capture, max_model_len, force
+    ):
+        # Unused: the fake box takes the model and the capture settings only.
+        del spec, heads, list_models, force
+        return box.serve_model(
+            model, capture=capture, max_model_len=max_model_len
+        )
+
     fakes = {
-        # A box with two GPUs, so that the provider's own ``derive_tp`` gives the fake's two ranks.
+        # A box with two GPUs, so that the provider's own ``derive_tp`` gives
+        # the fake's two ranks.
         "provision_spot_instance": lambda types: box.provision_spot_instance(
             types
         )
         | {"instance_type": "g7.12xlarge"},
-        "serve_model": lambda model, spec, heads, list_models, *, capture, max_model_len, force: box.serve_model(
-            model, capture=capture, max_model_len=max_model_len
-        ),
+        "serve_model": fake_serve_model,
         "shutdown_instance": lambda wait: box.shutdown_instance(wait=wait),
         "attn_start": box.attn_start,
         "attn_status": box.attn_status,
@@ -748,7 +781,10 @@ def test_replay_audits_with_its_own_settings_and_sends_the_mode(
 def test_each_run_gets_its_own_instance_tag_and_state_file(
     tmp_path, monkeypatch
 ) -> None:
-    """Two live runs that shared a tag would reattach to one box and terminate it twice."""
+    """Two live runs that shared a tag would terminate one box twice.
+
+    Both would reattach to that box.
+    """
     monkeypatch.setattr(ar, "STATE_DIR", tmp_path / "state")
     monkeypatch.delenv("EC2_EXPERIMENT_TAG", raising=False)
     write_results(tmp_path)
@@ -778,7 +814,10 @@ def _drop_rank(s3: FakeAws, job: attention.Job, rank: int) -> tuple[str, str]:
 def test_a_stored_job_missing_a_rank_is_reported_partial_and_not_sent(
     tmp_path, monkeypatch, caplog
 ) -> None:
-    """Ranks 0..tp-2 stored, rank tp-1 missing: skipped forever unless reported."""
+    """A job with rank tp-1 missing is skipped forever unless reported.
+
+    Ranks 0..tp-2 are stored.
+    """
     jobs, tp = (
         _gemma_jobs(tmp_path),
         ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA].tp_estimate,
@@ -834,7 +873,8 @@ def test_seeds_and_job_ids_select_exactly_those_jobs_everywhere(
     def plan(root, **kw):
         return ar.plan_replay(root, [GEMMA], **stubs(), **kw)[GEMMA]
 
-    # Every number equals the plan of a folder that holds seed 1 alone; the order of a list is nothing.
+    # Every number equals the plan of a folder that holds seed 1 alone; the
+    # order of a list is nothing.
     assert (
         plan(both, seeds=[1]) == plan(only) and plan(both, seeds=[1]).marks == 3
     )
@@ -905,7 +945,10 @@ def _mirror_job(
     pad_scale=1.0,
     with_prompt_entropy=True,
 ) -> None:
-    """Write job ``q<idx>``: one npz per rank, and a manifest unless ``status`` is None."""
+    """Write job ``q<idx>``: one npz per rank, and a manifest.
+
+    There is no manifest if ``status`` is None.
+    """
     run_dir.mkdir(parents=True, exist_ok=True)
     if status is not None:
         _record_status(run_dir, idx, status)
@@ -948,7 +991,8 @@ def _constant_job(
 ) -> None:
     """Write a verified two-rank job whose entropies are constant per layer.
 
-    ``prompt_entropy`` is NaN where the layer's window has slid past the prompt, as stored.
+    ``prompt_entropy`` is NaN where the layer's window has slid past the prompt,
+    as stored.
     """
     run_dir.mkdir(parents=True, exist_ok=True)
     _record_status(run_dir, idx, "verified")
@@ -1013,7 +1057,10 @@ def test_read_captures_reads_only_jobs_a_manifest_records_as_verified(
 def test_read_captures_weights_every_job_equally_and_labels_its_mean(
     tmp_path,
 ) -> None:
-    """A long job and a short one: the mean of the job means, not the pooled row mean."""
+    """The mean is that of the job means, not the pooled row mean.
+
+    The captures are a long job and a short one.
+    """
     run = _run_dir(tmp_path, "intens", seed=7)
     _constant_job(run, 0, 8, [1.0] * 3, [2.0] * 3)
     _constant_job(run, 1, 2, [3.0] * 3, [4.0] * 3)
@@ -1069,7 +1116,8 @@ def test_read_captures_splits_global_and_sliding_window_layers(
         (0, 4, 0),
     )
     out = _read(tmp_path)["intens"]
-    # The job's own mean pools its defined values: 20 x 1.0 + 12 x 4.0 + 20 x 2.0 over 52.
+    # The job's own mean pools its defined values: 20 x 1.0 + 12 x 4.0 +
+    # 20 x 2.0 over 52.
     assert out["prompt_entropy_mean"] == pytest.approx(108 / 52) and out[
         "entropy_mean"
     ] == pytest.approx(10 / 3)
@@ -1099,7 +1147,8 @@ def test_read_captures_returns_the_per_arm_pad_ratio(tmp_path) -> None:
     assert summary["jobs"] == 1
     assert summary["ratio_layer_head"].shape == (3, 4)
     assert summary["ratio_mean"] == pytest.approx(1.0, abs=2e-3)
-    # A version-1 capture: NaN prompt-entropy fields and a count, never an exception.
+    # A version-1 capture: NaN prompt-entropy fields and a count, never an
+    # exception.
     assert (
         summary["prompt_entropy_v1_jobs"] == 1
         and summary["prompt_entropy_jobs"] == 0
@@ -1112,7 +1161,10 @@ def test_read_captures_returns_the_per_arm_pad_ratio(tmp_path) -> None:
 
 
 def test_read_captures_refuses_a_job_missing_its_top_rank(tmp_path) -> None:
-    """Ranks 0..6 of an 8-way job look like a complete tp=7 job unless heads are counted."""
+    """Counting heads tells ranks 0..6 of an 8-way job from a tp=7 job.
+
+    Unless heads are counted, those ranks look like a complete tp=7 job.
+    """
     _mirror_job(_run_dir(tmp_path, "intens"), range(7), local_heads=1)
     with pytest.raises(ValueError, match="q0"):
         ar.read_captures(
@@ -1148,7 +1200,10 @@ def _files(root: Path) -> dict[str, bytes]:
 def _bucket_of(
     tmp_path: Path, *models: str
 ) -> tuple[FakeAws, dict[str, bytes]]:
-    """A bucket holding one verified two-rank capture per model, and those files by relative path."""
+    """A bucket holding one verified two-rank capture per model.
+
+    Returned with it: those files by relative path.
+    """
     source = tmp_path / "source"
     for model in models:
         run_dir = (
@@ -1170,7 +1225,7 @@ def _pull(s3: FakeAws, mirror: Path, models=(GEMMA,), uri: str = S3_URI) -> int:
     return ar.pull_captures(uri, mirror, models, s3_client_factory=lambda: s3)
 
 
-def test_pull_captures_mirrors_what_read_captures_reads_and_only_reads_the_bucket(
+def test_pull_captures_mirrors_what_read_captures_reads_and_only_reads_bucket(
     tmp_path: Path,
 ) -> None:
     s3, source = _bucket_of(tmp_path, GEMMA, NEMO)
@@ -1191,7 +1246,8 @@ def test_pull_captures_mirrors_what_read_captures_reads_and_only_reads_the_bucke
         _files(mirror) == mine and len(s3.sent("list_objects_v2")) == 4
     )  # 7 keys below the model
     assert _read(mirror)["noise_intens"]["jobs"] == 1
-    # A second pull fetches nothing; a truncated file is replaced; a same-size one is kept.
+    # A second pull fetches nothing; a truncated file is replaced; a same-size
+    # one is kept.
     s3.calls.clear()
     assert _pull(s3, mirror) == 0 and not s3.sent("get_object")
     victim, bystander = mirror / run / "q0.r1.npz", mirror / run / "q0.r0.npz"
@@ -1250,7 +1306,10 @@ def _gemma_jobs(tmp_path: Path) -> list[attention.Job]:
 
 
 def _stored(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
-    """Three captures stored with no manifest, as after a run whose audit never happened."""
+    """Three captures stored with no manifest.
+
+    The store is as after a run whose audit never happened.
+    """
     s3, jobs = FakeAws(), _gemma_jobs(tmp_path)
     for job in jobs:
         store_capture(s3, job)
@@ -1299,9 +1358,9 @@ def test_the_audit_checks_every_meta_against_the_job_and_the_config(
     tmp_path, meta_over, word
 ) -> None:
     s3, jobs = _stored(tmp_path)
-    victim = jobs[
-        1
-    ]  # never downloaded by the array sample, so the meta checks must still cover it
+    # never downloaded by the array sample, so the meta checks must still cover
+    # it
+    victim = jobs[1]
     for rank, over in meta_over.items():
         if "rows_shape" in over:
             over = over | {
@@ -1361,7 +1420,8 @@ def test_the_audit_rejects_prompt_entropy_that_is_nan_or_out_of_range(
     tmp_path,
 ) -> None:
     job, s3 = _gemma_jobs(tmp_path)[0], FakeAws()
-    # Row i = w - 2 still sees key query_start - 1: NaN there is wrong even if the window is 2.
+    # Row i = w - 2 still sees key query_start - 1: NaN there is wrong even if
+    # the window is 2.
     cap = job_capture(job, layers=((2, False), (0, False)))
     assert (
         np.isnan(cap["prompt_entropy"][0, 1:]).all()
@@ -1401,7 +1461,10 @@ def test_the_audit_rejects_prompt_entropy_that_is_nan_or_out_of_range(
 
 
 def _uniform(job: attention.Job) -> dict:
-    """A capture whose first two heads attend uniformly: every entropy sits exactly on its ceiling."""
+    """A capture whose first two heads attend uniformly.
+
+    Every entropy sits exactly on its ceiling.
+    """
     return job_capture(
         job, scale=(0.0, 0.0, 1.0, 1.0), layers=((0, False), (0, False))
     )
@@ -1463,7 +1526,8 @@ def test_the_mass_audit_accepts_the_extremes_and_an_old_version(
     assert uniform["prompt_entropy"].max() == pytest.approx(
         math.log(q), abs=2e-3
     )
-    # Some rows' prompt mass underflows float16 to 0 while its entropy stays well defined.
+    # Some rows' prompt mass underflows float16 to 0 while its entropy stays
+    # well defined.
     assert (drowned["mass"][..., :3].sum(-1) == 0).any() and np.isfinite(
         drowned["prompt_entropy"]
     ).all()
@@ -1474,7 +1538,8 @@ def test_the_mass_audit_accepts_the_extremes_and_an_old_version(
     ):  # the last: one key holds nearly every row
         store_capture(s3, job, cap)
         assert audit(s3, [job]) == {job.job_id: None}
-    # Row i attends query_start + i + 1 keys, so its entropy is at most the log of that.
+    # Row i attends query_start + i + 1 keys, so its entropy is at most the log
+    # of that.
     store_edited(
         s3, job, uniform, entropy=_with_cell((1, 0, 1), math.log(q + 2) + 0.2)
     )
@@ -1496,7 +1561,10 @@ def test_the_mass_audit_refuses_prompt_entropy_under_a_version_1_meta(
 
 
 def _mixed_store(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
-    """Six stored jobs over two seeds: one with a bad meta, one with a bad array outside the sample."""
+    """Six stored jobs over two seeds, two of them bad.
+
+    One has a bad meta, one has a bad array outside the sample.
+    """
     _two_seeds(tmp_path)
     s3, jobs = FakeAws(), [p.job for p in build_jobs(tmp_path)[0]]
     for job in jobs:
@@ -1572,7 +1640,10 @@ def test_a_threaded_audit_gives_the_sequential_result_on_a_client_per_thread(
 def test_an_unreadable_store_stops_the_audit_instead_of_failing_the_capture(
     tmp_path, monkeypatch, code, access
 ) -> None:
-    """An expired session must not be written into an append-only manifest as audit_failed."""
+    """An expired session must not be written as audit_failed.
+
+    The manifest it would be written into is append-only.
+    """
     s3, jobs = _stored(tmp_path)
     get = s3.get_object
 
@@ -1593,7 +1664,8 @@ def test_an_unreadable_store_stops_the_audit_instead_of_failing_the_capture(
         )
 
 
-# (window, has_sink) per layer; windows 6 and 10 are below the first Gemma job's query_start.
+# (window, has_sink) per layer; windows 6 and 10 are below the first Gemma
+# job's query_start.
 _SYNTH_LAYERS = ((0, False), (6, False), (0, True), (10, True))
 _IS_GLOBAL = np.asarray([window == 0 for window, _ in _SYNTH_LAYERS])[
     :, None, None
@@ -1616,7 +1688,8 @@ def test_the_audit_rejects_a_well_formed_but_wrong_prompt_entropy(
     job = _gemma_jobs(tmp_path)[0]
     edit = _CORRUPTIONS[name]
     for seed in range(4):
-        # Heads alternate between flat and peaked rows, so that they differ clearly.
+        # Heads alternate between flat and peaked rows, so that they differ
+        # clearly.
         cap = job_capture(
             job, seed, layers=_SYNTH_LAYERS, boost=boost, scale=(0.3, 4.0)
         )
@@ -1667,7 +1740,8 @@ def test_a_prompt_entropy_failure_names_the_rule_the_side_and_the_cell(
     log_q = math.log(int(job.query_start))
     cap = job_capture(job, 0, layers=_SYNTH_LAYERS, scale=(0.3, 4.0))
     assert _audit_edited_prompt_entropy(job, cap, lambda _r, pe: pe) is None
-    # Head 1 is the peaked one: doubled on a global layer it stays in range and is too large.
+    # Head 1 is the peaked one: doubled on a global layer it stays in range and
+    # is too large.
     for edit, side in (
         (lambda _r, pe: pe * 0.5, "below"),
         (
@@ -1686,7 +1760,8 @@ def test_a_prompt_entropy_failure_names_the_rule_the_side_and_the_cell(
             "m * prompt_entropy = " in reason
             and "derived from entropy" in reason
         ), reason
-    # Layer 1 has window 6: row 0 sees at most 5 prompt keys, so its ceiling is ln(5), not ln(q).
+    # Layer 1 has window 6: row 0 sees at most 5 prompt keys, so its ceiling is
+    # ln(5), not ln(q).
     assert math.log(5) + 0.5 < log_q
     row0 = np.zeros((4, job.n_tokens - int(job.query_start), 2), bool)
     row0[1, 0] = True
@@ -1697,7 +1772,8 @@ def test_a_prompt_entropy_failure_names_the_rule_the_side_and_the_cell(
         reason and "above the ceiling" in reason and "window 6" in reason
     ), reason
     assert "(layer 1, row 0, head 0)" in reason, reason
-    # The whole-row entropy copied into a global layer: caught where responses hold much of the mass.
+    # The whole-row entropy copied into a global layer: caught where responses
+    # hold much of the mass.
     for seed in range(4):
         cap = job_capture(
             job, seed, layers=_SYNTH_LAYERS, scale=(0.3, 4.0), boost=3.0
@@ -1728,22 +1804,24 @@ def _ci_stats(values, seeds):
 
 
 def test_entropy_ci_resamples_seeds_not_responses() -> None:
-    """Two seeds of 100 responses, all 0 and all 1: a draw of seeds has mean 0, 0.5 or 1."""
+    """A draw of whole seeds has mean 0, 0.5 or 1.
+
+    The data are two seeds of 100 responses, all 0 and all 1.
+    """
     stats = _ci_stats([0.0] * 100 + [1.0] * 100, [1] * 100 + [2] * 100)
     # Resampling the 200 responses would give about [0.43, 0.57].
     assert ar.entropy_ci(stats, n_boot=2000) == (0.5, 0.0, 1.0, 200, 2)
 
 
-def test_entropy_ci_is_reproducible_weights_responses_and_refuses_bad_arguments() -> (
-    None
-):
+def test_entropy_ci_is_reproducible_weights_responses_refuses_bad_arguments():
     stats = _ci_stats([1.0, 1.0, 1.0, 4.0, float("nan")], [1, 1, 1, 2, 3])
     first, again = ar.entropy_ci(stats, n_boot=500), ar.entropy_ci(
         stats, n_boot=500
     )
     assert first == again
     mean, lower, upper, n, n_seeds = first
-    # The mean over the four defined responses, not over the two seed means (2.5).
+    # The mean over the four defined responses, not over the two seed means
+    # (2.5).
     assert mean == pytest.approx(1.75) and (n, n_seeds) == (4, 2)
     assert 1.0 <= lower <= mean <= upper <= 4.0
     assert all(
@@ -1818,7 +1896,8 @@ def test_write_manifest_refuses_a_value_json_cannot_encode() -> None:
     [
         ({"attn_exc": KeyboardInterrupt()}, KeyboardInterrupt, 3),
         ({"attn_exc": RuntimeError("box unreachable")}, RuntimeError, 3),
-        # A spot request can land a box and then fail, so termination runs for provisioning too.
+        # A spot request can land a box and then fail, so termination runs for
+        # provisioning too.
         (
             {"provision_exc": RuntimeError("spot request failed after launch")},
             RuntimeError,
@@ -1826,7 +1905,7 @@ def test_write_manifest_refuses_a_value_json_cannot_encode() -> None:
         ),
     ],
 )
-def test_the_box_is_shut_down_once_however_the_capture_ends_and_nothing_is_audited(
+def test_box_is_shut_down_once_however_capture_ends_and_nothing_is_audited(
     tmp_path, monkeypatch, box_kw, error, calls
 ) -> None:
     s3, box = _replay_fakes(tmp_path, **box_kw)
@@ -1847,10 +1926,11 @@ def test_the_box_is_shut_down_once_however_the_capture_ends_and_nothing_is_audit
 def test_an_interrupt_inside_shutdown_still_terminates_the_box(
     tmp_path,
 ) -> None:
-    """Ctrl-C during the graceful shutdown escapes before the termination: it is tried again.
+    """The termination is tried again after Ctrl-C in the graceful shutdown.
 
-    The retry skips the termination waiter and ignores SIGINT, so a second Ctrl-C cannot cut
-    it short; the interrupt is raised afterwards.
+    Ctrl-C during the graceful shutdown escapes before the termination. The
+    retry skips the termination waiter and ignores SIGINT, so a second Ctrl-C
+    cannot cut it short; the interrupt is raised afterwards.
     """
     s3, box = _replay_fakes(
         tmp_path, shutdown_script=[KeyboardInterrupt(), None]
@@ -1868,10 +1948,13 @@ def test_an_interrupt_inside_shutdown_still_terminates_the_box(
     )  # an interrupt skips the audit
 
 
-def test_the_box_is_shut_down_before_the_audit_reads_s3_and_before_the_manifests(
+def test_box_is_shut_down_before_audit_reads_s3_and_before_manifests(
     tmp_path, monkeypatch
 ) -> None:
-    """The audit downloads every array; the box must not idle and bill meanwhile."""
+    """The box must not idle and bill during the audit.
+
+    The audit downloads every array.
+    """
     s3, box = _replay_fakes(tmp_path)
     s3.calls = events = box.calls = (
         []
@@ -1888,7 +1971,8 @@ def test_the_box_is_shut_down_before_the_audit_reads_s3_and_before_the_manifests
     assert shut < audited and not [
         e for e in events[shut:audited] if isinstance(e, tuple)
     ]
-    # Every array (3 jobs x 2 ranks) is read, and the manifests are written, after the audit began.
+    # Every array (3 jobs x 2 ranks) is read, and the manifests are written,
+    # after the audit began.
     reads = [
         e[1]["Key"]
         for e in events[audited:]
@@ -1953,7 +2037,7 @@ def test_a_manifest_failure_keeps_the_report_and_the_manifests_written(
     )
 
 
-def test_a_failed_retry_after_an_interrupt_is_logged_and_the_interrupt_propagates(
+def test_failed_retry_after_interrupt_is_logged_and_interrupt_propagates(
     tmp_path, caplog
 ) -> None:
     script = [KeyboardInterrupt(), RuntimeError("terminate failed")]
@@ -2028,7 +2112,10 @@ def test_a_capture_error_stays_the_raised_error_when_the_shutdown_also_fails(
 def test_the_default_s3_client_signs_the_no_overwrite_condition(
     monkeypatch,
 ) -> None:
-    """boto3 presigns S3 with SigV2 unless told otherwise, and SigV2 drops IfNoneMatch."""
+    """SigV2, boto3's default for presigning S3, drops IfNoneMatch.
+
+    boto3 presigns S3 with SigV2 unless told otherwise.
+    """
     for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
@@ -2050,7 +2137,8 @@ def test_the_default_s3_client_signs_the_no_overwrite_condition(
     assert "if-none-match" in signed, url
 
 
-RULES = "Every 2 positions write ab.\n"  # the intens rules; related_intens adds more before the question
+# the intens rules; related_intens adds more before the question
+RULES = "Every 2 positions write ab.\n"
 QUESTION = "\nQuestion: next?"
 GOOD = RULES + "Every 4 positions write mk.\n  \t" + QUESTION
 
@@ -2080,32 +2168,35 @@ def test_related_intens_pad_is_the_added_lines_and_trailing_whitespace(
             planned[("related_intens", idx)],
             RULES + added + "  \t" + question,
         )
-        # One token per character after two template tokens. Class 1 is the pad and nothing else;
-        # outside it, whitespace is 2 and every visible character 0.
+        # One token per character after two template tokens. Class 1 is the pad
+        # and nothing else; outside it, whitespace is 2 and every visible
+        # character 0.
         assert list(item.job.classes[2 : 2 + len(query)]) == [
             1 if lo <= i < hi else 2 if ch.isspace() else 0
             for i, ch in enumerate(query)
         ]
         assert (
-            f"pad span by construction: {hi - lo} tokens class 1, 0 straddle an edge of the span"
-            in item.notes
-        )
+            f"pad span by construction: {hi - lo} tokens class 1, "
+            "0 straddle an edge of the span"
+        ) in item.notes
     assert planned[("noise_intens", 0)].job.classes.count(1) == len(PAD)
     assert 1 not in planned[("intens", 0)].job.classes
-    # "\t" and the question's newline as one token: it crosses the pad's end, so it is class 2 and counted.
+    # "\t" and the question's newline as one token: it crosses the pad's end, so
+    # it is class 2 and counted.
     item = jobs(CharTokenizer(DS_SPECIALS + ("\t\n",)))[("related_intens", 0)]
     assert item.job.classes[2 + lo : 3 + hi - 1] == (1,) * (hi - lo - 1) + (2,)
     assert (
-        f"pad span by construction: {hi - lo - 1} tokens class 1, 1 straddle an edge of the span"
-        in item.notes
-    )
+        f"pad span by construction: {hi - lo - 1} tokens class 1, "
+        "1 straddle an edge of the span"
+    ) in item.notes
 
 
 def test_a_related_intens_mark_pairs_with_its_own_seed_and_question(
     tmp_path: Path,
 ) -> None:
     other = "Every 9 positions write zz.\n"
-    # Seed 0: question 1 of intens has other rules than the related mark. Seed 1: other rules in both.
+    # Seed 0: question 1 of intens has other rules than the related mark. Seed
+    # 1: other rules in both.
     write_run(
         tmp_path, "intens", [RULES + QUESTION, other + QUESTION], model=DSV31
     )
@@ -2213,7 +2304,8 @@ def test_audit_existing_audits_and_records_captures_that_were_never_audited(
         and not report.skipped_existing
         and report.not_captured == 0
     )
-    # One manifest per run folder, marked post hoc, with the captures' own tp and mode.
+    # One manifest per run folder, marked post hoc, with the captures' own tp
+    # and mode.
     assert sorted(report.manifests) == sorted(
         k for k in s3.objects if "manifest--" in k
     )
@@ -2234,7 +2326,8 @@ def test_audit_existing_audits_and_records_captures_that_were_never_audited(
     assert statuses[0] == statuses[2] == "verified" and statuses[1].startswith(
         "audit_failed: rank 0: meta n_tokens"
     )
-    # The plan guessed tp=8; the capture's own meta says 2, and the log says the meta won.
+    # The plan guessed tp=8; the capture's own meta says 2, and the log says the
+    # meta won.
     assert "capture meta says tp=2" in caplog.text
     after = _mirror_and_read(s3, tmp_path / "after")
     assert (
@@ -2248,7 +2341,8 @@ def test_audit_existing_audits_and_records_captures_that_were_never_audited(
 def test_audit_existing_skips_only_jobs_with_an_audit_outcome(tmp_path) -> None:
     s3, jobs = _stored(tmp_path)
     folders = [job.key.rsplit("/", 1)[0] + "/" for job in jobs]
-    # A later replay listed job 1 as stored without auditing it, so it still needs an audit.
+    # A later replay listed job 1 as stored without auditing it, so it still
+    # needs an audit.
     for folder, entries in (
         (folders[0], {jobs[0]: "verified", jobs[1]: "skipped_existing"}),
         (folders[2], {jobs[2]: "audit_failed: rank 0: an old verdict"}),
@@ -2266,14 +2360,15 @@ def test_audit_existing_skips_only_jobs_with_an_audit_outcome(tmp_path) -> None:
         [jobs[0].job_id, jobs[2].job_id]
     )
     assert report.verified == [jobs[1].job_id]
-    # Only the intens run had something to audit, so only it gets a new manifest.
+    # Only the intens run had something to audit, so only it gets a new
+    # manifest.
     assert len(report.manifests) == 1 and report.manifests[0].startswith(
         folders[0]
     )
 
 
 @pytest.mark.usefixtures("no_ec2")
-def test_audit_existing_keeps_finished_folders_and_touches_only_the_chosen_seeds(
+def test_audit_existing_keeps_finished_folders_and_touches_only_chosen_seeds(
     tmp_path, monkeypatch
 ) -> None:
     _two_seeds(tmp_path)
@@ -2295,7 +2390,8 @@ def test_audit_existing_keeps_finished_folders_and_touches_only_the_chosen_seeds
     (done,) = s3.puts
     finished = [e["job_id"] for e in json.loads(s3.objects[done])["jobs"]]
     seed1 = [job.job_id for job in jobs if job.job_id.startswith("s1.")]
-    # The rerun resumes: the finished folder is skipped, the other one is audited.
+    # The rerun resumes: the finished folder is skipped, the other one is
+    # audited.
     resumed = audit_existing(tmp_path, s3, seeds=[1])
     assert (
         finished
@@ -2313,7 +2409,7 @@ def test_audit_existing_keeps_finished_folders_and_touches_only_the_chosen_seeds
 
 
 @pytest.mark.usefixtures("no_ec2")
-def test_audit_existing_keeps_its_report_without_a_manifest_and_never_audits_twice(
+def test_audit_existing_keeps_report_without_manifest_and_never_audits_twice(
     tmp_path, monkeypatch
 ) -> None:
     s3, jobs = _stored(tmp_path)

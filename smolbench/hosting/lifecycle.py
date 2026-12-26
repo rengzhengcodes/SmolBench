@@ -7,8 +7,8 @@ shutdown termination prevent abandoned instances. Most provisioning
 time, as are endpoint, state, reservation, and token settings. Ports 8000
 and 9000 admit only the caller's /32 and require a per-experiment token.
 
-``smolbench.serving.provider`` is the door to this module: it passes in what the model
-roster and the chat client know, which this layer must not import.
+``smolbench.serving.provider`` is the door to this module: it passes in what
+the model roster and the chat client know, which this layer must not import.
 """
 
 import base64
@@ -47,7 +47,8 @@ def _csv(text: str) -> tuple[str, ...]:
 
 
 AWS_REGION: str = os.getenv("AWS_REGION", "us-east-1")
-# Hunt each type across regions before trying the next; unavailable offerings are filtered.
+# Hunt each type across regions before trying the next; unavailable offerings
+# are filtered.
 EC2_INSTANCE_TYPES: tuple[str, ...] = _csv(
     os.getenv("EC2_INSTANCE_TYPES", "p5e.48xlarge,p5.48xlarge")
 )
@@ -68,12 +69,16 @@ EC2_ROOT_VOLUME_IOPS: int = int(os.getenv("EC2_ROOT_VOLUME_IOPS", "3000"))
 # deliberately; never fall back to a moving tag.
 # A test regexes this getenv shape; it must stay on one line.
 # fmt: off
+# pylint: disable-next=line-too-long
 EC2_VLLM_IMAGE: str = os.getenv("EC2_VLLM_IMAGE", "vllm/vllm-openai@sha256:26354b5efac552a9a0ac8e46beb16dde7490b14486c9bb7bd6b818f54d0e93f7")
 # fmt: on
 # This AMI has NVIDIA, Docker, and the toolkit, avoiding boot installs.
 EC2_AMI_SSM_PARAM: str = os.getenv(
     "EC2_AMI_SSM_PARAM",
-    "/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-22.04/latest/ami-id",
+    (
+        "/aws/service/deeplearning/ami/x86_64/"
+        "base-oss-nvidia-driver-gpu-ubuntu-22.04/latest/ami-id"
+    ),
 )
 EC2_SECURITY_GROUP_NAME: str = os.getenv(
     "EC2_SECURITY_GROUP_NAME", "smolbench-inference"
@@ -84,7 +89,9 @@ EC2_AGENT_PORT: int = 9000
 
 
 def experiment_tag() -> str:
-    """Return the ``EC2_EXPERIMENT_TAG`` naming this process's instance, read at call time.
+    """Return the ``EC2_EXPERIMENT_TAG`` naming this process's instance.
+
+    The tag is read at call time.
 
     Returns:
         Tag used for reattach, recovery, and termination; defaults to
@@ -96,7 +103,8 @@ def experiment_tag() -> str:
 # State holds secrets; its override is read at call time.
 _DEFAULT_STATE_FILE: Path = repo_root() / ".ec2_state.json"
 EC2_IDLE_TIMEOUT_MIN: int = int(os.getenv("EC2_IDLE_TIMEOUT_MIN", "30"))
-# Cold checkpoint pulls require this grace; match the watchdog fallback at "180".
+# Cold checkpoint pulls require this grace; match the watchdog fallback at
+# "180".
 EC2_STARTUP_GRACE_MIN: int = int(os.getenv("EC2_STARTUP_GRACE_MIN", "180"))
 EC2_MAX_LIFETIME_MIN: int = int(os.getenv("EC2_MAX_LIFETIME_MIN", "1440"))
 EC2_PROVISION_TIMEOUT_MIN: int = int(
@@ -191,8 +199,8 @@ def _assert_required_gpu(state: dict[str, Any], model: str) -> None:
     if gpu is None:
         raise RuntimeError(
             f"EC2_REQUIRE_GPU={EC2_REQUIRE_GPU!r} is set but instance type "
-            f"{itype!r} is not in the GPU table of hosting/instances.py, so its silicon "
-            "cannot be checked. Add it to _INSTANCE_GPUS or drop "
+            f"{itype!r} is not in the GPU table of hosting/instances.py, so "
+            "its silicon cannot be checked. Add it to _INSTANCE_GPUS or drop "
             "the pin -- refusing to serve unverified hardware."
         )
     got_name, got_count = gpu
@@ -201,7 +209,8 @@ def _assert_required_gpu(state: dict[str, Any], model: str) -> None:
     ):
         raise RuntimeError(
             f"hardware pin violated for lane {model!r}: EC2_REQUIRE_GPU="
-            f"{EC2_REQUIRE_GPU!r} but {itype} carries {got_count}x {got_name}.\n"
+            f"{EC2_REQUIRE_GPU!r} but {itype} carries "
+            f"{got_count}x {got_name}.\n"
             "Serving here would generate rows on different silicon from the "
             "rest of the lane. Wait for the pinned hardware, or clear the pin "
             "deliberately and record the change."
@@ -217,7 +226,10 @@ _SERVER_CONFIG_PROBE_TIMEOUT_S: int = 5
 
 
 def _best_effort(call: Callable[[], _T]) -> Optional[_T]:
-    """Return ``call()``, or None when it raises: provenance must never crash a lane."""
+    """Return ``call()``, or None when it raises.
+
+    Provenance must never crash a lane.
+    """
     try:
         return call()
     # The field is recorded as None and the lane goes on.
@@ -245,9 +257,10 @@ def _fetch_vllm_version(ip: str, vllm_api_key: str) -> Optional[str]:
 
 
 def _fetch_vllm_cache_config(ip: str, vllm_api_key: str) -> Optional[list[str]]:
-    """Return the raw Prometheus line(s) mentioning ``cache_config_info``, or None.
+    """Return the raw ``cache_config_info`` Prometheus line(s), or None.
 
-    Raw lines survive changing vLLM metric labels.
+    These are the line(s) mentioning ``cache_config_info``. Raw lines
+    survive changing vLLM metric labels.
     """
     lines = _best_effort(
         lambda: [
@@ -435,7 +448,8 @@ def _clear_state(instance_id: Optional[str] = None) -> None:
                 and current.get("instance_id") != instance_id
             ):
                 logging.info(
-                    "_clear_state: keeping state for %s; it is not %s, the instance being torn down.",
+                    "_clear_state: keeping state for %s; it is not %s, "
+                    "the instance being torn down.",
                     current.get("instance_id"),
                     instance_id,
                 )
@@ -450,18 +464,19 @@ def _require_state() -> dict[str, Any]:
     if state is None:
         raise RuntimeError(
             f"No EC2 instance state found at {state_path().resolve()} "
-            "(override via EC2_STATE_FILE). Run provision_spot_instance() -- it is "
-            "idempotent: it reattaches to a live instance via the state file or the "
-            "smolbench:experiment tag (recovering lost state from the instance's "
-            "user-data) before it would ever launch a new box."
+            "(override via EC2_STATE_FILE). Run provision_spot_instance() -- "
+            "it is idempotent: it reattaches to a live instance via the state "
+            "file or the smolbench:experiment tag (recovering lost state from "
+            "the instance's user-data) before it would ever launch a new box."
         )
     return state
 
 
 def endpoint() -> tuple[str, str]:
-    """Return the OpenAI-compatible base URL and the vLLM token, from ONE state snapshot.
+    """Return the OpenAI-compatible base URL and the vLLM token.
 
-    Resolved at call time, because the IP exists only after provisioning. The
+    Both come from ONE state snapshot. Resolved at call time,
+    because the IP exists only after provisioning. The
     ``EC2_INFERENCE_BASE_URL`` and ``EC2_VLLM_API_KEY`` overrides win, and
     empty-string values (blanked keys.env lines) count as unset.
     """
@@ -488,7 +503,10 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
     state = _load_state()
     detail = "no state file; EC2_INFERENCE_BASE_URL override in use?"
     if state is not None:
-        detail = f"instance {state.get("instance_id", "?")} state could not be checked"
+        detail = (
+            f"instance {state.get("instance_id", "?")} state could not be "
+            "checked"
+        )
         try:
             ec2 = _aws.ec2_client(
                 state.get("region", AWS_REGION)
@@ -502,10 +520,11 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
             inst_state = _state_name(instances[0] if instances else None)
             if inst_state not in ("pending", "running"):
                 raise RuntimeError(
-                    f"EC2 spot instance {state["instance_id"]} is {inst_state} -- likely a "
-                    "spot interruption (or the idle watchdog fired). Re-run "
-                    "provision_spot_instance() and re-run this section; results of "
-                    "completed sections are already serialized."
+                    f"EC2 spot instance {state["instance_id"]} is "
+                    f"{inst_state} -- likely a spot interruption (or the idle "
+                    "watchdog fired). Re-run provision_spot_instance() and "
+                    "re-run this section; results of completed sections are "
+                    "already serialized."
                 ) from err
             detail = f"instance {state["instance_id"]} is {inst_state}"
         except RuntimeError:
@@ -514,9 +533,10 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
         except Exception as exc:  # pylint: disable=broad-exception-caught
             detail = f"instance-state check failed: {type(exc).__name__}: {exc}"
     raise RuntimeError(
-        f"Inference endpoint unreachable after {EC2_MAX_CONNECTION_FAILURES} consecutive "
-        f"connection failures ({detail}). If the instance is running, your public IP "
-        "probably changed and the security group is blocking you: re-run "
+        "Inference endpoint unreachable after "
+        f"{EC2_MAX_CONNECTION_FAILURES} consecutive connection failures "
+        f"({detail}). If the instance is running, your public IP probably "
+        "changed and the security group is blocking you: re-run "
         "provision_spot_instance() to re-authorize your current IP."
     ) from err
 
@@ -549,7 +569,10 @@ def _my_public_ip() -> str:
 
 
 def _resolve_ami(region: str) -> tuple[str, str]:
-    """Return (ami_id, root_device_name) for the region's latest DL Base GPU AMI."""
+    """Return the region's latest DL Base GPU AMI and its root device.
+
+    The pair is (ami_id, root_device_name).
+    """
     ssm = _s3.fresh_client("ssm", region)
     ami = ssm.get_parameter(Name=EC2_AMI_SSM_PARAM)["Parameter"]["Value"]
     image = _aws.ec2_client(region).describe_images(ImageIds=[ami])["Images"][0]
@@ -565,7 +588,10 @@ def _offers_instance_type(region: str, instance_type: str) -> bool:
 
 
 def _authorize_ingress(region: str, group_id: str, ip: str) -> None:
-    """Open EC2_VLLM_PORT and EC2_AGENT_PORT to ip/32; tolerate existing rules."""
+    """Open EC2_VLLM_PORT and EC2_AGENT_PORT to ip/32.
+
+    Tolerate existing rules.
+    """
     _, client_error = _s3.aws_errors()
 
     ec2 = _aws.ec2_client(region)
@@ -599,7 +625,10 @@ def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
     ec2 = _aws.ec2_client(region)
 
     def find() -> Optional[str]:
-        """Return the group's id, None when it does not exist (or is not visible yet)."""
+        """Return the group's id, None when it does not exist.
+
+        None also when the group is not visible yet.
+        """
         groups = ec2.describe_security_groups(
             Filters=[
                 {"Name": "group-name", "Values": [EC2_SECURITY_GROUP_NAME]},
@@ -613,7 +642,10 @@ def _ensure_security_group(region: str, vpc_id: str, ip: str) -> str:
         try:
             group_id = ec2.create_security_group(
                 GroupName=EC2_SECURITY_GROUP_NAME,
-                Description="smolbench inference (vLLM + control agent), caller-IP scoped",
+                Description=(
+                    "smolbench inference (vLLM + control agent), "
+                    "caller-IP scoped"
+                ),
                 VpcId=vpc_id,
             )["GroupId"]
         except client_error as err:
@@ -648,8 +680,8 @@ def _decode_user_data(raw: bytes) -> str:
 
     Raises:
         UnicodeDecodeError: ``raw`` is neither valid gzip nor valid UTF-8 text.
-        EOFError: ``raw`` is gzip-magic-prefixed but truncated (the magic matches,
-            so the ``BadGzipFile`` plain-text fallback is not taken).
+        EOFError: ``raw`` is gzip-magic-prefixed but truncated (the magic
+            matches, so the ``BadGzipFile`` plain-text fallback is not taken).
     """
     try:
         return gzip.decompress(raw).decode()
@@ -741,17 +773,25 @@ def _describe_instance(
 
 
 def _state_name(instance: Optional[dict[str, Any]]) -> str:
-    """Return an instance record's EC2 ``State.Name``, or "absent" when there is no record."""
+    """Return an instance record's EC2 ``State.Name``.
+
+    Returns "absent" when there is no record.
+    """
     return (instance or {}).get("State", {}).get("Name", "absent")
 
 
 def _instance_state(region: str, instance_id: str) -> str:
-    """Return an instance's EC2 state name; "absent" also covers one aged out of the API."""
+    """Return an instance's EC2 state name.
+
+    "absent" also covers one aged out of the API.
+    """
     return _state_name(_describe_instance(region, instance_id))
 
 
 def _try_launch(region: str, kwargs: dict[str, Any]) -> str:
-    """Call ``run_instances``, with a fallback for spot rejecting the shutdown behavior.
+    """Call ``run_instances``, with a fallback.
+
+    The fallback is for spot rejecting the shutdown behavior.
 
     One-time spot instances terminate on OS shutdown regardless, so asking for
     ``InstanceInitiatedShutdownBehavior=terminate`` is belt-and-braces; some API
@@ -860,7 +900,8 @@ def _agent(
             time.sleep(15)
     if not response.ok:
         raise RuntimeError(
-            f"agent {method} {path} -> {response.status_code}: {response.text[:2000]}"
+            f"agent {method} {path} -> {response.status_code}: "
+            f"{response.text[:2000]}"
         )
     return response.json()
 
@@ -911,8 +952,9 @@ def _wait_agent(state: dict[str, Any]) -> None:
             return None
         if inst_state not in ("pending", "running"):
             raise RuntimeError(
-                f"instance {state["instance_id"]} went {inst_state} while waiting "
-                "for its agent (spot reclaimed?); re-run provision_spot_instance()."
+                f"instance {state["instance_id"]} went {inst_state} while "
+                "waiting for its agent (spot reclaimed?); re-run "
+                "provision_spot_instance()."
             )
         return None
 
@@ -921,10 +963,11 @@ def _wait_agent(state: dict[str, Any]) -> None:
         timeout_s=EC2_PROVISION_TIMEOUT_MIN * 60,
         interval_s=_AGENT_POLL_S,
         on_timeout=lambda: TimeoutError(
-            f"control agent at {state["public_ip"]}:{EC2_AGENT_PORT} not answering after "
-            f"{EC2_PROVISION_TIMEOUT_MIN} min. Debug via the EC2 serial console / "
-            "instance screenshot, or relaunch with EC2_KEY_NAME set for SSH; bootstrap "
-            "logs to /var/log/smolbench-bootstrap.log on the instance."
+            f"control agent at {state["public_ip"]}:{EC2_AGENT_PORT} not "
+            f"answering after {EC2_PROVISION_TIMEOUT_MIN} min. Debug via the "
+            "EC2 serial console / instance screenshot, or relaunch with "
+            "EC2_KEY_NAME set for SSH; bootstrap logs to "
+            "/var/log/smolbench-bootstrap.log on the instance."
         ),
     )
 
@@ -981,11 +1024,12 @@ def _adopt_existing(my_ip: str) -> Optional[dict[str, Any]]:
                 f"Found live instance {instance["InstanceId"]} (Name={name}, "
                 f"{instance.get("InstanceType", "?")} @ {region}, launched "
                 f"{instance.get("LaunchTime", "?")}) tagged "
-                f"smolbench:experiment={experiment_tag()}, but no local state file, and its "
-                "user-data could not be parsed for the control token, so it cannot be "
-                "reused. If it is someone else's run (or a test) wait for it to "
-                "finish/self-terminate; otherwise run shutdown_instance() to terminate it, "
-                "then provision again."
+                f"smolbench:experiment={experiment_tag()}, but no local "
+                "state file, and its user-data could not be parsed for the "
+                "control token, so it cannot be reused. If it is someone "
+                "else's run (or a test) wait for it to finish/self-terminate; "
+                "otherwise run shutdown_instance() to terminate it, then "
+                "provision again."
             )
     region = state["region"]
     _authorize_ingress(region, state["security_group_id"], my_ip)
@@ -1008,7 +1052,9 @@ def _adopt_existing(my_ip: str) -> Optional[dict[str, Any]]:
 def _spot_price_map(
     region: str, instance_types: list[str]
 ) -> dict[tuple[str, str], float]:
-    """Return ``{(instance_type, az): usd_per_hour}`` for ``region``, ``{}`` on failure.
+    """Return the spot prices of ``region``, ``{}`` on failure.
+
+    The prices are ``{(instance_type, az): usd_per_hour}``.
 
     The newest observation wins (``describe_spot_price_history`` returns rows
     newest-first). Strictly best-effort: any API failure returns ``{}`` and the
@@ -1027,7 +1073,8 @@ def _spot_price_map(
                 float(row["SpotPrice"]),
             )
         return prices
-    # Logged: pricing is advisory only, and the capacity hunt goes on without it.
+    # Logged: pricing is advisory only, and the capacity hunt goes on without
+    # it.
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logging.info(
             "_spot_price_map: %s lookup failed (%s); hunting price-blind",
@@ -1050,7 +1097,9 @@ class _RegionResources(NamedTuple):
 def _region_resources(
     region: str, my_ip: str, az: Optional[str] = None
 ) -> Optional[_RegionResources]:
-    """Resolve one region's launch resources, creating its security group if absent.
+    """Resolve one region's launch resources.
+
+    Creates its security group if absent.
 
     Args:
         my_ip: Caller's public IP, admitted by the security group.
@@ -1227,7 +1276,8 @@ def _launch_fresh(
             EC2_INSTANCE_ROLE_NAME, bucket, 12
         )
         logging.info(
-            "provision_spot_instance: S3 model cache at %s (instance profile %s)",
+            "provision_spot_instance: S3 model cache at %s "
+            "(instance profile %s)",
             EC2_S3_MODEL_CACHE,
             iam_profile,
         )
@@ -1262,7 +1312,10 @@ def _launch_fresh(
         resources: _RegionResources,
         **reservation: str,
     ) -> dict[str, Any]:
-        """Record a launched instance, wait for its agent, and return its state."""
+        """Record a launched instance and wait for its agent.
+
+        Then return its state.
+        """
         public_ip = _wait_public_ip(region, instance_id)
         state = {
             "instance_id": instance_id,
@@ -1280,7 +1333,8 @@ def _launch_fresh(
         }
         _save_state(state)
         logging.info(
-            "provision_spot_instance: launched %s (%s @ %s, %s); waiting for its agent ...",
+            "provision_spot_instance: launched %s (%s @ %s, %s); "
+            "waiting for its agent ...",
             instance_id,
             instance_type,
             az,
@@ -1297,7 +1351,8 @@ def _launch_fresh(
         cb_region = os.getenv("EC2_CAPACITY_RESERVATION_REGION", "")
         if not cb_region:
             raise RuntimeError(
-                "EC2_CAPACITY_RESERVATION is set but EC2_CAPACITY_RESERVATION_REGION "
+                "EC2_CAPACITY_RESERVATION is set but "
+                "EC2_CAPACITY_RESERVATION_REGION "
                 "is not; the reservation's region cannot be inferred."
             )
         cr = _aws.ec2_client(cb_region).describe_capacity_reservations(
@@ -1308,7 +1363,8 @@ def _launch_fresh(
             # of its start time is retried on the slow no-cap cadence.
             raise RuntimeError(
                 f"InsufficientInstanceCapacity (capacity block {cb_id} is "
-                f"{cr["State"]!r}, not active yet; starts {cr.get("StartDate")})"
+                f"{cr["State"]!r}, not active yet; "
+                f"starts {cr.get("StartDate")})"
             )
         cb_type, cb_az = cr["InstanceType"], cr["AvailabilityZone"]
         resources = _region_resources(cb_region, my_ip, cb_az)
@@ -1317,7 +1373,8 @@ def _launch_fresh(
                 f"no default-VPC subnet in {cb_az} for capacity block {cb_id}"
             )
         logging.info(
-            "provision_spot_instance: launching %s into capacity block %s @ %s (no Spot hunt)",
+            "provision_spot_instance: launching %s into capacity block "
+            "%s @ %s (no Spot hunt)",
             cb_type,
             cb_id,
             cb_az,
@@ -1355,7 +1412,8 @@ def _launch_fresh(
             median = observed[len(observed) // 2]
             type_caps[bid_type] = f"{EC2_SPOT_BID_MULTIPLIER * median:.4f}"
             logging.info(
-                "provision_spot_instance: %s bid cap $%s/h (%sx median of %s AZ prices, range $%.2f-$%.2f)",
+                "provision_spot_instance: %s bid cap $%s/h "
+                "(%sx median of %s AZ prices, range $%.2f-$%.2f)",
                 bid_type,
                 type_caps[bid_type],
                 EC2_SPOT_BID_MULTIPLIER,
@@ -1369,7 +1427,9 @@ def _launch_fresh(
             type_caps[bid_type] = None
             if EC2_SPOT_BID_MULTIPLIER <= 0:
                 logging.info(
-                    "provision_spot_instance: %s bidding UNCAPPED (EC2_SPOT_BID_MULTIPLIER<=0) -- ceiling is the on-demand price, the maximum EC2 allows.",
+                    "provision_spot_instance: %s bidding UNCAPPED "
+                    "(EC2_SPOT_BID_MULTIPLIER<=0) -- ceiling is the "
+                    "on-demand price, the maximum EC2 allows.",
                     bid_type,
                 )
 
@@ -1471,7 +1531,8 @@ def provision_spot_instance(
         if not cb_id or state.get("capacity_reservation_id") == cb_id:
             return state
         logging.info(
-            "provision_spot_instance: %s is outside capacity block %s; terminating it and launching in the block instead.",
+            "provision_spot_instance: %s is outside capacity block %s; "
+            "terminating it and launching in the block instead.",
             state["instance_id"],
             cb_id,
         )
@@ -1508,7 +1569,8 @@ def _wait_model_ready(state: dict[str, Any], model: str) -> None:
             consec_failures += 1
             if consec_failures >= 20:
                 raise RuntimeError(
-                    f"agent unreachable {consec_failures}x in a row while waiting "
+                    f"agent unreachable {consec_failures}x in a row while "
+                    "waiting "
                     f"for {model!r} (box gone or caller blocked): {exc}"
                 ) from exc
             return None
@@ -1524,7 +1586,8 @@ def _wait_model_ready(state: dict[str, Any], model: str) -> None:
             # leaves docker logs EMPTY, so the docker-run error lives only in
             # the serve script's output.
             raise RuntimeError(
-                f"vLLM container for {model!r} exited during startup; docker logs tail:\n"
+                f"vLLM container for {model!r} exited during startup; "
+                "docker logs tail:\n"
                 f"{status.get("log_tail", "")}\n"
                 f"launcher output tail:\n{status.get("serve_log_tail", "")}"
             )
@@ -1534,7 +1597,8 @@ def _wait_model_ready(state: dict[str, Any], model: str) -> None:
         # name-conflicted "created" container and rc=125).
         if container in ("absent", "created") and serve_rc not in (None, 0):
             raise RuntimeError(
-                f"docker run for {model!r} failed (rc={serve_rc}, container={container}); "
+                f"docker run for {model!r} failed "
+                f"(rc={serve_rc}, container={container}); "
                 f"launcher output:\n{status.get("serve_log_tail", "")}"
             )
         return None
@@ -1564,7 +1628,9 @@ MIN_CAPTURE_EXECUTE_TIMEOUT_S: int = 300
 
 @dataclasses.dataclass(frozen=True)
 class CaptureSettings:
-    """Optional settings of one capture serve; every default leaves the serve's own value.
+    """Optional settings of one capture serve.
+
+    Every default leaves the serve's own value.
 
     Raises:
         ValueError: A field has an invalid type or value (a ``bool`` is never a
@@ -1575,9 +1641,11 @@ class CaptureSettings:
     #: step: an int >= ``MIN_CAPTURE_EXECUTE_TIMEOUT_S``. None means
     #: ``DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S``.
     execute_model_timeout_s: Optional[int] = None
-    #: ``SMOLBENCH_ATTN_GATE_TOL``, in (0, 1). None leaves the plugin's own default.
+    #: ``SMOLBENCH_ATTN_GATE_TOL``, in (0, 1). None leaves the plugin's own
+    #: default.
     gate_tol: Optional[float] = None
-    #: ``SMOLBENCH_ATTN_FILL=1``: the plugin completes partially stored captures.
+    #: ``SMOLBENCH_ATTN_FILL=1``: the plugin completes partially stored
+    #: captures.
     fill: bool = False
     #: Replaces the spec's ``--gpu-memory-utilization``, in (0, 1).
     gpu_memory_utilization: Optional[float] = None
@@ -1630,7 +1698,8 @@ class CaptureSettings:
 
         Args:
             context_overridden: Whether the payload's ``max_model_len`` replaces
-                the spec's; a spec's own batched-token ceiling must then equal it.
+                the spec's; a spec's own batched-token ceiling must then equal
+                it.
 
         Raises:
             ValueError: The args carry ``--kv-sharing-fast-prefill``,
@@ -1645,9 +1714,9 @@ class CaptureSettings:
         flags = parse_vllm_flags(vllm_args)
         if "--kv-sharing-fast-prefill" in flags:
             raise ValueError(
-                f"{model!r}: --kv-sharing-fast-prefill cannot be combined with attention "
-                "capture: KV-shared layers would skip the query positions the plugin "
-                "captures."
+                f"{model!r}: --kv-sharing-fast-prefill cannot be combined with "
+                "attention capture: KV-shared layers would skip the query "
+                "positions the plugin captures."
             )
         # Prefix caching would split Nemotron-H's single prefill into two
         # forwards, which the capture hook would record as two sequences. The
@@ -1659,18 +1728,20 @@ class CaptureSettings:
             or "--enable-prefix-caching" in flags
         ):
             raise ValueError(
-                f"{model!r}: attention capture requires --no-enable-prefix-caching, "
+                f"{model!r}: attention capture requires "
+                "--no-enable-prefix-caching, "
                 "with no value and no --enable-prefix-caching beside it: "
-                "a prefix-cache hit splits one prefill into two forwards, recorded "
-                "as two sequences."
+                "a prefix-cache hit splits one prefill into two forwards, "
+                "recorded as two sequences."
             )
         if "--no-enforce-eager" in flags:
             raise ValueError(
-                f"{model!r}: --no-enforce-eager cannot be combined with attention "
-                "capture: the plugin's hook cannot run inside a compiled graph."
+                f"{model!r}: --no-enforce-eager cannot be combined with "
+                "attention capture: the plugin's hook cannot run inside a "
+                "compiled graph."
             )
-        # Each flag is added only when absent: a repeated one is at best noise to
-        # vLLM's argument parser.
+        # Each flag is added only when absent: a repeated one is at best noise
+        # to vLLM's argument parser.
         if "--enforce-eager" not in flags:
             vllm_args.append("--enforce-eager")
         if "--max-num-batched-tokens" in flags:
@@ -1679,14 +1750,16 @@ class CaptureSettings:
                 present = int(value or "")
             except ValueError:
                 raise ValueError(
-                    f"{model!r}: --max-num-batched-tokens must be a plain integer, "
-                    f"got {value!r}"
+                    f"{model!r}: --max-num-batched-tokens must be a plain "
+                    f"integer, got {value!r}"
                 ) from None
             if context_overridden and present != max_len:
-                # The spec's flag is not rewritten, so a mismatch is the caller's to resolve.
+                # The spec's flag is not rewritten, so a mismatch is the
+                # caller's to resolve.
                 raise ValueError(
-                    f"{model!r}: --max-num-batched-tokens {present} differs from the "
-                    f"overridden max_model_len {max_len}; the ceiling must equal it."
+                    f"{model!r}: --max-num-batched-tokens {present} differs "
+                    f"from the overridden max_model_len {max_len}; the ceiling "
+                    "must equal it."
                 )
             if present < max_len:
                 raise ValueError(
@@ -1742,7 +1815,9 @@ class CaptureSettings:
             # import: capture-off callers never touch the plugin asset, and an
             # import-time read would turn a missing asset into an ImportError
             # for every eval.
-            "attn_plugin/smolbench_attn/__init__.py": payloads.attention_capture_plugin_py(),
+            "attn_plugin/smolbench_attn/__init__.py": (
+                payloads.attention_capture_plugin_py()
+            ),
             # The hand-written dist-info IS the discovery mechanism:
             # importlib.metadata finds distributions by scanning sys.path, so
             # a *.dist-info beside the package on PYTHONPATH is enough for
@@ -1753,7 +1828,8 @@ class CaptureSettings:
                 "Metadata-Version: 2.1\nName: smolbench-attn\nVersion: 0.1\n"
             ),
             f"{dist_info}/entry_points.txt": (
-                "[vllm.general_plugins]\nsmolbench_attn = smolbench_attn:register\n"
+                "[vllm.general_plugins]\n"
+                "smolbench_attn = smolbench_attn:register\n"
             ),
         }
         payload.update(vllm_args=vllm_args, env=env, files=files)
@@ -1813,7 +1889,8 @@ def serve_model(
             "add one with hf_model_id / tp / max_model_len."
         )
     spec_max_model_len = spec.get("max_model_len", EC2_CONTEXT_LENGTH)
-    # Validated before any state or agent access, so a bad override costs nothing.
+    # Validated before any state or agent access, so a bad override costs
+    # nothing.
     if max_model_len is not None:
         if (
             isinstance(max_model_len, bool)
@@ -1821,8 +1898,9 @@ def serve_model(
             or not 0 < max_model_len <= spec_max_model_len
         ):
             raise ValueError(
-                f"{model!r}: max_model_len must be an int with 0 < max_model_len <= "
-                f"{spec_max_model_len}, got {max_model_len!r}"
+                f"{model!r}: max_model_len must be an int with "
+                f"0 < max_model_len <= {spec_max_model_len}, "
+                f"got {max_model_len!r}"
             )
     settings = None
     if capture is not None:
@@ -1903,7 +1981,8 @@ def serve_model(
         "instance_id"
     ):
         logging.warning(
-            "serve_model: state file no longer records this instance (%s); not writing last_serve.",
+            "serve_model: state file no longer records this instance (%s); "
+            "not writing last_serve.",
             state.get("instance_id"),
         )
     else:
@@ -1947,20 +2026,23 @@ def serve_model(
 
 
 def agent_status() -> dict[str, Any]:
-    """Return the control agent's view: container state, health, recent docker logs."""
+    """Return the control agent's view.
+
+    The view is the container state, health, and recent docker logs.
+    """
     return _agent(_require_state(), "GET", "/status")
 
 
 def attn_start(
     state: dict[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
-    """Hand the box one batch of attention-capture jobs; return the agent's reply.
+    """Hand the box one batch of attention-capture jobs.
 
-    ``/attn`` answers as soon as the background trigger loop starts, so a reply
-    means "accepted", not "finished": poll ``attn_status`` for progress. The
-    600 s timeout is long because the body carries a whole batch of token-id
-    sequences (tens of MB), which can outlast the default on a slow uplink.
-    Raises as ``_agent`` does.
+    Return the agent's reply. ``/attn`` answers as soon as the background
+    trigger loop starts, so a reply means "accepted", not "finished": poll
+    ``attn_status`` for progress. The 600 s timeout is long because the body
+    carries a whole batch of token-id sequences (tens of MB), which can outlast
+    the default on a slow uplink. Raises as ``_agent`` does.
 
     Args:
         state: State of the box the caller provisioned and served for capture.
@@ -1974,10 +2056,10 @@ def attn_start(
 
 
 def attn_status(state: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``attn`` block of the box's ``/status``, or ``{}`` when absent.
+    """Return the ``attn`` block of the box's ``/status``.
 
-    A long capture must poll well inside the idle window (see ``_agent``), or
-    the box halts under its own run.
+    Return ``{}`` when the block is absent. A long capture must poll well
+    inside the idle window (see ``_agent``), or the box halts under its own run.
 
     Returns:
         The agent's capture progress (``running``, ``total``, ``done``,
@@ -1992,12 +2074,13 @@ def attn_status(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def attn_full_status(state: dict[str, Any]) -> dict[str, Any]:
-    """Return the agent's complete ``/status`` reply, not only its ``attn`` block.
+    """Return the agent's complete ``/status`` reply.
 
-    After a capture batch the caller reads ``healthy`` and ``container`` to
-    confirm that the engine died, and saves ``log_tail`` as the evidence, with
-    ``serve_log_tail`` (the launcher's output) when that is not empty; ``attn``
-    is the block that ``attn_status`` returns. Raises as ``_agent`` does.
+    The reply is not only its ``attn`` block. After a capture batch the caller
+    reads ``healthy`` and ``container`` to confirm that the engine died, and
+    saves ``log_tail`` as the evidence, with ``serve_log_tail`` (the launcher's
+    output) when that is not empty; ``attn`` is the block that ``attn_status``
+    returns. Raises as ``_agent`` does.
     """
     return _agent(state, "GET", "/status", timeout=60, connect_retries=4)
 
@@ -2024,9 +2107,10 @@ def shutdown_instance(wait: bool = True) -> None:
                 status = _probe_status(state, timeout=10)
                 if status.get("sync_started") and status.get("sync_rc") is None:
                     logging.warning(
-                        "shutdown_instance: an S3 cache upload is still in flight and "
-                        "will be cut short; the next instance re-downloads whatever "
-                        "is missing (wait and re-run this cell to let it finish)."
+                        "shutdown_instance: an S3 cache upload is still in "
+                        "flight and will be cut short; the next instance "
+                        "re-downloads whatever is missing (wait and re-run "
+                        "this cell to let it finish)."
                     )
             # The probe only feeds a warning; the termination below must go on.
             except Exception:  # pylint: disable=broad-exception-caught
@@ -2050,10 +2134,8 @@ def shutdown_instance(wait: bool = True) -> None:
         return
 
     # Late on purpose: inference paths load this module without botocore.
-    from botocore.exceptions import (  # pylint: disable=import-outside-toplevel
-        ClientError,
-        WaiterError,
-    )
+    # pylint: disable-next=import-outside-toplevel
+    from botocore.exceptions import ClientError, WaiterError
 
     ec2 = _aws.ec2_client(region)
     try:
@@ -2080,7 +2162,8 @@ def shutdown_instance(wait: bool = True) -> None:
             # crashing here would strand the caller after the action that
             # matters.
             logging.warning(
-                "shutdown_instance: %s still shutting down after the waiter's max attempts; termination is already issued, proceeding.",
+                "shutdown_instance: %s still shutting down after the waiter's "
+                "max attempts; termination is already issued, proceeding.",
                 instance_id,
             )
     _clear_state(instance_id)

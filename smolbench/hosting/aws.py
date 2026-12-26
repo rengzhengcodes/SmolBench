@@ -1,12 +1,12 @@
 """Provide AWS provisioning primitives for the EC2 provider and the fleet.
 
-Includes the live-instance lookup by experiment tag, IAM role and instance-profile
-creation, and a poll loop; clients, ``Error.Code`` extraction and the bucket
-policy document come from ``smolbench.storage.s3``. There is deliberately no
-shared provision -> poll -> teardown framework: ``ec2`` provisions one instance
-per experiment and tears down nothing on exit (an on-box idle watchdog plus a
-max-lifetime shutdown cover abandonment, since the instance outlives any one
-section).
+Includes the live-instance lookup by experiment tag, IAM role and
+instance-profile creation, and a poll loop; clients, ``Error.Code`` extraction
+and the bucket policy document come from ``smolbench.storage.s3``. There is
+deliberately no shared provision -> poll -> teardown framework: ``ec2``
+provisions one instance per experiment and tears down nothing on exit (an on-box
+idle watchdog plus a max-lifetime shutdown cover abandonment, since the instance
+outlives any one section).
 
 Functions import ``botocore`` lazily so inference paths do not
 require AWS credentials or the SDK.
@@ -30,11 +30,14 @@ def ec2_client(region: str) -> Any:
 
 
 def live_tagged_instances(client: Any, tag_value: str) -> list[dict[str, Any]]:
-    """Return the pending and running instances one EC2 client's region holds for a tag.
+    """Return the pending and running instances a region holds for a tag.
+
+    The region is one EC2 client's.
 
     Args:
         client: EC2 client of the region to search.
-        tag_value: ``smolbench:experiment`` filter value; ``*`` matches any suffix.
+        tag_value: ``smolbench:experiment`` filter value; ``*`` matches any
+            suffix.
 
     A response or reservation without its list counts as empty, so one malformed
     entry cannot hide the other instances of the region.
@@ -53,32 +56,35 @@ def live_tagged_instances(client: Any, tag_value: str) -> list[dict[str, Any]]:
 def ensure_instance_profile(
     role_name: str, bucket: str, propagation_sleep_s: int
 ) -> str:
-    """Return the EC2 instance-profile name for the S3 model cache, creating it if absent.
+    """Return the EC2 instance-profile name for the S3 model cache.
 
-    Grants the role S3 list on ``bucket``, get/put on its objects, and
-    ``AmazonSSMManagedInstanceCore`` (break-glass shell for instances launched
-    without an SSH key). ``put_role_policy`` overwrites idempotently so the grant
-    re-targets ``bucket`` even for a pre-existing role.
+    Creates it if absent. Grants the role S3 list on ``bucket``, get/put on its
+    objects, and ``AmazonSSMManagedInstanceCore`` (break-glass shell for
+    instances launched without an SSH key). ``put_role_policy`` overwrites
+    idempotently so the grant re-targets ``bucket`` even for a pre-existing
+    role.
 
     Args:
         role_name: Name used for both the IAM role and the instance profile;
             returned as-is.
-        propagation_sleep_s: Seconds to sleep before returning only when the role
-            or profile is freshly created, so ``RunInstances`` sees the new IAM
-            object.
+        propagation_sleep_s: Seconds to sleep before returning only when the
+            role or profile is freshly created, so ``RunInstances`` sees the new
+            IAM object.
 
     Raises:
         botocore.exceptions.ClientError: On any IAM failure except
-            ``EntityAlreadyExists`` (``create_role``/``create_instance_profile``),
-            ``LimitExceeded`` (``add_role_to_instance_profile``, meaning a role is
-            already attached), and ``AccessDenied`` on ``create_role`` (scoped
+            ``EntityAlreadyExists``
+            (``create_role``/``create_instance_profile``), ``LimitExceeded``
+            (``add_role_to_instance_profile``, meaning a role is already
+            attached), and ``AccessDenied`` on ``create_role`` (scoped
             credentials; returns ``role_name`` optimistically).
     """
     _, client_error = s3.aws_errors()
 
     iam = s3.fresh_client("iam")
     name = role_name
-    # Key order is fixed: tests pin the exact ``AssumeRolePolicyDocument`` string.
+    # Key order is fixed: tests pin the exact ``AssumeRolePolicyDocument``
+    # string.
     trust = {
         "Version": "2012-10-17",
         "Statement": [
@@ -104,13 +110,15 @@ def ensure_instance_profile(
             # Proceed optimistically -- if the profile genuinely does not
             # exist, RunInstances fails cleanly when it references it.
             logging.info(
-                "ensure_instance_profile: iam:CreateRole denied for scoped credentials; assuming role/profile %r already exists",
+                "ensure_instance_profile: iam:CreateRole denied for scoped "
+                "credentials; assuming role/profile %r already exists",
                 name,
             )
             return name
         if s3.error_code(err) != "EntityAlreadyExists":
             raise
-    # The instance role gets no DeleteObject, which policy_document's default would add.
+    # The instance role gets no DeleteObject, which policy_document's default
+    # would add.
     cache_policy = s3.policy_document(
         bucket, object_actions=["s3:GetObject", "s3:PutObject"]
     )
@@ -153,8 +161,8 @@ def poll_until(
 ) -> T:
     """Poll ``check`` until it returns a non-``None`` value or times out.
 
-    A non-``None`` result from ``check()`` returns immediately without consulting
-    the deadline, so a success at or just past the deadline wins over
+    A non-``None`` result from ``check()`` returns immediately without
+    consulting the deadline, so a success at or just past the deadline wins over
     ``on_timeout()``.
 
     Args:
@@ -164,8 +172,8 @@ def poll_until(
         timeout_s: Deadline in seconds, measured from entry.
         on_timeout: Returns (does not raise) the exception raised on timeout;
             deferred so it can close over state from the last ``check()`` call
-            (for example, ``hosting/lifecycle.py`` embeds the last polled status in
-            ``TimeoutError``).
+            (for example, ``hosting/lifecycle.py`` embeds the last polled status
+            in ``TimeoutError``).
     """
     deadline = time.time() + timeout_s
     while True:

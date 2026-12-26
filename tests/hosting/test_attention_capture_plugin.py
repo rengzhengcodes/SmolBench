@@ -1,9 +1,12 @@
-"""The on-box vLLM capture plugin, run against a stub vLLM on CPU (skipped without torch).
+"""The on-box vLLM capture plugin, run against a stub vLLM on CPU.
 
-Two implementations of the attention arithmetic live here on purpose. The stub layers compute
-the kernel's OUTPUT, which the plugin's ``rows @ V`` gate checks; ``_reference_rows`` and
-``_mla_reference_rows`` compute the ROWS the tests compare with. Neither may call the other: a
-mistake the plugin shares with one of them is caught only because the other disagrees.
+Skipped without torch.
+
+Two implementations of the attention arithmetic live here on purpose. The stub
+layers compute the kernel's OUTPUT, which the plugin's ``rows @ V`` gate checks;
+``_reference_rows`` and ``_mla_reference_rows`` compute the ROWS the tests
+compare with. Neither may call the other: a mistake the plugin shares with one
+of them is caught only because the other disagrees.
 """
 
 # Tests read private members of the code under test.
@@ -49,9 +52,12 @@ def _tensor(array):
     return torch.from_numpy(array.astype(np.float32))
 
 
-# --------------------------------------------------------------------------- eager reference rows
+# --------------------------------------------------------- eager reference rows
 def _reference_rows(layer, q, k, positions):
-    """Eager softmax rows [P, H, T] (causal, window, soft cap, sinks) and the sink column or None."""
+    """Eager softmax rows [P, H, T] and the sink column or None.
+
+    The rows are causal, with window, soft cap and sinks.
+    """
     t, heads, kv_heads = q.shape[0], layer.num_heads, layer.num_kv_heads
     grouped = q.view(t, kv_heads, heads // kv_heads, layer.head_size)[
         positions
@@ -101,12 +107,15 @@ def _mla_reference_rows(layer, q, kv_c, k_pe, positions):
     )
 
 
-# --------------------------------------------------------------------------- stub vLLM
+# -------------------------------------------------------------------- stub vLLM
 class StubAttention:
-    """What the plugin reads off vLLM's Attention, with its own copy of the kernel's arithmetic.
+    """What the plugin reads off vLLM's Attention.
 
-    Written another way than ``_reference_rows``: the KV heads are repeated instead of the query
-    heads grouped, the mask is a band matrix, and the sink joins the normaliser, not the row.
+    The stub has its own copy of the kernel's arithmetic.
+
+    Written another way than ``_reference_rows``: the KV heads are repeated
+    instead of the query heads grouped, the mask is a band matrix, and the sink
+    joins the normaliser, not the row.
     """
 
     registry: dict = {}
@@ -138,7 +147,10 @@ class StubAttention:
         StubAttention.registry[name] = self
 
     def kernel(self, q3, k3, v3):
-        """The output ``[T, H, D]`` from per-head q ``[T, H, D]`` and per-KV-head k, v."""
+        """The output ``[T, H, D]`` from per-head q and per-KV-head k, v.
+
+        The per-head q is ``[T, H, D]``.
+        """
         t, group = q3.shape[0], self.num_heads // self.num_kv_heads
         k, v = (x.float().repeat_interleave(group, dim=1) for x in (k3, v3))
         logits = torch.einsum("thd,nhd->htn", q3.float(), k) * getattr(
@@ -175,7 +187,10 @@ class StubAttention:
 
 
 class _KVBProj:
-    """vLLM's ``ColumnParallelLinear``: ``(x @ W.T, None)``, each head's rows ``[k_nope P | v V]``."""
+    """vLLM's ``ColumnParallelLinear``: ``(x @ W.T, None)``.
+
+    Each head's rows are ``[k_nope P | v V]``.
+    """
 
     def __init__(self, weight):
         self.weight = weight
@@ -185,10 +200,13 @@ class _KVBProj:
 
 
 class StubMLAAttention:
-    """vLLM's ``MLAAttention``, with its trap: the latent cache's ``num_kv_heads`` and ``head_size``.
+    """vLLM's ``MLAAttention``, with its trap.
 
-    The forward follows vLLM's prefill path (``forward_mha``): whole per-head keys, the shared
-    rotated ``k_pe`` broadcast to every head. ``_mla_reference_rows`` never builds those keys.
+    The trap: the latent cache's ``num_kv_heads`` and ``head_size``.
+
+    The forward follows vLLM's prefill path (``forward_mha``): whole per-head
+    keys, the shared rotated ``k_pe`` broadcast to every head.
+    ``_mla_reference_rows`` never builds those keys.
     """
 
     registry: dict = (
@@ -233,7 +251,10 @@ class StubMLAAttention:
         )
 
     def keys_values(self, kv_c_normed, k_pe):
-        """Per-head (k ``[T, H, P+R]``, v ``[T, H, V]``) as the prefill path builds them."""
+        """Per-head (k, v) as the prefill path builds them.
+
+        k is ``[T, H, P+R]``, v is ``[T, H, V]``.
+        """
         t, h = kv_c_normed.shape[0], self.num_heads
         kv = self.kv_b_proj(kv_c_normed)[0].view(
             t, h, self.qk_nope_head_dim + self.v_head_dim
@@ -269,7 +290,8 @@ class StubMLAAttention:
         return out.reshape(t, h * self.v_head_dim).to(self.out_dtype)
 
 
-#: The unwrapped forwards: ``register()`` patches the classes in place, so each load resets them.
+#: The unwrapped forwards: ``register()`` patches the classes in place, so each
+#: load resets them.
 _STUB_FORWARD = StubAttention.forward
 _STUB_MLA_FORWARD = StubMLAAttention.forward
 
@@ -283,7 +305,10 @@ def _mla(i, **kw):
 
 
 def _run_forward(layers, t, d=8, seed=0):
-    """One prefill of random q/k/v through every layer; returns each layer's eager ``rows(positions)``."""
+    """One prefill of random q/k/v through every layer.
+
+    Returns each layer's eager ``rows(positions)``.
+    """
     gen = torch.Generator().manual_seed(seed)
     refs, keys = [], {}
     for layer in layers:
@@ -293,7 +318,8 @@ def _run_forward(layers, t, d=8, seed=0):
             keys[layer.layer_name] = k = _bf16(gen, t, layer.num_kv_heads * d)
             v = _bf16(gen, t, layer.num_kv_heads * d)
         layer.forward(q, k, v)
-        # A sharing layer's keys are its target's INPUT, not what the stub cached.
+        # A sharing layer's keys are its target's INPUT, not what the stub
+        # cached.
         refs.append(
             functools.partial(
                 _reference_rows,
@@ -306,7 +332,10 @@ def _run_forward(layers, t, d=8, seed=0):
 
 
 def _run_mla_forward(layers, t, seed=0):
-    """As vLLM's MLA wrapper calls each layer; returns each layer's eager ``rows(positions)``."""
+    """Calls each layer as vLLM's MLA wrapper calls it.
+
+    Returns each layer's eager ``rows(positions)``.
+    """
     gen = torch.Generator().manual_seed(seed)
     refs = []
     for layer in layers:
@@ -359,7 +388,10 @@ def _install_stub_vllm(monkeypatch, with_mla):
 
 
 class Box:
-    """One freshly loaded, registered plugin over the stub vLLM, its job directory and its PUTs."""
+    """One freshly loaded, registered plugin over the stub vLLM.
+
+    With it come its job directory and its PUTs.
+    """
 
     def __init__(self, monkeypatch, root, with_mla=True):
         _install_stub_vllm(monkeypatch, with_mla)
@@ -378,7 +410,8 @@ class Box:
         # Loaded from a .py copy: the asset's .txt name has no import loader.
         source = root / "smolbench_attn.py"
         source.write_text(PLUGIN.read_text(encoding="utf-8"), encoding="utf-8")
-        # load_by_path registers the module; monkeypatch takes the entry out at teardown.
+        # load_by_path registers the module; monkeypatch takes the entry out at
+        # teardown.
         monkeypatch.setitem(sys.modules, "smolbench_attn", None)
         self.plugin = load_by_path(source, "smolbench_attn")
         no_sleep = types.SimpleNamespace(sleep=lambda _s: None, time=time.time)
@@ -386,7 +419,10 @@ class Box:
         self.plugin.register()
 
     def _put(self, url, data=None, headers=None, timeout=None):
-        """``requests.put``: record the attempt, then answer the next scripted status (default 200)."""
+        """``requests.put``: record the attempt, then answer a status.
+
+        The answer is the next scripted status (default 200).
+        """
         del timeout  # Unused: the plugin passes requests.put's timeout.
         self.sent.append((url, bytes(data), dict(headers or {})))
         status = 200
@@ -411,8 +447,9 @@ class Box:
         }
         path = self.root / "current.json"
         path.write_text(json.dumps(job))
-        # The plugin re-reads the file only when its mtime changed: two jobs armed inside one
-        # tick of the file system's clock would otherwise leave the second one unread.
+        # The plugin re-reads the file only when its mtime changed: two jobs
+        # armed inside one tick of the file system's clock would otherwise leave
+        # the second one unread.
         self.job_mtime_ns += 1_000_000
         os.utime(path, ns=(self.job_mtime_ns, self.job_mtime_ns))
 
@@ -444,7 +481,10 @@ class Box:
         return done
 
     def failed(self, job_id, *reasons):
-        """The done file of a job that failed cleanly: every reason in its error, nothing uploaded."""
+        """The done file of a job that failed cleanly.
+
+        Every reason is in its error, and nothing was uploaded.
+        """
         done = self.done(job_id)
         assert done["ok"] is False and not self.uploads, done
         for reason in reasons:
@@ -464,7 +504,10 @@ def fixture_box(monkeypatch, tmp_path):
 
 
 def _rank_boxes(monkeypatch, tmp_path):
-    """One freshly loaded plugin per tensor-parallel rank, as one process per rank."""
+    """One freshly loaded plugin per tensor-parallel rank.
+
+    Each rank has its own, as with one process per rank.
+    """
     for rank in range(2):
         rank_dir = tmp_path / f"r{rank}"
         rank_dir.mkdir()
@@ -473,8 +516,8 @@ def _rank_boxes(monkeypatch, tmp_path):
         yield rank, box
 
 
-# --------------------------------------------------------------------------- rows mode, arming, the gate
-def test_rows_match_eager_reference_across_window_gqa_sink_softcap_and_kv_sharing(
+# -------------------------------------------------- rows mode, arming, the gate
+def test_rows_match_eager_reference_across_window_gqa_sink_softcap_kv_sharing(
     box,
 ) -> None:
     t, d, positions = 40, 16, [33, 39]
@@ -621,7 +664,10 @@ def test_a_malformed_class_vector_never_arms_the_job(box, capsys) -> None:
 def test_the_gate_fails_the_job_when_the_layer_lies_about_its_scale(
     box,
 ) -> None:
-    """A NaN error is not within tolerance either, and summary mode runs the same gate."""
+    """A NaN error is not within tolerance either.
+
+    Summary mode runs the same gate.
+    """
     layers = [_attn(0, d=16), _attn(1, d=16)]
     layers[1].impl.scale = (
         0.01  # reported to the plugin; the "kernel" output uses ref_scale
@@ -645,7 +691,7 @@ def test_the_gate_fails_the_job_when_the_layer_lies_about_its_scale(
             assert done["gate_max_rel"] > 3e-2
 
 
-# --------------------------------------------------------------------------- mass and summary modes
+# ------------------------------------------------------- mass and summary modes
 T, QS = 40, 24
 CLASSES = (
     [0] * 10 + [1] * 12 + [2] * 2 + [3] * 16
@@ -655,12 +701,16 @@ MLA_CLASSES = [0] * 8 + [1] * 8 + [2] * 2 + [3] * 12
 
 
 def _scenario(box, monkeypatch, kind, chunk_rows=5):
-    """Layers, sizes and forward of one reduced-mode job, run in chunks of ``chunk_rows`` queries."""
+    """Layers, sizes and forward of one reduced-mode job.
+
+    The job is run in chunks of ``chunk_rows`` queries.
+    """
     if kind == "mha":
         sinks = torch.full(
             (8,), 3.0
         )  # a large sink share keeps H far from the prompt entropy
-        # Another logit per head, of both signs: a sink of the wrong head or sign changes the rows.
+        # Another logit per head, of both signs: a sink of the wrong head or
+        # sign changes the rows.
         signed = torch.randn(8, generator=torch.Generator().manual_seed(1))
         assert signed.min() < -0.5 and signed.max() > 0.5
         layers = [
@@ -684,7 +734,10 @@ def _scenario(box, monkeypatch, kind, chunk_rows=5):
 
 
 def _eager_row_stats(ref, query_start, classes):
-    """Eager float64 ``pe [P, H]`` (NaN without prompt mass), its split ``[P, H, 3]``, entropy, mass."""
+    """Eager float64 ``pe``, its split, entropy, mass.
+
+    ``pe`` is ``[P, H]`` (NaN without prompt mass), its split ``[P, H, 3]``.
+    """
     rows, sink = ref(list(range(query_start, len(classes))))
     rows = rows.double()
     cls = torch.tensor(classes)
@@ -713,7 +766,10 @@ def _eager_row_stats(ref, query_start, classes):
 def test_mass_mode_reduces_every_response_row_like_the_eager_reference(
     box, monkeypatch, kind, chunk_rows
 ):
-    """Per-class mass, entropy, sink and prompt entropy; 8 and 4 divide the 16 and 12 rows exactly."""
+    """Per-class mass, entropy, sink and prompt entropy.
+
+    8 and 4 divide the 16 and 12 rows exactly.
+    """
     layers, t, qs, classes, positions, run = _scenario(
         box, monkeypatch, kind, chunk_rows
     )
@@ -785,7 +841,10 @@ def test_mass_mode_reduces_every_response_row_like_the_eager_reference(
 def test_prompt_entropy_is_nan_once_the_window_has_slid_past_the_prompt(
     box,
 ) -> None:
-    """Window w admits keys j >= p - (w - 1): row i = p - query_start sees a prompt key iff i < w - 1."""
+    """Row i = p - query_start sees a prompt key iff i < w - 1.
+
+    Window w admits keys j >= p - (w - 1).
+    """
     w = 9
     layers = [_attn(0, d=16, window=w), _attn(1, d=16)]
     box.arm_reduced("pe2", "mass", [0] * QS + [3] * (T - QS))
@@ -846,7 +905,11 @@ _SUMMARY_COUNTS = ("n_prompt_entropy", "n_pad_ratio")
 
 
 def _assert_summary_matches_mass(mass, summary, classes, query_start):
-    """Summary sums (unrounded rows) equal float64 sums of the same rows' float16 mass-mode values."""
+    """Summary sums equal float64 sums of the mass-mode values.
+
+    The summary sums are of unrounded rows; the mass-mode values are the same
+    rows' float16 values.
+    """
     p = mass["mass"].shape[1]
     ref = summarize_rows(
         mass["mass"],
@@ -968,7 +1031,7 @@ def test_summary_npz_holds_sums_not_rows_and_the_meta_names_the_mode(
     assert set(client.SUMMARY_ARRAYS) <= set(npz.files)
 
 
-# --------------------------------------------------------------------------- version 4: class split, class 4
+# ---------------------------------------------- version 4: class split, class 4
 def _assert_by_class_matches_eager(
     npz, li, ref, query_start, classes, atol=None
 ):
@@ -999,7 +1062,10 @@ def _assert_by_class_matches_eager(
 def test_summary_class_split_equals_a_direct_eager_computation(
     box, monkeypatch, kind, query_start
 ):
-    """Global, GQA, sink, soft cap, window and MLA layers; several query chunks."""
+    """Global, GQA, sink, soft cap, window and MLA layers.
+
+    Several query chunks.
+    """
     if kind == "mha":
         t, chunk_rows = T, 3
         layers = [
@@ -1038,7 +1104,7 @@ def test_summary_class_split_equals_a_direct_eager_computation(
         assert box.meta("bc")["attention"] == "mla"
 
 
-def test_summary_class_split_of_a_job_with_no_class_1_token_has_a_zero_class_1_column(
+def test_summary_class_split_of_job_with_no_class_1_token_zero_class_1_column(
     box,
 ) -> None:
     t, qs = 24, 14
@@ -1055,7 +1121,10 @@ def test_summary_class_split_of_a_job_with_no_class_1_token_has_a_zero_class_1_c
 def test_class_4_labels_leave_every_existing_array_identical(
     box, monkeypatch
 ) -> None:
-    """With and without class-4 labels only ``classes`` and the ``*_answer`` arrays may differ."""
+    """Only ``classes`` and the ``*_answer`` arrays may differ.
+
+    The comparison is with and without class-4 labels.
+    """
     t, qs = 30, 16
     monkeypatch.setattr(box.plugin, "MASS_CHUNK_ELEMENTS", 4 * 30 * 4)
     layers = [_attn(0, 4, 2, window=7), _attn(1, sinks=torch.full((4,), 1.0))]
@@ -1146,14 +1215,15 @@ def test_answer_sums_equal_the_all_rows_computation_restricted_to_class_4_rows(
         assert (
             np.abs(split - total) <= 1e-6 * np.abs(total) + 1e-7 * n_answer
         ).all()
-    # Window 12: rows i < 11 see a prompt key, and the answer rows (i >= 11) none of them.
+    # Window 12: rows i < 11 see a prompt key, and the answer rows (i >= 11)
+    # none of them.
     assert (npz["n_prompt_entropy_answer"][2] == 0).all() and (
         npz["sum_prompt_entropy_answer"][2] == 0
     ).all()
     assert (npz["n_prompt_entropy_answer"][:2] == n_answer).all()
 
 
-# --------------------------------------------------------------------------- MLA (DeepSeek-V3.1)
+# ---------------------------------------------------------- MLA (DeepSeek-V3.1)
 @pytest.mark.parametrize(
     "qk_nope, v_head_dim", [(4, 3), (3, 3)]
 )  # (3, 3): a k/v swap keeps the shapes
@@ -1179,7 +1249,8 @@ def test_mla_rows_equal_the_reference_softmax(box, qk_nope, v_head_dim) -> None:
         for pi, p in enumerate(positions):
             if p + 1 < t:
                 assert float(got[pi, :, p + 1 :].abs().max()) == 0.0
-    # Per-head shapes, not the latent cache's traps (1 kv head, head size L + R).
+    # Per-head shapes, not the latent cache's traps (1 kv head, head size
+    # L + R).
     assert meta["num_heads_local"] == 2
     assert meta["num_kv_heads_local"] == meta["num_heads_local"]
     assert meta["head_size"] == qk_nope + 2
@@ -1356,7 +1427,8 @@ def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
     box.failed("g", *reasons)
 
 
-#: case -> (sizes differing from 16 tokens of a 2-head, qk 4+2, v 3, lora 5 layer, detail or None).
+#: case -> (sizes differing from 16 tokens of a 2-head, qk 4+2, v 3, lora 5
+#: layer, detail or None).
 _SHAPE_CASES = {
     "q": ({"q": (16, 2, 7)}, "q.shape="),
     "kv_c-too-few-rows": ({"kv_c": (15, 5)}, "kv_c_normed.shape="),
@@ -1403,7 +1475,7 @@ def test_a_model_mixing_both_layer_classes_finalizes_once_after_all_of_them(
     assert meta["attention"] == "mixed"
 
 
-# --------------------------------------------------------------------------- register()
+# ------------------------------------------------------------------- register()
 @pytest.mark.parametrize(
     "threshold, with_mla, after",
     [(512, True, 1), (1, True, 1), (512, False, 512)],
@@ -1451,7 +1523,7 @@ def test_register_logs_the_execute_model_timeout(
     )
 
 
-# --------------------------------------------------------------------------- no-overwrite PUT, fill mode
+# -------------------------------------------------- no-overwrite PUT, fill mode
 def _expected_status(plugin, status):
     """A status is an HTTP code or the name of one of the plugin's constants."""
     return getattr(plugin, status) if isinstance(status, str) else status

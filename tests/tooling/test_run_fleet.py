@@ -71,13 +71,19 @@ _SHARDS = {
 }
 _UP = "INFO:root:serve_model: '{}' is up at http://1.2.3.4:8000/v1"
 _CRASH = "Traceback (most recent call last):\n  KeyError: 'boom'\n"
-_TIERS = {  # tier -> instance types, GPU pin, budget hours, then that tier's lane keys
-    "A": "g6e.4xlarge,g6e.8xlarge L40S:1 9 nemotron-3-nano-4b gemma-4-e2b ministral-3-3b",
-    "B": "g6e.12xlarge,g6e.24xlarge L40S:4 9 qwen3.5-27b nemotron-3-nano-30b-a3b gemma-4-12b gemma-4-31b"
-    " glm-4.7-flash ministral-3-8b ministral-3-14b exaone-4.0-32b exaone-4.5-33b",
-    "C": "p5.48xlarge,p5e.48xlarge :8 10 qwen3.5-122b-a10b qwen3.5-397b-a17b nemotron-3-super-120b-a12b"
+# tier -> instance types, GPU pin, budget hours, then that tier's lane keys
+_TIERS = {
+    "A": "g6e.4xlarge,g6e.8xlarge L40S:1 9 nemotron-3-nano-4b"
+    " gemma-4-e2b ministral-3-3b",
+    "B": "g6e.12xlarge,g6e.24xlarge L40S:4 9 qwen3.5-27b"
+    " nemotron-3-nano-30b-a3b gemma-4-12b gemma-4-31b"
+    " glm-4.7-flash ministral-3-8b ministral-3-14b exaone-4.0-32b"
+    " exaone-4.5-33b",
+    "C": "p5.48xlarge,p5e.48xlarge :8 10 qwen3.5-122b-a10b"
+    " qwen3.5-397b-a17b nemotron-3-super-120b-a12b"
     " glm-4.5-air k-exaone-236b-a23b",
-    "D": "p6-b200.48xlarge B200:8 14 glm-4.7 deepseek-v3.1 deepseek-v4-pro deepseek-v4-flash",
+    "D": "p6-b200.48xlarge B200:8 14 glm-4.7 deepseek-v3.1"
+    " deepseek-v4-pro deepseek-v4-flash",
 }
 
 
@@ -107,10 +113,11 @@ def _lane_run(log_dir: Path, key: str, **state: Any) -> Any:
 
 @pytest.fixture(name="clock")
 def _clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """A clock that only sleeping advances; an endless loop fails instead of hanging.
+    """A clock that only sleeping advances.
 
-    `now` is the wall clock; the monotonic clock starts at `origin` on it, and `jump` steps
-    only the wall clock.
+    An endless loop fails instead of hanging. `now` is the wall clock; the
+    monotonic clock starts at `origin` on it, and `jump` steps only the wall
+    clock.
     """
     clock = SimpleNamespace(
         now=1_000_000.0,
@@ -142,9 +149,10 @@ def _fake_launches(
     log_text: str = "",
     scripts: dict[str, list[tuple[int, str]]] | None = None,
 ) -> list[str]:
-    """Replace each child process by one that logs `log_text` and exits `rc`; list the models.
+    """Replace each child process by one that logs `log_text` and exits `rc`.
 
-    `scripts` gives a model its own (rc, log text) per launch; the last one repeats.
+    List the models. `scripts` gives a model its own (rc, log text) per launch;
+    the last one repeats.
     """
     launches: list[str] = []
 
@@ -172,7 +180,7 @@ def _fake_fleet(
     log_text: str = "",
     scripts: dict[str, list[tuple[int, str]]] | None = None,
 ) -> tuple[list, list]:
-    """Fake the launches, the instance sweep, the results store and the shutdown command."""
+    """Fake the launches, instance sweep, results store and shutdown command."""
     shutdowns: list[Any] = []
     monkeypatch.setattr(
         laneruns,
@@ -195,7 +203,8 @@ def test_lane_env_and_commands() -> None:
         laneenv.LANES["gemma-4-e2b"],
         base_env={**_CREDS, "IRRELEVANT": "dropped"},
     )
-    # Exact equality: image resolution stays in hosting/lifecycle.py, so stale fleet copies cannot shadow it.
+    # Exact equality: image resolution stays in hosting/lifecycle.py, so stale
+    # fleet copies cannot shadow it.
     assert env == {
         **_CREDS,
         "INFERENCE_PROVIDER": "ec2",
@@ -335,7 +344,8 @@ def test_tier_table(name: str) -> None:
             laneenv.lane_env(laneenv.LANES[key], base_env={})["EC2_REQUIRE_GPU"]
             == pin
         )
-        # A capacity reclaim moves the lane along the hunt list, which must not change its tp.
+        # A capacity reclaim moves the lane along the hunt list, which must
+        # not change its tp.
         tps = {
             specs.derive_tp(key, itype, specs.EC2_DEPLOY_SPECS[key])
             for itype in types.split(",")
@@ -400,7 +410,8 @@ def test_lane_overrides_and_image_precedence() -> None:
         env = laneenv.lane_env(lane, base_env={})
         assert env["EC2_REQUEST_TIMEOUT_SECONDS"] == timeouts.get(key, "3600")
         assert env["EC2_MAX_PARALLEL_REQUESTS"] == "1"
-        # Lane pin over operator export over ec2's own default, which is left unset here.
+        # Lane pin over operator export over ec2's own default, which is left
+        # unset here.
         assert env.get("EC2_VLLM_IMAGE") == images.get(key)
         env = laneenv.lane_env(lane, base_env={"EC2_VLLM_IMAGE": "op/img"})
         assert env["EC2_VLLM_IMAGE"] == images.get(key, "op/img")
@@ -638,7 +649,7 @@ def test_run_shards_refuses_a_bad_plan_before_any_launch(
     assert not launches
 
 
-def test_an_allowed_fleet_prefix_tag_launches_every_shard_that_is_not_already_live(
+def test_allowed_fleet_prefix_tag_launches_every_shard_not_already_live(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace
 ) -> None:
     launches = _fake_launches(monkeypatch, rc=0)
@@ -700,7 +711,8 @@ def test_run_fleet_launches_the_named_lanes_and_gates_unless_told_not_to(
     roster_order = [
         key for key in laneenv.LANES if key in ("glm-4.7", "gemma-4-e2b")
     ]
-    # The supervisor gets only the selected lanes: one more would bill a box nobody asked for.
+    # The supervisor gets only the selected lanes: one more would bill a box
+    # nobody asked for.
     assert seen == [
         roster_order,
         (
@@ -770,7 +782,10 @@ def test_a_reclaim_backs_off_and_is_bounded(
     launches = _fake_launches(
         monkeypatch,
         rc=1,
-        log_text="botocore ... InsufficientInstanceCapacity for p6-b200.48xlarge\n",
+        log_text=(
+            "botocore ... InsufficientInstanceCapacity for "
+            "p6-b200.48xlarge\n"
+        ),
     )
     lanes = _lane_fleet(tmp_path, "glm-4.7")
     run = lanes.runs["glm-4.7"]
@@ -928,7 +943,8 @@ def test_a_failed_family_gate_halts_the_never_launched_lanes(
     assert "fleet finished with" in caplog.text
     state = json.loads((tmp_path / "fleet_state.json").read_text())
     assert state["lanes"]["qwen3.5-27b"]["halted"] is True
-    # Every sweep was empty, which is unknown rather than gone: crashes stay crashes.
+    # Every sweep was empty, which is unknown rather than gone: crashes stay
+    # crashes.
     assert (
         halted["glm-4.7"]
         == "crashed 3 time(s) (last rc=1); exceeded MAX_CRASH_RELAUNCHES=2"
@@ -962,7 +978,8 @@ def test_tiers_b_and_c_launch_once_and_only_after_every_gate_lane_served(
     others: tuple[int, str],
     opens: bool,
 ) -> None:
-    # The tier B lane resumes with a relaunch that is already due when the gate starts waiting.
+    # The tier B lane resumes with a relaunch that is already due when the gate
+    # starts waiting.
     entry = _state_entry(
         reclaim_relaunches=1, pending_relaunch_at_epoch=clock.now - 5
     )
@@ -1060,7 +1077,9 @@ def test_a_shard_reclaim_is_capped_and_backed_off_like_a_fleet_lane(
     launches = _fake_launches(
         monkeypatch,
         rc=1,
-        log_text="ERROR:root:No spot capacity for any (instance type, region)\n",
+        log_text=(
+            "ERROR:root:No spot capacity for any (instance type, region)\n"
+        ),
     )
     real_launch = shardruns.ShardRun.launch
     monkeypatch.setattr(
@@ -1087,7 +1106,8 @@ def test_a_shard_reclaim_is_capped_and_backed_off_like_a_fleet_lane(
     [
         ("INDUCTION STUDY RUN COMPLETE\n", 0),
         ("killed\n", 1),
-        # The completion line counts within the last 4,000 characters, however many lines follow it.
+        # The completion line counts within the last 4,000 characters, however
+        # many lines follow it.
         ("INDUCTION STUDY RUN COMPLETE" + "\n" * 3972, 0),
         ("INDUCTION STUDY RUN COMPLETE" + "\n" * 3973, 1),
     ],
@@ -1458,7 +1478,10 @@ def test_teardown_terminates_by_tag() -> None:
 def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The default client factory: a wrong one would list nothing while the boxes bill."""
+    """The default client factory.
+
+    A wrong one would list nothing while the boxes bill.
+    """
     box = {
         "InstanceId": "i-ours",
         "Tags": [{"Key": "smolbench:experiment", "Value": "scaling-glm-4.7"}],
@@ -1477,7 +1500,8 @@ def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
     )
     assert teardown_cli.main(["--terminate", "--yes"]) == 0
     assert f"Terminated {len(regions)} instance(s)" in capsys.readouterr().out
-    # Listed by status, listed again by teardown, then terminated in each row's own region.
+    # Listed by status, listed again by teardown, then terminated in each row's
+    # own region.
     assert aws.sent("fresh_client") == [
         {"service": "ec2", "region": r} for r in regions * 3
     ]
@@ -1486,7 +1510,7 @@ def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
     ] * len(regions)
 
 
-def test_the_status_and_teardown_scripts_act_through_the_provider_only_when_told_to(
+def test_status_and_teardown_scripts_act_through_provider_only_when_told_to(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     row = {
@@ -1547,7 +1571,8 @@ def test_only_a_live_driver_of_the_same_shard_is_adopted(
         stdout=subprocess.PIPE,
     ) as proc:
         try:
-            # /proc/<pid>/environ is complete only once the child runs, which its echo proves.
+            # /proc/<pid>/environ is complete only once the child runs,
+            # which its echo proves.
             proc.stdin.write(b"x\n")
             proc.stdin.flush()
             assert proc.stdout.readline() == b"x\n"

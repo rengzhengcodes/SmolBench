@@ -1,15 +1,18 @@
 """Run the Horn pipeline end to end on a laptop, with no model.
 
-Renders a small rung, starts a local OpenAI-compatible server that answers every prompt
-with the rung's designed proof, runs ``sweep.py`` against it under both scoring modes,
-and prints the report. Every cell should pass under ``default`` scoring.
+Renders a small rung, starts a local OpenAI-compatible server that answers every
+prompt with the rung's designed proof, runs ``sweep.py`` against it under both
+scoring modes, and prints the report. Every cell should pass under ``default``
+scoring.
 
-    python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml clean
-    python scripts/deduction/horn/demo.py scripts/deduction/horn/configs/demo.yaml interleaved
+    python scripts/deduction/horn/demo.py \\
+        scripts/deduction/horn/configs/demo.yaml clean
+    python scripts/deduction/horn/demo.py \\
+        scripts/deduction/horn/configs/demo.yaml interleaved
 
 ``style: interleaved`` writes a prose line between proof steps, the pattern that
-``iclr`` scoring drops (see ``smolbench/deduction/horn/extract.py``): the ``iclr`` rows
-then fail and the ``default`` rows pass.
+``iclr`` scoring drops (see ``smolbench/deduction/horn/extract.py``): the
+``iclr`` rows then fail and the ``default`` rows pass.
 """
 
 from __future__ import annotations
@@ -25,7 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-# The imports below need the repository root that the lines above put on sys.path.
+# The imports below need the repository root that the lines above put on
+# sys.path.
 # pylint: disable=wrong-import-position
 from smolbench.deduction.horn import sweep
 from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv
@@ -38,7 +42,10 @@ ECHO = "A step applies one library rule with x set to one constant."
 
 
 class Oracle(BaseHTTPRequestHandler):
-    """HTTP handler that answers each chat completion with the prompt's designed proof."""
+    """HTTP handler that answers each chat completion with a designed proof.
+
+    The proof is the prompt's designed proof.
+    """
 
     proofs: dict[str, list[str]] = {}
     sep = "\n"
@@ -99,7 +106,10 @@ class DemoRun(RunModel):
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Render a rung, serve the oracle, run both scoring modes, and print reports."""
+    """Render a rung, serve the oracle, and run both scoring modes.
+
+    Then print reports.
+    """
     a = run_from_argv(DemoRun, argv)
     folder = Path(a.out)
 
@@ -117,7 +127,8 @@ def main(argv: list[str] | None = None) -> int:
             out.unlink(missing_ok=True)
             rc = sweep.run(
                 sweep.EndpointRun(
-                    endpoint=endpoint, model="oracle", thinking="off", rung_dir=str(rung),
+                    endpoint=endpoint, model="oracle", thinking="off",
+                    rung_dir=str(rung),
                     seeds=a.seeds, replicates=a.replicates, stream=False,
                     scoring=mode, out=str(out),
                 )

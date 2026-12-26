@@ -1,7 +1,8 @@
-"""The two shutdown paths whose failure is silent and leaves a billed instance running.
+"""The two shutdown paths whose failure is silent.
 
-``ShardRun.shutdown`` logs and swallows every error, and the lane snippet runs in a child
-process, so a stale import or name in either would show up only on the bill.
+Such a failure leaves a billed instance running. ``ShardRun.shutdown`` logs and
+swallows every error, and the lane snippet runs in a child process, so a stale
+import or name in either would show up only on the bill.
 """
 
 import json

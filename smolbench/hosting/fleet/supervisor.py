@@ -1,9 +1,10 @@
 """Supervise child processes that each own an EC2 box.
 
-`ChildRun` is one supervised process; `Supervisor` is the launch, poll, restart-policy,
-back-off, halt, and shutdown loop over many of them. `lanes.py` supervises lanes (one model on
-one box) and `shards.py` supervises shards (one part of a model's run). Nothing in this package
-loads a dotenv file or imports `lifecycle`, so a child's environment is only what its job says.
+`ChildRun` is one supervised process; `Supervisor` is the launch, poll,
+restart-policy, back-off, halt, and shutdown loop over many of them. `lanes.py`
+supervises lanes (one model on one box) and `shards.py` supervises shards (one
+part of a model's run). Nothing in this package loads a dotenv file or imports
+`lifecycle`, so a child's environment is only what its job says.
 """
 
 from __future__ import annotations
@@ -41,10 +42,11 @@ class ChildRun:
     crash_relaunches: int = 0
     #: Reclaim relaunch count for policy caps.
     reclaim_relaunches: int = 0
-    #: ``time.monotonic()`` deadline of a backed-off relaunch, so a wall-clock step
-    #: cannot move it; None when absent.
+    #: ``time.monotonic()`` deadline of a backed-off relaunch, so a wall-clock
+    #: step cannot move it; None when absent.
     pending_relaunch_at: Optional[float] = None
-    #: Whether `Supervisor.step` must leave this run alone until `Supervisor.launch`.
+    #: Whether `Supervisor.step` must leave this run alone until
+    #: `Supervisor.launch`.
     held: bool = False
     halted: bool = False
     halt_reason: str = ""
@@ -62,7 +64,10 @@ class ChildRun:
 
     @property
     def terminal(self) -> bool:
-        """Whether this run halted or completed and must not be launched again."""
+        """Whether this run halted or completed.
+
+        Such a run must not be launched again.
+        """
         return self.halted or self.done
 
     @property
@@ -75,20 +80,24 @@ class ChildRun:
         raise NotImplementedError
 
     def poll(self) -> Optional[int]:
-        """Return the exit status, or None while running or before any launch."""
+        """Return the exit status, or None.
+
+        It is None while running or before any launch.
+        """
         return None if self.proc is None else self.proc.poll()
 
     def launch(self) -> None:
         """Start the child, appending to its log.
 
-        Appending preserves earlier failure evidence and the healthy-serve line the family gate
-        checks.
+        Appending preserves earlier failure evidence and the healthy-serve line
+        the family gate checks.
         """
         self.pending_relaunch_at = None
         argv = self.job.argv
         self.log_dir.mkdir(parents=True, exist_ok=True)
         with self.log.open("ab") as sink:
-            # No `with` on the child: it outlives this block, and poll() owns it.
+            # No `with` on the child: it outlives this block, and poll() owns
+            # it.
             self.proc = subprocess.Popen(
                 argv,
                 stdout=sink,
@@ -101,7 +110,10 @@ class ChildRun:
         )
 
     def _log_end(self) -> tuple[str, bool]:
-        """Return the log's last `TAIL_MAX_BYTES` and whether they start past its first byte."""
+        """Return the log's end and whether it starts past the log's first byte.
+
+        The end is the log's last `TAIL_MAX_BYTES`.
+        """
         try:
             with self.log.open("rb") as f:
                 start = max(0, f.seek(0, os.SEEK_END) - TAIL_MAX_BYTES)
@@ -113,7 +125,8 @@ class ChildRun:
     def tail(self, n: int = 40) -> str:
         """Return the log's last `n` lines, or `""` if it is unreadable."""
         text, cut = self._log_end()
-        # A seek lands mid-line, and the fragment could match a pattern by accident.
+        # A seek lands mid-line, and the fragment could match a pattern by
+        # accident.
         return "\n".join(text.splitlines()[1 if cut else 0 :][-n:])
 
     def tail_chars(self, n: int) -> str:
@@ -121,14 +134,18 @@ class ChildRun:
         return self._log_end()[0][-n:]
 
     def exit_evidence(self) -> str:
-        """Return the log text that the restart policy classifies a dead child by."""
+        """Return the log text for the restart policy.
+
+        The restart policy classifies a dead child by this text.
+        """
         return self.tail()
 
 
 class Supervisor:
     """Keep `runs` going until each one completes or halts.
 
-    Subclasses add checks in `observe`, instance knowledge in `present`, and persistence in `save`.
+    Subclasses add checks in `observe`, instance knowledge in `present`, and
+    persistence in `save`.
     """
 
     def __init__(
@@ -149,7 +166,10 @@ class Supervisor:
         """Inspect the runs before each tick's restart decisions."""
 
     def present(self, key: str) -> bool:
-        """Return whether the instance of `key` still exists, as far as is known."""
+        """Return whether the instance of `key` still exists.
+
+        The answer holds as far as is known.
+        """
         del key
         return True
 
@@ -159,7 +179,8 @@ class Supervisor:
     def launch(self, keys: Sequence[str]) -> None:
         """Launch `keys` with the configured stagger.
 
-        Terminal runs stay down, and a run that is backing off is released to `step`.
+        Terminal runs stay down, and a run that is backing off is released to
+        `step`.
         """
         released = [self.runs[key] for key in keys]
         for run in released:
@@ -186,7 +207,8 @@ class Supervisor:
     def step(self) -> None:
         """Finish clean exits and apply the restart policy to the others.
 
-        Uses a deadline rather than sleeping for backoff so one run cannot stall the rest.
+        Uses a deadline rather than sleeping for backoff so one run cannot stall
+        the rest.
         """
         now = time.monotonic()
         for key, run in self.runs.items():
@@ -217,7 +239,10 @@ class Supervisor:
                     run.launch()
 
     def tick(self) -> None:
-        """Run one pass and save last, so a host failure loses at most this tick."""
+        """Run one pass and save last.
+
+        Saving last means a host failure loses at most this tick.
+        """
         self.ticks += 1
         time.sleep(self.poll_seconds)
         self.observe()
@@ -225,7 +250,10 @@ class Supervisor:
         self.save()
 
     def supervise(self) -> dict[str, str]:
-        """Tick until every run is terminal and return the halt reason of each halted run."""
+        """Tick until every run is terminal and return the halt reasons.
+
+        The result holds the halt reason of each halted run.
+        """
         while not all(run.terminal for run in self.runs.values()):
             self.tick()
         halted = {

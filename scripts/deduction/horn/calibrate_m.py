@@ -1,16 +1,19 @@
-"""Find, per model, the chain length m at which the lem arm fails 2-3 theories in 10.
+"""Find the chain length m at which the lem arm fails 2-3 theories in 10.
 
-Searches a ladder of lem-only calibration rungs (`<calib_root>/calib_m<m>`): starts at `start`
-(a prior from the closest calibrated relative) and runs `seeds` (default 10 theories, 200-209).
-Moves to the next longer chain while pass rate exceeds `hi`, or shorter while below `lo`.
-Stops when the rate is inside [lo, hi] (7 or 8 passes out of 10 by default), when the target is
-bracketed by two adjacent levels, or at the end of the ladder. Picks the level nearest the
-target crossing of a logistic fit over the levels run (`calibration_pick`). Keeps every level
-run in `<out_dir>/<spec_key>_m<m>.jsonl`, never runs a level twice, and re-sends exception rows
-by rerunning up to three times. Supports `bedrock` (`bedrock_sweep.py`) and `openai` (a served
-vLLM endpoint via `sweep.py`, with the API key in `HORN_API_KEY`). `CalibrationRun` lists the
-keys, including the sweep's; the sweep's schema checks those before any level runs. Each
-level's sweep reads `<out_dir>/<spec_key>_m<m>.yaml`, written here. Writes
+The length is found per model. Searches a ladder of lem-only calibration rungs
+(`<calib_root>/calib_m<m>`): starts at `start` (a prior from the closest
+calibrated relative) and runs `seeds` (default 10 theories, 200-209). Moves to
+the next longer chain while pass rate exceeds `hi`, or shorter while below `lo`.
+Stops when the rate is inside [lo, hi] (7 or 8 passes out of 10 by default),
+when the target is bracketed by two adjacent levels, or at the end of the
+ladder. Picks the level nearest the target crossing of a logistic fit over the
+levels run (`calibration_pick`). Keeps every level run in
+`<out_dir>/<spec_key>_m<m>.jsonl`, never runs a level twice, and re-sends
+exception rows by rerunning up to three times. Supports `bedrock`
+(`bedrock_sweep.py`) and `openai` (a served vLLM endpoint via `sweep.py`, with
+the API key in `HORN_API_KEY`). `CalibrationRun` lists the keys, including the
+sweep's; the sweep's schema checks those before any level runs. Each level's
+sweep reads `<out_dir>/<spec_key>_m<m>.yaml`, written here. Writes
 `<out_dir>/<spec_key>_calibration.json`.
 
 Example:
@@ -18,9 +21,11 @@ Example:
 
     defaults: {calib_root: <root>, out_dir: <dir>}
     runs:
-      glm-4.7-flash: {model: zai.glm-4.7-flash, spec_key: glm-4.7-flash, start: 12}
+      glm-4.7-flash: {model: zai.glm-4.7-flash, spec_key: glm-4.7-flash,
+                      start: 12}
       qwen3.5-122b-a10b: {backend: openai, endpoint: "http://127.0.0.1:8100/v1",
-                          model: qwen3.5-122b-a10b, spec_key: qwen3.5-122b-a10b, start: 64}
+                          model: qwen3.5-122b-a10b,
+                          spec_key: qwen3.5-122b-a10b, start: 64}
 """
 
 from __future__ import annotations
@@ -46,11 +51,13 @@ from smolbench.experiments.run_config import RunModel, run_from_argv
 
 # pylint: enable=wrong-import-position
 
-#: Sweep keys that a calibration run passes on as they are; a null one is left to the sweep's default.
+#: Sweep keys that a calibration run passes on as they are; a null one is left
+#: to the sweep's default.
 SWEEP_KEYS = {
-    "model", "spec_key", "seeds", "replicates", "max_tokens", "temperature", "context_length", "timeout",
-    "max_retries", "concurrency", "order", "skip_from", "scoring", "region", "thinking", "stream",
-    "extra_fields", "endpoint",
+    "model", "spec_key", "seeds", "replicates", "max_tokens", "temperature",
+    "context_length", "timeout", "max_retries", "concurrency", "order",
+    "skip_from", "scoring", "region", "thinking", "stream", "extra_fields",
+    "endpoint",
 }  # fmt: skip
 
 
@@ -115,7 +122,10 @@ class CalibrationRun(RunModel):
 
     @model_validator(mode="after")
     def _check(self) -> CalibrationRun:
-        """Refuse a start off the ladder and anything the sweep would refuse, before a level runs."""
+        """Refuse a start off the ladder and anything the sweep would refuse.
+
+        This happens before a level runs.
+        """
         if self.start not in self.ladder:
             raise ValueError(
                 f"start {self.start} is not on the ladder {self.ladder}"
@@ -134,7 +144,10 @@ class CalibrationRun(RunModel):
 
 
 def sweep_run(a: CalibrationRun, m: int) -> tuple[str, sweep.SweepRun]:
-    """Return the sweep script of `a.backend` and its run of the lem arm at level `m`."""
+    """Return the sweep script of `a.backend` and its run at level `m`.
+
+    The run is of the lem arm.
+    """
     if a.backend == "bedrock":
         script, schema = "bedrock_sweep.py", bedrock_sweep.BedrockRun
     else:
@@ -150,7 +163,8 @@ def sweep_run(a: CalibrationRun, m: int) -> tuple[str, sweep.SweepRun]:
 def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
     """Run (or resume) the lem arm at level `m`, print, and return its `tally`.
 
-    Writes the sweep's run file next to the rows and retries up to 3 times if exception rows remain.
+    Writes the sweep's run file next to the rows and retries up to 3 times if
+    exception rows remain.
 
     Raises:
         OSError: If a prompt or a skip file that the sweep needs is missing
@@ -164,8 +178,9 @@ def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
         YAML().dump({"runs": {f"m{m}": run.model_dump(exclude_unset=True)}}, fh)
     counts = (0, 0, 0, 0)
     for _ in range(3):  # rerun picks up exception rows
-        # The sweep refuses a missing prompt or skip file, but its exit status is not read:
-        # the level would be judged on the rows of an earlier run. So both are checked here.
+        # The sweep refuses a missing prompt or skip file, but its exit status
+        # is not read: the level would be judged on the rows of an earlier run.
+        # So both are checked here.
         sweep.cells_in(Path(run.rung_dir), run.arms, run.seeds, run.replicates)
         for skip_file in run.skip_from:
             Path(skip_file).stat()
@@ -183,7 +198,8 @@ def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
     if not n:
         raise SystemExit(f"{a.spec_key} m={m}: no scored rows")
     print(
-        f"[calibrate] {a.spec_key} m={m}: lem {100*passed/n:.1f}% (n={n}, length {length}, exc {exceptions})",
+        f"[calibrate] {a.spec_key} m={m}: lem {100*passed/n:.1f}% "
+        f"(n={n}, length {length}, exc {exceptions})",
         flush=True,
     )
     return counts
@@ -194,9 +210,10 @@ def next_level(
 ) -> int | None:
     """Return the next level to run after `m`, or None when the search is done.
 
-    Stops when `seen[m]` is inside `[lo, hi]`, when the nearest previously run level in the search
-    direction is inside the band or on its other side (target bracketed), or at the end of
-    `ladder`. Skips levels already run on the same side of the band (for example by `fan_out`).
+    Stops when `seen[m]` is inside `[lo, hi]`, when the nearest previously run
+    level in the search direction is inside the band or on its other side
+    (target bracketed), or at the end of `ladder`. Skips levels already run on
+    the same side of the band (for example by `fan_out`).
 
     Args:
         seen: Mapping from level to pass rate.
@@ -217,13 +234,14 @@ def next_level(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Walk the ladder, write the calibration JSON, and print the chosen level."""
+    """Walk the ladder, write the calibration JSON, print the chosen level."""
     a = run_from_argv(CalibrationRun, argv)
     ladder = a.ladder
     seen: dict[int, tuple[int, int, int, int]] = {}
     if a.fan_out:
-        # First round: the prior and its two neighbours at once (a served model with
-        # several replicas has the capacity; this usually ends the search in one round).
+        # First round: the prior and its two neighbours at once (a served model
+        # with several replicas has the capacity; this usually ends the search
+        # in one round).
         i = ladder.index(a.start)
         first = [ladder[j] for j in (i - 1, i, i + 1) if 0 <= j < len(ladder)]
         with ThreadPoolExecutor(len(first)) as pool:

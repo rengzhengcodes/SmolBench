@@ -1,4 +1,7 @@
-"""Capture version 4 in the ablation replay (audit, loader, reader) and the class 1 and 4 labels."""
+"""Capture version 4 in the ablation replay and the class 1 and 4 labels.
+
+For the ablation replay, this covers the audit, the loader and the reader.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -41,7 +44,10 @@ BY_CLASS = "sum_prompt_entropy_by_class"
 
 
 def _cap(seed: int, n_answer: int = 4, **kw) -> dict:
-    """A capture whose last ``n_answer`` of 11 response tokens are the answer."""
+    """A capture whose last ``n_answer`` response tokens are the answer.
+
+    The capture has 11 response tokens.
+    """
     classes = (
         (0,) * 4
         + (1,) * 6
@@ -73,7 +79,8 @@ def test_the_audit_passes_both_summary_versions_each_under_its_own_rules(
         assert (reason is None) is passes and (
             passes or "capture_version" in reason
         ), reason
-    # A split that breaks the identity fails version 4; a version-3 meta skips every version-4 rule.
+    # A split that breaks the identity fails version 4; a version-3 meta skips
+    # every version-4 rule.
     store_edited(
         s3, job, cap, version=version, **{BY_CLASS: np.ones((4, 2, 3))}
     )
@@ -93,7 +100,8 @@ def test_the_identity_tolerance_admits_float32_order_and_tf32_rounding() -> (
         assert (audit(s3, [job], layers=4)["q0"] is None) is passes, factor
 
 
-#: name -> (array of rank 0, its edit (None drops it), word the failure must contain)
+#: name -> (array of rank 0, its edit (None drops it), word the failure must
+#: contain)
 _V4_CORRUPTIONS = {
     "missing-by-class": (BY_CLASS, None, BY_CLASS),
     "missing-answer": ("sum_entropy_answer", None, "sum_entropy_answer"),
@@ -106,7 +114,8 @@ _V4_CORRUPTIONS = {
         lambda a: a + np.eye(3)[0] * 0.05,
         "sums to",
     ),
-    # Class 0 becomes -0.25 and class 1 takes the difference, so the sum still holds.
+    # Class 0 becomes -0.25 and class 1 takes the difference, so the sum still
+    # holds.
     "negative": (
         BY_CLASS,
         lambda a: a + (a[..., :1] + 0.25) * [-1.0, 1.0, 0.0],
@@ -140,9 +149,7 @@ def test_the_audit_refuses_a_version_4_capture_that_breaks_a_rule(name) -> None:
     ), reason
 
 
-def test_load_capture_carries_the_version_4_arrays_and_refuses_ranks_that_disagree() -> (
-    None
-):
+def test_load_capture_carries_version_4_arrays_refuses_ranks_that_disagree():
     cap = _cap(70)
     s3 = FakeAws(
         {
@@ -226,7 +233,8 @@ def test_the_class_split_per_job_adds_up_to_the_jobs_prompt_entropy(
         ("", slice(None)),
         ("_global", [0, 2]),
     ):  # the layers with window 0
-        # Per job: class sums over the layers and heads, over the rows that define the entropy.
+        # Per job: class sums over the layers and heads, over the rows that
+        # define the entropy.
         split = np.array(
             [
                 s[BY_CLASS][layers].sum(axis=(0, 1))
@@ -264,7 +272,8 @@ def test_answer_rows_read_the_same_from_summary_and_mass_jobs(
             ("mass", "summary"),
         )
     )
-    # The definition: the mean over the answer rows (the last ones) where a prompt key is seen.
+    # The definition: the mean over the answer rows (the last ones) where a
+    # prompt key is seen.
     for name, layers in (("", slice(None)), ("_global", [0, 2])):
         rows = [
             c["prompt_entropy"][layers].astype(np.float64)[:, -n:]
@@ -283,7 +292,8 @@ def test_answer_rows_read_the_same_from_summary_and_mass_jobs(
     assert s["prompt_entropy_answer_mean"] == pytest.approx(
         np.mean(s["prompt_entropy_answer_per_job"]), rel=1e-12
     )
-    # The class split of the answer rows exists for summary jobs only, and adds up on unrounded sums.
+    # The class split of the answer rows exists for summary jobs only, and adds
+    # up on unrounded sums.
     split = "prompt_entropy_by_class_answer"
     assert (
         np.isnan(m[f"{split}_per_job"]).all()
@@ -307,7 +317,10 @@ def test_answer_rows_read_the_same_from_summary_and_mass_jobs(
     assert not any("answer" in key for key in unlabelled)
 
 
-RULES = "Context:\nrules:\nEvery 1 positions write ab.\nEvery 2 positions write cd.\n"
+RULES = (
+    "Context:\nrules:\nEvery 1 positions write ab.\nEvery 2 "
+    "positions write cd.\n"
+)
 LISTING = "Position 1: ab.\nPosition 2: ab|cd.\n"
 QUESTION = "\nQuestion:\nHow many of the positions 1 through 2 include 'ab'?"
 
@@ -347,7 +360,8 @@ def test_the_extens_listing_is_class_1_only_with_the_flag(
     on, errors = build_jobs(
         tmp_path, model=DSV31, tok=tok, label_added_lines=True
     )
-    # A mark whose listing cannot be located is an error under the flag; without it nothing is looked up.
+    # A mark whose listing cannot be located is an error under the flag; without
+    # it nothing is looked up.
     assert off_errors == [] and len(off) == 6 and len(on) == 5
     assert (
         len(errors) == 1
@@ -451,7 +465,8 @@ def test_an_extens_rebuild_without_a_class_1_token_is_a_plan_error(
     query = RULES + LISTING + QUESTION
     write_run(tmp_path, "intens", [RULES + QUESTION], model=DSV31)
     write_run(tmp_path, "extens", [query], model=DSV31)
-    # A tokenizer that keeps the whole query as one token: it straddles the listing's edges.
+    # A tokenizer that keeps the whole query as one token: it straddles the
+    # listing's edges.
     tok = CharTokenizer(DS_SPECIALS + (query,))
     jobs, errors = build_jobs(
         tmp_path, "p", model=DSV31, tok=tok, label_added_lines=True

@@ -1,4 +1,7 @@
-"""The ``related_intens`` arm: intensional rules, irrelevant rule lines, whitespace up to ``extens``."""
+"""The ``related_intens`` arm: rules, irrelevant rule lines and whitespace.
+
+The rules are the intensional ones; the whitespace goes up to ``extens``.
+"""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -28,13 +31,19 @@ ALL_ARMS = {**POSITIVE_ARMS, **ABLATION_CONDITIONS}
 
 
 class WordyTokenizer(StubTokenizer):
-    """The stub with three characters per word token instead of four, so other line counts fit."""
+    """The stub with three characters per word token instead of four.
+
+    So other line counts fit.
+    """
 
     word_chars = 3
 
 
 class NewlineMergeTokenizer(StubTokenizer):
-    """Whitespace with a newline plus other characters costs one extra: some remainders are unreachable."""
+    """Whitespace with a newline plus other characters costs one extra.
+
+    So some remainders are unreachable.
+    """
 
     name = "newline-merge"
 
@@ -51,7 +60,10 @@ def render(cfg, tokenizer, conditions=ALL_ARMS):
 
 
 def added_text(q) -> tuple[str, str]:
-    """The rule lines, then the whitespace, that ``related_intens`` adds to ``intens``."""
+    """The text that ``related_intens`` adds to ``intens``.
+
+    The rule lines come first, then the whitespace.
+    """
     intens, related = q.prompts["intens"], q.prompts["related_intens"]
     rules_end, question = intens.index("\nQ:"), related.rindex("\nQ:")
     assert related.startswith(
@@ -62,9 +74,10 @@ def added_text(q) -> tuple[str, str]:
     ), "the question text must be identical"
     added = related[rules_end:question]
     pad = re.sub(rf"\A(?:{RULE})*", "", added)
-    assert (
-        not pad.strip()
-    ), "only rule lines and then whitespace may sit between the rules and the question"
+    assert not pad.strip(), (
+        "only rule lines and then whitespace may sit between the rules and "
+        "the question"
+    )
     return added.removesuffix(pad), pad
 
 
@@ -152,7 +165,8 @@ def test_every_tokenizer_takes_an_exact_prefix_of_one_stream(seed):
 
 
 def test_a_rendered_prompt_continues_with_longer_labels():
-    # One-letter labels: 23 permitted labels x 3 periods = 69 lines, far short of the 1001-line listing.
+    # One-letter labels: 23 permitted labels x 3 periods = 69 lines, far short
+    # of the 1001-line listing.
     cfg = PeriodicConfig(
         n=3, labels=("a", "b", "c"), periods=(7, 11, 13), seed=4
     )
@@ -169,7 +183,10 @@ def test_a_rendered_prompt_continues_with_longer_labels():
 
 
 def test_the_filler_search_starts_from_the_previous_querys_line_count():
-    """Each call tokenizes a whole prompt, so the calls for one replicate of nine questions are pinned."""
+    """The calls for one replicate of nine questions are pinned.
+
+    This is because each call tokenizes a whole prompt.
+    """
     tok = StubTokenizer()
     render(PeriodicConfig(n=9, labels=9, seed=0), tok)
     assert tok.calls == 99
@@ -186,7 +203,10 @@ def test_the_filler_search_starts_from_the_previous_querys_line_count():
 def test_the_filler_search_finds_the_crossing_nearest_its_start(
     last_fit, fit, probes
 ):
-    """This count crosses the target of 100 at 100, at 160 and at 700, however many lines are cached."""
+    """This count crosses the target of 100 at 100, at 160 and at 700.
+
+    It does so however many lines are cached.
+    """
     state, asked = periodic._FillerState(iter(["line"] * 2000)), []
     state.ensure(1024)
     state.last_fit = last_fit
@@ -242,7 +262,8 @@ def test_filler_failures_name_the_condition():
         rf"could be padded to the target of {base + 1} tokens",
     ):
         fill(base + 1)
-    # A count that changes between calls is the only way to break the bracketed search.
+    # A count that changes between calls is the only way to break the bracketed
+    # search.
     drifting = itertools.chain((0, 200), itertools.repeat(0))
     state = periodic._FillerState(iter("abc"))
     state.last_fit = 1
@@ -254,7 +275,7 @@ def test_filler_failures_name_the_condition():
         )
 
 
-def test_drop_back_reaches_the_exact_count_when_a_one_token_remainder_is_unreachable(
+def test_drop_back_reaches_exact_count_when_one_token_remainder_is_unreachable(
     monkeypatch,
 ):
     unreachable = []
@@ -269,14 +290,16 @@ def test_drop_back_reaches_the_exact_count_when_a_one_token_remainder_is_unreach
 
     monkeypatch.setattr(periodic, "token_matched_noise_prompt", recording_pad)
     tok = NewlineMergeTokenizer()
-    # Rule lines cost 14 tokens here; with these periods the largest fitting count leaves exactly one.
+    # Rule lines cost 14 tokens here; with these periods the largest fitting
+    # count leaves exactly one.
     cfg = PeriodicConfig(n=3, labels=3, seed=0, periods=(4, 5, 7))
     for q in render(cfg, tok):
         related, extens = q.prompts["related_intens"], q.prompts["extens"]
         assert tok.count(related) == tok.count(extens)
         added, pad = added_text(q)
         assert pad, "after the drop-back the remainder is whitespace"
-        # One more stream line would have fitted under the target: the arm dropped back.
+        # One more stream line would have fitted under the target: the arm
+        # dropped back.
         next_line = next(
             itertools.islice(
                 related_rule_lines(cfg.generate_sequence()[0], 0),

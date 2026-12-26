@@ -20,7 +20,10 @@ def fixture_harness(tmp_path):
 def test_a_run_pools_the_arms_and_stores_each_one(
     harness, evaluated, tmp_path, monkeypatch
 ):
-    """The factory gets the model (the noise arm is token-matched) and each arm its own marks."""
+    """The factory gets the model and each arm its own marks.
+
+    The factory gets the model because the noise arm is token-matched.
+    """
     args = {"max_completion_tokens": 64}
     config = {"instance_type": "g7.12xlarge", "tp": 2}
     harness.run_replicates("stub-model", extra_args=args)
@@ -123,8 +126,8 @@ def test_summarize_counts_only_owned_seeds(harness, capsys):
     dataclasses.replace(harness, seeds=(1,)).summarize("stub-model")
     out = capsys.readouterr().out
     assert (
-        "decode/extens: 1/1 replicates -- correct=1 incorrect=0 invalid=0 acc=1.000"
-        in out
+        "decode/extens: 1/1 replicates -- "
+        "correct=1 incorrect=0 invalid=0 acc=1.000" in out
     )
 
 
