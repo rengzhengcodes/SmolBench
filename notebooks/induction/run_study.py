@@ -366,8 +366,11 @@ def completion_budget(model: str, seeds: range) -> int:
             f"{MIN_VIABLE_BUDGET:,} floor."
         )
     logging.info(
-        f"{model}: worst prompt {worst:,} tok (+{TEMPLATE_RESERVE:,} reserve) "
-        f"-> completion budget {budget:,}"
+        "%s: worst prompt %s tok (+%s reserve) -> completion budget %s",
+        model,
+        f"{worst:,}",
+        f"{TEMPLATE_RESERVE:,}",
+        f"{budget:,}",
     )
     return budget
 
@@ -439,20 +442,22 @@ def main(argv: Optional[list[str]] = None) -> None:
         return
 
     models = selected_models()
-    logging.info(f"running models: {list(models)}")
+    logging.info("running models: %s", list(models))
 
     # Fail before provisioning if tokenizer or budget setup fails.
     budgets: dict[str, int] = {}
     for model in models:
-        logging.info(f"warming tokenizer for {model}: {for_model(model).name}")
+        logging.info(
+            "warming tokenizer for %s: %s", model, for_model(model).name
+        )
         budgets[model] = completion_budget(model, STUDY.all_seeds)
 
     # Avoid provisioning an idle billing instance.
     outstanding = [m for m in models if EXPERIMENT.harness.has_outstanding(m)]
     if not outstanding:
         logging.info(
-            f"no outstanding replicates for {list(models)}; nothing provisioned "
-            "and nothing to run"
+            "no outstanding replicates for %s; nothing provisioned and nothing to run",
+            list(models),
         )
         return
 

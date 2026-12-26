@@ -397,9 +397,9 @@ def ensure_cache_bucket(uri: str, region: str) -> str:
             caller = fresh_client("sts", region).get_caller_identity()
             if bucket.endswith(caller["Account"]):
                 logging.info(
-                    f"_ensure_bucket: HEAD s3://{bucket} -> 403 under scoped "
-                    f"credentials; bucket name is suffixed with this account "
-                    f"({caller['Account']}), proceeding"
+                    "_ensure_bucket: HEAD s3://%s -> 403 under scoped credentials; bucket name is suffixed with this account (%s), proceeding",
+                    bucket,
+                    caller["Account"],
                 )
                 return bucket
         if code not in ("404", "NoSuchBucket"):
@@ -413,7 +413,7 @@ def ensure_cache_bucket(uri: str, region: str) -> str:
     ):  # us-east-1 rejects an explicit LocationConstraint
         kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
     client.create_bucket(**kwargs)
-    logging.info(f"_ensure_bucket: created s3://{bucket} in {region}")
+    logging.info("_ensure_bucket: created s3://%s in %s", bucket, region)
     return bucket
 
 

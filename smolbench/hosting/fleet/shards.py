@@ -49,7 +49,7 @@ class ShardRun(ChildRun):
         )
         if self.adopted_pid is None:
             return False
-        logging.info(f"{self.key}: adopted live pid {self.adopted_pid}")
+        logging.info("%s: adopted live pid %s", self.key, self.adopted_pid)
         return True
 
     def poll(self) -> Optional[int]:
@@ -86,11 +86,14 @@ class ShardRun(ChildRun):
                 InstanceIds=[state["instance_id"]]
             )
             logging.info(
-                f"{self.key}: terminated {state['instance_id']} ({state['region']})"
+                "%s: terminated %s (%s)",
+                self.key,
+                state["instance_id"],
+                state["region"],
             )
             self.job.state_file.unlink(missing_ok=True)
         except Exception as exc:  # noqa: BLE001 -- watchdog is the backstop
-            logging.warning(f"{self.key}: box termination skipped ({exc})")
+            logging.warning("%s: box termination skipped (%s)", self.key, exc)
 
 
 def find_adoptable(

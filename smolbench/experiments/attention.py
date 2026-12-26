@@ -650,7 +650,7 @@ def verify_capture_uploads(
             Exception
         ) as exc:  # noqa: BLE001 -- every failure is reported, none hidden
             logging.warning(
-                f"attention: {job.key} failed capture verification: {exc!r}"
+                "attention: %s failed capture verification: %r", job.key, exc
             )
             bad.append(job.job_id)
     return ok, bad
@@ -891,7 +891,7 @@ def run_capture_batches(
                 refusal = fill_refusal(client, bucket, job, tp, mode, present)
                 if refusal is not None:
                     logging.warning(
-                        f"attention: {job.job_id} not sent: {refusal}"
+                        "attention: %s not sent: %s", job.job_id, refusal
                     )
                     result.failed[job.job_id] = refusal
                     continue
@@ -908,8 +908,10 @@ def run_capture_batches(
                 continue
             if present:
                 logging.warning(
-                    f"attention: {job.job_id} has {len(present)} of {2 * tp} "
-                    "object(s); sending it to complete the stem"
+                    "attention: %s has %s of %s object(s); sending it to complete the stem",
+                    job.job_id,
+                    len(present),
+                    2 * tp,
                 )
             # One ``[npz, meta]`` pair of URLs for each rank.
             types = ("application/octet-stream", "application/json")
@@ -954,7 +956,9 @@ def run_capture_batches(
             # The capture thread itself died; every job below will be absent
             # from ``results``, but the cause must not be lost.
             logging.warning(
-                f"attention: capture batch ({label}) reported: {status['error']!r}"
+                "attention: capture batch (%s) reported: %r",
+                label,
+                status["error"],
             )
         results = status.get("results") or {}
 
@@ -987,7 +991,8 @@ def run_capture_batches(
                 first_id, first_error = trailing[0]
                 result.engine_died = f"{first_id}: {first_error}"
                 logging.warning(
-                    f"attention: engine died ({result.engine_died}); no further batch is sent"
+                    "attention: engine died (%s); no further batch is sent",
+                    result.engine_died,
                 )
                 if on_engine_death is not None:
                     try:
@@ -996,7 +1001,8 @@ def run_capture_batches(
                         Exception
                     ) as exc:  # noqa: BLE001 -- a hook must never lose the result
                         logging.warning(
-                            f"attention: on_engine_death hook raised {exc!r}; ignored"
+                            "attention: on_engine_death hook raised %r; ignored",
+                            exc,
                         )
 
         # Phase 5, gate 1: what the box itself reported, per rank.
@@ -1025,7 +1031,7 @@ def run_capture_batches(
                 ok_jobs.append(job)
             else:
                 logging.warning(
-                    f"attention: {job.key} ({job_id}) failed: {reason}"
+                    "attention: %s (%s) failed: %s", job.key, job_id, reason
                 )
                 result.failed[job_id] = reason
 

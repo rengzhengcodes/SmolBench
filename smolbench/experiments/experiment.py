@@ -209,7 +209,7 @@ class Experiment:
         # Avoid a billed model load when resume has nothing outstanding.
         if not self.harness.has_outstanding(model):
             logging.info(
-                f"run: {model!r} has no outstanding replicates; skipping serve"
+                "run: %r has no outstanding replicates; skipping serve", model
             )
             return
 

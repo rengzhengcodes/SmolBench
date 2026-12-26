@@ -3786,7 +3786,9 @@ def audit_captures(
             reason = future.result()
             if reason:
                 logging.warning(
-                    f"attention_replay: audit failed for {job.job_id}: {reason}"
+                    "attention_replay: audit failed for %s: %s",
+                    job.job_id,
+                    reason,
                 )
             results[job.job_id] = reason
     finally:
@@ -3967,9 +3969,12 @@ def _record_partial(
         else "rank 0 only (tp is unknown, so the higher ranks were not checked)"
     )
     logging.warning(
-        f"attention_replay: {job.job_id} has {len(present)} key(s) but is missing "
-        f"{len(missing)} expected object(s) ({scope}); inspect it by hand. "
-        f"Missing keys: {missing}"
+        "attention_replay: %s has %s key(s) but is missing %s expected object(s) (%s); inspect it by hand. Missing keys: %s",
+        job.job_id,
+        len(present),
+        len(missing),
+        scope,
+        missing,
     )
 
 
@@ -4403,9 +4408,9 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
                 f"{type(manifest_exc).__name__}: {manifest_exc}"
             )
             logging.error(
-                f"attention_replay: writing the manifests failed after {len(report.manifests)} "
-                f"were written; the capture results are kept on the report: "
-                f"{report.manifest_error}"
+                "attention_replay: writing the manifests failed after %s were written; the capture results are kept on the report: %s",
+                len(report.manifests),
+                report.manifest_error,
             )
     except BaseException as late_exc:
         # With the box down this error propagates as it always did. With a failed
@@ -4416,13 +4421,13 @@ def replay_model(  # pylint: disable=too-many-arguments,too-many-locals,too-many
             raise
         if not isinstance(late_exc, Exception):
             logging.error(
-                "attention_replay: interrupted during the audit; shutdown_instance had "
-                f"FAILED and a billed instance may still be running: {shutdown_exc!r}"
+                "attention_replay: interrupted during the audit; shutdown_instance had FAILED and a billed instance may still be running: %r",
+                shutdown_exc,
             )
             raise
         logging.error(
-            "attention_replay: the audit raised after the shutdown had failed; the "
-            f"shutdown failure is raised instead: {late_exc!r}"
+            "attention_replay: the audit raised after the shutdown had failed; the shutdown failure is raised instead: %r",
+            late_exc,
         )
     if shutdown_exc is not None:
         raise ShutdownFailed(
@@ -4460,8 +4465,8 @@ def _retry_shutdown_after_interrupt(ec2: Any) -> None:
         Exception
     ) as retry_exc:  # noqa: BLE001 -- must not replace the interrupt
         logging.error(
-            "attention_replay: the termination retry after an interrupt FAILED; a billed "
-            f"instance may still be running: {retry_exc!r}"
+            "attention_replay: the termination retry after an interrupt FAILED; a billed instance may still be running: %r",
+            retry_exc,
         )
     finally:
         if can_defer:
@@ -4794,8 +4799,10 @@ def audit_existing(
             groups.setdefault(found, []).append(job)
         for tp_meta in sorted(tps_seen):
             logging.warning(
-                f"attention_replay: {run_keys_prefix}: capture meta says tp={tp_meta}, the plan "
-                f"estimated tp={plan.tp_estimate}; the meta is trusted"
+                "attention_replay: %s: capture meta says tp=%s, the plan estimated tp=%s; the meta is trusted",
+                run_keys_prefix,
+                tp_meta,
+                plan.tp_estimate,
             )
         if candidates:
             work.append((run_keys_prefix, candidates, outcome, groups))
@@ -4851,9 +4858,10 @@ def audit_existing(
                 f"{type(manifest_exc).__name__}: {manifest_exc}"
             )
             logging.error(
-                f"attention_replay: writing the manifest of {run_keys_prefix} failed after "
-                f"{len(report.manifests)} were written; no further run is audited: "
-                f"{report.manifest_error}"
+                "attention_replay: writing the manifest of %s failed after %s were written; no further run is audited: %s",
+                run_keys_prefix,
+                len(report.manifests),
+                report.manifest_error,
             )
             return report
         print(
@@ -5333,8 +5341,11 @@ def _earliest_run_dirs(base: Path, arm: str) -> Iterator[Path]:
         earliest, *later_runs = group
         for later in later_runs:
             logging.info(
-                f"attention_replay: ignoring {later}: an earlier {arm} run of "
-                f"{seed_dir.name} exists ({earliest.name})"
+                "attention_replay: ignoring %s: an earlier %s run of %s exists (%s)",
+                later,
+                arm,
+                seed_dir.name,
+                earliest.name,
             )
         yield earliest
 
@@ -5396,8 +5407,10 @@ def _read_folder(
     ]
     if unverified:
         logging.warning(
-            f"attention_replay: {run_dir}: skipping {len(unverified)} job(s) no manifest "
-            f"records as verified: {', '.join(unverified)}"
+            "attention_replay: %s: skipping %s job(s) no manifest records as verified: %s",
+            run_dir,
+            len(unverified),
+            ", ".join(unverified),
         )
     rel = run_dir.relative_to(mirror_root).as_posix() + "/"
     for stem, rank_set in units:

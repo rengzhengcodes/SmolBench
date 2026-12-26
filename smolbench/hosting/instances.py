@@ -96,10 +96,10 @@ def derive_tp(
             # tp on the mapped box -- a silent mid-lane tp change, so warn
             # loudly and get the gap mapped.
             logging.warning(
-                f"derive_tp: instance type {instance_type!r} not in "
-                f"_INSTANCE_GPUS; falling back to spec tp="
-                f"{spec.get('tp', 1)} for {model!r} -- add the type's GPU "
-                "count to keep tp derivation consistent across a lane"
+                "derive_tp: instance type %r not in _INSTANCE_GPUS; falling back to spec tp=%s for %r -- add the type's GPU count to keep tp derivation consistent across a lane",
+                instance_type,
+                spec.get("tp", 1),
+                model,
             )
         return spec.get("tp", 1)
     gpus = gpu[1]
@@ -109,8 +109,12 @@ def derive_tp(
         # 8-GPU box give tp=4, idling four). Warn loudly so a half-used
         # expensive box stays visible.
         logging.warning(
-            f"derive_tp: {model!r} on {instance_type} uses tp={tp} of {gpus} "
-            f"GPUs ({heads} attention heads don't divide further) -- "
-            f"{gpus - tp} GPUs will sit idle"
+            "derive_tp: %r on %s uses tp=%s of %s GPUs (%s attention heads don't divide further) -- %s GPUs will sit idle",
+            model,
+            instance_type,
+            tp,
+            gpus,
+            heads,
+            gpus - tp,
         )
     return tp

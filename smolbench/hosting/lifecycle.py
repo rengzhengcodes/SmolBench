@@ -433,8 +433,9 @@ def _clear_state(instance_id: Optional[str] = None) -> None:
                 and current.get("instance_id") != instance_id
             ):
                 logging.info(
-                    f"_clear_state: keeping state for {current.get('instance_id')}; "
-                    f"it is not {instance_id}, the instance being torn down."
+                    "_clear_state: keeping state for %s; it is not %s, the instance being torn down.",
+                    current.get("instance_id"),
+                    instance_id,
                 )
                 return
         state_path().unlink()
@@ -678,7 +679,7 @@ def _recover_state_from_instance(
         )
     except Exception as exc:  # noqa: BLE001 -- recovery is best-effort
         logging.warning(
-            f"state recovery: could not read instance user-data: {exc}"
+            "state recovery: could not read instance user-data: %s", exc
         )
         return None
     # The env heredoc writes one NAME=value per line at column 0, ahead of the
@@ -896,7 +897,7 @@ def _wait_agent(state: dict[str, Any]) -> None:
         try:
             _probe_status(state, timeout=5)
             logging.info(
-                f"control agent up at {state['public_ip']}:{EC2_AGENT_PORT}"
+                "control agent up at %s:%s", state["public_ip"], EC2_AGENT_PORT
             )
             return True
         except (requests.exceptions.RequestException, RuntimeError):
@@ -953,7 +954,9 @@ def _adopt_existing(my_ip: str) -> Optional[dict[str, Any]]:
         inst_state = _state_name(instance)
         if inst_state not in ("pending", "running"):
             logging.info(
-                f"provision_spot_instance: stale state ({state['instance_id']} is {inst_state}); relaunching."
+                "provision_spot_instance: stale state (%s is %s); relaunching.",
+                state["instance_id"],
+                inst_state,
             )
             _clear_state()
             state = None
@@ -993,8 +996,12 @@ def _adopt_existing(my_ip: str) -> Optional[dict[str, Any]]:
     _save_state(state)
     _wait_agent(state)
     logging.info(
-        f"provision_spot_instance: {how} {state['instance_id']} "
-        f"({state['instance_type']} @ {region}, {state['public_ip']})"
+        "provision_spot_instance: %s %s (%s @ %s, %s)",
+        how,
+        state["instance_id"],
+        state["instance_type"],
+        region,
+        state["public_ip"],
     )
     return state
 
@@ -1023,7 +1030,9 @@ def _spot_price_map(
         return prices
     except Exception as exc:  # noqa: BLE001 -- pricing is advisory only
         logging.info(
-            f"_spot_price_map: {region} lookup failed ({exc}); hunting price-blind"
+            "_spot_price_map: %s lookup failed (%s); hunting price-blind",
+            region,
+            exc,
         )
         return {}
 
@@ -1218,8 +1227,9 @@ def _launch_fresh(
             EC2_INSTANCE_ROLE_NAME, bucket, 12
         )
         logging.info(
-            f"provision_spot_instance: S3 model cache at {EC2_S3_MODEL_CACHE} "
-            f"(instance profile {iam_profile})"
+            "provision_spot_instance: S3 model cache at %s (instance profile %s)",
+            EC2_S3_MODEL_CACHE,
+            iam_profile,
         )
     user_data = pack_user_data(
         render_user_data(
@@ -1270,8 +1280,11 @@ def _launch_fresh(
         }
         _save_state(state)
         logging.info(
-            f"provision_spot_instance: launched {instance_id} "
-            f"({instance_type} @ {az}, {public_ip}); waiting for its agent ..."
+            "provision_spot_instance: launched %s (%s @ %s, %s); waiting for its agent ...",
+            instance_id,
+            instance_type,
+            az,
+            public_ip,
         )
         _wait_agent(state)
         return state
@@ -1304,8 +1317,10 @@ def _launch_fresh(
                 f"no default-VPC subnet in {cb_az} for capacity block {cb_id}"
             )
         logging.info(
-            f"provision_spot_instance: launching {cb_type} into capacity block "
-            f"{cb_id} @ {cb_az} (no Spot hunt)"
+            "provision_spot_instance: launching %s into capacity block %s @ %s (no Spot hunt)",
+            cb_type,
+            cb_id,
+            cb_az,
         )
         subnet_id = resources.subnets[0][0]
         kwargs = request(
@@ -1340,9 +1355,13 @@ def _launch_fresh(
             median = observed[len(observed) // 2]
             type_caps[_type] = f"{EC2_SPOT_BID_MULTIPLIER * median:.4f}"
             logging.info(
-                f"provision_spot_instance: {_type} bid cap ${type_caps[_type]}/h "
-                f"({EC2_SPOT_BID_MULTIPLIER}x median of {len(observed)} AZ prices, "
-                f"range ${observed[0]:.2f}-${observed[-1]:.2f})"
+                "provision_spot_instance: %s bid cap $%s/h (%sx median of %s AZ prices, range $%.2f-$%.2f)",
+                _type,
+                type_caps[_type],
+                EC2_SPOT_BID_MULTIPLIER,
+                len(observed),
+                observed[0],
+                observed[-1],
             )
         else:
             # No MaxPrice (on-demand ceiling): pricing lookup failed, or
@@ -1350,9 +1369,8 @@ def _launch_fresh(
             type_caps[_type] = None
             if EC2_SPOT_BID_MULTIPLIER <= 0:
                 logging.info(
-                    f"provision_spot_instance: {_type} bidding UNCAPPED "
-                    "(EC2_SPOT_BID_MULTIPLIER<=0) -- ceiling is the on-demand "
-                    "price, the maximum EC2 allows."
+                    "provision_spot_instance: %s bidding UNCAPPED (EC2_SPOT_BID_MULTIPLIER<=0) -- ceiling is the on-demand price, the maximum EC2 allows.",
+                    _type,
                 )
 
     region_info: dict[str, Optional[_RegionResources]] = (
@@ -1387,7 +1405,9 @@ def _launch_fresh(
                 )
                 try:
                     logging.info(
-                        f"provision_spot_instance: trying {instance_type} in {az} ..."
+                        "provision_spot_instance: trying %s in %s ...",
+                        instance_type,
+                        az,
                     )
                     instance_id = _try_launch(region, kwargs)
                 except ClientError as err:
@@ -1396,7 +1416,9 @@ def _launch_fresh(
                     if code == "MaxSpotInstanceCountExceeded":
                         # Per-region spot quota: no AZ in this region can help.
                         logging.info(
-                            f"{region}: spot quota exhausted for {instance_type}; skipping region"
+                            "%s: spot quota exhausted for %s; skipping region",
+                            region,
+                            instance_type,
                         )
                         break
                     if code in _CAPACITY_ERROR_CODES:
@@ -1449,9 +1471,9 @@ def provision_spot_instance(
         if not cb_id or state.get("capacity_reservation_id") == cb_id:
             return state
         logging.info(
-            f"provision_spot_instance: {state['instance_id']} is outside "
-            f"capacity block {cb_id}; terminating it and launching in the "
-            "block instead."
+            "provision_spot_instance: %s is outside capacity block %s; terminating it and launching in the block instead.",
+            state["instance_id"],
+            cb_id,
         )
         # wait=False: the block's capacity is independent of the dying box,
         # and a waiter timeout must not kill the whole provision.
@@ -1853,12 +1875,12 @@ def serve_model(
             already_serving = False
         if already_serving:
             logging.info(
-                f"serve_model: {model!r} already serving; skipping the swap."
+                "serve_model: %r already serving; skipping the swap.", model
             )
             yield model
             return
     logging.info(
-        f"serve_model: requesting {model!r} ({spec['hf_model_id']}) ..."
+        "serve_model: requesting %r (%s) ...", model, spec["hf_model_id"]
     )
     _agent(state, "POST", "/serve", serve_payload)
     _wait_model_ready(state, model)
@@ -1883,8 +1905,8 @@ def serve_model(
         "instance_id"
     ):
         logging.warning(
-            "serve_model: state file no longer records this instance "
-            f"({state.get('instance_id')}); not writing last_serve."
+            "serve_model: state file no longer records this instance (%s); not writing last_serve.",
+            state.get("instance_id"),
         )
     else:
         current["serving"] = serve_payload
@@ -1899,7 +1921,7 @@ def serve_model(
         }
         _save_state(current)
         state = current
-    logging.info(f"serve_model: {model!r} is up at {endpoint()[0]}")
+    logging.info("serve_model: %r is up at %s", model, endpoint()[0])
     if state.get("s3_cache"):
         # Weights are complete on disk, so refresh the S3 mirror in the
         # background (a fast no-op when S3 already has them) and the next
@@ -1912,16 +1934,17 @@ def serve_model(
                 {"subdir": "models--" + spec["hf_model_id"].replace("/", "--")},
             )
             logging.info(
-                f"serve_model: background S3 cache upload kicked off for {model!r}"
+                "serve_model: background S3 cache upload kicked off for %r",
+                model,
             )
         except Exception as exc:  # noqa: BLE001
-            logging.info(f"serve_model: S3 cache upload skipped: {exc}")
+            logging.info("serve_model: S3 cache upload skipped: %s", exc)
     try:
         yield model
     finally:
         # Intentionally no teardown: the next archetype swaps the
         # container, and the on-instance watchdog handles abandonment.
-        logging.info(f"serve_model: leaving {model!r} serving (no teardown).")
+        logging.info("serve_model: leaving %r serving (no teardown).", model)
 
 
 def agent_status() -> dict[str, Any]:
@@ -2011,7 +2034,9 @@ def shutdown_instance(wait: bool = True) -> None:
         try:  # best-effort graceful halt; termination below is authoritative
             _agent(state, "POST", "/shutdown", timeout=10, connect_retries=0)
         except Exception as exc:  # noqa: BLE001
-            logging.info(f"shutdown_instance: graceful shutdown skipped: {exc}")
+            logging.info(
+                "shutdown_instance: graceful shutdown skipped: %s", exc
+            )
     elif (found := _find_tagged_instance()) is not None:
         region, instance = found
         instance_id = instance["InstanceId"]
@@ -2033,22 +2058,24 @@ def shutdown_instance(wait: bool = True) -> None:
         # found" means the job is already done (the watchdog beat us to it).
         if _error_code(err) != "InvalidInstanceID.NotFound":
             raise
-        logging.info(f"shutdown_instance: {instance_id} already gone.")
+        logging.info("shutdown_instance: %s already gone.", instance_id)
         _clear_state(instance_id)
         return
-    logging.info(f"shutdown_instance: terminating {instance_id} ({region}) ...")
+    logging.info(
+        "shutdown_instance: terminating %s (%s) ...", instance_id, region
+    )
     if wait:
         try:
             _aws.ec2_client(region).get_waiter("instance_terminated").wait(
                 InstanceIds=[instance_id]
             )
-            logging.info(f"shutdown_instance: {instance_id} terminated.")
+            logging.info("shutdown_instance: %s terminated.", instance_id)
         except WaiterError:
             # Termination is already issued (see the `wait` parameter doc);
             # crashing here would strand the caller after the action that
             # matters.
             logging.warning(
-                f"shutdown_instance: {instance_id} still shutting down after the "
-                "waiter's max attempts; termination is already issued, proceeding."
+                "shutdown_instance: %s still shutting down after the waiter's max attempts; termination is already issued, proceeding.",
+                instance_id,
             )
     _clear_state(instance_id)

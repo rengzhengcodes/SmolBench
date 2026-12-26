@@ -97,7 +97,7 @@ class ChildRun:
                 **self.popen_options,
             )
         logging.info(
-            f"{self.key}: launched pid {self.proc.pid}: {' '.join(argv)}"
+            "%s: launched pid %s: %s", self.key, self.proc.pid, " ".join(argv)
         )
 
     def _log_end(self) -> tuple[str, bool]:
@@ -180,7 +180,7 @@ class Supervisor:
         if run.alive:
             run.proc.terminate()
         logging.error(
-            f"{self.name}[{run.key}]: HALTED -- {reason}; see {run.log}"
+            "%s[%s]: HALTED -- %s; see %s", self.name, run.key, reason, run.log
         )
 
     def step(self) -> None:
@@ -197,7 +197,9 @@ class Supervisor:
                     run.launch()
             elif (rc := run.poll()) == 0:
                 logging.info(
-                    f"{self.name}[{key}]: complete; shutting down its instance."
+                    "%s[%s]: complete; shutting down its instance.",
+                    self.name,
+                    key,
                 )
                 run.shutdown()
                 run.done = True
@@ -208,7 +210,7 @@ class Supervisor:
                 if decision.delay_seconds is None:
                     self.halt(run, decision.reason)
                     continue
-                logging.warning(f"{self.name}[{key}]: {decision.reason}")
+                logging.warning("%s[%s]: %s", self.name, key, decision.reason)
                 if decision.delay_seconds:
                     run.pending_relaunch_at = now + decision.delay_seconds
                 else:
@@ -231,7 +233,10 @@ class Supervisor:
         }
         logging.log(
             logging.ERROR if halted else logging.INFO,
-            f"{self.name}: fleet finished with {len(halted)} of {len(self.runs)} "
-            f"run(s) halted: {halted or 'none'}",
+            "%s: fleet finished with %s of %s run(s) halted: %s",
+            self.name,
+            len(halted),
+            len(self.runs),
+            halted or "none",
         )
         return halted

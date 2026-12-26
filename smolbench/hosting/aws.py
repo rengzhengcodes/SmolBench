@@ -105,8 +105,8 @@ def ensure_instance_profile(
             # Proceed optimistically -- if the profile genuinely does not
             # exist, RunInstances fails cleanly when it references it.
             logging.info(
-                f"ensure_instance_profile: iam:CreateRole denied for scoped "
-                f"credentials; assuming role/profile {name!r} already exists"
+                "ensure_instance_profile: iam:CreateRole denied for scoped credentials; assuming role/profile %r already exists",
+                name,
             )
             return name
         if s3.error_code(err) != "EntityAlreadyExists":

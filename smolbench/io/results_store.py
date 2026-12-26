@@ -58,8 +58,8 @@ def resolve_results_location() -> tuple[str, str]:
     if not uri:
         uri = default_results_uri()
         logging.info(
-            "resolve_results_location: SMOLBENCH_RESULTS_S3 is unset/empty; "
-            f"falling back to the committed study results ({uri!r})."
+            "resolve_results_location: SMOLBENCH_RESULTS_S3 is unset/empty; falling back to the committed study results (%r).",
+            uri,
         )
     return parse_s3_uri(uri)
 
@@ -256,7 +256,10 @@ class LocalResultsStore(ResultsStore):
         retired = path.with_name(f"{path.stem}.SUPERSEDED-{stamp}.yaml")
         os.replace(path, retired)
         logging.info(
-            f"LocalResultsStore.supersede_all: {path} -> {retired} ({reason})"
+            "LocalResultsStore.supersede_all: %s -> %s (%s)",
+            path,
+            retired,
+            reason,
         )
         return 1
 
@@ -535,7 +538,10 @@ def sync_down(
             downloaded += 1
 
     logging.info(
-        f"sync_down: {store.describe()} -> {results_dir}: "
-        f"{downloaded} downloaded, {skipped} skipped (already present)."
+        "sync_down: %s -> %s: %s downloaded, %s skipped (already present).",
+        store.describe(),
+        results_dir,
+        downloaded,
+        skipped,
     )
     return downloaded

@@ -89,7 +89,7 @@ class ReplicateHarness:
             server_config: Server configuration persisted with each replicate.
         """
         tag: str = self.archetype_tags[model]
-        logging.info(f"run_replicates: {model} -> {self.store.describe()}")
+        logging.info("run_replicates: %s -> %s", model, self.store.describe())
         forced = self.force_seeds or frozenset()
         for seed in self.seeds:
             outstanding = list(self._outstanding(model, seed))
@@ -142,8 +142,12 @@ class ReplicateHarness:
                 for stamp in retiring.get(info, ()):  # S3 only
                     self.store.supersede(addr, stamp, reason)
                 logging.info(
-                    f"{tag}/{info} seed={seed}: "
-                    f"{marks.correct}/{len(marks.marks)} correct"
+                    "%s/%s seed=%s: %s/%s correct",
+                    tag,
+                    info,
+                    seed,
+                    marks.correct,
+                    len(marks.marks),
                 )
 
     def summarize(self, model: str) -> None:

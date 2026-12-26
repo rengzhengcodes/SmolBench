@@ -98,7 +98,7 @@ def preflight(lanes: Sequence[lane_env.Lane]) -> None:
             "subprocess is launched (no billing box was ever touched):\n"
             + "\n".join(failures)
         )
-    logging.info(f"run_fleet: preflight OK for {len(lanes)} lane(s).")
+    logging.info("run_fleet: preflight OK for %s lane(s).", len(lanes))
 
 
 def check_cot(keys: Sequence[str]) -> dict[str, Optional[str]]:
@@ -112,7 +112,7 @@ def check_cot(keys: Sequence[str]) -> dict[str, Optional[str]]:
         store = build_results_store()  # once per tick, not once per lane
     except Exception as exc:  # noqa: BLE001 -- must not crash the monitor
         logging.warning(
-            f"run_fleet: reasoning_fraction store unavailable: {exc}"
+            "run_fleet: reasoning_fraction store unavailable: %s", exc
         )
         return {}
     verdicts: dict[str, Optional[str]] = {}
@@ -121,7 +121,7 @@ def check_cot(keys: Sequence[str]) -> dict[str, Optional[str]]:
             fraction = reasoning_fraction(store, lane_env.LANES[key])
         except Exception as exc:  # noqa: BLE001 -- must not crash the monitor
             logging.warning(
-                f"run_fleet[{key}]: reasoning_fraction check failed: {exc}"
+                "run_fleet[%s]: reasoning_fraction check failed: %s", key, exc
             )
             continue
         if fraction is None:
@@ -193,7 +193,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     log_dir = Path(plan.log_dir).resolve() if plan.log_dir else LOG_DIR
 
     preflight(list(lanes.values()))
-    logging.info(f"run_fleet: launching against {lane_env.FLEET_IMAGE}.")
+    logging.info("run_fleet: launching against %s.", lane_env.FLEET_IMAGE)
     fleet = provider.LaneFleet(
         "run_fleet",
         [lane_env.lane_job(lane) for lane in lanes.values()],

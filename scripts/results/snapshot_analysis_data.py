@@ -122,13 +122,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     total_bytes = sum(size for _key, size in rows)
     logging.info(
-        f"{len(rows)} object(s), {total_bytes/1e9:.2f} GB across "
-        f"{len(per_model)} model(s), 1 leg -> s3://{bucket}/{run.dest}/"
+        "%s object(s), %.2f GB across %s model(s), 1 leg -> s3://%s/%s/",
+        len(rows),
+        total_bytes / 1e9,
+        len(per_model),
+        bucket,
+        run.dest,
     )
     for name, agg in sorted(per_model.items()):
         leg, model = name.split("/")
         logging.info(
-            f"  {leg:<10} {model:<30} {agg['objects']:>6} obj  {agg['bytes']/1e6:>9.1f} MB"
+            "  %s %s %s obj  %s MB",
+            f"{leg:<10}",
+            f"{model:<30}",
+            f"{agg['objects']:>6}",
+            f"{agg['bytes']/1e6:>9.1f}",
         )
 
     if "--dry-run" in given:
@@ -147,7 +155,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for done, result in enumerate(pool.map(_one, rows), 1):
             counts[result] += 1
             if done % 5000 == 0:
-                logging.info(f"  {done}/{len(rows)} ... ({dict(counts)})")
+                logging.info("  %s/%s ... (%s)", done, len(rows), dict(counts))
 
     provenance_keys: list[str] = []
     for doc in PROVENANCE_DOCS:
@@ -177,7 +185,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         Key=f"{run.dest}/MANIFEST.json",
         Body=json.dumps(manifest, indent=2).encode(),
     )
-    logging.info(f"done: {dict(counts)}; MANIFEST.json written to {run.dest}/")
+    logging.info(
+        "done: %s; MANIFEST.json written to %s/", dict(counts), run.dest
+    )
     return 0
 
 

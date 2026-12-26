@@ -179,7 +179,9 @@ class LaneFleet(Supervisor):
         path = self.state_path
         if not path.exists():
             logging.info(
-                f"{self.name}: no supervisor state file at {path}; first run."
+                "%s: no supervisor state file at %s; first run.",
+                self.name,
+                path,
             )
             return 0
         to_monotonic = time.monotonic() - time.time()
@@ -206,10 +208,13 @@ class LaneFleet(Supervisor):
             vars(self.runs[key]).update(state)
         halted = [key for key in resumed if self.runs[key].halted]
         logging.info(
-            f"{self.name}: resumed {len(resumed)} lane(s) from {path}; starting clean: "
-            f"{sorted(set(self.runs) - set(resumed)) or 'none'}; in the file but not "
-            f"selected: {sorted(set(stored) - set(self.runs)) or 'none'}; already halted "
-            f"and not relaunched: {halted or 'none'} (delete the file to retry them)."
+            "%s: resumed %s lane(s) from %s; starting clean: %s; in the file but not selected: %s; already halted and not relaunched: %s (delete the file to retry them).",
+            self.name,
+            len(resumed),
+            path,
+            sorted(set(self.runs) - set(resumed)) or "none",
+            sorted(set(stored) - set(self.runs)) or "none",
+            halted or "none",
         )
         return len(resumed)
 
@@ -225,7 +230,9 @@ class LaneFleet(Supervisor):
             Exception
         ) as exc:  # noqa: BLE001 -- one bad sweep must not crash the monitor
             logging.warning(
-                f"{self.name}: describe_instances sweep failed this tick: {exc}"
+                "%s: describe_instances sweep failed this tick: %s",
+                self.name,
+                exc,
             )
             return
         if swept or self.seen is not None:
@@ -327,8 +334,9 @@ class LaneFleet(Supervisor):
             self.launch(in_tiers([tier]))
         if not gate or self.wait_for_gate():
             logging.info(
-                f"{self.name}: family gate passed (or was skipped) -- launching tiers "
-                f"{' and '.join(self.gated_tiers)}."
+                "%s: family gate passed (or was skipped) -- launching tiers %s.",
+                self.name,
+                " and ".join(self.gated_tiers),
             )
             self.launch(gated)
         else:
@@ -336,10 +344,11 @@ class LaneFleet(Supervisor):
                 r.key for r in self.gate_runs if r.halted or not r.gate_passed
             ]
             logging.error(
-                f"{self.name}: FAMILY GATE FAILED -- {closed} halted or never served; NOT "
-                f"launching tiers {'/'.join(self.gated_tiers)}. Investigate FLEET_IMAGE "
-                "before retrying. If those lanes had nothing left to run, delete "
-                f"{self.state_path} and pass --no-gate."
+                "%s: FAMILY GATE FAILED -- %s halted or never served; NOT launching tiers %s. Investigate FLEET_IMAGE before retrying. If those lanes had nothing left to run, delete %s and pass --no-gate.",
+                self.name,
+                closed,
+                "/".join(self.gated_tiers),
+                self.state_path,
             )
             # Mark unlaunched lanes terminal so the loop can finish.
             for key in gated:

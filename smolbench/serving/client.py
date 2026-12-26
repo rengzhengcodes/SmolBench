@@ -182,8 +182,9 @@ def grade(
             parsed = parse_for(q, raw)
         except Exception as exc:  # noqa: BLE001 -- preserve expensive runs.
             logging.warning(
-                f"grade: parser raised on a response, marking invalid: "
-                f"{type(exc).__name__}: {exc}"
+                "grade: parser raised on a response, marking invalid: %s: %s",
+                type(exc).__name__,
+                exc,
             )
             compliance = "parser-error"
         else:
@@ -194,7 +195,7 @@ def grade(
                 score = int(q.score(value))
             elif log_invalid:
                 logging.info(
-                    f"unparseable response ({compliance}): {raw[:120]!r}"
+                    "unparseable response (%s): %r", compliance, raw[:120]
                 )
         mark_list.append(
             Mark(
@@ -416,21 +417,27 @@ class ChatClient:
                     content = content.lstrip()
                 # Paid responses still return for grading after a guard warning.
                 if msg["content"] is None:
-                    logging.warning("Body returned none value: \n" f"{body}")
+                    logging.warning("Body returned none value: \n%s", body)
                 elif total_tokens is None:
                     if context_length:
                         logging.warning(
-                            f"{self.name}: response omitted usage.total_tokens; "
-                            f"context-length guard ({context_length}) unenforceable -- "
-                            f"a window-truncated response would grade as a wrong answer"
+                            "%s: response omitted usage.total_tokens; context-length guard (%s) unenforceable -- a window-truncated response would grade as a wrong answer",
+                            self.name,
+                            context_length,
                         )
                 elif context_length and total_tokens > context_length:
                     logging.warning(
-                        f"Response:\n{body}\n was {total_tokens} > {context_length}"
+                        "Response:\n%s\n was %s > %s",
+                        body,
+                        total_tokens,
+                        context_length,
                     )
                 elif self._flag("INFO"):
                     logging.info(
-                        f"Response:\n{body}\n was {total_tokens} <= {context_length}"
+                        "Response:\n%s\n was %s <= %s",
+                        body,
+                        total_tokens,
+                        context_length,
                     )
                 return ChatResult(
                     content=content,
@@ -483,8 +490,11 @@ class ChatClient:
                         ) from err
                     raise
                 logging.info(
-                    f"{self.name} request failed on attempt {attempt}: {err}. "
-                    f"Retrying in {self.retry_backoff_s} seconds."
+                    "%s request failed on attempt %s: %s. Retrying in %s seconds.",
+                    self.name,
+                    attempt,
+                    err,
+                    self.retry_backoff_s,
                 )
                 time.sleep(self.retry_backoff_s)
 

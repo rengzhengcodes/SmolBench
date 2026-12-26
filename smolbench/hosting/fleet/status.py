@@ -48,7 +48,9 @@ def fleet_rows(
             Exception
         ) as exc:  # noqa: BLE001 -- one bad region must not hide others
             logging.warning(
-                f"fleet_rows: {region} describe_instances failed, skipping: {exc}"
+                "fleet_rows: %s describe_instances failed, skipping: %s",
+                region,
+                exc,
             )
             continue
 
