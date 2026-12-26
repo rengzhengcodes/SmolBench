@@ -135,8 +135,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "  %s %s %s obj  %s MB",
             f"{leg:<10}",
             f"{model:<30}",
-            f"{agg['objects']:>6}",
-            f"{agg['bytes']/1e6:>9.1f}",
+            f"{agg["objects"]:>6}",
+            f"{agg["bytes"]/1e6:>9.1f}",
         )
 
     if "--dry-run" in given:

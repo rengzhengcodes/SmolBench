@@ -175,7 +175,7 @@ def _gpu_pin_guard() -> None:
                 "in lane_env.py until every type shares one GPU count."
             )
         names = {name.split()[0] for name, _ in gpus.values()}
-        pin = f"{names.pop() if len(names) == 1 else ''}:{counts.pop()}"
+        pin = f"{names.pop() if len(names) == 1 else ""}:{counts.pop()}"
         if tier.require_gpu != pin:
             raise SystemExit(
                 f"run_fleet: tier {tier.name!r} pins {tier.require_gpu!r}, but {types} "
@@ -200,7 +200,7 @@ def _drift_guard() -> None:
             differing = sorted(keys.symmetric_difference(members))
             raise SystemExit(
                 f"run_fleet: lane roster drift: TIERS vs {source} differ by "
-                f"{differing or 'a key listed twice in TIERS'}. A rung missing from "
+                f"{differing or "a key listed twice in TIERS"}. A rung missing from "
                 "TIERS would silently never run. Fix TIERS in lane_env.py."
             )
 

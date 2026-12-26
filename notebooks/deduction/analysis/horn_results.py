@@ -430,7 +430,7 @@ def markdown_table(summary: dict[str, dict]) -> str:
                 if st["mean"] is None:
                     row.append("—")
                     continue
-                cell = f"{st['mean']:.3f} ± {tables.half_width(st, 'ci'):.3f} ({st['n']})"
+                cell = f"{st["mean"]:.3f} ± {tables.half_width(st, "ci"):.3f} ({st["n"]})"
                 if arm == best:
                     cell = f"**{cell}**"
                 elif arm == worst:
@@ -443,7 +443,7 @@ def markdown_table(summary: dict[str, dict]) -> str:
                     continue
                 mark = tables.stars(d["p"]) + ("†" if d.get("holm") else "")
                 row.append(
-                    f"{d['mean']:+.1f}{mark} [{d['lo']:+.1f}, {d['hi']:+.1f}]"
+                    f"{d["mean"]:+.1f}{mark} [{d["lo"]:+.1f}, {d["hi"]:+.1f}]"
                 )
             rows.append(row)
     note = (
@@ -472,7 +472,7 @@ def _panels(
     for family, models in FAMILIES:
         ticks = [
             re.sub(r"-A\d+B$", "", DISPLAY[mo])
-            + (f"\nm={summary[mo]['m']}" if mo in summary else "\n(not run)")
+            + (f"\nm={summary[mo]["m"]}" if mo in summary else "\n(not run)")
             for mo in models
         ]
         stats = [summary.get(mo, {}).get(kind, {}) for mo in models]
@@ -524,7 +524,7 @@ def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
                 )
         if s["n"] < MIN_CHECK_CELLS:
             anomalies.append(
-                f"{model}: n={s['n']} < {MIN_CHECK_CELLS}, early rows only; arm checks skipped"
+                f"{model}: n={s["n"]} < {MIN_CHECK_CELLS}, early rows only; arm checks skipped"
             )
             continue
         if max(ns.values()) - min(ns.values()) > 30:
@@ -534,7 +534,7 @@ def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
             anomalies.append(f"{model}: pad ({pad:.3f}) above lem ({lem:.3f})")
         if lem is not None and not 0.5 <= lem <= 0.95:
             anomalies.append(
-                f"{model}: lem = {lem:.3f} at m={s['m']}, "
+                f"{model}: lem = {lem:.3f} at m={s["m"]}, "
                 "outside the 50-95% band"
             )
 

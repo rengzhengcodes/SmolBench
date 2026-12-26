@@ -412,7 +412,7 @@ def test_the_labels_change_only_the_added_lines_and_the_plan_counts_them(
         "label_added_lines: the added lines of every padded arm are class 1"
         in plan.summary()
     )
-    assert f"class-1 tokens {counts['tjunk']} total" in plan.summary()
+    assert f"class-1 tokens {counts["tjunk"]} total" in plan.summary()
     # Everything but the labels is the same plan.
     assert (plan.total_tokens, plan.est_capture_bytes) == (
         plain.total_tokens,

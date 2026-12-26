@@ -1616,7 +1616,7 @@ def _horn_cell_key(row: Any) -> tuple[str, str, int, int]:
                 f"{label} {number!r} is not a non-negative integer"
             )
     if not isinstance(row["verdict"], str):
-        raise ValueError(f"verdict {row['verdict']!r} is not a string")
+        raise ValueError(f"verdict {row["verdict"]!r} is not a string")
     if row["verdict"] != "exception" and not isinstance(row.get("ts"), str):
         raise ValueError(
             "the row has no 'ts' string to order the cell's rows by"
@@ -1827,7 +1827,7 @@ class ReplaySelection:  # pylint: disable=too-many-instance-attributes
             ]
             if extras:
                 raise ValueError(
-                    f"{', '.join(extras)} apply only to study='horn'"
+                    f"{", ".join(extras)} apply only to study='horn'"
                 )
         else:
             clean["rungs_dir"] = Path(
@@ -1931,7 +1931,7 @@ def _refuse_misdecoded(**fields: Optional[str]) -> None:
     bad = [name for name, value in fields.items() if looks_misdecoded(value)]
     if bad:
         raise ValueError(
-            f"mis-decoded text (UTF-8 read as ISO-8859-1) in {', '.join(bad)}; not planned"
+            f"mis-decoded text (UTF-8 read as ISO-8859-1) in {", ".join(bad)}; not planned"
         )
 
 
@@ -2061,7 +2061,7 @@ def _horn_cell_inputs(
     rung, arm, seed, rep = _horn_cell_key(row)
     if row.get("spec_key") != model:
         raise _HornRowError(
-            f"spec_key {row.get('spec_key')!r} is not {model!r}"
+            f"spec_key {row.get("spec_key")!r} is not {model!r}"
         )
     if row.get("provider_system_prompt"):
         raise _HornRowError(
@@ -2077,8 +2077,8 @@ def _horn_cell_inputs(
     digest = hashlib.sha256(paths["prompt.md"].read_bytes()).hexdigest()[:16]
     if digest != row.get("prompt_sha256"):
         raise _HornRowError(
-            f"prompt_sha256 {row.get('prompt_sha256')!r} of the row is not the digest {digest} of "
-            f"{paths['prompt.md']}; the rung was rendered again since the collection"
+            f"prompt_sha256 {row.get("prompt_sha256")!r} of the row is not the digest {digest} of "
+            f"{paths["prompt.md"]}; the rung was rendered again since the collection"
         )
     text = {name: row[name] for name in ("content", "reasoning")}
     for name, value in text.items():
@@ -2453,29 +2453,29 @@ class ReplayPlan:
             )
         for arm, stats in self.per_arm.items():
             line = (
-                f"  arm {arm}: {stats['marks']} jobs, {stats['total_tokens']} tokens, "
-                f"longest {stats['max_tokens']}, {stats['over_context']} over the "
+                f"  arm {arm}: {stats["marks"]} jobs, {stats["total_tokens"]} tokens, "
+                f"longest {stats["max_tokens"]}, {stats["over_context"]} over the "
                 f"{self.capture_max_model_len}-token capture context"
             )
             if horn:
                 line += (
-                    f"; {stats['errors']} error(s), {stats['exception_rows']} exception row(s); "
-                    f"prompt tokens {stats['prompt_tokens']} rebuilt vs {stats['bedrock_prompt_tokens']} "
-                    f"counted by the service, completion tokens {stats['bedrock_completion_tokens']} "
+                    f"; {stats["errors"]} error(s), {stats["exception_rows"]} exception row(s); "
+                    f"prompt tokens {stats["prompt_tokens"]} rebuilt vs {stats["bedrock_prompt_tokens"]} "
+                    f"counted by the service, completion tokens {stats["bedrock_completion_tokens"]} "
                     "counted by the service"
                 )
             for class_id in (1, 4):
                 if f"class{class_id}_tokens" in stats:
                     line += (
-                        f"; class-{class_id} tokens {stats[f'class{class_id}_tokens']} total, "
-                        f"{stats[f'class{class_id}_tokens_mean']:.1f} per job"
+                        f"; class-{class_id} tokens {stats[f"class{class_id}_tokens"]} total, "
+                        f"{stats[f"class{class_id}_tokens_mean"]:.1f} per job"
                     )
             lines.append(line)
         if self.selected is not None:
             lines.append(f"  selected jobs ({len(self.selected)}):")
             for item in self.selected:
                 lines.append(
-                    f"    {item['job_id']}: {item['n_tokens']} tokens"
+                    f"    {item["job_id"]}: {item["n_tokens"]} tokens"
                     + (
                         f", over the {self.capture_max_model_len}-token capture context (excluded)"
                         if item["over_context"]
@@ -2490,7 +2490,7 @@ class ReplayPlan:
                 f"  serving: UNVERIFIED: {self.serve_unverified_reason}"
             )
         lines.append(
-            f"  instance types: {', '.join(self.instance_types) or 'none'}; "
+            f"  instance types: {", ".join(self.instance_types) or "none"}; "
             f"tp estimate: {self.tp_estimate}"
         )
         size = (
@@ -2720,7 +2720,7 @@ def _plan_one(
             )
             raise ValueError(
                 f"{model}: job_ids names {len(unknown)} job(s) that are unknown, excluded by the "
-                f"seeds/arms/reps filters, or failed to rebuild: {', '.join(unknown)}.{first_error}"
+                f"seeds/arms/reps filters, or failed to rebuild: {", ".join(unknown)}.{first_error}"
             )
         all_planned = [p for p in all_planned if p.job.job_id in sel.job_ids]
         selected = [
@@ -3075,7 +3075,7 @@ def _mass_checks(
     if entropy.shape != mass.shape[:3] or sink.shape != mass.shape[:3]:
         yield f"entropy {entropy.shape} / sink {sink.shape} differ from mass[:3] {mass.shape[:3]}"
     if "layers" in arrays and len(arrays["layers"]) != mass.shape[0]:
-        yield f"{len(arrays['layers'])} layer ids for {mass.shape[0]} mass layers"
+        yield f"{len(arrays["layers"])} layer ids for {mass.shape[0]} mass layers"
     mass32, entropy32, sink32 = (
         np.asarray(a, dtype=np.float32) for a in (mass, entropy, sink)
     )
@@ -3324,7 +3324,7 @@ def _summary_checks(
     # float16 storage), so the same per-row allowance as the mass audit is kept.
     deviation = np.abs(values["sum_mass"].sum(-1) + values["sum_sink"] - p)
     yield deviation > _ROW_SUM_TOL * p, lambda cell: (
-        f"sum_mass.sum(-1) + sum_sink = {float(values['sum_mass'][cell].sum() + values['sum_sink'][cell]):.6g} "
+        f"sum_mass.sum(-1) + sum_sink = {float(values["sum_mass"][cell].sum() + values["sum_sink"][cell]):.6g} "
         f"at {_cell_text(cell)} deviates from "
         f"P = {p} by {float(deviation[cell]):.4g} (> {_ROW_SUM_TOL} x P = {_ROW_SUM_TOL * p:.4g})"
     )
@@ -3342,7 +3342,7 @@ def _summary_checks(
     ceiling = mean_ln[has_sink.astype(np.int64)] + _ENTROPY_CEIL_TOL  # [L]
     mean_entropy = values["sum_entropy"] / p
     yield mean_entropy > ceiling[:, None], lambda cell: (
-        f"sum_entropy {float(values['sum_entropy'][cell]):.6g} at {_cell_text(cell)} gives a mean "
+        f"sum_entropy {float(values["sum_entropy"][cell]):.6g} at {_cell_text(cell)} gives a mean "
         f"entropy {float(mean_entropy[cell]):.4g} per row above the mean ceiling "
         f"ln(attended keys) + {_ENTROPY_CEIL_TOL} = {float(ceiling[cell[0]]):.4g}"
     )
@@ -3363,7 +3363,7 @@ def _summary_checks(
         layer_ceiling = log_sum / n + _ENTROPY_CEIL_TOL
         mean_prompt = values["sum_prompt_entropy"][layer] / n
         yield mean_prompt > layer_ceiling, lambda head: (
-            f"sum_prompt_entropy {float(values['sum_prompt_entropy'][layer][head]):.6g} at "
+            f"sum_prompt_entropy {float(values["sum_prompt_entropy"][layer][head]):.6g} at "
             f"{_cell_text((layer, *head))} gives a mean {float(mean_prompt[head]):.4g} over its {n} "
             f"defined rows above the mean ceiling ln(attendable prompt keys) + "
             f"{_ENTROPY_CEIL_TOL} = {layer_ceiling:.4g} (window {int(window[layer])}, "
@@ -3561,7 +3561,7 @@ def _audit_job(
             if meta.get(name) != want:
                 return f"rank {rank}: meta {name} {meta.get(name)!r} != {whose}{want!r}"
         if int(meta["n_tokens"]) != job.n_tokens:
-            return f"rank {rank}: meta n_tokens {meta['n_tokens']} != job's {job.n_tokens}"
+            return f"rank {rank}: meta n_tokens {meta["n_tokens"]} != job's {job.n_tokens}"
         rank_mode = meta.get("mode")
         if mode is not None and rank_mode != mode:
             return f"rank {rank}: meta mode {rank_mode!r} is not {mode!r}"
@@ -3581,13 +3581,13 @@ def _audit_job(
         if rank_version not in accepted:
             needs = " or ".join(map(str, accepted))
             return (
-                f"rank {rank}: meta capture_version {meta.get('capture_version')!r} does not "
+                f"rank {rank}: meta capture_version {meta.get("capture_version")!r} does not "
                 f"fit mode {rank_mode!r} (needs {needs})"
             )
         if capture_version is not None and rank_version != capture_version:
-            return f"rank {rank}: meta capture_version {meta.get('capture_version')!r} != {capture_version}"
+            return f"rank {rank}: meta capture_version {meta.get("capture_version")!r} != {capture_version}"
         if int(meta["query_start"]) != job.query_start:
-            return f"rank {rank}: meta query_start {meta['query_start']} != job's {job.query_start}"
+            return f"rank {rank}: meta query_start {meta["query_start"]} != job's {job.query_start}"
         layers_meta = meta.get("layers")
         if not isinstance(layers_meta, list) or len(layers_meta) != n_layers:
             count = (
@@ -3598,7 +3598,7 @@ def _audit_job(
             return f"rank {rank}: meta has {count} layers, the config has {n_layers} attention layers"
         if meta.get("num_heads_local") != heads_local:
             return (
-                f"rank {rank}: meta num_heads_local {meta.get('num_heads_local')!r} != "
+                f"rank {rank}: meta num_heads_local {meta.get("num_heads_local")!r} != "
                 f"{heads_local} (config heads {n_heads} / tp {tp})"
             )
         expected_shape = [
@@ -3632,7 +3632,7 @@ def _audit_job(
         # the object must still exist (``head_object`` fails on a missing one), and every other
         # meta check and, when sampled, the array content checks still apply.
         if meta.get("npz_put") != "existing" and size != int(meta["bytes"]):
-            return f"rank {rank}: npz size {size} != meta bytes {meta['bytes']}"
+            return f"rank {rank}: npz size {size} != meta bytes {meta["bytes"]}"
         if sampled:
             body = client.get_object(Bucket=bucket, Key=npz_key)["Body"].read()
             loaded = np.load(io.BytesIO(body))
@@ -3944,8 +3944,8 @@ def _launch_summary(
         [
             "attention replay launch summary",
             f"  model: {plan.model}",
-            f"  instance types to hunt: {', '.join(instance_types)}; count: 1",
-            f"  regions: {', '.join(regions)}",
+            f"  instance types to hunt: {", ".join(instance_types)}; count: 1",
+            f"  regions: {", ".join(regions)}",
             "  spot price: looked up by the provider at launch; not known offline",
             f"  jobs: {plan.jobs} (over-context jobs excluded: {plan.over_context})",
             f"  tokens: total {plan.total_tokens}, longest {plan.max_tokens}",
@@ -4917,7 +4917,7 @@ _STUDY_FILES: dict[str, _StudyFiles] = {
             r"^seed=\d+/[^/]+--[^/]+/(?:q\d+\.r\d+\.(?:npz|json)|manifest--[^/]+\.json)$"
         ),
         re.compile(r"^(q(\d+))\.r(\d+)\.npz$"),
-        lambda entry, _run_dir: f"q{int(entry['mark_index'])}",
+        lambda entry, _run_dir: f"q{int(entry["mark_index"])}",
     ),
     # Inside ``<rung>/<arm>/``, neither being ``.`` or ``..`` (a path component that would climb
     # out of the mirror); one capture per cell, whose job id ``_horn_select`` makes.

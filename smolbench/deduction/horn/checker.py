@@ -133,7 +133,7 @@ def verify(  # pylint: disable=too-many-locals
             rule = content.get((head, frozenset(body)))
             if rule is None:
                 raise ValueError(
-                    f"no library rule {' ∧ '.join(sorted(body))} → {head}"
+                    f"no library rule {" ∧ ".join(sorted(body))} → {head}"
                 )
             kinds.append(rule.kind)
             if missing := sorted(f"{p}({c})" for p in body - known):

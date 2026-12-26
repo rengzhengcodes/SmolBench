@@ -236,8 +236,8 @@ def part1(
         row["ratio"] = mdd_bonf / mdd_naive if mdd_bonf and mdd_naive else None
         rows.append(row)
         _log(
-            f"  p_A={p_a:.2f}  MDD(alpha={ALPHA_PRIMARY:.2e})={row['mdd_bonf']}  "
-            f"MDD(alpha={ALPHA})={row['mdd_naive']}  ratio={row['ratio']}"
+            f"  p_A={p_a:.2f}  MDD(alpha={ALPHA_PRIMARY:.2e})={row["mdd_bonf"]}  "
+            f"MDD(alpha={ALPHA})={row["mdd_naive"]}  ratio={row["ratio"]}"
         )
     return {"n_sims": n_sims, "grid_step": step, "rows": rows}
 
@@ -303,10 +303,10 @@ def part3(
         }
         rows.append(row)
         _log(
-            f"  p={p} icc={icc} {variant:11s} phi_bin={row['phi_binary']:.3f} "
-            f"T1@{ALPHA}={row['t1_alpha05']:.4f} ({row['infl05']:.2f}x)  "
-            f"T1@{ALPHA_PRIMARY:.2e}={row['t1_alpha_bonf']:.6f} "
-            f"({row['inflb']:.2f}x)"
+            f"  p={p} icc={icc} {variant:11s} phi_bin={row["phi_binary"]:.3f} "
+            f"T1@{ALPHA}={row["t1_alpha05"]:.4f} ({row["infl05"]:.2f}x)  "
+            f"T1@{ALPHA_PRIMARY:.2e}={row["t1_alpha_bonf"]:.6f} "
+            f"({row["inflb"]:.2f}x)"
         )
     return {"rows": rows}
 
@@ -372,14 +372,14 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
         _log(
             f"  {label}\n"
             f"    study-wide: trend[a={ALPHA}/{N_REDUCED}]="
-            f"{res['trend_studywide']:.4f} "
-            f"gcmh(2df)[a={ALPHA}/{N_FAMILIES}]={res['gcmh_studywide']:.4f} "
+            f"{res["trend_studywide"]:.4f} "
+            f"gcmh(2df)[a={ALPHA}/{N_FAMILIES}]={res["gcmh_studywide"]:.4f} "
             f"any-pairwise[a={ALPHA}/{N_PRIMARY}]="
-            f"{res['pairwise_any_studywide']:.4f}\n"
+            f"{res["pairwise_any_studywide"]:.4f}\n"
             f"    sensitivity: trend[a={ALPHA}/{N_LADDERS}, trend-only family, "
-            f"not pre-registered]={res['trend_trend_only_family']:.4f}\n"
-            f"    local a={ALPHA}: trend={res['trend_local05']:.4f} "
-            f"gcmh={res['gcmh_local05']:.4f} any-pairwise={res['pairwise_any_local']:.4f}"
+            f"not pre-registered]={res["trend_trend_only_family"]:.4f}\n"
+            f"    local a={ALPHA}: trend={res["trend_local05"]:.4f} "
+            f"gcmh={res["gcmh_local05"]:.4f} any-pairwise={res["pairwise_any_local"]:.4f}"
         )
     return {
         "rows": rows,
@@ -748,9 +748,9 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
         for proc, rej in rejmap.items():
             res[proc] = _correction_summary(rej, nullmask, ladder_nonflat)
             _log(
-                f"  [{name}] {proc:12s} trueRej={res[proc]['true_rej']:.2f} "
-                f"FWER={res[proc]['fwer']:.4f} FDR={res[proc]['fdr']:.4f} "
-                f"ladders={res[proc]['ladders_flagged']:.2f}"
+                f"  [{name}] {proc:12s} trueRej={res[proc]["true_rej"]:.2f} "
+                f"FWER={res[proc]["fwer"]:.4f} FDR={res[proc]["fdr"]:.4f} "
+                f"ladders={res[proc]["ladders_flagged"]:.2f}"
             )
         summaries[key] = res
     return {

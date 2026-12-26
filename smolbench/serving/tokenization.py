@@ -242,7 +242,7 @@ def choose_whitespace_unit(tokenizer: Tokenizer) -> str:
             return unit
     raise ValueError(
         f"no candidate in {WHITESPACE_UNITS!r} costs ~1 token per repetition "
-        f"under tokenizer {getattr(tokenizer, 'name', tokenizer)!r}; a "
+        f"under tokenizer {getattr(tokenizer, "name", tokenizer)!r}; a "
         "whitespace pad cannot be sized against it. Add a unit this "
         "tokenizer does not merge to WHITESPACE_UNITS."
     )
@@ -308,7 +308,7 @@ def token_matched_noise_prompt(
     raise ValueError(
         f"could not pad to exactly {target_tokens} tokens with unit "
         f"{pad_unit!r} under tokenizer "
-        f"{getattr(tokenizer, 'name', tokenizer)!r} "
+        f"{getattr(tokenizer, "name", tokenizer)!r} "
         f"(unpadded prompt: {base_tokens} tokens; search bracketed to "
         f"{lo}..{hi} repetitions). The unit's token cost is not fine-grained "
         "enough to hit an exact target; add a better one to WHITESPACE_UNITS."

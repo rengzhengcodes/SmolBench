@@ -105,7 +105,7 @@ def format_fleet_table(rows: Sequence[dict]) -> str:
     # ``fleet_rows`` guarantees every required key.
     table = [[c.upper() for c in columns]]
     table += [
-        [f"{r['age_hours']:.1f}h" if c == "age" else str(r[c]) for c in columns]
+        [f"{r["age_hours"]:.1f}h" if c == "age" else str(r[c]) for c in columns]
         for r in rows
     ]
     widths = [max(map(len, cells)) for cells in zip(*table)]

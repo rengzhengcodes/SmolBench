@@ -482,7 +482,7 @@ def test_deepseek_serves_a_shorter_context_and_a_longer_job_is_counted_per_arm_a
     box = CaptureBox(s3)
     report = replay(tmp_path, box, s3, model=DSV31, allow_unverified_serve=True)
     assert (
-        box.calls[0] == f"provision:{','.join(ar.INSTANCE_TYPES[DSV31])}"
+        box.calls[0] == f"provision:{",".join(ar.INSTANCE_TYPES[DSV31])}"
         and box.calls[-1] == "shutdown"
     )
     assert box.serve_kwargs == [{"max_model_len": 49152}]

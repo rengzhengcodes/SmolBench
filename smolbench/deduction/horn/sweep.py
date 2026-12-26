@@ -379,8 +379,8 @@ def summarize(rows: list[dict]) -> str:
     for r in rows:
         by.setdefault(r["arm"], []).append(r)
     lines = [
-        f"{'arm':8s} {'n':>4s} {'pass':>6s} {'length':>6s} {'exc':>4s} "
-        f"{'mean out tok':>12s} verdicts"
+        f"{"arm":8s} {"n":>4s} {"pass":>6s} {"length":>6s} {"exc":>4s} "
+        f"{"mean out tok":>12s} verdicts"
     ]
     for arm, rs in sorted(by.items()):
         ok = sum(r["verdict"] == "success" for r in rs)

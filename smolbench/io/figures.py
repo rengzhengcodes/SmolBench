@@ -479,7 +479,7 @@ def interval_grid_figure(
                     capthick=1.2,
                 )
                 ax.annotate(
-                    f"{cell['mean']:.3f}\n[{cell['lower']:.3f}, {cell['upper']:.3f}]",
+                    f"{cell["mean"]:.3f}\n[{cell["lower"]:.3f}, {cell["upper"]:.3f}]",
                     (x, cell["upper"]),
                     textcoords="offset points",
                     xytext=(0, 3),

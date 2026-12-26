@@ -268,12 +268,12 @@ def _print_plan(
     )
     print("serve settings (what --approved would launch with):")
     print(
-        f"  capture context (max_model_len): {settings['max_model_len']} tokens"
+        f"  capture context (max_model_len): {settings["max_model_len"]} tokens"
     )
-    print(f"  execute timeout: {settings['execute_model_timeout_s']} s")
-    print(f"  gate tolerance: {settings['gate_tol']}")
-    print(f"  fill: {settings['fill']}")
-    print(f"  GPU memory share: {settings['gpu_memory_utilization']}")
+    print(f"  execute timeout: {settings["execute_model_timeout_s"]} s")
+    print(f"  gate tolerance: {settings["gate_tol"]}")
+    print(f"  fill: {settings["fill"]}")
+    print(f"  GPU memory share: {settings["gpu_memory_utilization"]}")
     print("plan only: nothing was launched (pass --approved to run it)")
 
 
@@ -294,7 +294,7 @@ def _print_report(report: "ar.ReplayReport") -> None:
     if report.plan is not None:
         for arm, stats in report.plan.per_arm.items():
             print(
-                f"  arm {arm}: {stats['over_context']} over the "
+                f"  arm {arm}: {stats["over_context"]} over the "
                 f"{report.plan.capture_max_model_len}-token capture context (excluded)"
             )
     failures = {**report.failed, **report.audit_failures}

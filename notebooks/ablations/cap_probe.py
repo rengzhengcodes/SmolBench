@@ -109,9 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         toks = r.get("completion_tokens")
         over = "-" if toks is None else str(toks > card_cap)
         print(
-            f"{a.transport} {a.region} {a.model} {a.arm} s{r['seed']} cap={a.max_tokens} "
-            f"verdict={r['verdict']} finish={r.get('finish_reason')} completion_tokens={toks} "
-            f"over_card_cap({card_cap})={over} error={str(r.get('error') or r.get('reason') or '')[:300]}"
+            f"{a.transport} {a.region} {a.model} {a.arm} s{r["seed"]} cap={a.max_tokens} "
+            f"verdict={r["verdict"]} finish={r.get("finish_reason")} completion_tokens={toks} "
+            f"over_card_cap({card_cap})={over} error={str(r.get("error") or r.get("reason") or "")[:300]}"
         )
     return 0
 

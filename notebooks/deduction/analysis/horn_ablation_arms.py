@@ -74,7 +74,7 @@ def bedrock_table(path: Path, rng: random.Random) -> str:
             )
         rows.append([model + flag, str(m_of[model]), *rates, *deltas])
     # Joined by hand: md_table writes an empty cell as one space, here two.
-    return md_table(heads, []) + "".join(f"| {' | '.join(r)} |\n" for r in rows)
+    return md_table(heads, []) + "".join(f"| {" | ".join(r)} |\n" for r in rows)
 
 
 def haiku_tables(cells_path: Path, calib_path: Path) -> str:

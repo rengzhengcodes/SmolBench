@@ -77,7 +77,7 @@ def verify_rung(
     recorded = load_protocol()["rung_digests"].get(str(m))
     if recorded is None:
         return [
-            f"no recorded digests for m={m}; recorded levels: {sorted(load_protocol()['rung_digests'], key=int)}"
+            f"no recorded digests for m={m}; recorded levels: {sorted(load_protocol()["rung_digests"], key=int)}"
         ]
     problems = []
     for s in seeds or [int(x) for x in recorded]:
@@ -162,7 +162,7 @@ def model_entry(key: str) -> dict:
     """Return one model's record, or raise SystemExit listing the known keys."""
     models = load_protocol()["models"]
     if key not in models:
-        raise SystemExit(f"unknown model {key!r}; known: {', '.join(models)}")
+        raise SystemExit(f"unknown model {key!r}; known: {", ".join(models)}")
     return models[key]
 
 
@@ -234,10 +234,10 @@ def report(paths: list[Path], rng_seed: int = 0) -> str:
         seeds = sorted({s for arm in arms.values() for s in arm})
         n = sum(len(v) for arm in arms.values() for v in arm.values())
         lines.append(
-            f"== {model} {rung}: {n} cells, {len(seeds)} seeds, scoring {'/'.join(scorings)}"
+            f"== {model} {rung}: {n} cells, {len(seeds)} seeds, scoring {"/".join(scorings)}"
         )
-        head = f"   {'':10s} {'pass %':>8s}"
-        lines.append(head + (f" {'published':>10s}" if ref else ""))
+        head = f"   {"":10s} {"pass %":>8s}"
+        lines.append(head + (f" {"published":>10s}" if ref else ""))
         for arm in sorted(arms, key=arm_order):
             row = f"   {arm:10s} {pass_rate(arms[arm]):8.1f}"
             if ref and arm in ref:
@@ -334,12 +334,12 @@ def cmd_models(_: ModelsRun) -> int:
     """List the models, their chain lengths, and backends."""
     proto = load_protocol()
     print(
-        f"{'model':28s} {'m':>3s}  {'backend':8s} {'lem':>6s} {'pad':>6s} {'both':>6s}  notes"
+        f"{"model":28s} {"m":>3s}  {"backend":8s} {"lem":>6s} {"pad":>6s} {"both":>6s}  notes"
     )
     for key, e in proto["models"].items():
         r = e["results"]["iclr"]
         print(
-            f"{key:28s} {e['m']:3d}  {e['backend']:8s} {r['lem']:6.1f} {r['pad']:6.1f} {r['both']:6.1f}  {e.get('notes', '')}"
+            f"{key:28s} {e["m"]:3d}  {e["backend"]:8s} {r["lem"]:6.1f} {r["pad"]:6.1f} {r["both"]:6.1f}  {e.get("notes", "")}"
         )
     return 0
 

@@ -77,7 +77,7 @@ def test_protocol_record_is_complete():
         ), key
         for a, b in repro.DELTAS:
             computed = repro.delta(results[a]["mean"], results[b]["mean"])
-            assert f"{computed:.1f}" == f"{results[f'{a}-{b}']:.1f}", key
+            assert f"{computed:.1f}" == f"{results[f"{a}-{b}"]:.1f}", key
         assert sorted(map(int, proto["seed_digests"][key])) == list(range(30))
 
 

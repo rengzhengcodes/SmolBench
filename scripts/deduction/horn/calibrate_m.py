@@ -128,7 +128,7 @@ class CalibrationRun(RunModel):
             sweep_run(self, self.start)
         except ValidationError as err:
             problems = "; ".join(
-                f"{'.'.join(map(str, e['loc']))}: {e['msg']}"
+                f"{".".join(map(str, e["loc"]))}: {e["msg"]}"
                 for e in err.errors()
             )
             raise ValueError(

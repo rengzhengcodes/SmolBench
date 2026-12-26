@@ -48,7 +48,7 @@ def main(
         chain.append(multiplicity_sim)
 
     for module in chain:
-        print(f"\n{'=' * 78}\n{module.__name__}\n{'=' * 78}", flush=True)
+        print(f"\n{"=" * 78}\n{module.__name__}\n{"=" * 78}", flush=True)
         module.main(results_dir)
     return 0
 

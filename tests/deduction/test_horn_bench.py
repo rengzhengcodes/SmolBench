@@ -40,7 +40,7 @@ def tok() -> Tokenizer:
 
 
 def _step(rule: dict, c: str) -> str:
-    return f"derive {rule['head']}({c}) from " + ", ".join(
+    return f"derive {rule["head"]}({c}) from " + ", ".join(
         f"{b}({c})" for b in rule["body"]
     )
 

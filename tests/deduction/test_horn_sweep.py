@@ -336,7 +336,7 @@ def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(
     assert (config.read_timeout, config.connect_timeout) == (77, 30)
     assert (
         config.retries == {"max_attempts": 3, "mode": "adaptive"}
-        and token == f"from {REPO_ROOT / '.env'}"
+        and token == f"from {REPO_ROOT / ".env"}"
     )
 
 

@@ -197,8 +197,8 @@ def main(argv: list[str] | None = None) -> int:
     }
     ms = sorted({m for lv in levels.values() for m in lv})
     print(
-        f"{'model':28s}"
-        + "".join(f"{'m'+str(m):>7s}" for m in ms)
+        f"{"model":28s}"
+        + "".join(f"{"m"+str(m):>7s}" for m in ms)
         + "   chosen    fitted m  status"
     )
     for model, p in picks.items():
@@ -206,14 +206,14 @@ def main(argv: list[str] | None = None) -> int:
         for m in ms:
             v = levels[model].get(m)
             cells.append(
-                f"{100*v[0]/v[1]:4.0f}{'L' if v[2] else ' '}{'' if v[1] >= a.min_cells else '?'}"
+                f"{100*v[0]/v[1]:4.0f}{"L" if v[2] else " "}{"" if v[1] >= a.min_cells else "?"}"
                 if v
                 else "-"
             )
         print(
             f"{model:28s}"
             + "".join(f"{c:>7s}" for c in cells)
-            + f"   {p.get('chosen_m', '-'):>6}  {p.get('fitted_m', '-')!s:>10}  {p['status']}"
+            + f"   {p.get("chosen_m", "-"):>6}  {p.get("fitted_m", "-")!s:>10}  {p["status"]}"
         )
     print(
         "(pass %; L = cap hits; ? = fewer than the minimum cells, not used in the fit)"

@@ -128,7 +128,7 @@ def load_capture(
         if ranks and kind != ranks[0]["kind"]:
             raise ValueError(
                 f"rank {rank} of job {job_id!r} is a {kind} capture but rank 0 "
-                f"is a {ranks[0]['kind']} capture: the ranks come from different captures, "
+                f"is a {ranks[0]["kind"]} capture: the ranks come from different captures, "
                 "refusing to concatenate their heads"
             )
         arrays = _read_rank(npz, kind, rank, job_id)
@@ -143,7 +143,7 @@ def load_capture(
         if differing:
             details = ", ".join(
                 (
-                    f"{name} ({arrays.get(name, 'absent')} != {first.get(name, 'absent')})"
+                    f"{name} ({arrays.get(name, "absent")} != {first.get(name, "absent")})"
                     if name in _SCALAR_FIELDS
                     else name
                 )

@@ -448,7 +448,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"  {line}")
             return 1
         print(
-            f"cross-check vs tests/fixtures/roster_configs.json: all {len(bundle['facts'])} agree"
+            f"cross-check vs tests/fixtures/roster_configs.json: all {len(bundle["facts"])} agree"
         )
 
     if failures:
@@ -475,7 +475,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         facts_display, raw_display = _FACTS_PATH, _RAW_PATH
     print(
         f"\nwrote {facts_display} and {raw_display} "
-        f"({len(bundle['facts'])}/{len(bundle['facts'])} ok)"
+        f"({len(bundle["facts"])}/{len(bundle["facts"])} ok)"
     )
     return 0
 

@@ -176,7 +176,7 @@ COLUMNS = (
     (
         "same, failures with a recognised rule (count)",
         None,
-        lambda d: f"{_f(d['non_lemma_fail_routed'])} ({d['n_fail_routed']})",
+        lambda d: f"{_f(d["non_lemma_fail_routed"])} ({d["n_fail_routed"]})",
     ),
     (
         "success routes lemma/mixed/tree",
@@ -192,7 +192,7 @@ COLUMNS = (
     (
         "p25–p75",
         None,
-        lambda d: f"{_f(d['steps_m_p25'], '{:.2f}')}–{_f(d['steps_m_p75'], '{:.2f}')}",
+        lambda d: f"{_f(d["steps_m_p25"], "{:.2f}")}–{_f(d["steps_m_p75"], "{:.2f}")}",
     ),
     ("max", None, lambda d: _f(d["steps_m_max"], "{:.1f}")),
 )
@@ -202,7 +202,7 @@ def _ci(d: dict) -> str:
     if d["steps_m_mean"] is None:
         return "—"
     lo, hi = d["steps_m_ci"]
-    return f"{d['steps_m_mean']:.2f} [{lo:.2f}, {hi:.2f}]"
+    return f"{d["steps_m_mean"]:.2f} [{lo:.2f}, {hi:.2f}]"
 
 
 #: (head after the arm name, cell) of the proof-length table, for lem and both.
@@ -216,7 +216,7 @@ LENGTH_COLUMNS = (
 def markdown_table(stats: dict[str, dict]) -> str:
     rows = [
         [
-            f"{hr.PAPER_NAME[model]} (m={s['m']})",
+            f"{hr.PAPER_NAME[model]} (m={s["m"]})",
             arm,
             *(cell(s["arms"][arm]) for _, _, cell in COLUMNS),
         ]
@@ -286,8 +286,8 @@ def reading(stats: dict[str, dict]) -> str:
         f"{sum(below_pad)} of {len(below_pad)} models: "
         f"usable trees pull attempts off the short route, and the tree-route successes do not make up the loss. "
         f"Successful both-arm proofs are longer than lem proofs for {n_longer} of {len(lens)} models with m > 1, "
-        f"with means of {_span([b for _, b in lens], '{:.2f}')} m against "
-        f"{_span([l for l, _ in lens], '{:.2f}')} m, far below the 3 m of a full tree route, "
+        f"with means of {_span([b for _, b in lens], "{:.2f}")} m against "
+        f"{_span([l for l, _ in lens], "{:.2f}")} m, far below the 3 m of a full tree route, "
         f"so models mix a few tree steps into a mostly lemma proof rather than replacing it.\n"
     )
 
@@ -344,7 +344,7 @@ def latex(stats: dict[str, dict]) -> str:
     columns = [(head, cell) for _, head, cell in COLUMNS if head is not None]
     groups = []
     for model, s in stats.items():
-        name = f"{hr.PAPER_NAME[model]} ($m={s['m']}$)"
+        name = f"{hr.PAPER_NAME[model]} ($m={s["m"]}$)"
         rows = [
             [
                 name if i == 0 else "",

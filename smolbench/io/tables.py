@@ -143,7 +143,7 @@ def pass_rate_table(
                 if st["mean"] is None:
                     row.append("--")
                     continue
-                cell = f"{st['mean']:.3f} \\pm {half_width(st, spread):.3f}"
+                cell = f"{st["mean"]:.3f} \\pm {half_width(st, spread):.3f}"
                 if arm == best:
                     cell = f"\\mathbf{{{cell}}}"
                 elif arm == worst:
@@ -154,12 +154,12 @@ def pass_rate_table(
                 if d["n_seeds"] == 0:
                     row.append("--")
                 elif plain:
-                    row.append(f"${d['mean']:.1f}$")
+                    row.append(f"${d["mean"]:.1f}$")
                 else:
                     mark = stars(d["p"]) + ("\\dagger" if d.get("holm") else "")
                     sup = f"^{{{mark}}}" if mark else ""
                     row.append(
-                        f"${d['mean']:+.1f}{sup}$ {{\\scriptsize $[{d['lo']:+.1f}, {d['hi']:+.1f}]$}}"
+                        f"${d["mean"]:+.1f}{sup}$ {{\\scriptsize $[{d["lo"]:+.1f}, {d["hi"]:+.1f}]$}}"
                     )
             rows.append(row)
         groups.append(rows)
@@ -218,7 +218,7 @@ def accuracy_table(
         cells = [s["name"]]
         for arm in arms:
             a = s["arms"][arm]
-            body = f"{a['mean']:.3f} \\pm {a[spread]:.3f}"
+            body = f"{a["mean"]:.3f} \\pm {a[spread]:.3f}"
             cells.append(
                 f"$\\mathbf{{{body}}}$" if a["mean"] == best else f"${body}$"
             )

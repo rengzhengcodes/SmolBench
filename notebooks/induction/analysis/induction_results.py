@@ -180,11 +180,11 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
             a = s["arms"].get(arm)
             if not a:
                 raise KeyError(arm)
-            cells.append(f"{a['mean']:.3f} ± {a[spread]:.3f}")
+            cells.append(f"{a["mean"]:.3f} ± {a[spread]:.3f}")
         for name in [f"{a}-{b}" for a, b in DELTAS]:
             if name not in s["deltas"]:
                 raise KeyError(name)
-            cells.append(f"{s['deltas'][name]:+.1f}")
+            cells.append(f"{s["deltas"][name]:+.1f}")
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 

@@ -80,7 +80,7 @@ class Tokenizer:
 def check_arm(arm: str) -> str:
     """Return ``arm`` if it is in ``ALL_ARMS``; otherwise raise ``ValueError``."""
     if arm not in ALL_ARMS:
-        raise ValueError(f"bad arm {arm!r}; the arms are {', '.join(ALL_ARMS)}")
+        raise ValueError(f"bad arm {arm!r}; the arms are {", ".join(ALL_ARMS)}")
     return arm
 
 

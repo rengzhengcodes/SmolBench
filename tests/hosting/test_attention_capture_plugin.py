@@ -1436,7 +1436,7 @@ def test_register_logs_the_execute_model_timeout(
     ]
     assert (
         lines
-        and f"VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS={timeout or 'unset'},"
+        and f"VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS={timeout or "unset"},"
         in lines[-1]
     )
 

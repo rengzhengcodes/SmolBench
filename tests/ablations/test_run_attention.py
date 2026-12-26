@@ -429,7 +429,7 @@ def test_an_approved_run_passes_every_key_and_names_its_report(
             reps="0-1",
             seeds="100",
             smoke=True,
-            job_ids=[f"@{tmp_path / 'ids.txt'}", HORN_IDS[5]],
+            job_ids=[f"@{tmp_path / "ids.txt"}", HORN_IDS[5]],
             report_dir=tmp_path / "out",
         )
         == 0

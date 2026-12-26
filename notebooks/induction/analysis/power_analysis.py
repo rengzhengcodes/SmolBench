@@ -413,11 +413,11 @@ def _print_sizing_table(
     """
     label_w = max(len(name) for name, *_ in rows)
     header = (
-        f"{'contrast':{label_w}s} {'rates':13s} "
-        f"{f'R({SIZING_PCT})':>7s} {f'R({POWER_TARGETS[1]:.0%})':>7s} "
-        f"{f'R{SIZING_PCT} pooled':>11s} {'extra questions':>15s}"
+        f"{"contrast":{label_w}s} {"rates":13s} "
+        f"{f"R({SIZING_PCT})":>7s} {f"R({POWER_TARGETS[1]:.0%})":>7s} "
+        f"{f"R{SIZING_PCT} pooled":>11s} {"extra questions":>15s}"
     )
-    print(f"{header}\n{'-' * len(header)}")
+    print(f"{header}\n{"-" * len(header)}")
     for i, row in enumerate(rows):
         if i in captions:
             print(captions[i])
@@ -643,15 +643,15 @@ def render_equivalence_checks(
         return
     # Correct the planned equivalence family.
     alpha_eq = ALPHA / n_ties
-    eq_header = f"{'contrast':{label_w}s} " + " ".join(
-        f"{f'R(d={d:.2f})':>10s}" for d in EQUIVALENCE_DELTAS
+    eq_header = f"{"contrast":{label_w}s} " + " ".join(
+        f"{f"R(d={d:.2f})":>10s}" for d in EQUIVALENCE_DELTAS
     )
     print(
         "Equivalence (TOST) sizing for near-tie PRIMARY contrasts, "
         f"assuming a true tie at the contrasts' mean rate (alpha="
         f"{ALPHA}/{n_ties} = {alpha_eq:.4f} per one-sided test, "
         f"Bonferroni over the {n_ties}-test family; "
-        f"{SIZING_PCT} power):\n{eq_header}\n{'-' * len(eq_header)}"
+        f"{SIZING_PCT} power):\n{eq_header}\n{"-" * len(eq_header)}"
     )
     for name, key_a, key_b in near_ties:
         cells = [

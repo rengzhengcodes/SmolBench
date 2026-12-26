@@ -467,7 +467,7 @@ def endpoint() -> tuple[str, str]:
     key = os.getenv("EC2_VLLM_API_KEY")
     if not base or not key:
         state = _require_state()
-        base = base or f"http://{state['public_ip']}:{EC2_VLLM_PORT}/v1"
+        base = base or f"http://{state["public_ip"]}:{EC2_VLLM_PORT}/v1"
         key = key or state["vllm_api_key"]
     return base.rstrip("/"), key
 
@@ -486,7 +486,7 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
     state = _load_state()
     detail = "no state file; EC2_INFERENCE_BASE_URL override in use?"
     if state is not None:
-        detail = f"instance {state.get('instance_id', '?')} state could not be checked"
+        detail = f"instance {state.get("instance_id", "?")} state could not be checked"
         try:
             ec2 = _aws.ec2_client(
                 state.get("region", AWS_REGION)
@@ -500,12 +500,12 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
             inst_state = _state_name(instances[0] if instances else None)
             if inst_state not in ("pending", "running"):
                 raise RuntimeError(
-                    f"EC2 spot instance {state['instance_id']} is {inst_state} -- likely a "
+                    f"EC2 spot instance {state["instance_id"]} is {inst_state} -- likely a "
                     "spot interruption (or the idle watchdog fired). Re-run "
                     "provision_spot_instance() and re-run this section; results of "
                     "completed sections are already serialized."
                 ) from err
-            detail = f"instance {state['instance_id']} is {inst_state}"
+            detail = f"instance {state["instance_id"]} is {inst_state}"
         except RuntimeError:
             raise
         except Exception as exc:  # noqa: BLE001 -- diagnosis only, never mask
@@ -849,8 +849,8 @@ def _agent(
         try:
             response = requests.request(
                 method,
-                f"http://{state['public_ip']}:{EC2_AGENT_PORT}{path}",
-                headers={"Authorization": f"Bearer {state['control_token']}"},
+                f"http://{state["public_ip"]}:{EC2_AGENT_PORT}{path}",
+                headers={"Authorization": f"Bearer {state["control_token"]}"},
                 json=payload,
                 timeout=timeout,
             )
@@ -912,7 +912,7 @@ def _wait_agent(state: dict[str, Any]) -> None:
             return None
         if inst_state not in ("pending", "running"):
             raise RuntimeError(
-                f"instance {state['instance_id']} went {inst_state} while waiting "
+                f"instance {state["instance_id"]} went {inst_state} while waiting "
                 "for its agent (spot reclaimed?); re-run provision_spot_instance()."
             )
         return None
@@ -922,7 +922,7 @@ def _wait_agent(state: dict[str, Any]) -> None:
         timeout_s=EC2_PROVISION_TIMEOUT_MIN * 60,
         interval_s=_AGENT_POLL_S,
         on_timeout=lambda: TimeoutError(
-            f"control agent at {state['public_ip']}:{EC2_AGENT_PORT} not answering after "
+            f"control agent at {state["public_ip"]}:{EC2_AGENT_PORT} not answering after "
             f"{EC2_PROVISION_TIMEOUT_MIN} min. Debug via the EC2 serial console / "
             "instance screenshot, or relaunch with EC2_KEY_NAME set for SSH; bootstrap "
             "logs to /var/log/smolbench-bootstrap.log on the instance."
@@ -979,9 +979,9 @@ def _adopt_existing(my_ip: str) -> Optional[dict[str, Any]]:
                 "?",
             )
             raise RuntimeError(
-                f"Found live instance {instance['InstanceId']} (Name={name}, "
-                f"{instance.get('InstanceType', '?')} @ {region}, launched "
-                f"{instance.get('LaunchTime', '?')}) tagged "
+                f"Found live instance {instance["InstanceId"]} (Name={name}, "
+                f"{instance.get("InstanceType", "?")} @ {region}, launched "
+                f"{instance.get("LaunchTime", "?")}) tagged "
                 f"smolbench:experiment={experiment_tag()}, but no local state file, and its "
                 "user-data could not be parsed for the control token, so it cannot be "
                 "reused. If it is someone else's run (or a test) wait for it to "
@@ -1308,7 +1308,7 @@ def _launch_fresh(
             # of its start time is retried on the slow no-cap cadence.
             raise RuntimeError(
                 f"InsufficientInstanceCapacity (capacity block {cb_id} is "
-                f"{cr['State']!r}, not active yet; starts {cr.get('StartDate')})"
+                f"{cr["State"]!r}, not active yet; starts {cr.get("StartDate")})"
             )
         cb_type, cb_az = cr["InstanceType"], cr["AvailabilityZone"]
         resources = _region_resources(cb_region, my_ip, cb_az)
@@ -1525,8 +1525,8 @@ def _wait_model_ready(state: dict[str, Any], model: str) -> None:
             # the serve script's output.
             raise RuntimeError(
                 f"vLLM container for {model!r} exited during startup; docker logs tail:\n"
-                f"{status.get('log_tail', '')}\n"
-                f"launcher output tail:\n{status.get('serve_log_tail', '')}"
+                f"{status.get("log_tail", "")}\n"
+                f"launcher output tail:\n{status.get("serve_log_tail", "")}"
             )
         # "created" alongside a failed launcher rc is equally terminal:
         # the container exists but nothing will ever start it (an
@@ -1535,7 +1535,7 @@ def _wait_model_ready(state: dict[str, Any], model: str) -> None:
         if container in ("absent", "created") and serve_rc not in (None, 0):
             raise RuntimeError(
                 f"docker run for {model!r} failed (rc={serve_rc}, container={container}); "
-                f"launcher output:\n{status.get('serve_log_tail', '')}"
+                f"launcher output:\n{status.get("serve_log_tail", "")}"
             )
         return None
 
@@ -1546,8 +1546,8 @@ def _wait_model_ready(state: dict[str, Any], model: str) -> None:
         interval_s=_MODEL_READY_POLL_S,
         on_timeout=lambda: TimeoutError(
             f"{model!r} not healthy after {minutes} min "
-            f"(container={last_status.get('container')}); "
-            f"docker logs tail:\n{last_status.get('log_tail', '')}"
+            f"(container={last_status.get("container")}); "
+            f"docker logs tail:\n{last_status.get("log_tail", "")}"
         ),
     )
 

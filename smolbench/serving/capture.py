@@ -62,14 +62,14 @@ def capture_job_failure(entry: Any, tp: int) -> Optional[str]:
         return "the box never reported the job"
     if isinstance(entry, Mapping) and "error" in entry:
         # The agent's shape for a job whose prefill (or done-file wait) raised.
-        return f"the agent reported an error: {entry['error']!r}"
+        return f"the agent reported an error: {entry["error"]!r}"
     ranks = capture_rank_records(entry)
     missing = [str(r) for r in range(tp) if str(r) not in ranks]
     if missing:
         return f"ranks {missing} of {tp} did not report"
     failed = sorted(r for r, rec in ranks.items() if not rec.get("ok"))
     if failed:
-        reasons = "; ".join(f"r{r}: {ranks[r].get('error')!r}" for r in failed)
+        reasons = "; ".join(f"r{r}: {ranks[r].get("error")!r}" for r in failed)
         return f"ranks {failed} reported ok=false ({reasons})"
     return None
 

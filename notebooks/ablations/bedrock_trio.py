@@ -670,7 +670,7 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
 
     proto = repro.load_protocol()
     s3 = repro.s3_client(proto["bucket"], proto["region"])
-    prefix = f"{proto['prefix']}/{key}/seed={seed}/"
+    prefix = f"{proto["prefix"]}/{key}/seed={seed}/"
     keys = [
         o["Key"]
         for o in s3.list_objects_v2(Bucket=proto["bucket"], Prefix=prefix).get(
@@ -990,7 +990,7 @@ def induction_reasoning_report(
             for m in marks
         )
         for m in marks:
-            c[f"compliance:{m.get('compliance')}"] += 1
+            c[f"compliance:{m.get("compliance")}"] += 1
     return {k: dict(v) for k, v in out.items()}
 
 
@@ -1562,7 +1562,7 @@ def run_horn(  # pylint: disable=too-many-arguments,too-many-locals,too-many-sta
                         halt()
                         stopped = (
                             f"{model.key}: {failures} consecutive cells failed; "
-                            f"last error: {row.get('reason')}"
+                            f"last error: {row.get("reason")}"
                         )
                         break
                     if s3_uri is not None and unpushed >= push_every:
@@ -1657,9 +1657,9 @@ def horn_breakdown(paths: Sequence[Path]) -> dict[tuple[str, str], dict]:
         for r in parse_rows(row_lines(Path(path).read_text(encoding="utf-8"))):
             c = out[(model_key(r), r["arm"])]
             c["rows"] += 1
-            c[f"verdict:{r['verdict']}"] += 1
+            c[f"verdict:{r["verdict"]}"] += 1
             if r["verdict"] != "exception":
-                c[f"finish:{r.get('finish_reason')}"] += 1
+                c[f"finish:{r.get("finish_reason")}"] += 1
                 c["unreasoned"] += not reasoned(r.get("reasoning"))
     return {k: dict(v) for k, v in out.items()}
 

@@ -149,7 +149,7 @@ def check_data(data: Path) -> list[str]:
             }
             missing = [arm for arm, path in found.items() if path is None]
             if missing:
-                problems.append(f"{where}: missing {', '.join(missing)}")
+                problems.append(f"{where}: missing {", ".join(missing)}")
             elif seed_digest(found) != digest:
                 problems.append(
                     f"{where}: digest differs from the published runs"
@@ -260,18 +260,18 @@ def report(data: Path) -> str:
         )
         lines.append(f"== {model}: {len(seeds)} seeds")
         lines.append(
-            f"   {'':20s} {'mean':>6s} {'sd':>6s}"
-            + (f" {'published':>16s}" if ref else "")
+            f"   {"":20s} {"mean":>6s} {"sd":>6s}"
+            + (f" {"published":>16s}" if ref else "")
         )
         for arm, (mean, sd) in stats.items():
             row = f"   {arm:20s} {mean:6.3f} {sd:6.3f}"
             if arm in ref:
-                row += f" {ref[arm]['mean']:9.3f} {ref[arm]['sd']:6.3f}"
+                row += f" {ref[arm]["mean"]:9.3f} {ref[arm]["sd"]:6.3f}"
             lines.append(row)
         for name, points in deltas.items():
             row = f"   {name:20s} {points:+6.1f}"
             lines.append(
-                row + (f" {'':6s} {ref[name]:+9.1f}" if name in ref else "")
+                row + (f" {"":6s} {ref[name]:+9.1f}" if name in ref else "")
             )
     return "\n".join(lines)
 
@@ -344,12 +344,12 @@ def cmd_models(_: ModelsRun) -> int:
     """List the models, their checkpoints, and published accuracies."""
     proto = load_protocol()
     print(
-        f"{'model':28s} {'intens':>7s} {'noise':>7s} {'extens':>7s}  checkpoint"
+        f"{"model":28s} {"intens":>7s} {"noise":>7s} {"extens":>7s}  checkpoint"
     )
     for key, e in proto["models"].items():
         r = e["results"]
-        means = " ".join(f"{r[arm]['mean']:7.3f}" for arm in proto["arms"])
-        print(f"{key:28s} {means}  {e['hf_model_id']}@{e['revision'][:12]}")
+        means = " ".join(f"{r[arm]["mean"]:7.3f}" for arm in proto["arms"])
+        print(f"{key:28s} {means}  {e["hf_model_id"]}@{e["revision"][:12]}")
     return 0
 
 

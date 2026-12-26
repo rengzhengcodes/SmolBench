@@ -41,8 +41,8 @@ log(
 if STEP == "provision":
     state = provider.provision_spot_instance()
     log(
-        f"provisioned: id={state['instance_id']} type={state['instance_type']} "
-        f"region={state['region']} ip={state['public_ip']}"
+        f"provisioned: id={state["instance_id"]} type={state["instance_type"]} "
+        f"region={state["region"]} ip={state["public_ip"]}"
     )
 elif STEP == "serve_eval":
     os.environ["INFERENCE_PROVIDER"] = "ec2"
@@ -65,7 +65,7 @@ elif STEP == "reattach":
     t = time.time()
     state = provider.provision_spot_instance()
     dt = time.time() - t
-    log(f"reattach returned in {dt:.1f}s: id={state['instance_id']}")
+    log(f"reattach returned in {dt:.1f}s: id={state["instance_id"]}")
     assert dt < 60, f"reattach took {dt:.1f}s -- state-file branch not hit?"
 elif STEP == "recover":
     sf = provider.state_path()
@@ -74,7 +74,7 @@ elif STEP == "recover":
     log(f"state file {sf} deleted; re-provisioning (tag-recovery branch)")
     state = provider.provision_spot_instance()
     log(
-        f"recovered: id={state['instance_id']} (expected {saved['instance_id']})"
+        f"recovered: id={state["instance_id"]} (expected {saved["instance_id"]})"
     )
     assert (
         state["instance_id"] == saved["instance_id"]

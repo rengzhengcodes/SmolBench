@@ -560,7 +560,7 @@ def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
         shape("entropy", *mass[:3])
         return
     if int(arrays["rows"]) != n_rows:
-        raise ValueError(f"rows {arrays['rows']} != the job's {n_rows} rows")
+        raise ValueError(f"rows {arrays["rows"]} != the job's {n_rows} rows")
     heads = shape("sum_entropy", None, None)
     v4 = int(arrays["capture_version"]) >= 4
     for name, tail in {**SUMMARY_V3_ARRAYS, **SUMMARY_V4_ARRAYS}.items():
@@ -632,11 +632,11 @@ def verify_capture_uploads(
                     head["ContentLength"]
                 ) != int(meta["bytes"]):
                     raise ValueError(
-                        f"rank {rank} size {head['ContentLength']} != meta bytes {meta['bytes']}"
+                        f"rank {rank} size {head["ContentLength"]} != meta bytes {meta["bytes"]}"
                     )
                 if int(meta["n_tokens"]) != job.n_tokens:
                     raise ValueError(
-                        f"rank {rank} meta n_tokens {meta['n_tokens']} != job's {job.n_tokens}"
+                        f"rank {rank} meta n_tokens {meta["n_tokens"]} != job's {job.n_tokens}"
                     )
             # Phase 2: for the sampled jobs, open rank 0's array itself.
             if n < sample:
@@ -744,7 +744,7 @@ def fill_refusal(
             f"this run writes {CAPTURE_VERSIONS[mode]}"
         )
     if meta.get("tp") != tp:
-        return f"fill refused: tp of the existing capture is {meta.get('tp')!r}, this run is {tp}"
+        return f"fill refused: tp of the existing capture is {meta.get("tp")!r}, this run is {tp}"
     return None
 
 
@@ -1016,7 +1016,7 @@ def run_capture_batches(
                     if job_id == dead[0]
                     else "already dead"
                 )
-                reason = f"engine {when}: {results[job_id]['error']!r}"
+                reason = f"engine {when}: {results[job_id]["error"]!r}"
             else:
                 entry = results.get(job_id)
                 reported = capture.capture_rank_records(entry)

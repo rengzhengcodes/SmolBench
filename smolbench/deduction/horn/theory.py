@@ -99,7 +99,7 @@ class Theory:
     @staticmethod
     def axiom_key(i: int, path: str) -> str:
         """Key of the axiom whose head is node ``path`` of lemma ``i``."""
-        return f"ax{i}.{path or 'r'}"
+        return f"ax{i}.{path or "r"}"
 
     # -- views ------------------------------------------------------------
     def lemmas(self) -> list[Rule]:

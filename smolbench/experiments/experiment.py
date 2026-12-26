@@ -176,8 +176,8 @@ class Experiment:
         _ = self.harness.store
         state = provider.provision_spot_instance()
         print(
-            f"instance {state['instance_id']} ({state['instance_type']}) "
-            f"in {state['availability_zone']} at {state['public_ip']}"
+            f"instance {state["instance_id"]} ({state["instance_type"]}) "
+            f"in {state["availability_zone"]} at {state["public_ip"]}"
         )
         return state
 

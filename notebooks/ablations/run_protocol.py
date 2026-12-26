@@ -184,7 +184,7 @@ def _horn_scope_text(args: HornRun) -> str:
     """Format Horn scoping and ramp options for the start line (always includes ramp status)."""
     text = ""
     if args.rep_indices is not None:
-        text += f", rep indices {','.join(map(str, args.rep_indices))}"
+        text += f", rep indices {",".join(map(str, args.rep_indices))}"
     if args.rows_label is not None:
         text += f", rows label {args.rows_label}"
     if args.ramp_start is not None and args.ramp_start < args.concurrency:
@@ -350,7 +350,7 @@ def run(args: ProtocolRun) -> int:
     """
     if args.model not in bt.TRIO:
         print(
-            f"unknown model {args.model!r}: choose one of {', '.join(bt.TRIO)}",
+            f"unknown model {args.model!r}: choose one of {", ".join(bt.TRIO)}",
             file=sys.stderr,
         )
         return EXIT_ERROR
@@ -364,9 +364,9 @@ def run(args: ProtocolRun) -> int:
     print(
         f"{args.model} {args.study}: seeds {_seed_text(args.seeds)}"
         + (f" x {args.reps} reps" if args.study == "horn" else "")
-        + f", arms {' '.join(arms)}, concurrency {args.concurrency}, results {s3_uri or results}"
+        + f", arms {" ".join(arms)}, concurrency {args.concurrency}, results {s3_uri or results}"
         + (f" (mirror {results})" if s3_uri else "")
-        + f", deadline {deadline.isoformat() if deadline else 'none'}"
+        + f", deadline {deadline.isoformat() if deadline else "none"}"
         + (_horn_scope_text(args) if args.study == "horn" else "")
     )
     # Design: a deadline already past is answered before authenticating, so that a late

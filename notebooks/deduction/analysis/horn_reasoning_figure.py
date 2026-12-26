@@ -134,4 +134,4 @@ def run(data: Path, scoring: str, out: Path) -> None:
         for name, v in detail.items()
     ]
     print(tables.md_table(heads, rows), end="")
-    print(f"\nWrote {out / 'reasoning_length_increase.png'} and .pdf")
+    print(f"\nWrote {out / "reasoning_length_increase.png"} and .pdf")

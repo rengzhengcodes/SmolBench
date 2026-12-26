@@ -109,7 +109,7 @@ def load_run(path: Path | str, name: Optional[str], schema: Any) -> Any:
         runs = RunFile[schema].model_validate(data).runs
     except ValidationError as err:
         lines = (
-            f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in err.errors()
+            f"{".".join(map(str, e["loc"]))}: {e["msg"]}" for e in err.errors()
         )
         raise ValueError("\n  ".join([f"{path}:", *lines])) from err
     except (YAMLError, ValueError) as err:
@@ -142,7 +142,7 @@ def run_from_argv(
     words = [word for word in words if word not in switches]
     if len(words) > 2 or any(word.startswith("-") for word in words):
         sys.exit(
-            f"usage: {Path(sys.argv[0]).name} [<config.yaml> [<run-name>]] {' '.join(f'[{s}]' for s in switches)}".rstrip()
+            f"usage: {Path(sys.argv[0]).name} [<config.yaml> [<run-name>]] {" ".join(f"[{s}]" for s in switches)}".rstrip()
         )
     try:
         if words:
@@ -159,7 +159,7 @@ def run_from_argv(
         sys.exit(
             "error: no run file given, and the defaults are not a run:\n  "
             + "\n  ".join(
-                f"{'.'.join(map(str, e['loc'][2:]))}: {e['msg']}"
+                f"{".".join(map(str, e["loc"][2:]))}: {e["msg"]}"
                 for e in err.errors()
             )
         )

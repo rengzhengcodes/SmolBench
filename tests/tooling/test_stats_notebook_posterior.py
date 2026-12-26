@@ -257,7 +257,7 @@ def test_calibration_prints_inflation_at_study_R_and_alpha(
         assert row["decided"] <= row["n_sim"], row
     ceiling, study_row = namespace["CALIBRATED_DEFF_CEILING"], rows[-1]
     assert f"{ceiling:.2f}" in out, out[-1500:]
-    assert f"{study_row['decided']}/{study_row['n_sim']}" in out, out[-1500:]
+    assert f"{study_row["decided"]}/{study_row["n_sim"]}" in out, out[-1500:]
     # The detection floor, with the false DECIDEDs a nominal rung would be expected to give.
     assert "detect" in lowered, out[-1500:]
     assert "expected" in lowered, out[-1500:]
@@ -351,7 +351,7 @@ def test_notebook_text_keeps_the_calibration_beside_its_table(
             token in joined.lower()
         ), f"posterior markdown never mentions {token!r}"
     # The rule, not the number: reruns move hardcoded thresholds.
-    literal = f"{calibration[0]['CALIBRATED_DEFF_CEILING']:.2f}"
+    literal = f"{calibration[0]["CALIBRATED_DEFF_CEILING"]:.2f}"
     assert (
         literal not in joined
     ), f"posterior markdown hardcodes the calibrated ceiling {literal}"

@@ -203,7 +203,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     raw = json.loads(_CONFIGS.read_text())
     gib = 1e9  # decimal GB
     print(
-        f"{'model':<28}{'naive GB':>10}{'actual GB':>11}{'@spec tp':>10}   notes"
+        f"{"model":<28}{"naive GB":>10}{"actual GB":>11}{"@spec tp":>10}   notes"
     )
     for model in sorted(raw):
         cfg = _text_config(raw[model])
@@ -216,7 +216,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         mix = _layer_mix(cfg)
         # Layers out of ``len(mix)`` with each property, in print order.
         counts = {
-            f"sliding@{cfg.get('sliding_window')}": mix.count("sliding"),
+            f"sliding@{cfg.get("sliding_window")}": mix.count("sliding"),
             "linear": mix.count("linear"),
             "MLP-only": mix.count("none"),
             "KV-shared": cfg.get("num_kv_shared_layers") or 0,
@@ -226,7 +226,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         if replication > 1:
             notes.append(f"KV heads replicate x{replication:g} at tp={tp}")
         print(
-            f"{model:<28}{naive:>10.1f}{actual:>11.1f}{at_tp:>10.1f}   {', '.join(notes)}"
+            f"{model:<28}{naive:>10.1f}{actual:>11.1f}{at_tp:>10.1f}   {", ".join(notes)}"
         )
 
 

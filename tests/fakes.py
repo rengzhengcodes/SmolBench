@@ -197,7 +197,7 @@ class FakeAws:
 
     def _refuse_overwrite(self, kwargs: dict) -> None:
         exists = self.append_only and kwargs["Key"] in self.objects
-        assert not exists, f"overwrote s3://{kwargs['Bucket']}/{kwargs['Key']}"
+        assert not exists, f"overwrote s3://{kwargs["Bucket"]}/{kwargs["Key"]}"
 
     def put_object(self, **kwargs: Any) -> None:
         self._check("put_object", kwargs)
@@ -277,7 +277,7 @@ class FakeAws:
         signed = "content-type%3Bhost" + (
             "%3Bif-none-match" if Params.get("IfNoneMatch") == "*" else ""
         )
-        return f"https://signed/{Params['Key']}?ttl={ExpiresIn}&X-Amz-SignedHeaders={signed}"
+        return f"https://signed/{Params["Key"]}?ttl={ExpiresIn}&X-Amz-SignedHeaders={signed}"
 
 
 # ------------------------------------------------------------------ quizzes
@@ -758,7 +758,7 @@ class CaptureBox:
 
     def provision_spot_instance(self, instance_types=None, **kw):
         self._bind("provision_spot_instance", instance_types, **kw)
-        self.calls.append(f"provision:{','.join(instance_types)}")
+        self.calls.append(f"provision:{",".join(instance_types)}")
         # A KeyError here is a run without its own tag or state file.
         self.provisions.append(
             (os.environ["EC2_EXPERIMENT_TAG"], os.environ["EC2_STATE_FILE"])
@@ -883,7 +883,7 @@ class CaptureBox:
             elif len(line["classes"]) != n_prompt + len(
                 line["completion_token_ids"]
             ):
-                results[jid] = {"error": f"{jid}: 0/{payload['tp']} ranks done"}
+                results[jid] = {"error": f"{jid}: 0/{payload["tp"]} ranks done"}
             elif ranks := self._capture(seed, line, payload):
                 results[jid] = ranks
         self._status = [

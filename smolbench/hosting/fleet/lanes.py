@@ -241,7 +241,7 @@ class LaneFleet(Supervisor):
     def print_status(self) -> None:
         """Print one line per lane, and its alerts."""
         print(
-            f"\n=== fleet tick {self.ticks} ({time.strftime('%Y-%m-%d %H:%M:%S')}) ==="
+            f"\n=== fleet tick {self.ticks} ({time.strftime("%Y-%m-%d %H:%M:%S")}) ==="
         )
         for key, run in sorted(self.runs.items()):
             state = (

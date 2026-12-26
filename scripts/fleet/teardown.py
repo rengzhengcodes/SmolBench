@@ -38,7 +38,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     lanes = sorted(row.get("lane", "?") for row in rows)
     if "--yes" not in given:
         answer = input(
-            f"Terminate {len(rows)} instance(s) ({', '.join(lanes)})? [y/N] "
+            f"Terminate {len(rows)} instance(s) ({", ".join(lanes)})? [y/N] "
         )
         if answer.strip().lower() not in ("y", "yes"):
             print("Aborted; nothing terminated.")
