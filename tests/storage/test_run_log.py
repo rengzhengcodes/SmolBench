@@ -26,7 +26,8 @@ def test_runs_and_markers_are_text_under_their_keys(fake_s3):
     )
     key, etag = runs["T2"]
     assert log.read(key) == b"not yaml: T2" and etag
-    # A caller with many reads shares one client; every other operation builds its own.
+    # A caller with many reads shares one client; every other operation builds
+    # its own.
     built = len(fake_s3.sent("fresh_client"))
     assert log.read(key, client=fake_s3) == b"not yaml: T2"
     assert len(fake_s3.sent("fresh_client")) == built == 5

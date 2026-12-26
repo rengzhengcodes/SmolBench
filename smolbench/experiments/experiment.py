@@ -1,9 +1,9 @@
 """Study-neutral replicated evaluation and EC2 lifecycle facade.
 
 Replicates use ``base_seed + r`` and shard by stride, so shards partition seeds.
-The EC2 instance is reached through ``serving.provider``, which imports the lifecycle (and
-boto3) only on the first live call, so configuration-only uses (``summarize``,
-tests) never pay for it; the experiment-owned
+The EC2 instance is reached through ``serving.provider``, which imports the
+lifecycle (and boto3) only on the first live call, so configuration-only uses
+(``summarize``, tests) never pay for it; the experiment-owned
 ``EC2_EXPERIMENT_TAG`` is resolved and frozen at construction, then exported
 before each live call and read at call time. Remaining import-time ``EC2_*``
 provisioning knobs (instance types, regions, timeouts, and similar settings)
@@ -85,7 +85,8 @@ class Experiment:
             index, count = self.shard
             if count < 1 or not 0 <= index < count:
                 raise ValueError(
-                    f"shard {self.shard!r}: need count >= 1 and 0 <= index < count."
+                    f"shard {self.shard!r}: need count >= 1 and "
+                    "0 <= index < count."
                 )
         tag = self.experiment_tag
         if tag is None:
@@ -194,7 +195,8 @@ class Experiment:
         Resuming is safe because serving and collection are idempotent.
 
         Args:
-            model: Key of both ``archetype_tags`` and ``smolbench.serving.vllm.EC2_DEPLOY_SPECS``.
+            model: Key of both ``archetype_tags`` and
+                ``smolbench.serving.vllm.EC2_DEPLOY_SPECS``.
             extra_args: Arguments forwarded to ``run_replicates``.
             max_parallel: Maximum parallel requests forwarded to
                 ``run_replicates``.
@@ -269,7 +271,11 @@ class Experiment:
 
 
 def default_tag() -> str:
-    """Return ``EC2_EXPERIMENT_TAG`` if set, else the study's ``standalone_tag``."""
+    """Return ``EC2_EXPERIMENT_TAG`` or the study's ``standalone_tag``.
+
+    ``EC2_EXPERIMENT_TAG`` is returned if set, else the study's
+    ``standalone_tag``.
+    """
     tag = os.environ.get("EC2_EXPERIMENT_TAG")
     return tag or study_config.load_study_config().fleet.standalone_tag
 
@@ -299,9 +305,9 @@ def validate_experiment_tag(tag: str, lane: Optional[str]) -> None:
         )
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", tag) or tag in (".", ".."):
         raise ValueError(
-            f"EC2_EXPERIMENT_TAG={tag!r} may only contain letters, digits, '.', '_' "
-            "and '-' and be at most 128 characters; it names the default EC2 "
-            "state file."
+            f"EC2_EXPERIMENT_TAG={tag!r} may only contain letters, digits, "
+            "'.', '_' and '-' and be at most 128 characters; it names the "
+            "default EC2 state file."
         )
 
     fleet_prefix = study_config.load_study_config().fleet.tag_prefix

@@ -1,11 +1,12 @@
 """Run a staged live smoke test of the smolbench EC2 provider.
 
-Invoke as ``ec2_lifecycle_smoke.py scripts/smoke/configs/ec2_lifecycle_smoke.yaml <step>``.
-Most provisioning configuration is read once, at the provider's first EC2 call, so
-EC2_INSTANCE_TYPES, EC2_REGIONS, EC2_ROOT_VOLUME_GB, and EC2_IDLE_TIMEOUT_MIN must be set in the
-environment before the script starts.
-EC2_EXPERIMENT_TAG and EC2_STATE_FILE are read at call time, but every step shares
-one, so set them up front too.
+Invoke as ``ec2_lifecycle_smoke.py
+scripts/smoke/configs/ec2_lifecycle_smoke.yaml <step>``.
+Most provisioning configuration is read once, at the provider's first EC2 call,
+so EC2_INSTANCE_TYPES, EC2_REGIONS, EC2_ROOT_VOLUME_GB, and EC2_IDLE_TIMEOUT_MIN
+must be set in the environment before the script starts.
+EC2_EXPERIMENT_TAG and EC2_STATE_FILE are read at call time, but every step
+shares one, so set them up front too.
 """
 
 import json
@@ -74,7 +75,8 @@ elif STEP == "recover":
     log(f"state file {sf} deleted; re-provisioning (tag-recovery branch)")
     state = provider.provision_spot_instance()
     log(
-        f"recovered: id={state["instance_id"]} (expected {saved["instance_id"]})"
+        f"recovered: id={state["instance_id"]} "
+        f"(expected {saved["instance_id"]})"
     )
     assert (
         state["instance_id"] == saved["instance_id"]

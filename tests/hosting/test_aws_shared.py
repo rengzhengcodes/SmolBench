@@ -1,4 +1,7 @@
-"""Test the AWS primitives shared by the Bedrock client and the EC2 provider, offline."""
+"""Test the AWS primitives shared by the Bedrock client and the EC2 provider.
+
+The tests are offline.
+"""
 
 import inspect
 import json
@@ -183,7 +186,10 @@ def test_ec2_list_models_ignores_the_model_argument(stub_server, monkeypatch):
 
 
 def test_aws_request_shape_and_token_precedence(stub_server, monkeypatch):
-    """An AWS request carries the bearer token and the seed; a minted key beats the long-lived one."""
+    """An AWS request carries the bearer token and the seed.
+
+    A minted key beats the long-lived one.
+    """
     monkeypatch.setenv("AWS_INFERENCE_BASE_URL", stub_server.base_url)
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stub-key")
     for minted, token in ((None, "stub-key"), ("minted", "minted")):

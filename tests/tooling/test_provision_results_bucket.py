@@ -14,7 +14,10 @@ from tests.fakes import client_error
 
 @pytest.fixture(name="fake_aws")
 def fixture_fake_aws(fake_s3, monkeypatch):
-    """One client for every service; it records all calls, so absence assertions can fail."""
+    """One client for every service.
+
+    It records all calls, so absence assertions can fail.
+    """
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3", raising=False)
     fake_s3.replies["create_policy"] = {"Policy": {"Arn": "arn:new-policy"}}
     fake_s3.default = lambda _op, **_kw: {}
@@ -48,7 +51,10 @@ RESULTS_BUCKET, REBUTTALS_BUCKET = (
     ids=["default", "another bucket"],
 )
 def test_main_sends_exactly_these_calls(argv, bucket, policy, fake_aws):
-    """A private, versioned bucket, and a grant on it and its objects, nothing wider."""
+    """A private, versioned bucket, and a grant on it and its objects.
+
+    The grant covers nothing wider.
+    """
     document = {
         "Version": "2012-10-17",
         "Statement": [
@@ -137,7 +143,8 @@ def test_main_provisions_the_bucket_smolbench_results_s3_names(
 def test_a_new_bucket_without_its_own_policy_name_is_refused(
     fake_aws, tmp_path
 ):
-    # Reuse-by-name would attach the results grant and leave the new bucket with none.
+    # Reuse-by-name would attach the results grant and leave the new
+    # bucket with none.
     config = tmp_path / "c.yaml"
     config.write_text(f"runs: {{a: {{bucket: {REBUTTALS_BUCKET}}}}}")
     with pytest.raises(SystemExit, match="needs its own policy_name"):

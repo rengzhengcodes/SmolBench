@@ -1,8 +1,9 @@
 """Describe what to serve on EC2: the model roster and its vLLM flags.
 
-Only data and pure functions. Importing this module reads no environment variable and needs
-neither boto3 nor the network; ``lifecycle.py`` provisions the instance and serves these specs,
-and ``hosting/instances.py`` holds the GPU table.
+Only data and pure functions. Importing this module reads no environment
+variable and needs neither boto3 nor the network; ``lifecycle.py`` provisions
+the instance and serves these specs, and ``hosting/instances.py`` holds the GPU
+table.
 """
 
 from collections.abc import Mapping
@@ -20,7 +21,8 @@ class DeploySpec(TypedDict, total=False):
 
     #: HuggingFace repo id to serve, e.g. ``"Qwen/Qwen2.5-1.5B-Instruct"``,
     #: passed as the control agent's ``hf_model_id`` payload field, i.e. vLLM's
-    #: ``--model`` flag (``lifecycle.serve_model`` / ``_serve`` in ``payloads/agent.py.txt``).
+    #: ``--model`` flag (``lifecycle.serve_model`` / ``_serve`` in
+    #: ``payloads/agent.py.txt``).
     hf_model_id: Required[str]
     #: Tensor-parallel degree, ``spec.get("tp", 1)``: the ``tp`` payload field
     #: (vLLM's ``--tensor-parallel-size``).
@@ -44,10 +46,10 @@ class DeploySpec(TypedDict, total=False):
     #: unpinned tokenizer is not loaded: ``tokenization.for_model`` and the
     #: attention replay refuse a spec that names another repo here.
     tokenizer_hf_id: str
-    #: LoRA adapters to stage from S3 and register with vLLM,
-    #: as ``[{"name": ..., "s3": "<prefix>/<base_key>[/<sub>]", "region": ...}]``.
-    #: ``lifecycle.serve_model`` consumes this field and passes the staging plan to
-    #: the on-box agent. Base-only studies never set it.
+    #: LoRA adapters to stage from S3 and register with vLLM, as
+    #: ``[{"name": ..., "s3": "<prefix>/<base_key>[/<sub>]", "region": ...}]``.
+    #: ``lifecycle.serve_model`` consumes this field and passes the staging plan
+    #: to the on-box agent. Base-only studies never set it.
     adapters: list
 
 
@@ -70,7 +72,8 @@ DSV4_CHAT_TEMPLATE: str = (
     "{%- endif -%}"
     "{%- endfor -%}"
     "{%- if add_generation_prompt -%}<｜Assistant｜>"
-    "{%- if thinking is not defined or thinking -%}<think>{%- else -%}</think>{%- endif -%}"
+    "{%- if thinking is not defined or thinking "
+    "-%}<think>{%- else -%}</think>{%- endif -%}"
     "{%- endif -%}"
 )
 
@@ -170,8 +173,10 @@ _GEMMA4 = ("--reasoning-parser", "gemma4", "--language-model-only")
 _MISTRAL = ("--reasoning-parser", "mistral", "--language-model-only")
 _DSV4 = (
     "--reasoning-parser", "deepseek_v4", "--chat-template", DSV4_CHAT_TEMPLATE,
-    "--tokenizer-mode", "deepseek_v4", "--attention-backend", "FLASHMLA_SPARSE_DSV4",
-    "--kv-cache-dtype", "fp8_ds_mla", "--block-size", "256", "--disable-custom-all-reduce",
+    "--tokenizer-mode", "deepseek_v4",
+    "--attention-backend", "FLASHMLA_SPARSE_DSV4",
+    "--kv-cache-dtype", "fp8_ds_mla", "--block-size", "256",
+    "--disable-custom-all-reduce",
 )
 
 #: One row per model: key, ``num_attention_heads`` from the checkpoint's
@@ -181,9 +186,11 @@ _ROSTER: tuple[tuple[str, Optional[int], DeploySpec], ...] = (
     # spot instance (g6.2xlarge / g5.2xlarge) for well under a dollar. 32768
     # is the checkpoint's native window.
     ("qwen2.5-1.5b", None, _spec(
-        "Qwen/Qwen2.5-1.5B-Instruct", 1, "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+        "Qwen/Qwen2.5-1.5B-Instruct", 1,
+        "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
         max_model_len=32768)),
-    # -- Qwen3.5 (Alibaba, CN): 27B dense / 122B-A10B / 397B-A17B (official FP8) --
+    # -- Qwen3.5 (Alibaba, CN): 27B dense / 122B-A10B / 397B-A17B
+    # (official FP8) --
     ("qwen3.5-27b", 24, _spec(
         "Qwen/Qwen3.5-27B", 4, "fc05daec18b0a78c049392ed2e771dde82bdf654",
         *_QWEN3)),
@@ -191,29 +198,35 @@ _ROSTER: tuple[tuple[str, Optional[int], DeploySpec], ...] = (
         "Qwen/Qwen3.5-122B-A10B", 8, "dc4d348443bc740c68e2d77492492c11606384d5",
         *_QWEN3)),
     ("qwen3.5-397b-a17b", 32, _spec(
-        "Qwen/Qwen3.5-397B-A17B-FP8", 8, "ea5b4f81096f3901c91dea97f81324302495781d",
+        "Qwen/Qwen3.5-397B-A17B-FP8", 8,
+        "ea5b4f81096f3901c91dea97f81324302495781d",
         *_QWEN3)),
-    # -- Nemotron 3 (NVIDIA, US): Nano-4B / Nano-30B-A3B / Super-120B-A12B, all BF16 --
+    # -- Nemotron 3 (NVIDIA, US): Nano-4B / Nano-30B-A3B / Super-120B-A12B,
+    # all BF16 --
     ("nemotron-3-nano-4b", 40, _spec(
-        "nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16", 1, "dfaf35de3e30f1867dd8dbc38a7fc9fb52d3914f")),
+        "nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16", 1,
+        "dfaf35de3e30f1867dd8dbc38a7fc9fb52d3914f")),
     ("nemotron-3-nano-30b-a3b", 32, _spec(
-        "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", 4, "2d59de1cbd51c0adf384eb906b766d1aee0e0517")),
+        "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", 4,
+        "2d59de1cbd51c0adf384eb906b766d1aee0e0517")),
     ("nemotron-3-super-120b-a12b", 32, _spec(
-        "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16", 8, "d51eab0d1f979ebc26b546e634a04f450d99158e")),
+        "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16", 8,
+        "d51eab0d1f979ebc26b546e634a04f450d99158e")),
     # -- Gemma 4 (Google, US): E2B / 12B / 31B instruction-tuned --
     ("gemma-4-e2b", 8, _spec(
         "google/gemma-4-E2B-it", 1, "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
         *_GEMMA4)),
-    # tp=4: gemma-4-12b is a tier B lane (TIERS in scripts/fleet/lane_env.py), and
-    # tier B's hunt list is ALL 4-GPU: on ONE L40S its ~95k-token thinking budgets
-    # hit the read timeout on long arms.
+    # tp=4: gemma-4-12b is a tier B lane (TIERS in scripts/fleet/lane_env.py),
+    # and tier B's hunt list is ALL 4-GPU: on ONE L40S its ~95k-token thinking
+    # budgets hit the read timeout on long arms.
     ("gemma-4-12b", 16, _spec(
         "google/gemma-4-12B-it", 4, "707f0a3b8a3c7ad586ed01e27eafbad8a27dd0f7",
         *_GEMMA4)),
     ("gemma-4-31b", 32, _spec(
         "google/gemma-4-31B-it", 4, "842da3794eaa0b77d5f08bae87a17459d91ff475",
         *_GEMMA4)),
-    # -- GLM-4.x (Zhipu/Z.ai, CN): 4.7-Flash / 4.5-Air / 4.7 (cross-generation, flagged) --
+    # -- GLM-4.x (Zhipu/Z.ai, CN): 4.7-Flash / 4.5-Air / 4.7
+    # (cross-generation, flagged) --
     ("glm-4.7-flash", 20, _spec(
         "zai-org/GLM-4.7-Flash", 4, "7dd20894a642a0aa287e9827cb1a1f7f91386b67",
         "--reasoning-parser", "glm47")),
@@ -225,38 +238,49 @@ _ROSTER: tuple[tuple[str, Optional[int], DeploySpec], ...] = (
         "--reasoning-parser", "glm47")),
     # -- Ministral-3 Reasoning 2512 (Mistral, FR): 3B / 8B / 14B --
     ("ministral-3-3b", 32, _spec(
-        "mistralai/Ministral-3-3B-Reasoning-2512", 1, "4a36357c811bf511a7b625d132e12f22408aac91",
+        "mistralai/Ministral-3-3B-Reasoning-2512", 1,
+        "4a36357c811bf511a7b625d132e12f22408aac91",
         *_MISTRAL, system_prompt=MINISTRAL_THINK_SYSTEM)),
     ("ministral-3-8b", 32, _spec(
-        "mistralai/Ministral-3-8B-Reasoning-2512", 4, "81eaece1948f3875421d9a45bc55487d10e2d894",
+        "mistralai/Ministral-3-8B-Reasoning-2512", 4,
+        "81eaece1948f3875421d9a45bc55487d10e2d894",
         *_MISTRAL, system_prompt=MINISTRAL_THINK_SYSTEM)),
     ("ministral-3-14b", 32, _spec(
-        "mistralai/Ministral-3-14B-Reasoning-2512", 4, "51f9210f3cd20f3452a80d5819d15dc61cc50630",
+        "mistralai/Ministral-3-14B-Reasoning-2512", 4,
+        "51f9210f3cd20f3452a80d5819d15dc61cc50630",
         *_MISTRAL, system_prompt=MINISTRAL_THINK_SYSTEM)),
-    # -- EXAONE (LG AI Research, KR): 4.0-32B / 4.5-33B / K-EXAONE-236B-A23B (cross-gen, flagged) --
+    # -- EXAONE (LG AI Research, KR): 4.0-32B / 4.5-33B / K-EXAONE-236B-A23B
+    # (cross-gen, flagged) --
     ("exaone-4.0-32b", 40, _spec(
-        "LGAI-EXAONE/EXAONE-4.0-32B", 4, "a1d54d1c148c30881ed27e035b650da489b51b92")),
+        "LGAI-EXAONE/EXAONE-4.0-32B", 4,
+        "a1d54d1c148c30881ed27e035b650da489b51b92")),
     ("exaone-4.5-33b", 40, _spec(
-        "LGAI-EXAONE/EXAONE-4.5-33B", 4, "570aa4b15a4f45ba1133072b45f50198f6e3b4fd",
+        "LGAI-EXAONE/EXAONE-4.5-33B", 4,
+        "570aa4b15a4f45ba1133072b45f50198f6e3b4fd",
         "--language-model-only")),
     ("k-exaone-236b-a23b", 64, _spec(
-        "LGAI-EXAONE/K-EXAONE-236B-A23B", 8, "61e6d578eb102b578e5704e2916ac841df9eca0a",
+        "LGAI-EXAONE/K-EXAONE-236B-A23B", 8,
+        "61e6d578eb102b578e5704e2916ac841df9eca0a",
         "--gpu-memory-utilization", "0.92")),
-    # -- DeepSeek (CN): V4-Flash / V3.1 / V4-Pro (cross-gen, flagged; V4 = inline template) --
+    # -- DeepSeek (CN): V4-Flash / V3.1 / V4-Pro
+    # (cross-gen, flagged; V4 = inline template) --
     # SM90 hazard: on p5/p5e/p5en this spec MUST carry the Marlin W4A16 MXFP4
     # pin, so do NOT serve this marlin-less arg set there -- it is SM100/B200
     # only (FLASHMLA_SPARSE_DSV4 accepts major in [9,10]; fp8_ds_mla KV).
     # Memory: Flash weights are 160 GB. --disable-custom-all-reduce stays.
     ("deepseek-v4-flash", 64, _spec(
-        "deepseek-ai/DeepSeek-V4-Flash", 8, "60d8d70770c6776ff598c94bb586a859a38244f1",
+        "deepseek-ai/DeepSeek-V4-Flash", 8,
+        "60d8d70770c6776ff598c94bb586a859a38244f1",
         *_DSV4)),
     ("deepseek-v3.1", 128, _spec(
-        "deepseek-ai/DeepSeek-V3.1", 8, "c0781d039fb7a1ba2abc4add0bdc293e92d2b8db")),
+        "deepseek-ai/DeepSeek-V3.1", 8,
+        "c0781d039fb7a1ba2abc4add0bdc293e92d2b8db")),
     # Pro targets p6-b200 (SM100) only. Native MXFP4 expert path (no Marlin
     # pin); gmu 0.93 for the 865 GB checkpoint on 1128 GB of VRAM.
     # Do NOT serve this marlin-less spec on p5/p5e/p5en -- SM90 needs the pin.
     ("deepseek-v4-pro", 128, _spec(
-        "deepseek-ai/DeepSeek-V4-Pro", 8, "b5968e9190ef611bbf34a7229255be88a0e937c1",
+        "deepseek-ai/DeepSeek-V4-Pro", 8,
+        "b5968e9190ef611bbf34a7229255be88a0e937c1",
         *_DSV4, "--gpu-memory-utilization", "0.93")),
 )
 # fmt: on
@@ -269,7 +293,10 @@ MODEL_ATTENTION_HEADS: dict[str, int] = {
 
 
 def derive_tp(model: str, instance_type: str, spec: Mapping[str, Any]) -> int:
-    """Return `instances.derive_tp` for a roster `model`, supplying its attention-head count."""
+    """Return `instances.derive_tp` for a roster `model`.
+
+    Supplies its attention-head count.
+    """
     return instances.derive_tp(
         model, instance_type, spec, MODEL_ATTENTION_HEADS.get(model)
     )

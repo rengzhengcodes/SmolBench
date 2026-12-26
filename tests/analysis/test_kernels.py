@@ -1,4 +1,7 @@
-"""Pin the analysis' statistical kernels against brute force and reference libraries."""
+"""Pin the analysis' statistical kernels.
+
+They are pinned against brute force and reference libraries.
+"""
 
 from itertools import product
 
@@ -48,7 +51,10 @@ def test_cmh_unpaired_p_refuses_an_empty_comparison() -> None:
 
 
 def _landis_gcmh(counts: np.ndarray) -> float:
-    """Landis, Heyman & Koch (1978) general-association statistic of a (row, column, stratum) table."""
+    """Landis, Heyman & Koch (1978) general-association statistic.
+
+    It is the statistic of a (row, column, stratum) table.
+    """
     n_i, n_j, _ = counts.shape
     t_vec = np.zeros((n_i - 1) * (n_j - 1))
     cov = np.zeros((t_vec.size, t_vec.size))
@@ -103,7 +109,10 @@ def test_one_exact_mcnemar_serves_every_call_site_and_matches_binomtest() -> (
 
 
 def test_trend_stat_matches_the_single_stratum_closed_form() -> None:
-    """With one stratum the Mantel trend statistic is ``(N - 1) r**2`` for rung scores 1..N_RUNGS."""
+    """With one stratum the Mantel trend statistic is ``(N - 1) r**2``.
+
+    This is for rung scores 1..N_RUNGS.
+    """
     rng = np.random.default_rng(5)
     n = N_REPLICATES
     shape = (1, study_design.N_RUNGS, 1)
@@ -118,9 +127,7 @@ def test_trend_stat_matches_the_single_stratum_closed_form() -> None:
         assert np.isclose(ours, (x.size - 1) * r * r, atol=1e-9), (ours, succ)
 
 
-def test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary() -> (
-    None
-):
+def test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary():
     alpha = study_design.ALPHA
     rng = np.random.default_rng(7)
     pv = np.vstack(
@@ -163,7 +170,8 @@ def test_rejection_sets_do_not_depend_on_contrast_build_order(
     alpha = study_design.ALPHA
     rng = np.random.default_rng(7)
     tie_rng = np.random.default_rng(20260905)
-    # Sign-flip floors at study and half depth, ALPHA, the primary share, and tie-prone values.
+    # Sign-flip floors at study and half depth, ALPHA, the primary share, and
+    # tie-prone values.
     pool = np.array(
         [
             2 / 2**N_REPLICATES,

@@ -1,6 +1,7 @@
-"""The payload a caller hands to the fleet: one command, run file and environment per box.
+"""The payload a caller hands to the fleet.
 
-The caller builds every value, so the fleet runs a job without knowing what it computes.
+The payload is one command, run file and environment per box. The caller builds
+every value, so the fleet runs a job without knowing what it computes.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ class Job:
         key: Name in logs and reports, and stem of the log file.
         command: Program and arguments, without the run file.
         env: Complete child environment, not a parent overlay.
-        run_file: Run file passed after `command`, or None if the program takes none.
+        run_file: Run file passed after `command`, or None if the program takes
+            none.
         run_name: Run of `run_file` to use.
 
     Raises:
@@ -54,14 +56,17 @@ class Job:
 
 @dataclass(frozen=True, kw_only=True)
 class LaneJob(Job):
-    """A job on a box of a hardware tier, which a lane fleet gates, watches and shuts down.
+    """A job on a box of a hardware tier.
+
+    A lane fleet gates, watches and shuts down such a job.
 
     Attributes:
         label: The job's name in status lines while it runs.
         tier: Tier name; the fleet launches by tier.
-        budget_hours: Expected wall clock hours; the monitor alerts past twice that.
-        state_file_env: Variable of `env` that holds the box's state file, relative to the
-            repo root.
+        budget_hours: Expected wall clock hours; the monitor alerts past twice
+            that.
+        state_file_env: Variable of `env` that holds the box's state file,
+            relative to the repo root.
     """
 
     label: str
@@ -73,13 +78,15 @@ class LaneJob(Job):
     def shutdown_command(self) -> list[str]:
         """Command that shuts the job's box down.
 
-        It needs `env` too, so that ``EC2_EXPERIMENT_TAG`` and ``EC2_STATE_FILE`` resolve to
-        this lane's box. The state file resolves from the repo root, never cwd.
+        It needs `env` too, so that ``EC2_EXPERIMENT_TAG`` and
+        ``EC2_STATE_FILE`` resolve to this lane's box. The state file resolves
+        from the repo root, never cwd.
         """
         snippet = (
             "import os; "
             "from smolbench.common.paths import repo_root; "
-            f"os.environ['EC2_STATE_FILE'] = str(repo_root() / os.environ[{self.state_file_env!r}]); "
+            "os.environ['EC2_STATE_FILE'] = str(repo_root() / "
+            f"os.environ[{self.state_file_env!r}]); "
             "from smolbench.hosting.lifecycle import shutdown_instance; "
             "shutdown_instance()"
         )
@@ -88,13 +95,18 @@ class LaneJob(Job):
 
 @dataclass(frozen=True, kw_only=True)
 class ShardJob(Job):
-    """A job that survives its supervisor, so that a replacement can adopt the live process.
+    """A job that survives its supervisor.
+
+    It survives so that a replacement can adopt the live process.
 
     Attributes:
-        state_file: EC2 state file of the box, which `ShardRun.shutdown` terminates.
+        state_file: EC2 state file of the box, which `ShardRun.shutdown`
+            terminates.
         process_pattern: `pgrep -f` pattern of the command.
-        process_env: Variables that identify this shard among those processes; None means unset.
-        done_marker: Log text of a successful run, because an adopted process has no exit status.
+        process_env: Variables that identify this shard among those processes;
+            None means unset.
+        done_marker: Log text of a successful run, because an adopted process
+            has no exit status.
     """
 
     state_file: Path

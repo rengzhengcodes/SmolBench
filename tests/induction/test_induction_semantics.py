@@ -1,6 +1,9 @@
-"""Induction generators: recomputed answers and lengths, and refusal of malformed configurations.
+"""Induction generators: recomputed answers and lengths, and refusals.
 
-Answers are recomputed from the rendered question, so wrong but self-consistent generation fails.
+The refusals are of malformed configurations.
+
+Answers are recomputed from the rendered question, so wrong but self-consistent
+generation fails.
 """
 
 import re
@@ -32,18 +35,20 @@ RANGE_FREE_TMPL = string.Template(
     "$positive_info\nHow many positions include '$label'?"
 )
 FOUR_LABELS = ["a", "bb", "ccc", "dddd"]
-#: The study's nine harmonics plus divisors of their lcm, 2520, which keep the sequence length.
+#: The study's nine harmonics plus divisors of their lcm, 2520, which keep the
+# sequence length.
 DIVISORS = (*range(1, 10), 2520, 1260, 840, 630, 504)
 
 
 @pytest.mark.parametrize(
     "n, labels, trues",
     [
+        # 12 positions x 3 rules: 13 true and 23 false pairs, both capped at 10
         (
             4,
             FOUR_LABELS,
             10,
-        ),  # 12 positions x 3 rules: 13 true and 23 false pairs, both capped at 10
+        ),
         (3, 3, 5),  # 6 positions x 2 rules: 5 true and 7 false pairs
         (2, 2, 1),
         (1, 1, 0),  # the period-1 rule holds everywhere, so it is never asked
@@ -151,12 +156,14 @@ def test_labels_beyond_the_int64_sample_space_are_refused():
 @pytest.mark.parametrize(
     "kwargs, match",
     [
-        # gcd(2, 4) = 2 would silently shrink the sequence to lcm 20, not the product 40.
+        # gcd(2, 4) = 2 would silently shrink the sequence to lcm 20, not the
+        # product 40.
         ({"n": 4, "labels": 4, "periods": (1, 2, 4, 5)}, "pairwise coprime"),
         ({"n": 4, "labels": 4, "periods": (1, 2, 3)}, "must equal n"),
         ({"n": 3, "labels": ("dup", "dup", "zzz")}, "Labels must be distinct"),
         ({"n": 4, "labels": 4, "periods": (1, 3, 3, 5)}, "distinct"),
-        # A digit in a label would collide with _verify_no_range_leak's scan for the sequence length.
+        # A digit in a label would collide with _verify_no_range_leak's scan for
+        # the sequence length.
         ({"n": 4, "labels": ("a", "b", "x12", "d")}, "contains a digit"),
         (
             {
@@ -239,7 +246,10 @@ def test_the_zero_arm_states_no_range_and_leaks_no_answer():
 
 
 def test_a_single_digit_range_does_not_refuse_a_range_free_template():
-    """Ordinary numbering prose that shares a digit with a tiny range is not a leak."""
+    """Numbering prose that shares a digit with a tiny range is not a leak.
+
+    The numbering prose is ordinary.
+    """
     counting = string.Template(
         "$positive_info\nPositions are counted starting from 1. "
         "How many positions include '$label'?"

@@ -3,8 +3,9 @@
 Reads the deduped released rows through ``horn_results.run_pipeline`` and
 writes ``horn_routes.md``, ``horn_routes.tex``, ``horn_routes.json``,
 ``horn_routes.{png,pdf}``, ``horn_route_outcomes.{png,pdf}``,
-``horn_route_outcomes5.{png,pdf}``, and ``horn_route_outcomes5_models.{png,pdf}``
-into ``<out>/<scoring>/``. ``make_figures.py`` calls ``run`` once per scoring mode.
+``horn_route_outcomes5.{png,pdf}``, and
+``horn_route_outcomes5_models.{png,pdf}`` into ``<out>/<scoring>/``.
+``make_figures.py`` calls ``run`` once per scoring mode.
 
 Route (``smolbench.deduction.horn.checker.route_of``) is ``short`` (only chain
 lemmas applied), ``long`` (only derivation-tree rules), or ``mixed`` (both).
@@ -45,8 +46,8 @@ ROUTES = (("short", "lemma only"), ("mixed", "mixed"), ("long", "tree only"))
 LENGTH_ARMS = (("lem", "high density (lem)"), ("both", "low density (both)"))
 #: Output cap of the roster runs (tokens).
 OUTPUT_CAP = "131k"
-#: Failure kinds, in table order. ``no_route`` = an invalid or incomplete answer whose first
-#: step matched no rule, so the checker records no route.
+#: Failure kinds, in table order. ``no_route`` = an invalid or incomplete answer
+#: whose first step matched no rule, so the checker records no route.
 FAIL_KINDS = (
     ("cap", f"hit the output cap ({OUTPUT_CAP}), no answer"),
     ("no_route", "invalid first step, no recognised rule"),
@@ -54,11 +55,13 @@ FAIL_KINDS = (
     ("lemma", "invalid step after valid lemma steps"),
     ("tree", "invalid step after entering a tree"),
 )
-#: Upper limit of the steps/m panel. Ministral 3B and 8B run at m = 1, where whiskers reach 8.
+#: Upper limit of the steps/m panel. Ministral 3B and 8B run at m = 1, where
+#: whiskers reach 8.
 Y_CLIP = 4.5
 
 
-# --------------------------------------------------------------------------- statistics
+# ---------------------------------------------------------------------------
+# statistics
 
 
 def _pct(k: int, n: int) -> float | None:
@@ -78,7 +81,10 @@ def _fail_kind(r: dict) -> str:
 
 
 def arm_stats(rows: list[dict], m: int, rng: np.random.Generator) -> dict:
-    """Compute counts, non-lemma shares, and steps/m on successes for one model and arm."""
+    """Compute counts, non-lemma shares, and steps/m for one model and arm.
+
+    steps/m is computed on successes.
+    """
     succ = [r for r in rows if r.get("verdict") == "success"]
     fail = [r for r in rows if r.get("verdict") != "success"]
     steps_m = np.array(
@@ -147,14 +153,16 @@ def route_stats(models: dict[str, hr.ModelRows]) -> dict[str, dict]:
     return out
 
 
-# --------------------------------------------------------------------------- tables
+# ---------------------------------------------------------------------------
+# tables
 
 
 def _f(v: float | None, fmt: str = "{:.0f}") -> str:
     return "—" if v is None else fmt.format(v)
 
 
-#: (markdown head, LaTeX head or None to leave the column out, cell) after the model and arm.
+#: (markdown head, LaTeX head or None to leave the column out, cell) after the
+#: model and arm.
 COLUMNS = (
     ("n", "$n$", lambda d: str(d["n"])),
     ("pass %", "pass \\%", lambda d: _f(d["pass_rate"])),
@@ -192,7 +200,9 @@ COLUMNS = (
     (
         "p25–p75",
         None,
-        lambda d: f"{_f(d["steps_m_p25"], "{:.2f}")}–{_f(d["steps_m_p75"], "{:.2f}")}",
+        lambda d: (
+            f"{_f(d["steps_m_p25"], "{:.2f}")}–{_f(d["steps_m_p75"], "{:.2f}")}"
+        ),
     ),
     ("max", None, lambda d: _f(d["steps_m_max"], "{:.1f}")),
 )
@@ -253,7 +263,10 @@ def _span(xs: list[float], fmt: str = "{:.0f}") -> str:
 
 
 def reading(stats: dict[str, dict]) -> str:
-    """Return a short plain-English summary computed from the current numbers."""
+    """Return a short plain-English summary.
+
+    It is computed from the current numbers.
+    """
     arms = [s["arms"] for s in stats.values()]
     both = [a["both"] for a in arms if a["both"]["n_success"]]
     if not both:
@@ -278,64 +291,81 @@ def reading(stats: dict[str, dict]) -> str:
     ]
     n_longer = sum(b > l for l, b in lens)
     return (
-        f"In the both arm, {_span(succ_share)}% of a model's successful proofs apply at "
-        f"least one derivation-tree rule (median over models {np.median(succ_share):.0f}%), and "
-        f"{_span(fail_share)}% of its failures had entered a tree before the failing step, "
-        f"against {_span(disc_fail)}% of failures touching a dead rule in disc. "
-        f"The lemma-only success rate in both is below pad's success rate for "
-        f"{sum(below_pad)} of {len(below_pad)} models: "
-        f"usable trees pull attempts off the short route, and the tree-route successes do not make up the loss. "
-        f"Successful both-arm proofs are longer than lem proofs for {n_longer} of {len(lens)} models with m > 1, "
-        f"with means of {_span([b for _, b in lens], "{:.2f}")} m against "
-        f"{_span([l for l, _ in lens], "{:.2f}")} m, far below the 3 m of a full tree route, "
-        f"so models mix a few tree steps into a mostly lemma proof rather than replacing it.\n"
+        f"In the both arm, {_span(succ_share)}% of a model's successful proofs "
+        "apply at least one derivation-tree rule (median over models "
+        f"{np.median(succ_share):.0f}%), and {_span(fail_share)}% of its "
+        "failures had entered a tree before the failing step, against "
+        f"{_span(disc_fail)}% of failures touching a dead rule in disc. The "
+        "lemma-only success rate in both is below pad's success rate for "
+        f"{sum(below_pad)} of {len(below_pad)} models: usable trees pull "
+        "attempts off the short route, and the tree-route successes do not "
+        "make up the loss. Successful both-arm proofs are longer than lem "
+        f"proofs for {n_longer} of {len(lens)} models with m > 1, with means "
+        f"of {_span([b for _, b in lens], "{:.2f}")} m against "
+        f"{_span([l for l, _ in lens], "{:.2f}")} m, far below the 3 m of a "
+        "full tree route, so models mix a few tree steps into a mostly lemma "
+        "proof rather than replacing it.\n"
     )
 
 
 def markdown(stats: dict[str, dict]) -> str:
     return (
         "# Horn bench: proof routes and proof length\n\n"
-        "Generated by `notebooks/deduction/analysis/horn_routes.py`. Do not edit by hand.\n\n"
+        "Generated by `notebooks/deduction/analysis/horn_routes.py`. Do not "
+        "edit by hand.\n\n"
         "## Reading\n\n" + reading(stats) + "\n"
         "## Routes per model and arm\n\n" + markdown_table(stats) + "\n"
-        "non-lemma = route `long` or `mixed` from the checker: a derivation-tree rule in `both`, a dead-tree rule in "
-        "`disc`. Only `both` has a valid tree route; a non-lemma step in `disc` is a detour into a dead rule and "
-        "fails, so every `disc` success is lemma-only; `lem` and `pad` show no non-lemma rule, so the share is 0 "
-        "there by construction. For a failure the failing step's rule counts, so 'non-lemma % of failures' is the "
-        "share of failures that applied or tried a non-lemma rule before failing. The next column restricts the "
-        "denominator to failures with at least one recognised rule (it drops output-cap hits, empty answers and "
-        "an invented first rule), count in parentheses. steps/m = valid derive lines on successes over the chain "
-        "length; 1 = the lemma route, about 3 = the full depth-2 tree route; a lemma-only proof above 1 applied "
-        "redundant alternative lemmas. n counts cells on disk; imputed missing cells (flag d in the main table) "
-        "are left out.\n\n"
+        "non-lemma = route `long` or `mixed` from the checker: a "
+        "derivation-tree rule in `both`, a dead-tree rule in `disc`. Only "
+        "`both` has a valid tree route; a non-lemma step in `disc` is a detour "
+        "into a dead rule and fails, so every `disc` success is lemma-only; "
+        "`lem` and `pad` show no non-lemma rule, so the share is 0 there by "
+        "construction. For a failure the failing step's rule counts, so "
+        "'non-lemma % of failures' is the share of failures that applied or "
+        "tried a non-lemma rule before failing. The next column restricts the "
+        "denominator to failures with at least one recognised rule (it drops "
+        "output-cap hits, empty answers and an invented first rule), count in "
+        "parentheses. steps/m = valid derive lines on successes over the chain "
+        "length; 1 = the lemma route, about 3 = the full depth-2 tree route; a "
+        "lemma-only proof above 1 applied redundant alternative lemmas. n "
+        "counts cells on disk; imputed missing cells (flag d in the main "
+        "table) are left out.\n\n"
         "## Route by outcome, % of attempts, mean over models\n\n"
         + outcomes_markdown(stats, split=False)
         + "\n"
-        "Figure `horn_route_outcomes.png`. Lemma route = no non-lemma rule applied, which includes failures with "
-        "no valid step (cap hit, no answer, invented first rule). Each model weighs equally at its own m.\n\n"
+        "Figure `horn_route_outcomes.png`. Lemma route = no non-lemma rule "
+        "applied, which includes failures with no valid step (cap hit, no "
+        "answer, invented first rule). Each model weighs equally at its own "
+        "m.\n\n"
         "### With no-proof failures split out\n\n"
         + outcomes_markdown(stats, split=True)
         + "\n"
-        f"Figure `horn_route_outcomes5.png`. 'no proof' = output-cap hit ({OUTPUT_CAP}), no answer, or no recognised "
-        "step; 'lemma, failure' is then only a proof of valid lemma steps that broke.\n\n"
+        "Figure `horn_route_outcomes5.png`. 'no proof' = output-cap hit "
+        f"({OUTPUT_CAP}), no answer, or no recognised step; 'lemma, failure' "
+        "is then only a proof of valid lemma steps that broke.\n\n"
         "### Per model\n\n"
         + outcomes_markdown(stats, split=True, per_model=True)
         + "\n"
-        "Figure `horn_route_outcomes5_models.png`. `mean` is the arithmetic mean of each segment over models.\n\n"
+        "Figure `horn_route_outcomes5_models.png`. `mean` is the arithmetic "
+        "mean of each segment over models.\n\n"
         "### Failure kinds, % of attempts, pooled over all cells\n\n"
         + decomposition_markdown(stats)
         + "\n"
-        f"The output cap is {OUTPUT_CAP} tokens; the largest prompts "
-        "leave about 101k-126k). A cap hit has no derive lines. 'invalid step after valid lemma steps' is a "
-        "lemma-only route that broke: an invented rule or a lemma whose premise was not yet derived. 'after "
-        "entering a tree' exists only in both (dead-tree detours in disc count here too). Pooled, not "
-        "model-averaged, so it differs slightly from the tables above.\n\n"
+        f"The output cap is {OUTPUT_CAP} tokens; the largest prompts leave "
+        "about 101k-126k). A cap hit has no derive lines. 'invalid step after "
+        "valid lemma steps' is a lemma-only route that broke: an invented rule "
+        "or a lemma whose premise was not yet derived. 'after entering a tree' "
+        "exists only in both (dead-tree detours in disc count here too). "
+        "Pooled, not model-averaged, so it differs slightly from the tables "
+        "above.\n\n"
         "## Proof length on successes, high (lem) vs low density (both)\n\n"
         + length_table(stats)
         + "\n"
-        "Mean steps/m with a 95% percentile-bootstrap CI over cells (5000 draws). The distribution is the right "
-        "panel of `horn_routes.png`: boxes give the median and quartiles, whiskers 1.5 IQR, no outliers, and the "
-        f"axis is clipped at {Y_CLIP}. Ministral 3B and 8B run at m = 1, where one extra step doubles the ratio.\n"
+        "Mean steps/m with a 95% percentile-bootstrap CI over cells (5000 "
+        "draws). The distribution is the right panel of `horn_routes.png`: "
+        "boxes give the median and quartiles, whiskers 1.5 IQR, no outliers, "
+        f"and the axis is clipped at {Y_CLIP}. Ministral 3B and 8B run at m = "
+        "1, where one extra step doubles the ratio.\n"
     )
 
 
@@ -356,13 +386,17 @@ def latex(stats: dict[str, dict]) -> str:
         ]
         if rows:
             groups.append(rows)
-    note = "% Generated by notebooks/deduction/analysis/horn_routes.py. Needs booktabs.\n"
+    note = (
+        "% Generated by notebooks/deduction/analysis/horn_routes.py. "
+        "Needs booktabs.\n"
+    )
     return note + tables.tabular(
         "llrrrrrrr", ["Model", "arm", *(head for head, _ in columns)], groups
     )
 
 
-# --------------------------------------------------------------------------- figure
+# ---------------------------------------------------------------------------
+# figure
 
 
 def figure(stats: dict[str, dict], out: Path) -> list[Path]:
@@ -400,7 +434,8 @@ def figure(stats: dict[str, dict], out: Path) -> list[Path]:
     )
 
 
-#: Outcome segments, bottom to top of a bar: ``figures.OUTCOME_STYLE`` key -> label.
+#: Outcome segments, bottom to top of a bar: ``figures.OUTCOME_STYLE`` key ->
+#: label.
 SEGMENTS = {
     "lemma_success": "lemma, success",
     "lemma_fail": "lemma, failure",
@@ -408,7 +443,8 @@ SEGMENTS = {
     "tree_success": "tree, success",
     "tree_fail": "tree, failure",
 }
-#: Under each bar of the per-model figure: H = high density, H+I = high density + irrelevant, L = low density.
+#: Under each bar of the per-model figure: H = high density, H+I = high
+#: density + irrelevant, L = low density.
 BAR_LABEL = {"lem": "H", "pad": "H+I", "both": "L"}
 #: Arm labels on the outcome figures: the paper's names, never the arm codes.
 OUTCOME_ARM_LABEL = {
@@ -489,12 +525,16 @@ def mean_shares(
 def _with_mean(
     by_model: dict[str, dict[str, dict[str, float]]],
 ) -> dict[str, dict[str, dict[str, float]]]:
-    """Return ``by_model`` plus a ``mean`` group with per-segment arithmetic means."""
+    """Return ``by_model`` plus a ``mean`` group.
+
+    The group holds per-segment arithmetic means.
+    """
     mean = {}
     for arm in hr.PAPER_ARMS:
         rows = [d[arm] for d in by_model.values() if arm in d]
         if rows:
-            # Summed model by model, unlike mean_shares; the two can differ in the last bit.
+            # Summed model by model, unlike mean_shares; the two can differ in
+            # the last bit.
             mat = np.array([list(r.values()) for r in rows])
             mean[arm] = dict(zip(rows[0], mat.mean(axis=0)))
     return {**by_model, "mean": mean}
@@ -520,7 +560,10 @@ def figure_outcomes(
 
 
 def figure_outcomes_models(stats: dict[str, dict], out: Path) -> list[Path]:
-    """Plot per-model stacked bars (H, H+I, L) with five outcome segments and a mean group."""
+    """Plot per-model stacked bars (H, H+I, L) and a mean group.
+
+    The bars have five outcome segments.
+    """
     return grouped_outcome_figure(
         _with_mean(model_shares(stats, split=True)),
         BAR_LABEL,
@@ -576,7 +619,8 @@ def decomposition_markdown(stats: dict[str, dict]) -> str:
     )
 
 
-# --------------------------------------------------------------------------- driver
+# ---------------------------------------------------------------------------
+# driver
 
 
 def run(data: Path, scoring: str, out: Path) -> None:

@@ -1,8 +1,9 @@
 """Read an instance's replies about a running attention capture.
 
-The instance answers `/attn` and `/status` (`hosting/payloads/ATTENTION_CAPTURE_CONTRACT.md`).
-`poll_attn` waits for one capture batch to finish, `capture_job_failure` and
-`capture_rank_records` read what each tensor-parallel rank reported about a job, and
+The instance answers `/attn` and `/status`
+(`hosting/payloads/ATTENTION_CAPTURE_CONTRACT.md`). `poll_attn` waits for one
+capture batch to finish, `capture_job_failure` and `capture_rank_records` read
+what each tensor-parallel rank reported about a job, and
 `trailing_engine_errors` finds the jobs that a dead vLLM engine left unanswered.
 
 Nothing here knows how a job is built or where its arrays are stored; that is
@@ -33,10 +34,11 @@ ENGINE_GONE_MARKERS: tuple[str, ...] = (
 
 
 def capture_rank_records(entry: Any) -> dict[str, Mapping[str, Any]]:
-    """Return per-rank done-file bodies from one `status["attn"]["results"]` entry.
+    """Return per-rank done-file bodies from one results entry.
 
-    Drops the agent's top-level `"error"` key and non-mapping values; returns `{}` if `entry`
-    is not a mapping.
+    `entry` is one `status["attn"]["results"]` entry. Drops the agent's
+    top-level `"error"` key and non-mapping values; returns `{}` if `entry` is
+    not a mapping.
     """
     if not isinstance(entry, Mapping):
         return {}
@@ -105,7 +107,8 @@ def poll_attn(
             return status
         if time.monotonic() >= deadline:
             raise TimeoutError(
-                f"attention capture batch ({label}) did not finish within {timeout_s}s"
+                f"attention capture batch ({label}) did not finish "
+                f"within {timeout_s}s"
             )
         time.sleep(poll_s)
 
@@ -113,19 +116,20 @@ def poll_attn(
 def trailing_engine_errors(
     sent: Mapping[str, Any], results: Mapping[str, Any]
 ) -> list[tuple[str, str]]:
-    """Return `(job_id, error)` for the longest suffix of `sent` with engine-gone errors.
+    """Return `(job_id, error)` for the trailing engine-gone errors.
 
-    Walks `sent` in send order rather than `results`, which omits unreported
-    jobs. Reads only an entry's top-level `"error"` and ignores the errors inside
-    rank records.
+    Covers the longest suffix of `sent` with engine-gone errors. Walks `sent`
+    in send order rather than `results`, which omits unreported jobs. Reads
+    only an entry's top-level `"error"` and ignores the errors inside rank
+    records.
 
     Args:
         sent: Batch jobs in send order (the order of the `/attn` lines).
         results: Agent results mapping.
 
     Returns:
-        Matching trailing run in send order, or `[]` if the last sent job lacks an
-        engine-gone error (including when unreported).
+        Matching trailing run in send order, or `[]` if the last sent job lacks
+        an engine-gone error (including when unreported).
     """
     run: list[tuple[str, str]] = []
     for job_id in reversed(list(sent)):

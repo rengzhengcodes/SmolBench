@@ -1,4 +1,4 @@
-"""The provider: backend dispatch, and its functions on the EC2 instance, offline."""
+"""The provider, offline: backend dispatch, and its EC2 instance functions."""
 
 import importlib
 import inspect
@@ -47,18 +47,26 @@ def test_provider_module_resolution(monkeypatch, env_value, expected):
 
 
 def test_importing_the_provider_freezes_no_ec2_setting():
-    """The settings freeze at the first call instead, the lifecycle's and the chat client's together."""
+    """The settings freeze at the first call instead.
+
+    The lifecycle's and the chat client's freeze together.
+    """
     code = (
         "import os, sys; from smolbench.serving import provider\n"
-        "assert not {'boto3', 'smolbench.hosting.lifecycle', 'smolbench.serving.ec2'} & set(sys.modules)\n"
-        "os.environ.update(EC2_REGIONS='eu-west-1', EC2_S3_MODEL_CACHE='s3://b/hf/', EC2_INSTANCE_TYPES='a,b',"
+        "assert not {'boto3', 'smolbench.hosting.lifecycle',"
+        " 'smolbench.serving.ec2'} & set(sys.modules)\n"
+        "os.environ.update(EC2_REGIONS='eu-west-1',"
+        " EC2_S3_MODEL_CACHE='s3://b/hf/', EC2_INSTANCE_TYPES='a,b',"
         " EC2_REQUEST_TIMEOUT_SECONDS='7', EC2_CONTEXT_LENGTH='9')\n"
         "assert provider.regions() == ('eu-west-1',)\n"
-        "os.environ.update(EC2_REGIONS='late', EC2_REQUEST_TIMEOUT_SECONDS='8', EC2_CONTEXT_LENGTH='10')\n"
+        "os.environ.update(EC2_REGIONS='late', EC2_REQUEST_TIMEOUT_SECONDS='8',"
+        " EC2_CONTEXT_LENGTH='10')\n"
         "from smolbench.serving import ec2\n"
-        "assert (provider.regions(), provider.instance_types()) == (('eu-west-1',), ('a', 'b'))\n"
+        "assert (provider.regions(), provider.instance_types()) =="
+        " (('eu-west-1',), ('a', 'b'))\n"
         "assert provider.model_cache_uri() == 's3://b/hf'\n"
-        "assert (ec2._CLIENT.read_timeout_s, provider.get_model_context_length('unknown')) == (7, 9)\n"
+        "assert (ec2._CLIENT.read_timeout_s, "
+        "provider.get_model_context_length('unknown')) == (7, 9)\n"
     )
     done = subprocess.run(
         [sys.executable, "-c", code],
@@ -123,7 +131,10 @@ def test_importing_the_provider_freezes_no_ec2_setting():
 def test_an_instance_call_reaches_the_lifecycle_as_given(
     monkeypatch, name, kwargs, received
 ):
-    """The replaced lifecycle function takes only what the real one takes, and gets every argument."""
+    """The replaced lifecycle function gets every argument.
+
+    It takes only what the real one takes.
+    """
     signature, calls, reply = (
         inspect.signature(getattr(lifecycle, name)),
         [],

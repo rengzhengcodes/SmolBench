@@ -1,4 +1,7 @@
-"""Tests for ``smolbench/experiments/run_config.py``: a run file is refused rather than half-read."""
+"""Tests for ``smolbench/experiments/run_config.py``.
+
+A run file is refused rather than half-read.
+"""
 
 import pytest
 
@@ -23,7 +26,8 @@ def fixture_config(tmp_path):
 
 def test_defaults_lie_under_the_keys_of_the_run(config):
     path = config(
-        "defaults: {model: m, reps: 5}\nruns: {a: {reps: 1, minutes: 2}, b: {arms: [x]}}"
+        "defaults: {model: m, reps: 5}\nruns: {a: {reps: 1, minutes: 2}, "
+        "b: {arms: [x]}}"
     )
     assert load_run(path, "a", Schema) == Schema(model="m", reps=1, minutes=2)
     assert load_run(path, "b", Schema) == Schema(model="m", reps=5, arms=["x"])

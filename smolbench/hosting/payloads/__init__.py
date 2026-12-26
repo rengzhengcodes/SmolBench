@@ -73,7 +73,9 @@ def render_user_data(
     s3_cache_uri: str = "",
     vllm_port: int = 8000,
 ) -> str:
-    """Fill every ``@@PLACEHOLDER@@`` in ``USER_DATA_TEMPLATE`` and verify completeness.
+    """Fill every ``@@PLACEHOLDER@@`` in ``USER_DATA_TEMPLATE``.
+
+    Also verifies completeness.
 
     Args:
         control_token: Per-experiment bearer token the control agent
@@ -90,8 +92,8 @@ def render_user_data(
         s3_cache_uri: ``s3://bucket/prefix`` model-cache mirror; ``""``
             disables it.
         vllm_port: Passed as ``SMOLBENCH_VLLM_PORT``. Default mirrors
-            ``lifecycle.EC2_VLLM_PORT`` (not importable here: ``lifecycle`` imports this
-            package), so ``hosting/lifecycle.py`` passes it.
+            ``lifecycle.EC2_VLLM_PORT`` (not importable here: ``lifecycle``
+            imports this package), so ``hosting/lifecycle.py`` passes it.
 
     Returns:
         Rendered script; pass through ``pack_user_data`` before
@@ -106,7 +108,8 @@ def render_user_data(
         (AGENT_PY, "AGENT_EOF"),
         (WATCHDOG_PY, "WATCHDOG_EOF"),
     ):
-        # A heredoc terminates at its delimiter, so a script must not contain one.
+        # A heredoc terminates at its delimiter, so a script must not contain
+        # one.
         assert (
             delimiter not in payload
         ), f"{delimiter} must not appear in the embedded script"

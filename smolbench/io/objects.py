@@ -1,7 +1,10 @@
-"""What experiment code calls to reach an S3 bucket: clients, listing, mirroring, append-only
-writes, presigned uploads and bucket setup.
+"""What experiment code calls to reach an S3 bucket.
 
-``fresh_client`` fixes the service. Every other name is the function of ``smolbench.storage.s3``.
+These are clients, listing, mirroring, append-only writes, presigned uploads and
+bucket setup.
+
+``fresh_client`` fixes the service. Every other name is the function of
+``smolbench.storage.s3``.
 """
 
 from typing import Any, Optional
@@ -23,5 +26,8 @@ signing_client = s3.signing_client
 
 
 def fresh_client(region: Optional[str] = None) -> Any:
-    """Return an uncached S3 client, so that rotated credentials apply; ``None`` is boto3's region."""
+    """Return an uncached S3 client, so that rotated credentials apply.
+
+    A ``region`` of ``None`` is boto3's region.
+    """
     return s3.fresh_client("s3", region)

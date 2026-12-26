@@ -97,8 +97,9 @@ def write_seed(
         and Theory.from_json(tj.read_text(encoding="utf-8")).to_json() != text
     ):
         raise RuntimeError(
-            f"{tj} exists with a different theory; rendering into it would desynchronize "
-            "arms already rendered there. Use a new out directory."
+            f"{tj} exists with a different theory; rendering into it would "
+            "desynchronize arms already rendered there. "
+            "Use a new out directory."
         )
     tj.write_text(text, encoding="utf-8")
     rendered = []
@@ -145,9 +146,10 @@ def cmd_render(a: RenderRun) -> int:
 
 
 def cmd_check(a: CheckRun) -> int:
-    """Verify an answer file against a rendered arm directory and print the JSON result.
+    """Verify an answer file against a rendered arm directory.
 
-    Reads only ``theory.json`` and ``meta.json``; the prompt files may be absent.
+    Prints the JSON result. Reads only ``theory.json`` and ``meta.json``; the
+    prompt files may be absent.
     """
     ad = Path(a.arm_dir)
     theory = Theory.from_json(

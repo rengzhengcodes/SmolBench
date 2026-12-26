@@ -31,8 +31,9 @@ from smolbench.experiments.attention import (
 #: contract's class encoding (0 info, 1 pad, 2 other whitespace, 3 completion).
 PAD_CLASS: int = 1
 
-#: The values every rank of one job must agree on; the joined job takes them from rank 0. Every
-#: other array holds the rank's own heads and is concatenated.
+#: The values every rank of one job must agree on; the joined job takes them
+#: from rank 0. Every other array holds the rank's own heads and is
+#: concatenated.
 _SHARED_FIELDS: tuple[str, ...] = (
     "kind",
     "rows",
@@ -47,7 +48,9 @@ _SCALAR_FIELDS: tuple[str, ...] = ("rows", "query_start", "rows_answer")
 
 
 def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> dict[str, Any]:
-    """Extract joined-job arrays from one rank's npz, converting scalar fields to int.
+    """Extract joined-job arrays from one rank's npz.
+
+    Converts scalar fields to int.
 
     Raises:
         ValueError: When a summary rank holds only part of the version-4 arrays.
@@ -57,11 +60,13 @@ def _read_rank(npz: Any, kind: str, rank: int, job_id: str) -> dict[str, Any]:
         present = [name for name in version_4 if name in npz]
         if 0 < len(present) < len(version_4):
             raise ValueError(
-                f"rank {rank} of job {job_id!r} holds only part of the version-4 summary arrays"
+                f"rank {rank} of job {job_id!r} holds only part of the "
+                "version-4 summary arrays"
             )
         names = [*SUMMARY_ARRAYS, *present]
     else:
-        # Version-1 captures (and old fixtures) lack ``prompt_entropy`` and ``sliding_window``.
+        # Version-1 captures (and old fixtures) lack ``prompt_entropy`` and
+        # ``sliding_window``.
         names = ["mass", "entropy", "sink"] + (
             ["prompt_entropy"] if "prompt_entropy" in npz else []
         )
@@ -102,15 +107,19 @@ def load_capture(
         version 4, ``SUMMARY_V4_ARRAYS`` and ``rows_answer`` (int).
 
     Raises:
-        ValueError: When ``tp < 1``, ranks have different kinds, a summary rank holds only part
-            of the version-4 arrays, or ranks disagree on array names or shared fields (the
-            message names the field and rank).
+        ValueError: When ``tp < 1``, ranks have different kinds, a summary
+            rank holds only part of the version-4 arrays, or ranks disagree on
+            array names or shared fields (the message names the field and
+            rank).
         Exception: Whatever `read` raises is propagated unchanged, so
             a missing rank cannot yield a short head axis silently.
 
     Examples:
-        >>> job = load_capture(read, "exp/m/seed=0/attn/i--ts/", "q0", 8)  # doctest: +SKIP
-        >>> job["mass"].shape  # 36 layers, 1200 queries, 8 x 8 heads  # doctest: +SKIP
+        >>> job = load_capture(
+        ...     read, "exp/m/seed=0/attn/i--ts/", "q0", 8
+        ... )  # doctest: +SKIP
+        >>> job["mass"].shape  # 36 layers, 1200 queries, 8 x 8 heads
+        ... # doctest: +SKIP
         (36, 1200, 64, 4)
     """
     # Guard first: ``range(0)`` would read nothing and leave no rank 0.
@@ -120,16 +129,19 @@ def load_capture(
     for rank in range(tp):
         key = rank_keys(f"{prefix}{job_id}.npz", rank)[0]
         # No try/except: a missing rank propagates the error of ``read``.
-        # ``np.load`` is lazy, so _read_rank pulls every wanted array out of this one body.
+        # ``np.load`` is lazy, so _read_rank pulls every wanted array out of
+        # this one body.
         npz = np.load(io.BytesIO(read(key)))
-        # A rank is a summary rank iff it holds ``sum_entropy``; mass ranks never do.
+        # A rank is a summary rank iff it holds ``sum_entropy``; mass ranks
+        # never do.
         kind = "summary" if "sum_entropy" in npz else "mass"
-        # Kind first: a mass rank beside a summary rank shares none of its arrays.
+        # Kind first: a mass rank beside a summary rank shares none of its
+        # arrays.
         if ranks and kind != ranks[0]["kind"]:
             raise ValueError(
                 f"rank {rank} of job {job_id!r} is a {kind} capture but rank 0 "
-                f"is a {ranks[0]["kind"]} capture: the ranks come from different captures, "
-                "refusing to concatenate their heads"
+                f"is a {ranks[0]["kind"]} capture: the ranks come from "
+                "different captures, refusing to concatenate their heads"
             )
         arrays = _read_rank(npz, kind, rank, job_id)
         ranks.append(arrays)
@@ -143,7 +155,8 @@ def load_capture(
         if differing:
             details = ", ".join(
                 (
-                    f"{name} ({arrays.get(name, "absent")} != {first.get(name, "absent")})"
+                    f"{name} ({arrays.get(name, "absent")} "
+                    f"!= {first.get(name, "absent")})"
                     if name in _SCALAR_FIELDS
                     else name
                 )
@@ -151,7 +164,8 @@ def load_capture(
             )
             raise ValueError(
                 f"rank {rank} of job {job_id!r} disagrees about {details}: "
-                "the ranks captured different jobs, refusing to concatenate their heads"
+                "the ranks captured different jobs, refusing to concatenate "
+                "their heads"
             )
 
     # Rank order is list order, so a plain concatenate reproduces the model's
@@ -195,10 +209,11 @@ def safe_divide(
 def nan_sums(
     values: np.ndarray, axis: int | tuple[int, ...]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the float64 sum and the int64 number of the non-NaN values along ``axis``.
+    """Return the sum and the number of the non-NaN values along ``axis``.
 
-    The sum of a float32 array and that of its float64 copy can differ in the last bit, so adding
-    or dropping a cast in a caller can change results.
+    The sum is float64 and the number is int64. The sum of a float32 array and
+    that of its float64 copy can differ in the last bit, so adding or dropping a
+    cast in a caller can change results.
     """
     defined = ~np.isnan(values)
     total = np.where(defined, values, 0.0).sum(axis=axis, dtype=np.float64)
@@ -232,7 +247,9 @@ def entropy_by_layer(job: Mapping[str, Any]) -> dict[str, np.ndarray]:
             2-d.
 
     Examples:
-        >>> e = np.asarray([[[1.0, 3.0]], [[2.0, 2.0]]], np.float16)  # [L=2, P=1, H=2]
+        >>> e = np.asarray(
+        ...     [[[1.0, 3.0]], [[2.0, 2.0]]], np.float16
+        ... )  # [L=2, P=1, H=2]
         >>> out = entropy_by_layer({"entropy": e, "prompt_entropy": None})
         >>> out["entropy"].tolist(), out["prompt_entropy_count"].tolist()
         ([2.0, 2.0], [0, 0])
@@ -245,8 +262,9 @@ def entropy_by_layer(job: Mapping[str, Any]) -> dict[str, np.ndarray]:
     out: dict[str, np.ndarray] = {}
     for name, (total, count) in sums.items():
         if "_by_class" in name:
-            # [L, 3], one column per key class. The count is that of the statistic
-            # it splits, so the three class means add up to that statistic's mean.
+            # [L, 3], one column per key class. The count is that of the
+            # statistic it splits, so the three class means add up to that
+            # statistic's mean.
             out[name] = safe_divide(total, count[:, None])
         else:
             out[name], out[f"{name}_count"] = safe_divide(total, count), count
@@ -279,7 +297,8 @@ def _mass_entropy_sums(
             f"entropy shape {entropy.shape}"
         )
     sums["prompt_entropy"] = nan_sums(prompt_entropy.astype(np.float64), (1, 2))
-    # Answer rows (class 4): only for a job that labels them, so other jobs keep their key set.
+    # Answer rows (class 4): only for a job that labels them, so other jobs keep
+    # their key set.
     classes, query_start = job.get("classes"), job.get("query_start")
     if classes is not None and query_start is not None:
         row_classes = np.asarray(classes)[
@@ -295,7 +314,7 @@ def _mass_entropy_sums(
 def _summary_entropy_sums(
     job: Mapping[str, Any],
 ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Return the per-layer (sum, count) of a summary job's entropies by name."""
+    """Return a summary job's per-layer entropy (sum, count) by name."""
     shape = np.shape(job["sum_entropy"])
     if len(shape) != 2:
         raise ValueError(
@@ -338,18 +357,21 @@ def _summary_entropy_sums(
 
 
 def pad_ratio_sums(job: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
-    """Sum the pad ratio over response rows where it is defined, per (layer, head).
+    """Sum the pad ratio over response rows, per (layer, head).
 
-    The pad ratio is undefined (NaN) when the causal prefix holds no pad token. Returning sums and
-    counts instead of means lets callers pool heads, layers, or jobs exactly.
+    The sum covers the rows where the pad ratio is defined. The pad ratio is
+    undefined (NaN) when the causal prefix holds no pad token. Returning sums
+    and counts instead of means lets callers pool heads, layers, or jobs
+    exactly.
 
     Args:
-        job: Joined job from ``load_capture``, not mutated. Mass jobs run ``whitespace_ratio`` on
-            ``mass`` cast to float32; summary jobs (``kind == "summary"``) read ``sum_pad_ratio``
-            and ``n_pad_ratio``.
+        job: Joined job from ``load_capture``, not mutated. Mass jobs run
+            ``whitespace_ratio`` on ``mass`` cast to float32; summary jobs
+            (``kind == "summary"``) read ``sum_pad_ratio`` and ``n_pad_ratio``.
 
     Returns:
-        Tuple ``(sums, counts)`` with shapes ``[L, H]`` float64 and ``[L, H]`` int64.
+        Tuple ``(sums, counts)`` with shapes ``[L, H]`` float64 and ``[L, H]``
+        int64.
 
     Raises:
         ValueError: As ``whitespace_ratio``, for malformed mass-job arrays.
@@ -379,8 +401,8 @@ def whitespace_ratio(
     Args:
         mass: ``[L, P, H, C]`` per-class attention mass, not mutated. Cast to
             float32 first if averaging downstream.
-        classes: ``[T]`` per-token class labels (array-like accepted). Must cover
-            ``query_start + P`` positions.
+        classes: ``[T]`` per-token class labels (array-like accepted). Must
+            cover ``query_start + P`` positions.
         query_start: Absolute index of the first query in ``mass`` (first
             completion index).
 
@@ -409,11 +431,12 @@ def whitespace_ratio(
     # surface as an opaque broadcast error instead of naming the two lengths.
     if classes.shape[0] < needed:
         raise ValueError(
-            f"classes covers {classes.shape[0]} positions but the array carries queries "
-            f"up to {needed - 1}, needing {needed}"
+            f"classes covers {classes.shape[0]} positions but the array "
+            f"carries queries up to {needed - 1}, needing {needed}"
         )
 
-    # ``cumsum[p]`` counts the pad tokens in ``classes[: p + 1]``: one cumsum for all queries.
+    # ``cumsum[p]`` counts the pad tokens in ``classes[: p + 1]``: one cumsum
+    # for all queries.
     n_pad = np.cumsum(classes == PAD_CLASS)[query_start:needed]
     baseline = n_pad / (np.arange(query_start, needed, dtype=np.float64) + 1.0)
     baseline = baseline.reshape(1, mass.shape[1], 1)

@@ -1,4 +1,7 @@
-"""Offline reader of capture uploads: rank concatenation, per-layer entropy and the pad-mass ratio."""
+"""Tests of the offline reader of capture uploads.
+
+They cover rank concatenation, per-layer entropy and the pad-mass ratio.
+"""
 
 import numpy as np
 import pytest
@@ -21,7 +24,10 @@ CLASSES = [0, 1, 1, 0, 3, 3]
 def test_whitespace_ratio_divides_the_pad_mass_by_the_uniform_baseline() -> (
     None
 ):
-    """1.0 means "exactly uniform over the causal prefix"; below 1.0 means pad avoidance."""
+    """A ratio of 1.0 means "exactly uniform over the causal prefix".
+
+    Below 1.0 means pad avoidance.
+    """
     mass = np.zeros((1, 2, 1, 4), np.float32)
     mass[0, 0, 0, 1] = 0.4  # == 2/5: classes[:5] has 2 pad tokens
     mass[0, 1, 0, 1] = 0.5  # == 1.5 x 2/6
@@ -72,7 +78,10 @@ def _stored(cap, kind, **kw) -> FakeAws:
         ("rows_answer", r"about rows_answer \(1 != 0\)"),
         (
             "kind",
-            "rank 1 of job 'q0' is a mass capture but rank 0 is a summary capture",
+            (
+                "rank 1 of job 'q0' is a mass capture but rank 0 is a summary "
+                "capture"
+            ),
         ),
         (
             "version",
@@ -181,20 +190,25 @@ def test_load_capture_joins_summary_ranks_in_rank_order(version) -> None:
 
 
 def test_the_synthetic_summary_matches_its_definition_on_known_rows() -> None:
-    """Guards the shared helper, which is the ground truth of the plugin's tests and of these."""
+    """Guards the shared helper.
+
+    It is the ground truth of the plugin's tests and of these.
+    """
     cap = synthetic_capture(1)
     s = cap["summary"]
     np.testing.assert_allclose(
         s["sum_entropy"], cap["entropy"].astype(np.float64).sum(1), rtol=1e-3
     )
-    # A window w sees a prompt key on rows i < w - 1; the global layers on all 11.
+    # A window w sees a prompt key on rows i < w - 1; the global layers on all
+    # 11.
     assert s["n_prompt_entropy"].tolist() == [
         [11] * 4,
         [4] * 4,
         [11] * 4,
         [8] * 4,
     ]
-    # Mass plus sink is 1 per row, and the class split adds up to the prompt entropy.
+    # Mass plus sink is 1 per row, and the class split adds up to the prompt
+    # entropy.
     np.testing.assert_allclose(s["sum_mass"].sum(-1) + s["sum_sink"], 11.0)
     np.testing.assert_allclose(
         s["sum_prompt_entropy_by_class"].sum(-1), s["sum_prompt_entropy"]
@@ -214,7 +228,8 @@ def test_entropy_by_layer_averages_over_positions_and_heads_skipping_nan() -> (
     None
 ):
     nan = np.nan
-    # [L=3, P=2, H=2]: all defined, half NaN (a window past the prompt), nothing defined.
+    # [L=3, P=2, H=2]: all defined, half NaN (a window past the prompt), nothing
+    # defined.
     pe = np.asarray(
         [
             [[1.0, 2.0], [3.0, 4.0]],
@@ -249,7 +264,11 @@ def test_entropy_by_layer_averages_over_positions_and_heads_skipping_nan() -> (
 def test_entropy_by_layer_gives_the_same_means_and_counts_for_both_kinds(
     n_answer,
 ) -> None:
-    """The summary of the float16 rows holds a mass capture's numbers, so the kinds agree exactly."""
+    """The kinds agree exactly.
+
+    This is because the summary of the float16 rows holds a mass capture's
+    numbers.
+    """
     classes = (
         (0,) * 4
         + (1,) * 6
@@ -283,10 +302,11 @@ def test_entropy_by_layer_gives_the_same_means_and_counts_for_both_kinds(
         )
 
 
-def test_entropy_by_layer_of_a_summary_with_no_defined_prompt_entropy_is_nan() -> (
-    None
-):
-    """query_start == 0: no prompt key anywhere, so a count of 0 and NaN, never 0/0 noise."""
+def test_entropy_by_layer_of_a_summary_with_no_defined_prompt_entropy_is_nan():
+    """query_start == 0 gives a count of 0 and NaN, never 0/0 noise.
+
+    There is no prompt key anywhere.
+    """
     s = synthetic_capture(8, layers=((0, False),))["summary"]
     undefined = {
         name: np.zeros_like(s[name])

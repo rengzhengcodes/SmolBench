@@ -34,7 +34,10 @@ INDUCTION_EXPERIMENT = "induction"
 
 
 def _induction_store() -> S3ResultsStore:
-    """Build the S3ResultsStore used to list induction seeds; no configured region applies."""
+    """Build the S3ResultsStore used to list induction seeds.
+
+    No configured region applies.
+    """
     bucket, base_prefix = resolve_results_location()
     return S3ResultsStore(
         bucket=bucket,
@@ -47,8 +50,8 @@ def _induction_store() -> S3ResultsStore:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Audit induction seed coverage against the configured model and arm grid.
 
-    Walks the configured grid so absent S3 cells are reported; backend errors propagate
-    rather than reading as zero seeds.
+    Walks the configured grid so absent S3 cells are reported; backend errors
+    propagate rather than reading as zero seeds.
 
     Returns:
         1 for an empty grid or any missing or unexpected seed, else 0.
@@ -64,7 +67,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "\n*** AUDITED NOTHING: the induction model/arm grid was empty ***"
         )
         print(
-            "An empty grid is not a pass. Check the configured induction roster."
+            "An empty grid is not a pass. "
+            "Check the configured induction roster."
         )
         return 1
 
@@ -76,13 +80,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if landed != expected:
             faults += 1
             print(
-                f"  FAULT {model} {arm}: missing seeds {sorted(expected - landed)}, "
+                f"  FAULT {model} {arm}: "
+                f"missing seeds {sorted(expected - landed)}, "
                 f"unexpected seeds {sorted(landed - expected)}"
             )
 
     if faults:
         print(
-            f"\n*** COMPLETENESS FAULTS in {faults} of {len(cells)} (model, arm) cells ***"
+            f"\n*** COMPLETENESS FAULTS in {faults} of {len(cells)} "
+            "(model, arm) cells ***"
         )
         return 1
     print(

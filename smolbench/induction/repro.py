@@ -2,24 +2,27 @@
 
     python -m smolbench.induction.repro <config.yaml> <run-name>
 
-A run's ``command`` is ``models``, ``fetch``, ``check-data`` or ``report``; ``ReproRun``
-lists the keys of each, and ``configs/iclr.yaml`` holds the runs on the released results.
+A run's ``command`` is ``models``, ``fetch``, ``check-data`` or ``report``;
+``ReproRun`` lists the keys of each, and ``configs/iclr.yaml`` holds the runs on
+the released results.
 
-``iclr.json`` (next to this file) records the protocol: the public bucket, seeds, arms,
-every model's pinned checkpoint, a SHA-256 digest of each seed's published runs, and the
-published accuracies. ``fetch`` copies an ``induction/`` results prefix (the public one,
-or the bucket a ``run_study.py`` run wrote to) into a local folder with the store's key
-layout, ``<folder>/induction/<model>/seed=<seed>/<arm>--<run stamp>.yaml``.
-``check-data`` checks a folder against the recorded digests. ``report`` scores a folder
-and prints it next to the published values.
+``iclr.json`` (next to this file) records the protocol: the public bucket,
+seeds, arms, every model's pinned checkpoint, a SHA-256 digest of each seed's
+published runs, and the published accuracies. ``fetch`` copies an ``induction/``
+results prefix (the public one, or the bucket a ``run_study.py`` run wrote to)
+into a local folder with the store's key layout,
+``<folder>/induction/<model>/seed=<seed>/<arm>--<run stamp>.yaml``.
+``check-data`` checks a folder against the recorded digests. ``report`` scores a
+folder and prints it next to the published values.
 
-A replicate's accuracy is the fraction of its marks with a truthy ``score``; a ``null``
-score (an answer that could not be graded) counts as wrong. A replicate collected more
-than once keeps its earliest surviving run, as ``S3ResultsStore.load_marks`` does.
-``report`` also scores the ablation arms in ``ABLATION_ARMS`` when a folder holds them,
-without published values; ``check-data`` covers the protocol arms only. The
-files are read as plain YAML because the released ones predate the ``server_config`` and
-``regraded_from`` fields ``marks_from_yaml`` requires.
+A replicate's accuracy is the fraction of its marks with a truthy ``score``; a
+``null`` score (an answer that could not be graded) counts as wrong. A replicate
+collected more than once keeps its earliest surviving run, as
+``S3ResultsStore.load_marks`` does. ``report`` also scores the ablation arms in
+``ABLATION_ARMS`` when a folder holds them, without published values;
+``check-data`` covers the protocol arms only. The files are read as plain YAML
+because the released ones predate the ``server_config`` and ``regraded_from``
+fields ``marks_from_yaml`` requires.
 """
 
 from __future__ import annotations
@@ -40,8 +43,8 @@ from smolbench.io.results_store import earliest_local_runs
 from smolbench.experiments.run_config import RunModel, run_from_argv
 
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
-#: Family -> models, small to large, in the paper's family order: the model order of ``iclr.json``,
-#: which ``model_stats`` follows.
+#: Family -> models, small to large, in the paper's family order: the model
+#: order of ``iclr.json``, which ``model_stats`` follows.
 FAMILIES = (
     ("Gemma 4", ("gemma-4-e2b", "gemma-4-12b", "gemma-4-31b")),
     (
@@ -63,9 +66,9 @@ DELTAS = (("intens", "extens"), ("noise_intens", "extens"))
 #: published-table script and the protocol record read.
 ABLATION_DELTAS: tuple[tuple[str, str], ...] = (("related_intens", "extens"),)
 #: Ablation arms collected after the ICLR run. They are not in ``iclr.json``, so
-#: they have no published values and no digests; they are scored and reported when a
-#: folder holds them. Must equal ``periodic.ABLATION_CONDITIONS`` (not imported, to keep
-#: this module light; a test pins the equality).
+#: they have no published values and no digests; they are scored and reported
+#: when a folder holds them. Must equal ``periodic.ABLATION_CONDITIONS`` (not
+#: imported, to keep this module light; a test pins the equality).
 ABLATION_ARMS: tuple[str, ...] = ("related_intens",)
 #: Parallel S3 requests in ``fetch``.
 FETCH_WORKERS = 32
@@ -101,8 +104,8 @@ def select_runs(
         arms: Arms to select; others (such as ``zero``) are skipped.
 
     Returns:
-        Mapping from ``(model, seed, arm)`` to the earliest run without a ``.superseded``
-        marker.
+        Mapping from ``(model, seed, arm)`` to the earliest run without a
+        ``.superseded`` marker.
 
     Raises:
         ValueError: When a ``seed=`` directory name does not end in an integer.
@@ -207,7 +210,9 @@ def cell_stats(per_seed: dict[int, float]) -> tuple[float, float]:
 
 
 def delta(mean_a: float, mean_b: float) -> float:
-    """Compute ``a - b`` in points from means rounded to three decimals as printed.
+    """Compute ``a - b`` in points from means rounded to three decimals.
+
+    The means are rounded as printed.
 
     Returns:
         ``100 * (round(mean_a, 3) - round(mean_b, 3))``.
@@ -218,10 +223,11 @@ def delta(mean_a: float, mean_b: float) -> float:
 def model_stats(
     cells: Cells, arms: Sequence[str], pairs: Sequence[tuple[str, str]]
 ) -> Iterator[tuple[str, dict[str, tuple[float, float]], dict[str, float]]]:
-    """Yield ``(model, {arm: (mean, sd)}, {"a-b": points})`` for every model in ``cells``.
+    """Yield the arm statistics and pair deltas of every model in ``cells``.
 
-    Models come in protocol order, then any others by name. An arm that a model lacks is
-    left out, and so is every pair with it.
+    Each item is ``(model, {arm: (mean, sd)}, {"a-b": points})``. Models come in
+    protocol order, then any others by name. An arm that a model lacks is left
+    out, and so is every pair with it.
     """
     found = {model for model, _ in cells}
     roster = load_protocol()["models"]
@@ -277,7 +283,9 @@ def report(data: Path) -> str:
 
 
 def s3_client(bucket: str, region: Optional[str]) -> Any:
-    """Create a boto3 S3 client, anonymous for the public bucket and signed otherwise.
+    """Create a boto3 S3 client for a bucket.
+
+    The client is anonymous for the public bucket and signed otherwise.
 
     Args:
         region: Bucket region, or ``None`` to use boto3's resolution chain.
@@ -287,15 +295,18 @@ def s3_client(bucket: str, region: Optional[str]) -> Any:
 
 
 def fetch(out: Path, bucket: str, prefix: str, client: Any) -> tuple[int, int]:
-    """Copy every object under ``<prefix>/induction/`` into ``out``, keeping the key layout.
+    """Copy every object under ``<prefix>/induction/`` into ``out``.
 
-    Files already present with the object's size are skipped, so an interrupted fetch
-    resumes.
+    The copy keeps the key layout.
+
+    Files already present with the object's size are skipped, so an interrupted
+    fetch resumes.
 
     Args:
         out: Local results folder.
-        prefix: Key root above ``induction/``, without edge slashes; empty for the public
-            bucket and for a ``SMOLBENCH_RESULTS_S3`` that names a bucket root.
+        prefix: Key root above ``induction/``, without edge slashes; empty for
+            the public bucket and for a ``SMOLBENCH_RESULTS_S3`` that names a
+            bucket root.
         client: A boto3 S3 client for ``bucket``.
 
     Returns:
@@ -328,7 +339,10 @@ class FetchRun(RunModel):
 
 
 class DataRun(RunModel):
-    """Check a results folder against the published runs, or score it next to them."""
+    """Check a results folder against the published runs, or score it.
+
+    The folder is scored next to the published runs.
+    """
 
     command: Literal["check-data", "report"]
     data: str
@@ -364,7 +378,8 @@ def cmd_fetch(a: FetchRun) -> int:
         Path(a.out), bucket, a.prefix.strip("/"), s3_client(bucket, region)
     )
     print(
-        f"fetched {got} files from s3://{bucket} to {a.out} ({skipped} already present)"
+        f"fetched {got} files from s3://{bucket} to {a.out} "
+        f"({skipped} already present)"
     )
     return 0
 

@@ -1,4 +1,6 @@
-"""Classify a dead child's exit and bound its relaunches, for every supervised run.
+"""Classify a dead child's exit and bound its relaunches.
+
+This is for every supervised run.
 
 No import here reads the environment or touches AWS.
 """
@@ -26,8 +28,8 @@ RECLAIM_RE = re.compile(
 def classify_exit(log_tail: str, instance_present: bool) -> str:
     """Return "reclaim" (a spot reclaim) or "crash" for a lane's non-zero exit.
 
-    Treats an absent instance or a reclaim marker as reclaim; otherwise crash, avoiding abandoned
-    interruptions or money-burning crash retries.
+    Treats an absent instance or a reclaim marker as reclaim; otherwise crash,
+    avoiding abandoned interruptions or money-burning crash retries.
 
     Args:
         log_tail: Recent child-process log output.
@@ -61,7 +63,8 @@ class Decision:
     """Supervisor action for one non-zero exit.
 
     Attributes:
-        delay_seconds: Seconds to wait before relaunch (0.0 relaunches at once), or None to halt.
+        delay_seconds: Seconds to wait before relaunch (0.0 relaunches at
+            once), or None to halt.
         reason: Explanation without a supervisor prefix.
     """
 
@@ -74,11 +77,13 @@ def count_and_decide(
 ) -> Decision:
     """Classify a dead child's exit, bump the matching counter, and decide.
 
-    Increments before deciding so caps use the post-increment count. Reclaims back off 60, 120,
-    240, 480, 960, then 1800 seconds; crashes relaunch at once because waiting cannot fix them.
+    Increments before deciding so caps use the post-increment count. Reclaims
+    back off 60, 120, 240, 480, 960, then 1800 seconds; crashes relaunch at
+    once because waiting cannot fix them.
 
     Args:
-        counters: Object with `crash_relaunches` and `reclaim_relaunches` attributes.
+        counters: Object with `crash_relaunches` and `reclaim_relaunches`
+            attributes.
         log_tail: Recent child-process log output.
         instance_present: Whether the lane's EC2 instance remains present.
         rc: Child-process exit status, used only in the reason.
@@ -104,5 +109,6 @@ def count_and_decide(
         wait = f" in {delay:.0f}s"
     return Decision(
         delay,
-        f"exited rc={rc}, classified {verdict.upper()} -- relaunch {attempt}/{cap}{wait}.",
+        f"exited rc={rc}, classified {verdict.upper()} -- "
+        f"relaunch {attempt}/{cap}{wait}.",
     )

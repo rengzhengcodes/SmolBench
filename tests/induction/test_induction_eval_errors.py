@@ -1,4 +1,7 @@
-"""The noise-length cell of ``induction_eval.ipynb`` on arms of unequal length."""
+"""The noise-length cell on arms of unequal length.
+
+The cell is the one of ``induction_eval.ipynb``.
+"""
 
 import json
 import runpy

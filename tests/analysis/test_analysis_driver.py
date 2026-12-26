@@ -1,4 +1,8 @@
-"""The analysis driver: script order, the ``with_sim`` gate, and loading the scripts by path."""
+"""Tests of the analysis driver.
+
+They cover script order, the ``with_sim`` gate, and loading the scripts by
+path.
+"""
 
 import os
 import subprocess
@@ -47,7 +51,10 @@ def test_the_simulation_runs_only_when_the_run_file_asks(monkeypatch, tmp_path):
     ids=lambda p: p.stem,
 )
 def test_analysis_scripts_import_by_path(path):
-    """With only the repository root on ``PYTHONPATH``: siblings must resolve from the script's own folder."""
+    """Siblings must resolve from the script's own folder.
+
+    This is with only the repository root on ``PYTHONPATH``.
+    """
     result = subprocess.run(
         [
             sys.executable,

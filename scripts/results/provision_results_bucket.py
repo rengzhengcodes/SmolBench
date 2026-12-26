@@ -1,12 +1,14 @@
 """Provision the S3-backed replicate results bucket with ADMIN credentials.
 
-Creates the configured bucket, blocks public access, enables versioning so deletes are
-recoverable, and attaches the operator policy. Every step is idempotent and nothing runs
-at import time. Denied calls exit 1 because operator keys are EC2-only. The bucket
-starts empty; write to it through ``S3ResultsStore``.
+Creates the configured bucket, blocks public access, enables versioning so
+deletes are recoverable, and attaches the operator policy. Every step is
+idempotent and nothing runs at import time. Denied calls exit 1 because operator
+keys are EC2-only. The bucket starts empty; write to it through
+``S3ResultsStore``.
 
-A run file with ``bucket`` and ``policy_name`` provisions another private bucket of the same
-shape. The policy is reused by name, so a new bucket needs its own policy name.
+A run file with ``bucket`` and ``policy_name`` provisions another private bucket
+of the same shape. The policy is reused by name, so a new bucket needs its own
+policy name.
 
 Examples:
     .venv/bin/python scripts/results/provision_results_bucket.py
@@ -31,11 +33,15 @@ GROUP_NAME = "smolbench-ec2-operators"
 
 
 class BucketRun(RunModel):
-    """The bucket and policy to provision; the defaults are the replicate results bucket."""
+    """The bucket and policy to provision.
+
+    The defaults are the replicate results bucket.
+    """
 
     #: Resolved at call time so provisioning matches the store destination.
     bucket: str = Field(default_factory=lambda: resolve_results_location()[0])
-    #: Managed read/write policy to create or reuse; required with another ``bucket``.
+    #: Managed read/write policy to create or reuse; required with another
+    #: ``bucket``.
     policy_name: str = POLICY_NAME
 
     @model_validator(mode="after")
@@ -45,8 +51,9 @@ class BucketRun(RunModel):
             results_bucket := resolve_results_location()[0]
         ):
             raise ValueError(
-                f"bucket {self.bucket} needs its own policy_name: {POLICY_NAME} "
-                f"grants access to {results_bucket} and would be reused unchanged"
+                f"bucket {self.bucket} needs its own policy_name: "
+                f"{POLICY_NAME} grants access to {results_bucket} "
+                "and would be reused unchanged"
             )
         return self
 
@@ -66,7 +73,8 @@ def main(argv: list[str] | None = None) -> int:
             "The credentials in use are expired, or deliberately scoped-out: "
             f"the {GROUP_NAME!r} operator key used for day-to-day eval runs is "
             "EC2-only and cannot manage S3 or IAM. This script requires ADMIN "
-            "credentials -- authenticate with an admin-scoped profile and re-run."
+            "credentials -- authenticate with an admin-scoped profile "
+            "and re-run."
         )
         return 1
 

@@ -47,7 +47,10 @@ class ReplicateHarness:
         return resolve_store(self.results_dir, self.prefix)
 
     def _outstanding(self, model: str, seed: int) -> Iterator[str]:
-        """Yield `seed`'s information types still to run; a forced seed yields all."""
+        """Yield `seed`'s information types still to run.
+
+        A forced seed yields all.
+        """
         forced = seed in (self.force_seeds or ())
         tag: str = self.archetype_tags[model]
         for info in self.info_types:
@@ -85,7 +88,8 @@ class ReplicateHarness:
         Args:
             extra_args: Extra arguments forwarded to ``evaluate()``.
             max_parallel: Maximum parallel requests forwarded to ``evaluate()``.
-            request_timeout: Per-request read timeout forwarded to ``evaluate()``.
+            request_timeout: Per-request read timeout forwarded to
+                ``evaluate()``.
             server_config: Server configuration persisted with each replicate.
         """
         tag: str = self.archetype_tags[model]
@@ -103,9 +107,10 @@ class ReplicateHarness:
                         tag=tag, info=info, seed=seed, model=model
                     )
                     if isinstance(self.store, S3ResultsStore):
-                        # S3 runs are immutable and ``exists`` is marker-blind, so
-                        # retiring before a failed recollect would strand the seed:
-                        # the survivors retire only after their replacement lands.
+                        # S3 runs are immutable and ``exists`` is
+                        # marker-blind, so retiring before a failed recollect
+                        # would strand the seed: the survivors retire only after
+                        # their replacement lands.
                         retiring[info] = self.store.list_runs(addr)
                     else:
                         # Local ``exists`` is file-based, so a failed recollect
@@ -129,7 +134,8 @@ class ReplicateHarness:
                 marks = Marks(
                     model=model,
                     marks=tuple(pooled.marks[start : start + n]),
-                    # Copy so later caller mutations cannot alter stored provenance.
+                    # Copy so later caller mutations cannot alter stored
+                    # provenance.
                     server_config=(
                         dict(server_config) if server_config else None
                     ),

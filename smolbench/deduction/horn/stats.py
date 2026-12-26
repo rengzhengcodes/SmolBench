@@ -2,8 +2,9 @@
 
 Rows are the JSONL records that ``sweep.py`` and ``bedrock_sweep.py`` in this
 folder write (fields ``model``, ``spec_key``, ``rung``, ``arm``, ``seed``,
-``rep``, ``verdict``). The unit of analysis is the theory seed: a seed's pass rate in an
-arm is the mean over its replicates, and two arms are compared on the seeds they share.
+``rep``, ``verdict``). The unit of analysis is the theory seed: a seed's pass
+rate in an arm is the mean over its replicates, and two arms are compared on the
+seeds they share.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ Cells = dict[tuple[str, str], dict[str, dict[int, list[bool]]]]
 #: (a, b) -> contrast "a-b", all relative to the low-density arm.
 DELTAS = (("lem", "both"), ("pad", "both"), ("disc", "both"))
 
-#: Resume key of a row: the model, then ``Cell.key`` of the sweep script; the order matters.
+#: Resume key of a row: the model, then ``Cell.key`` of the sweep script; the
+#: order matters.
 KEY_FIELDS = ("model", "rung", "arm", "seed", "rep")
 
 N_BOOT = 5000
@@ -31,7 +33,7 @@ N_SIGN_FLIP = 20000
 
 
 def model_key(row: dict) -> str:
-    """Return the roster key when present in row, otherwise the served model name."""
+    """Return the roster key when in row, otherwise the served model name."""
     return row.get("spec_key") or row["model"]
 
 
@@ -52,7 +54,10 @@ def row_lines(text: str) -> list[str]:
 def parse_rows(
     lines: Iterable[str], dropped: collections.Counter | None = None
 ) -> Iterator[dict]:
-    """Yield the rows in `lines`, leaving out blank and torn ones; count torn ones."""
+    """Yield the rows in `lines`, leaving out blank and torn ones.
+
+    Count torn ones.
+    """
     for line in lines:
         if line.strip():
             try:
@@ -65,11 +70,13 @@ def parse_rows(
 def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
     """Group rows by model and rung, one row per (model, rung, arm, seed, rep).
 
-    Exception rows are infrastructure failures and are dropped. When a cell appears more
-    than once (a resumed run or back-fill file), the first row read wins.
+    Exception rows are infrastructure failures and are dropped. When a cell
+    appears more than once (a resumed run or back-fill file), the first row read
+    wins.
 
     Returns:
-        A pair (cells, dropped) mapping cells and counts of dropped rows by reason.
+        A pair (cells, dropped) mapping cells and counts of dropped rows by
+        reason.
     """
     seen: set[tuple] = set()
     dropped: collections.Counter = collections.Counter()
@@ -80,7 +87,8 @@ def load_rows(paths: list[Path]) -> tuple[Cells, dict[str, int]]:
             if r.get("verdict") == "exception":
                 dropped["exception"] += 1
                 continue
-            # Not ``row_key``: merges a model's ids by spec_key and requires integer seeds.
+            # Not ``row_key``: merges a model's ids by spec_key and requires
+            # integer seeds.
             key = (
                 model_key(r),
                 r["rung"],
@@ -110,9 +118,10 @@ def contrast(
     """Compute the seed-paired difference a - b in percentage points.
 
     Returns:
-        A tuple (mean, lo, hi, p, n_seeds) with the mean difference, a 95% percentile
-        bootstrap CI over seeds, a two-sided sign-flip permutation p-value (exact up to
-        16 seeds, else Monte Carlo), and the number of shared seeds.
+        A tuple (mean, lo, hi, p, n_seeds) with the mean difference, a 95%
+        percentile bootstrap CI over seeds, a two-sided sign-flip permutation
+        p-value (exact up to 16 seeds, else Monte Carlo), and the number of
+        shared seeds.
     """
     seeds = sorted(set(a) & set(b))
     d = [100 * (sum(a[s]) / len(a[s]) - sum(b[s]) / len(b[s])) for s in seeds]
@@ -149,5 +158,5 @@ def format_p(p: float, n_seeds: int) -> str:
 
 
 def arm_order(arm: str) -> int:
-    """Return the sort key placing standard arms in order and anything else last."""
+    """Return the sort key placing standard arms in order and others last."""
     return ARMS.index(arm) if arm in ARMS else len(ARMS)

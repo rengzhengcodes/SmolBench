@@ -1,8 +1,10 @@
-"""The S3 log of replicate results: its key layout, listing, and text in and bytes out.
+"""The S3 log of replicate results.
 
-A run is ``<base_prefix>/<experiment>/<model>/seed=<seed>/<arm>--<stamp>.yaml`` and is never
-replaced or deleted; a sibling ``.superseded`` marker retires it. What the text holds is the
-caller's business.
+It covers its key layout, listing, and text in and bytes out.
+
+A run is ``<base_prefix>/<experiment>/<model>/seed=<seed>/<arm>--<stamp>.yaml``
+and is never replaced or deleted; a sibling ``.superseded`` marker retires it.
+What the text holds is the caller's business.
 """
 
 from dataclasses import dataclass
@@ -12,7 +14,10 @@ from smolbench.storage import s3
 
 
 def parse_seed_dir(name: str) -> Optional[int]:
-    """Return the seed of a ``seed=<integer>`` folder name, or ``None`` for another name."""
+    """Return the seed of a ``seed=<integer>`` folder name.
+
+    Return ``None`` for another name.
+    """
     prefix, sep, seed = name.partition("=")
     try:
         return int(seed) if (prefix, sep) == ("seed", "=") else None
@@ -20,7 +25,8 @@ def parse_seed_dir(name: str) -> Optional[int]:
         return None
 
 
-#: One replicate's runs ``{stamp: S3 (key, etag) or local path}`` and its marker stamps.
+#: One replicate's runs ``{stamp: S3 (key, etag) or local path}`` and its marker
+# stamps.
 Cell = tuple[dict[str, Any], set[str]]
 #: Every replicate of one model, by ``(seed, arm)``.
 Cells = dict[tuple[int, str], Cell]
@@ -29,9 +35,10 @@ Cells = dict[tuple[int, str], Cell]
 def file_run(cells: Cells, seed: int, filename: str, run: Any) -> None:
     """Add one file of a seed folder to `cells`, by the one shared naming rule.
 
-    A run is ``<arm>--<stamp>.yaml`` and its marker ``<arm>--<stamp>.superseded``, both parts
-    non-empty; any other name is ignored. The last ``"--"`` ends the arm, because an arm may
-    hold one and a stamp never does.
+    A run is ``<arm>--<stamp>.yaml`` and its marker
+    ``<arm>--<stamp>.superseded``, both parts non-empty; any other name is
+    ignored. The last ``"--"`` ends the arm, because an arm may hold one and a
+    stamp never does.
     """
     stem, _, kind = filename.rpartition(".")
     arm, _, stamp = stem.rpartition("--")
@@ -88,18 +95,23 @@ class S3RunLog:
         return f"{self.log_prefix}/{model}/seed={seed}/{info}--"
 
     def client(self) -> Any:
-        """Return an uncached S3 client so rotated credentials apply immediately."""
+        """Return an uncached S3 client.
+
+        It is uncached so rotated credentials apply immediately.
+        """
         return s3.fresh_client("s3", self.region)
 
     def scan(self, model: Optional[str]) -> Cells:
-        """List one model's log in a single traversal, the only reader of its key layout.
+        """List one model's log in a single traversal.
 
-        Selection happens after the traversal, so every marker shares the runs' snapshot. S3
-        listings are untrusted: keys other than ``seed=<int>/`` plus a name that
-        ``file_run`` accepts are skipped.
+        This is the only reader of its key layout. Selection happens after the
+        traversal, so every marker shares the runs' snapshot. S3 listings are
+        untrusted: keys other than ``seed=<int>/`` plus a name that ``file_run``
+        accepts are skipped.
 
         Returns:
-            ``{(seed, info): (runs, marker_stamps)}``; a stray marker gives empty ``runs``.
+            ``{(seed, info): (runs, marker_stamps)}``; a stray marker gives
+                empty ``runs``.
         """
         model_prefix = f"{self.log_prefix}/{model}/"
         paginator = self.client().get_paginator("list_objects_v2")
@@ -116,12 +128,16 @@ class S3RunLog:
     def cell(self, model: Optional[str], seed: int, info: str) -> Cell:
         """Return one replicate's runs and markers.
 
-        Lists the whole model, because a narrower prefix misses a ``seed=07`` folder.
+        Lists the whole model, because a narrower prefix misses a ``seed=07``
+        folder.
         """
         return self.scan(model).get((seed, info), ({}, set()))
 
     def read(self, key: str, client: Any = None) -> bytes:
-        """Return the bytes of one object, through ``client`` when the caller shares one."""
+        """Return the bytes of one object.
+
+        The read goes through ``client`` when the caller shares one.
+        """
         client = self.client() if client is None else client
         return client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
@@ -142,7 +158,10 @@ class S3RunLog:
     def write_marker(
         self, model: str, seed: int, info: str, stamp: str, text: str
     ) -> str:
-        """Log the sibling marker that retires run ``stamp`` and return its key."""
+        """Log the sibling marker that retires run ``stamp``.
+
+        Return its key.
+        """
         return self._write(
             f"{self.info_prefix(model, seed, info)}{stamp}.superseded", text
         )

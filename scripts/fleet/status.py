@@ -1,9 +1,11 @@
-"""Print the live EC2 instances of the fleet that ``run_fleet.py`` launches; changes nothing.
+"""Print the live EC2 instances of the fleet that ``run_fleet.py`` launches.
+
+Changes nothing.
 
     scripts/fleet/status.py [<config.yaml> <run-name>]
 
-The listing takes no parameters: ``[fleet]`` in ``study_config.toml`` sets its regions and tag
-prefix. ``configs/status.yaml`` holds the one possible run.
+The listing takes no parameters: ``[fleet]`` in ``study_config.toml`` sets its
+regions and tag prefix. ``configs/status.yaml`` holds the one possible run.
 """
 
 from collections.abc import Sequence

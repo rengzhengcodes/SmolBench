@@ -1,11 +1,13 @@
 """Write every Horn table and figure from the released results folder.
 
-    python notebooks/deduction/analysis/make_figures.py notebooks/deduction/analysis/configs/iclr.yaml figures
+    python notebooks/deduction/analysis/make_figures.py \\
+        notebooks/deduction/analysis/configs/iclr.yaml figures
 
-Checks the folder against its ``MANIFEST.json``, then runs ``horn_results.py`` (tables,
-summary, ladder figures), ``horn_routes.py`` (proof routes) and
-``horn_reasoning_figure.py`` (reasoning length) under each scoring mode. Outputs go to
-``<out>/iclr/`` (as submitted) and ``<out>/default/``. ``FiguresRun`` lists the keys of a run.
+Checks the folder against its ``MANIFEST.json``, then runs ``horn_results.py``
+(tables, summary, ladder figures), ``horn_routes.py`` (proof routes) and
+``horn_reasoning_figure.py`` (reasoning length) under each scoring mode. Outputs
+go to ``<out>/iclr/`` (as submitted) and ``<out>/default/``. ``FiguresRun``
+lists the keys of a run.
 """
 
 from __future__ import annotations

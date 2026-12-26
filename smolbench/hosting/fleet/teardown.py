@@ -1,8 +1,9 @@
 """Terminate the EC2 fleet's instances.
 
-Deleting local state cannot stop billing because `lifecycle.py` recovers boxes from their
-`smolbench:experiment` tags; only termination reclaims them. Re-checks each AWS tag before
-termination because callers do not control those values.
+Deleting local state cannot stop billing because `lifecycle.py` recovers boxes
+from their `smolbench:experiment` tags; only termination reclaims them.
+Re-checks each AWS tag before termination because callers do not control those
+values.
 """
 
 from __future__ import annotations

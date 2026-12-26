@@ -1,28 +1,33 @@
-"""Generate results tables and ladder figures for the Horn-rule deduction benchmark.
+"""Generate results tables and ladder figures for the Horn-rule benchmark.
 
-Reads ``<data>/horn/rows/<model>.jsonl`` (one file per model with the 1,200 cells
-behind the paper table) and writes under ``<out>/<scoring>/``:
-    horn_table.tex: Paper table with one row per model in ladder order, pass rates for
-        ``lem``, ``pad``, and ``both``, and the two seed-paired deltas against ``both``
-        as plain point values.
-    horn_table_full.tex: Same table grouped by family, with ``m``, ``n``, the ``disc``
-        arm, and its delta.
-    horn_table.md: Full markdown table with ``n`` per arm, followed by the per-arm
-        diagnostics table.
+The benchmark is a deduction benchmark.
+
+Reads ``<data>/horn/rows/<model>.jsonl`` (one file per model with the 1,200
+cells behind the paper table) and writes under ``<out>/<scoring>/``:
+    horn_table.tex: Paper table with one row per model in ladder order, pass
+        rates for ``lem``, ``pad``, and ``both``, and the two seed-paired deltas
+        against ``both`` as plain point values.
+    horn_table_full.tex: Same table grouped by family, with ``m``, ``n``, the
+        ``disc`` arm, and its delta.
+    horn_table.md: Full markdown table with ``n`` per arm, followed by the
+        per-arm diagnostics table.
     horn_summary.json: All table values for downstream scripts.
-    horn_diagnostics.md: Verdict counts, output-cap hits, and mean tokens per arm.
+    horn_diagnostics.md: Verdict counts, output-cap hits, and mean tokens per
+        arm.
     horn_ladder_arms.{pdf,png}: Arm pass rates per family ladder.
-    horn_ladder_deltas.{pdf,png}: The three deltas per family ladder with CI bands.
+    horn_ladder_deltas.{pdf,png}: The three deltas per family ladder with CI
+        bands.
 
-Statistics: The unit is the cell mean over replicates (pass@1), paired by theory seed.
-A pass rate is the mean over seeds of per-seed pass@1; its ``±`` is the half-width of a
-95% percentile bootstrap CI over seeds (in ``horn_table.tex``, the sd over seeds).
-A delta is the mean seed-paired difference in points with a 95% bootstrap CI and a
-sign-flip permutation p-value (``smolbench.deduction.horn.stats.contrast``).
+Statistics: The unit is the cell mean over replicates (pass@1), paired by theory
+seed. A pass rate is the mean over seeds of per-seed pass@1; its ``±`` is the
+half-width of a 95% percentile bootstrap CI over seeds (in ``horn_table.tex``,
+the sd over seeds). A delta is the mean seed-paired difference in points with a
+95% bootstrap CI and a sign-flip permutation p-value
+(``smolbench.deduction.horn.stats.contrast``).
 
 Scoring: Each row holds its verdict under both scoring modes
-(``smolbench.deduction.horn.extract``): ``scoring: iclr`` uses the verdicts from the
-ICLR 2027 submission, and ``scoring: default`` uses the default extractor.
+(``smolbench.deduction.horn.extract``): ``scoring: iclr`` uses the verdicts from
+the ICLR 2027 submission, and ``scoring: default`` uses the default extractor.
 
 ``make_figures.py`` calls ``run`` once per scoring mode.
 """
@@ -45,11 +50,12 @@ from smolbench.deduction.horn.stats import DELTAS, contrast
 from smolbench.induction.repro import FAMILIES, load_protocol
 
 OUT = Path(__file__).resolve().parents[1] / "results"
-#: A token the Bedrock DeepSeek-V3.1 endpoint inserts into atoms (``bakal(极)``). Rows
-#: that contain it are scored as written and counted in the notes.
+#: A token the Bedrock DeepSeek-V3.1 endpoint inserts into atoms (``bakal(极)``).
+#: Rows that contain it are scored as written and counted in the notes.
 CORRUPT_TOKEN = "极"
 
-#: The paper table (``horn_table.tex``): three arms, two deltas, full model names, no m or n.
+#: The paper table (``horn_table.tex``): three arms, two deltas, full model
+#: names, no m or n.
 PAPER_ARMS = ("lem", "pad", "both")
 PAPER_DELTAS = (("lem", "both"), ("pad", "both"))
 ARM_NAME = {
@@ -91,14 +97,16 @@ N_FULL = 1200
 CELLS_PER_ARM = 300
 N_BOOT = 5000
 ALPHA = 0.05
-#: Data checks that compare arms or judge the calibration wait for this many cells per model:
-#: rows from a running box arrive in completion order, so early pass rates are biased.
+#: Data checks that compare arms or judge the calibration wait for this many
+#: cells per model: rows from a running box arrive in completion order, so early
+#: pass rates are biased.
 MIN_CHECK_CELLS = 300
-#: A point or delta with fewer seeds than this is left off the figures (still in the table).
+#: A point or delta with fewer seeds than this is left off the figures (still in
+#: the table).
 MIN_PLOT_SEEDS = 10
 
 
-# ----------------------------------------------------------------------------- loading
+# ---------------------------------------------------------------------- loading
 
 
 def rung_m(rung: str) -> int:
@@ -132,7 +140,8 @@ def load_data(
     A repeated ``(arm, seed, rep)`` keeps its first position and last row.
 
     Args:
-        scoring: Verdict mode to extract (``"default"`` overlays ``scoring_default``).
+        scoring: Verdict mode to extract (``"default"`` overlays
+            ``scoring_default``).
 
     Returns:
         Mapping ``model -> ModelRows`` in ``MODELS`` order, and the load notes.
@@ -175,7 +184,8 @@ def load_data(
         models[model] = ModelRows(levels.pop(), bool(n_missing), arms)
         if n_missing:
             anomalies.append(
-                f"{model}: {n_missing} missing cells counted as failures (flag d)"
+                f"{model}: {n_missing} missing cells counted as failures "
+                "(flag d)"
             )
     n_cells = sum(len(v) for mr in models.values() for v in mr.arms.values())
     anomalies.append(
@@ -184,8 +194,9 @@ def load_data(
     for model in sorted({mdl for mdl, _ in corrupt}):
         per_arm = {arm: corrupt[(model, arm)] for arm in ARMS}
         anomalies.append(
-            f"{model}: {sum(per_arm.values())} rows contain the stray token {CORRUPT_TOKEN!r} "
-            f"(provider output corruption; still scored) {per_arm}"
+            f"{model}: {sum(per_arm.values())} rows contain the stray token "
+            f"{CORRUPT_TOKEN!r} (provider output corruption; still scored) "
+            f"{per_arm}"
         )
     return models, anomalies
 
@@ -193,7 +204,10 @@ def load_data(
 def cells(
     model: str, arms: dict[str, list[dict]]
 ) -> dict[str, dict[int, list[bool]]]:
-    """Reshape rows to ``arm -> seed -> [pass per replicate]`` for ``stats.contrast``."""
+    """Reshape rows to ``arm -> seed -> [pass per replicate]``.
+
+    The shape is for ``stats.contrast``.
+    """
     out: dict[str, dict[int, list[bool]]] = {
         a: collections.defaultdict(list) for a in ARMS
     }
@@ -206,13 +220,16 @@ def cells(
     return out
 
 
-# --------------------------------------------------------------------------- statistics
+# ------------------------------------------------------------------- statistics
 
 
 def mean_ci(
     x: np.ndarray, rng: np.random.Generator
 ) -> tuple[float, float, float] | tuple[None, None, None]:
-    """Return the mean of ``x`` and its 95% percentile-bootstrap CI, or three ``None`` when ``x`` is empty."""
+    """Return the mean of ``x`` and its 95% percentile-bootstrap CI.
+
+    Return three ``None`` when ``x`` is empty.
+    """
     if x.size == 0:
         return None, None, None
     if (
@@ -268,7 +285,10 @@ def holm(pvals: dict[str, float]) -> set[str]:
 
 
 def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
-    """Return per-model chain length, arm statistics, paired deltas, and flags."""
+    """Return per-model chain length, arm statistics, deltas, and flags.
+
+    The deltas are paired.
+    """
     rng_np = np.random.default_rng(0)
     rng_py = random.Random(0)
     fields = ("mean", "lo", "hi", "p", "n_seeds")
@@ -299,7 +319,7 @@ def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
     return out
 
 
-# ------------------------------------------------------------------------- diagnostics
+# ------------------------------------------------------------------ diagnostics
 
 VERDICTS = (
     "success",
@@ -313,7 +333,10 @@ VERDICTS = (
 
 
 def diagnostics(models: dict[str, ModelRows]) -> dict[str, dict[str, dict]]:
-    """Return per-model and per-arm verdict counts, cap hits, and mean token counts."""
+    """Return verdict counts, cap hits, and mean token counts.
+
+    Each is given per model and per arm.
+    """
 
     def stats(rows: list[dict]) -> dict:
         counts = collections.Counter(r.get("verdict") for r in rows)
@@ -361,14 +384,16 @@ def diagnostics_markdown(diag: dict[str, dict[str, dict]]) -> str:
             toks = ["—" if d[k] is None else f"{d[k]:,.0f}" for k in means]
             rows.append([model, arm, *(str(d[k]) for k in counts), *toks])
     note = (
-        "\n`length` = verdict length (output cap hit before an answer). Cells whose finish_reason is "
-        "length but that still parsed an answer keep their checker verdict. `missing` = cell never written by a run "
-        "that stopped just short of 1200, counted as a failure. Token means are over the arm's cells.\n"
+        "\n`length` = verdict length (output cap hit before an answer). "
+        "Cells whose finish_reason is length but that still parsed an answer "
+        "keep their checker verdict. `missing` = cell never written by a run "
+        "that stopped just short of 1200, counted as a failure. Token means "
+        "are over the arm's cells.\n"
     )
     return tables.md_table(heads, rows) + note
 
 
-# ------------------------------------------------------------------------------ tables
+# ----------------------------------------------------------------------- tables
 
 
 def flags(s: dict) -> str:
@@ -385,7 +410,10 @@ def flags(s: dict) -> str:
 
 
 def paper_table(summary: dict[str, dict]) -> str:
-    """Return ``horn_table.tex``: ``PAPER_ARMS`` with sd and ``PAPER_DELTAS`` as plain point values."""
+    """Return ``horn_table.tex``: ``PAPER_ARMS`` and ``PAPER_DELTAS``.
+
+    The arms are with sd and the deltas are plain point values.
+    """
     arms = {a: ARM_NAME[a] for a in PAPER_ARMS}
     deltas = {d: DELTA_NAME[d] for d in PAPER_DELTAS}
     return tables.pass_rate_table(
@@ -394,7 +422,10 @@ def paper_table(summary: dict[str, dict]) -> str:
 
 
 def full_table(summary: dict[str, dict]) -> str:
-    """Return ``horn_table_full.tex``: family groups, every arm and delta, significance marks and CIs."""
+    """Return ``horn_table_full.tex``: family groups, every arm and delta.
+
+    The table also has significance marks and CIs.
+    """
     return tables.pass_rate_table(
         summary,
         FAMILIES,
@@ -430,7 +461,10 @@ def markdown_table(summary: dict[str, dict]) -> str:
                 if st["mean"] is None:
                     row.append("—")
                     continue
-                cell = f"{st["mean"]:.3f} ± {tables.half_width(st, "ci"):.3f} ({st["n"]})"
+                cell = (
+                    f"{st["mean"]:.3f} ± "
+                    f"{tables.half_width(st, "ci"):.3f} ({st["n"]})"
+                )
                 if arm == best:
                     cell = f"**{cell}**"
                 elif arm == worst:
@@ -447,17 +481,19 @@ def markdown_table(summary: dict[str, dict]) -> str:
                 )
             rows.append(row)
     note = (
-        "\nPass rate = mean over theory seeds of per-seed pass@1 (3 replicates); ± = 95% CI half-width "
-        "over seeds. Bold = best arm, italic = worst arm in the row. Deltas in points, "
-        "seed-paired, with 95% bootstrap CI; * p<0.05, ** p<0.01, *** p<0.001 (sign-flip), "
+        "\nPass rate = mean over theory seeds of per-seed pass@1 "
+        "(3 replicates); ± = 95% CI half-width over seeds. Bold = best arm, "
+        "italic = worst arm in the row. Deltas in points, seed-paired, with "
+        "95% bootstrap CI; * p<0.05, ** p<0.01, *** p<0.001 (sign-flip), "
         "† survives Holm across models in that column. Flags: a = incomplete "
-        f"(n < {N_FULL} cells), b = m set by hand, c = below floor (lem < 60% at m=1 on "
-        "calibration seeds), d = a few missing cells counted as failures.\n"
+        f"(n < {N_FULL} cells), b = m set by hand, c = below floor "
+        "(lem < 60% at m=1 on calibration seeds), d = a few missing cells "
+        "counted as failures.\n"
     )
     return tables.md_table(heads, rows) + note
 
 
-# ----------------------------------------------------------------------------- figures
+# ---------------------------------------------------------------------- figures
 
 
 def _panels(
@@ -496,7 +532,10 @@ def ladder_figures(summary: dict[str, dict], out: Path) -> list[Path]:
         bands=False,
         legend_title="arm",
         ylabel="pass@1",
-        title="Horn bench: pass rate per arm along each family ladder (95% CI over seeds)",
+        title=(
+            "Horn bench: pass rate per arm along each family ladder "
+            "(95% CI over seeds)"
+        ),
     ) + ladder_figure(
         _panels(
             summary, "deltas", {f"{a}-{b}": f"{a} − {b}" for a, b in DELTAS}
@@ -506,11 +545,14 @@ def ladder_figures(summary: dict[str, dict], out: Path) -> list[Path]:
         bands=True,
         legend_title="contrast",
         ylabel="Δ pass@1 (points) vs both",
-        title="Horn bench: arm minus both along each family ladder (band = seed-paired 95% CI)",
+        title=(
+            "Horn bench: arm minus both along each family ladder "
+            "(band = seed-paired 95% CI)"
+        ),
     )
 
 
-# -------------------------------------------------------------------------------- main
+# ------------------------------------------------------------------------- main
 
 
 def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
@@ -524,7 +566,8 @@ def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
                 )
         if s["n"] < MIN_CHECK_CELLS:
             anomalies.append(
-                f"{model}: n={s["n"]} < {MIN_CHECK_CELLS}, early rows only; arm checks skipped"
+                f"{model}: n={s["n"]} < {MIN_CHECK_CELLS}, "
+                "early rows only; arm checks skipped"
             )
             continue
         if max(ns.values()) - min(ns.values()) > 30:

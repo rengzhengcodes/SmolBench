@@ -35,7 +35,8 @@ class ToF(QnA):
     def __post_init__(self) -> None:
         if not isinstance(self.answer, bool):
             raise ValueError(
-                f"self.answer = {self.answer} of type {type(self.answer)} not bool"
+                f"self.answer = {self.answer} of type {type(self.answer)} "
+                "not bool"
             )
 
     @staticmethod

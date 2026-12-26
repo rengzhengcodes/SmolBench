@@ -23,7 +23,8 @@ SYSTEM = (
 )
 USER_PROMPT = (
     "You are a precise integer counter.\n\n"
-    "Task: answer the question below with a single integer and nothing else.\n\n"
+    "Task: answer the question below with a single integer and nothing "
+    "else.\n\n"
     "Context:\nEvery 2 positions write 'foo'.\n\n"
     "Question:\nHow many of the positions 1 through 2520 include 'foo'?"
 )
@@ -37,7 +38,8 @@ def _render(messages, **kwargs):
 
 @pytest.mark.parametrize(
     "kwargs,mode",
-    # The unset row is load-bearing: vLLM's deepseek_v4 parser defaults thinking=True.
+    # The unset row is load-bearing: vLLM's deepseek_v4 parser defaults
+    # thinking=True.
     [
         ({"thinking": True}, "thinking"),
         ({}, "thinking"),

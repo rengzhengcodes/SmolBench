@@ -1,6 +1,7 @@
-"""Name the induction study's driver and fleet log folder for the lane and shard fleets.
+"""Name the induction study's driver and fleet log folder.
 
-Kept apart from `lane_env` because `run_shards.py` must not load its dotenv file.
+Both are for the lane and shard fleets. Kept apart from `lane_env` because
+`run_shards.py` must not load its dotenv file.
 """
 
 from __future__ import annotations

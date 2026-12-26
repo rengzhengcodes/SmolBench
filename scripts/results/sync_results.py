@@ -1,10 +1,12 @@
-"""Sync one results directory down from the S3 log that ``SMOLBENCH_RESULTS_S3`` names.
+"""Sync one results directory down from the S3 log.
 
-``ReplicateHarness.sync_down()`` is the primary path; this is the way outside a notebook.
-One-way and destructive, as ``results_store.sync_down`` says.
+``SMOLBENCH_RESULTS_S3`` names the S3 log.
+``ReplicateHarness.sync_down()`` is the primary path; this is the way outside a
+notebook. One-way and destructive, as ``results_store.sync_down`` says.
     scripts/results/sync_results.py <config.yaml> <run-name>
 
-``SyncRun`` lists the keys of a run, and ``configs/sync_results.yaml`` holds an example.
+``SyncRun`` lists the keys of a run, and ``configs/sync_results.yaml`` holds an
+example.
 """
 
 from collections.abc import Sequence
@@ -17,7 +19,8 @@ from smolbench.io.results_store import resolve_store, sync_down
 class SyncRun(RunModel):
     """The keys of one sync."""
 
-    #: Results directory in this repository, for example ``notebooks/induction/results``.
+    #: Results directory in this repository, for example
+    #: ``notebooks/induction/results``.
     results_dir: str
     #: Tag of each model to sync (an experiment's ``archetype_tags``).
     tags: dict[str, str]
@@ -26,13 +29,16 @@ class SyncRun(RunModel):
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Sync the results directory of one run and print the number of files downloaded.
+    """Sync the results directory of one run.
+
+    Print the number of files downloaded.
 
     Args:
         argv: ``<config.yaml> <run-name>``; defaults to ``sys.argv[1:]``.
 
     Returns:
-        CLI status code. Errors in the run file raise ``SystemExit`` with code 1.
+        CLI status code. Errors in the run file raise ``SystemExit`` with
+            code 1.
     """
     args = run_from_argv(SyncRun, argv)
     results_dir = Path(args.results_dir)

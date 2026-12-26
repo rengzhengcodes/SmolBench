@@ -1,4 +1,7 @@
-"""The Bedrock adapter: Converse requests and answers, and calls bound to one bedrock-mantle path."""
+"""The Bedrock adapter: Converse requests and answers, and bound calls.
+
+The calls are bound to one bedrock-mantle path.
+"""
 
 import functools
 
@@ -86,7 +89,10 @@ def test_the_provider_client_names_the_missing_key(stub_server, monkeypatch):
 def test_a_bound_mantle_client_ignores_the_provider_overrides(
     stub_server, monkeypatch
 ):
-    """The Horn runs name their endpoint: a leftover override must not redirect or re-key them."""
+    """A leftover override must not redirect or re-key the Horn runs.
+
+    The Horn runs name their endpoint.
+    """
     monkeypatch.setattr(
         bedrock,
         "MANTLE_URL",
@@ -114,7 +120,8 @@ def test_a_bound_mantle_client_ignores_the_provider_overrides(
         and request["body"]["model"] == "served-id"
     )
     assert request["headers"]["Authorization"] == "Bearer tok"
-    # A missing token is an error, not an empty bearer, and no other key stands in for it.
+    # A missing token is an error, not an empty bearer, and no other key stands
+    # in for it.
     monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK")
     for call in (
         lambda: client.complete("p", "m", 1),

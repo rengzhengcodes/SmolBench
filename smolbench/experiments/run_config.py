@@ -1,8 +1,8 @@
-"""Load one named run of a YAML run file through the pydantic schema its driver declares.
+"""Load one named run of a YAML run file through its driver's pydantic schema.
 
-A run file holds ``runs`` (name to parameters) and optional ``defaults`` under every run. The
-driver's models, subclasses of ``RunModel``, are the schema, and the whole file is validated
-into ``RunFile`` before any run is used.
+A run file holds ``runs`` (name to parameters) and optional ``defaults`` under
+every run. The driver's models, subclasses of ``RunModel``, are the schema, and
+the whole file is validated into ``RunFile`` before any run is used.
 """
 
 from __future__ import annotations
@@ -26,7 +26,10 @@ from ruamel.yaml import YAML, YAMLError
 
 
 class RunModel(BaseModel):
-    """Base of run schemas: no type coercion (but an int is a valid float), no unknown keys, read-only."""
+    """Base of run schemas: no type coercion, no unknown keys, read-only.
+
+    There is no type coercion, but an int is a valid float.
+    """
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
@@ -48,14 +51,15 @@ def parse_seeds(spec: str) -> list[int]:
             first, last = 0, -1
         if last < first:
             raise ValueError(
-                f"bad seed list {spec!r}: {part!r} is neither a seed nor a range such as 100-129"
+                f"bad seed list {spec!r}: {part!r} is neither a seed nor a "
+                "range such as 100-129"
             )
         out += range(first, last + 1)
     return list(dict.fromkeys(out))
 
 
-#: A path written as text (strict mode takes only ``Path`` objects). Unlike pydantic's
-#: ``FilePath``, the path need not exist.
+#: A path written as text (strict mode takes only ``Path`` objects). Unlike
+#: pydantic's ``FilePath``, the path need not exist.
 FilePath = Annotated[Path, Field(strict=False)]
 #: One or more non-negative integers, repeats dropped.
 Indices = Annotated[
@@ -101,10 +105,12 @@ def load_run(path: Path | str, name: Optional[str], schema: Any) -> Any:
 
     Raises:
         ValueError: On any problem in the file, with one line per offending key
-            (``runs.<name>.<key>: <problem>``), or when ``name`` is not a run of it.
+            (``runs.<name>.<key>: <problem>``), or when ``name`` is not a run
+            of it.
     """
     try:
-        # ruamel.yaml refuses a repeated key; PyYAML and pydantic would keep the last one silently.
+        # ruamel.yaml refuses a repeated key; PyYAML and pydantic would keep the
+        # last one silently.
         data = YAML(typ="safe").load(Path(path).read_text(encoding="utf-8"))
         runs = RunFile[schema].model_validate(data).runs
     except ValidationError as err:
@@ -129,10 +135,11 @@ def run_from_argv(
 ) -> Any:
     """Load the run that the command line names; any error exits with code 1.
 
-    The command line is ``[<config.yaml> [<run-name>]]`` and nothing else: with no file the run is
-    the schema's defaults. ``switches`` are the only options a driver may take (``--approved``,
-    ``--dry-run``, ``--terminate``): words that authorize or withhold an action for this launch
-    alone, which a copied run file must not carry.
+    The command line is ``[<config.yaml> [<run-name>]]`` and nothing else: with
+    no file the run is the schema's defaults. ``switches`` are the only options
+    a driver may take (``--approved``, ``--dry-run``, ``--terminate``): words
+    that authorize or withhold an action for this launch alone, which a copied
+    run file must not carry.
 
     Returns:
         The run, or ``(run, switches given)`` when the driver declares switches.
@@ -142,7 +149,11 @@ def run_from_argv(
     words = [word for word in words if word not in switches]
     if len(words) > 2 or any(word.startswith("-") for word in words):
         sys.exit(
-            f"usage: {Path(sys.argv[0]).name} [<config.yaml> [<run-name>]] {" ".join(f"[{s}]" for s in switches)}".rstrip()
+            (
+                f"usage: {Path(sys.argv[0]).name} "
+                "[<config.yaml> [<run-name>]] "
+                f"{" ".join(f"[{s}]" for s in switches)}"
+            ).rstrip()
         )
     try:
         if words:

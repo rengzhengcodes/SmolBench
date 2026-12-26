@@ -1,4 +1,7 @@
-"""Reproduction of the induction table (``induction.repro``, ``induction_results.py``)."""
+"""Reproduction of the induction table.
+
+The code is ``induction.repro`` and ``induction_results.py``.
+"""
 
 import json
 from pathlib import Path
@@ -21,7 +24,8 @@ CORRECT = dict(
     zip(ARMS, (9, 6, 3))
 )  # right answers of 9 at seed 0; one fewer per later seed
 STAMP = "20260811T065805Z"
-# ``repro.report`` before the ablation arm existed, on the glm-4.7 runs of ``CORRECT``.
+# ``repro.report`` before the ablation arm existed, on the glm-4.7 runs of
+# ``CORRECT``.
 REPORT_WITHOUT_REVIEW = (
     "== glm-4.7: 3 seeds\n"
     "                          mean     sd        published\n"
@@ -45,7 +49,10 @@ def _write(data, model, seed, arm, correct, stamp=STAMP, null=0):
 
 @pytest.fixture(name="data")
 def fixture_data(tmp_path):
-    """Two models x 3 seeds x 4 arms; gemma-4-e2b seed 0 intens re-collected twice."""
+    """Two models x 3 seeds x 4 arms.
+
+    gemma-4-e2b seed 0 intens re-collected twice.
+    """
     for model in ("gemma-4-e2b", "glm-4.7"):
         for seed in range(3):
             _write(tmp_path, model, seed, "zero", 0)
@@ -82,7 +89,10 @@ def test_protocol_record_is_complete():
 
 
 def test_selection_scoring_cells_and_report(data):
-    """Superseded runs and the zero arm are skipped, the earliest run wins and a null score is wrong."""
+    """Superseded runs and the zero arm are skipped.
+
+    The earliest run wins and a null score is wrong.
+    """
     runs = repro.select_runs(data, ARMS)
     assert len(runs) == 2 * 3 * 3 and not any(arm == "zero" for *_, arm in runs)
     assert runs["gemma-4-e2b", 0, "intens"].name == f"intens--{STAMP}.yaml"
@@ -105,7 +115,10 @@ def test_selection_scoring_cells_and_report(data):
 
 
 def test_selection_reads_seed_folders_by_their_number(data):
-    """A padded folder keeps its path on disk, a file is no folder and a bad name is refused."""
+    """A padded folder keeps its path on disk.
+
+    A file is no folder and a bad name is refused.
+    """
     model = data / "induction" / "glm-4.7"
     (model / "seed=2").rename(model / "seed=02")
     (model / "seed=3").touch()
@@ -200,7 +213,8 @@ def test_results_script_checks_the_data_then_writes_the_tables(
     assert mod.main(_argv(tmp_path, **keys, skip_check=True)) == 0
     tex = (out / "induction_table.tex").read_text(encoding="utf-8")
     assert tex.startswith(
-        "% The induction table in the ICLR 2027 submission was improperly captioned."
+        "% The induction table in the ICLR 2027 submission was improperly "
+        "captioned."
     )
     for suffix in ("", "-2sd", "-ci95"):
         assert tex.count(f"tab:induction-results{suffix}}}") == 1

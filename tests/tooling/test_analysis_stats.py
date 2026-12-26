@@ -25,7 +25,8 @@ def test_results_dir_is_the_store_mirror() -> None:
         ), module.__name__
 
 
-# m=3 verdicts differ: Holm stops at the first failure, Hochberg steps up from 0.045.
+# m=3 verdicts differ: Holm stops at the first failure, Hochberg steps up from
+# 0.045.
 @pytest.mark.parametrize(
     "method, stepped",
     [("Holm", [True, False, False]), ("Hochberg", [True] * 3)],

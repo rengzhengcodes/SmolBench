@@ -11,13 +11,16 @@ def repo_root() -> Path:
 
 
 def parse_s3_uri(uri: str) -> tuple[str, str]:
-    """Parse an ``s3://bucket[/base-prefix]`` URI into ``(bucket, base_prefix)``.
+    """Parse an ``s3://`` URI into its bucket and base prefix.
 
-    Central parsing keeps readers and writers on the same prefix; surrounding env whitespace is
-    stripped by ``resolve_store``, but URI segments may not contain whitespace.
+    Parses ``s3://bucket[/base-prefix]`` into ``(bucket, base_prefix)``. Central
+    parsing keeps readers and writers on the same prefix; surrounding env
+    whitespace is stripped by ``resolve_store``, but URI segments may not
+    contain whitespace.
 
     Raises:
-        ValueError: On a missing ``"s3://"`` scheme or an empty or whitespace-bearing segment.
+        ValueError: On a missing ``"s3://"`` scheme or an empty or
+            whitespace-bearing segment.
     """
     if not uri.startswith("s3://"):
         raise ValueError(
@@ -34,7 +37,8 @@ def parse_s3_uri(uri: str) -> tuple[str, str]:
             )
         if seg != seg.strip() or any(ch.isspace() for ch in seg):
             raise ValueError(
-                f"S3 URI {uri!r} is malformed: {kind} {seg!r} contains whitespace"
+                f"S3 URI {uri!r} is malformed: {kind} {seg!r} "
+                "contains whitespace"
             )
     bucket, *prefix_segments = segments
     base_prefix = "/".join(prefix_segments)

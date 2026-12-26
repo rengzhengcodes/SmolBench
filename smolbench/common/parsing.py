@@ -2,10 +2,11 @@
 
 The eval prompts carry an explicit output contract ("exactly one of True/False
 and nothing else" for ToF quizzes, "exactly one integer and nothing else" for
-the periodic studies). The strict graders in ``smolbench.common.quiz`` conflate a
-wrong answer with a right answer in the wrong format, in both directions:
+the periodic studies). The strict graders in ``smolbench.common.quiz`` conflate
+a wrong answer with a right answer in the wrong format, in both directions:
 ``ToF.condition`` raises on ``"Answer: False"``, while ``Numeric.condition``
-takes the FIRST integer, silently scoring ``"2520 // 8 = 315\\n\\n315"`` as 2520.
+takes the FIRST integer, silently scoring ``"2520 // 8 = 315\\n\\n315"`` as
+2520.
 
 This module extracts the answer robustly and reports the contract violation
 SEPARATELY (see the label constants below), so "how often was the model right?"
@@ -102,7 +103,10 @@ _ANSWER_LEAD = re.compile(r"answer\s*[:\-=]*\s*\**\s*", re.IGNORECASE)
 
 
 def _terminal(core: str) -> re.Pattern[str]:
-    """Match ``core`` at the end of a text, allowing a lead-in and closing punctuation."""
+    """Match ``core`` at the end of a text.
+
+    A lead-in and closing punctuation are allowed.
+    """
     return re.compile(
         r"(?:answer\s*[:\-=]*\s*)?\**\s*" + core + r"\s*[.!*\"'`]*\s*$",
         re.IGNORECASE,
@@ -136,11 +140,11 @@ class ParseResult:
 def is_degenerate(text: str) -> bool:
     """Return whether ``text`` is repetition collapse rather than an answer.
 
-    Uses structural alphabet and vocabulary checks rather than exact-repeat regexes.
-    Covers character-level collapse (from the start or after a genuine prefix via the
-    tail check) and phrase-level collapse despite a broad character alphabet (the word
-    checks). Misclassifying these would attribute a condition failure to ``TRUNCATED``
-    or ``MULTIPLE_VALUES``.
+    Uses structural alphabet and vocabulary checks rather than exact-repeat
+    regexes. Covers character-level collapse (from the start or after a genuine
+    prefix via the tail check) and phrase-level collapse despite a broad
+    character alphabet (the word checks). Misclassifying these would attribute a
+    condition failure to ``TRUNCATED`` or ``MULTIPLE_VALUES``.
     """
     stripped = text.strip()
     # A long response collapsed from the start necessarily has a collapsed tail.
@@ -180,17 +184,18 @@ _UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 
 
 def _eval_arithmetic(text: str) -> Optional[int]:
-    """Evaluate a bare arithmetic expression (e.g. ``"2520/2"`` -> 1260), or None.
+    """Evaluate a bare arithmetic expression, or return None.
 
-    Walks a validated AST instead of calling ``eval``, honoring only numeric literals,
-    ``_BINARY_OPS``, and ``_UNARY_OPS`` so a hostile response cannot run code. Avoids
-    third-party evaluators (``simpleeval``, ``asteval``) because they accept a wider
-    surface (pow, names, comprehensions) than needed and runtime dependencies stay
+    For example, ``"2520/2"`` -> 1260. Walks a validated AST instead of calling
+    ``eval``, honoring only numeric literals, ``_BINARY_OPS``, and
+    ``_UNARY_OPS`` so a hostile response cannot run code. Avoids third-party
+    evaluators (``simpleeval``, ``asteval``) because they accept a wider surface
+    (pow, names, comprehensions) than needed and runtime dependencies stay
     minimal.
 
     Returns:
-        Integer value, or None for a malformed expression, division by zero, or a
-        non-integral result (``2520/2 = 1260.0`` counts as integral).
+        Integer value, or None for a malformed expression, division by zero, or
+            a non-integral result (``2520/2 = 1260.0`` counts as integral).
     """
     if not _ARITHMETIC_ONLY.fullmatch(text) or not any(map(str.isdigit, text)):
         return None
@@ -221,8 +226,8 @@ def _eval_arithmetic(text: str) -> Optional[int]:
 def _safe_int(digits: str) -> Optional[int]:
     """Convert ``digits`` to int, or return None past ``_MAX_ANSWER_DIGITS``.
 
-    Python raises ``ValueError`` on int/str conversion beyond 4,300 digits; the length
-    guard prevents crashing grading.
+    Python raises ``ValueError`` on int/str conversion beyond 4,300 digits; the
+    length guard prevents crashing grading.
     """
     return (
         int(digits) if len(digits.lstrip("-")) <= _MAX_ANSWER_DIGITS else None
@@ -237,8 +242,9 @@ def _preamble(text: str) -> Optional[str]:
 def parse_tof(text: str) -> ParseResult:
     """Extract a True/False verdict and classify contract compliance.
 
-    The contract demands exactly ``True`` or ``False`` and nothing else, so any extra
-    material is reported as a violation even when the verdict is recovered.
+    The contract demands exactly ``True`` or ``False`` and nothing else, so any
+    extra material is reported as a violation even when the verdict is
+    recovered.
     """
     if not text or not text.strip():
         return ParseResult(None, EMPTY)
@@ -280,17 +286,17 @@ def parse_tof(text: str) -> ParseResult:
     if short and (yes_no := _TERMINAL_YES_NO.search(stripped)):
         return ParseResult(yes_no.group(1).lower() == "yes", WRONG_LEXICON)
 
-    # No verdict. Long text here is a chain cut off mid-thought, deliberately not
-    # mined for one -- see the module docstring.
+    # No verdict. Long text here is a chain cut off mid-thought, deliberately
+    # not mined for one -- see the module docstring.
     return ParseResult(None, UNPARSEABLE if short else TRUNCATED)
 
 
 def parse_numeric(text: str) -> ParseResult:
     """Extract an integer answer and classify contract compliance.
 
-    The contract demands one integer and nothing else, so prose, markup, or a worked
-    calculation around the number are violations. Worked calculations are dangerous
-    because the first integer is an operand.
+    The contract demands one integer and nothing else, so prose, markup, or a
+    worked calculation around the number are violations. Worked calculations are
+    dangerous because the first integer is an operand.
     """
     if not text or not text.strip():
         return ParseResult(None, EMPTY)
@@ -341,8 +347,8 @@ def parse_numeric(text: str) -> ParseResult:
 def parse_for(question: QnA, text: str) -> ParseResult:
     """Parse ``text`` with the extractor matching ``question``'s answer type.
 
-    A ``QnA`` subclass this module does not special-case falls back to the question's
-    own strict ``condition`` rather than being mis-parsed.
+    A ``QnA`` subclass this module does not special-case falls back to the
+    question's own strict ``condition`` rather than being mis-parsed.
     """
     if isinstance(question, ToF):
         return parse_tof(text)

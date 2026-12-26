@@ -1,8 +1,8 @@
 """Launch direct ``run_study.py`` shard fleets.
 
-``smolbench/hosting/fleet/shards.py`` adopts or relaunches the shards and terminates
-clean-exit boxes, because direct runs have no teardown and would idle about
-30 minutes for the watchdog. Default tags stay outside fleet teardown's
+``smolbench/hosting/fleet/shards.py`` adopts or relaunches the shards and
+terminates clean-exit boxes, because direct runs have no teardown and would idle
+about 30 minutes for the watchdog. Default tags stay outside fleet teardown's
 scope. Launch detached (``setsid nohup ... &``) after sourcing
 ``notebooks/induction/keys.env``, because children inherit this environment
 and ``shard_env`` only layers onto it.
@@ -12,7 +12,8 @@ and ``shard_env`` only layers onto it.
 ``ShardPlan`` lists the keys of a run::
 
     runs:
-      gemma-4-12b: {model: gemma-4-12b, count: 3, types: g6e.12xlarge, regions: "us-east-2,us-west-2"}
+      gemma-4-12b: {model: gemma-4-12b, count: 3, types: g6e.12xlarge,
+                    regions: "us-east-2,us-west-2"}
 """
 
 from __future__ import annotations
@@ -39,7 +40,8 @@ class ShardPlan(RunModel):
 
     #: Spec key, e.g. ``gemma-4-12b``.
     model: str
-    #: Number of shards; fixes the seed-to-shard mapping, whatever ``only_shards`` launches.
+    #: Number of shards; fixes the seed-to-shard mapping, whatever
+    #: ``only_shards`` launches.
     count: int
     #: ``EC2_INSTANCE_TYPES`` for every shard, comma-separated.
     types: str
@@ -49,16 +51,16 @@ class ShardPlan(RunModel):
     force_rerun: str = ""
     #: ``EC2_REQUEST_TIMEOUT_SECONDS``; 0 keeps the inherited value.
     request_timeout: int = 0
-    #: Base ``EC2_EXPERIMENT_TAG``; the driver derives the shard suffix. The study-config
-    #: default keeps driver and supervisor together, outside the fleet's tag prefix (see
-    #: ``refuse_fleet_prefix_tag``).
+    #: Base ``EC2_EXPERIMENT_TAG``; the driver derives the shard suffix. The
+    #: study-config default keeps driver and supervisor together, outside the
+    #: fleet's tag prefix (see ``refuse_fleet_prefix_tag``).
     tag: str = FLEET.standalone_tag
     #: One unsharded run; needs ``count: 1`` and ``state_file``.
     no_shard: bool = False
     #: ``INDUCTION_STATE_FILE`` of a ``no_shard`` run.
     state_file: str = ""
-    #: Shard indices to launch; null is all. Skipping empty shards keeps them from consuming
-    #: vCPU quota before they exit.
+    #: Shard indices to launch; null is all. Skipping empty shards keeps them
+    #: from consuming vCPU quota before they exit.
     only_shards: Optional[list[int]] = Field(None, min_length=1)
 
     @model_validator(mode="after")
@@ -103,8 +105,8 @@ def shard_env(plan: ShardPlan, index: int) -> dict[str, str]:
 def state_file_for(plan: ShardPlan, index: int) -> Path:
     """Return shard ``index``'s EC2 state file path, anchored at the repo root.
 
-    Shards use ``.ec2_state_<tag>-<model>-s<i>of<n>.json``, like the driver's own
-    default, so plans with different tags do not share a box.
+    Shards use ``.ec2_state_<tag>-<model>-s<i>of<n>.json``, like the driver's
+    own default, so plans with different tags do not share a box.
 
     Args:
         index: Zero-based shard index.
@@ -119,9 +121,10 @@ def state_file_for(plan: ShardPlan, index: int) -> Path:
 
 
 def shard_job(plan: ShardPlan, index: int) -> provider.ShardJob:
-    """Return the fleet's payload for shard ``index``, with the environment as it is now.
+    """Return the fleet's payload for shard ``index``.
 
-    The driver takes no run file: ``shard_env`` selects the model and the seeds.
+    The payload is built with the environment as it is now. The driver takes no
+    run file: ``shard_env`` selects the model and the seeds.
 
     Args:
         index: Zero-based shard index.
@@ -147,11 +150,11 @@ def shard_job(plan: ShardPlan, index: int) -> provider.ShardJob:
 
 
 def refuse_fleet_prefix_tag(plan: ShardPlan, allow: bool) -> None:
-    """Refuse a ``tag`` whose derived per-shard tag falls in the fleet's blast radius.
+    """Refuse a ``tag`` whose per-shard tag falls in the fleet's blast radius.
 
-    Checks ``f"{plan.tag}-"`` so fleet teardown cannot reach shard boxes; this
-    catches ``"scaling"`` (one character short of the prefix) without
-    over-matching ``"scalingful"``.
+    The per-shard tag is derived from ``tag``. Checks ``f"{plan.tag}-"`` so
+    fleet teardown cannot reach shard boxes; this catches ``"scaling"`` (one
+    character short of the prefix) without over-matching ``"scalingful"``.
 
     Args:
         allow: ``--allow-fleet-prefix`` was given for this launch.
@@ -164,7 +167,8 @@ def refuse_fleet_prefix_tag(plan: ShardPlan, allow: bool) -> None:
             f"error: tag {plan.tag!r}: shard tags become "
             f"'{plan.tag}-<model>-s<i>of<n>', which starts with the fleet's "
             f"{FLEET.tag_prefix!r} prefix -- these shard boxes would "
-            "sit inside scripts/fleet/teardown.py --terminate's blast radius, so a "
+            "sit inside scripts/fleet/teardown.py --terminate's blast radius, "
+            "so a "
             "routine fleet teardown would terminate them. Set a tag outside "
             "that prefix (the default, 'induction-scaling', already is), or "
             "pass --allow-fleet-prefix to launch anyway."

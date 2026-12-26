@@ -14,7 +14,10 @@ from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 def fixture_seen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[list[tuple[str, str | None]]]:
-    """Record each (repo, revision) `for_model` loads, with its cache empty before and after."""
+    """Record each (repo, revision) `for_model` loads.
+
+    Its cache is empty before and after.
+    """
     calls: list[tuple[str, str | None]] = []
 
     def fake_from_repo(repo_id: str, revision: str | None = None) -> str:
@@ -82,7 +85,10 @@ def test_from_repo_disables_truncation_and_padding(
 
 
 def test_the_first_pad_unit_is_pinned() -> None:
-    """The first qualifying unit pads the noise arm, so its place decides rendered prompts."""
+    """The first qualifying unit pads the noise arm.
+
+    So its place decides rendered prompts.
+    """
     assert isinstance(tokenization.WHITESPACE_UNITS, tuple)
     assert tokenization.WHITESPACE_UNITS[0] == " \t"
 

@@ -1,16 +1,19 @@
 """Reproduce the Horn benchmark results of the ICLR 2027 submission.
 
-`iclr.json` (next to this file) records the protocol: seeds, replicates, sampling, the chain
-length `m` and serving settings of every model, a SHA-256 digest of every rendered theory, and
-the published pass rates. `render` regenerates a model's rung from its seeds and checks it
-against the digests, so a verified rung is byte-identical to the served prompts. `command`
-prints the vLLM serve command (for self-hosted models), then the sweep's run file with the
-protocol's settings and the sweep command. `report` summarizes result rows next to the published numbers.
+`iclr.json` (next to this file) records the protocol: seeds, replicates,
+sampling, the chain length `m` and serving settings of every model, a SHA-256
+digest of every rendered theory, and the published pass rates. `render`
+regenerates a model's rung from its seeds and checks it against the digests, so
+a verified rung is byte-identical to the served prompts. `command` prints the
+vLLM serve command (for self-hosted models), then the sweep's run file with the
+protocol's settings and the sweep command. `report` summarizes result rows next
+to the published numbers.
 
     python -m smolbench.deduction.horn.repro <config.yaml> <run-name>
 
-A run's `command` is `models`, `render`, `verify`, `command`, `check-data` or `report`; `ReproRun`
-lists the keys of each, and `configs/repro.yaml` holds an example of each.
+A run's `command` is `models`, `render`, `verify`, `command`, `check-data` or
+`report`; `ReproRun` lists the keys of each, and `configs/repro.yaml` holds an
+example of each.
 """
 
 from __future__ import annotations
@@ -60,7 +63,10 @@ def load_protocol() -> dict:
 
 
 def seed_digest(seed_dir: Path, arms: tuple[str, ...] = ARMS) -> str:
-    """Return the SHA-256 over `theory.json` and each arm's prompt, system prompt, and metadata."""
+    """Return the SHA-256 over `theory.json` and each arm's files.
+
+    The files of an arm are its prompt, system prompt, and metadata.
+    """
     h = hashlib.sha256()
     names = ["theory.json"] + [f"{arm}/{f}" for arm in arms for f in ARM_FILES]
     for name in names:
@@ -73,11 +79,15 @@ def seed_digest(seed_dir: Path, arms: tuple[str, ...] = ARMS) -> str:
 def verify_rung(
     rung: Path, m: int, seeds: list[int] | None = None
 ) -> list[str]:
-    """Return problems found when comparing `rung` with recorded digests (empty if identical)."""
+    """Return problems found when comparing `rung` with recorded digests.
+
+    The list is empty if identical.
+    """
     recorded = load_protocol()["rung_digests"].get(str(m))
     if recorded is None:
         return [
-            f"no recorded digests for m={m}; recorded levels: {sorted(load_protocol()["rung_digests"], key=int)}"
+            f"no recorded digests for m={m}; recorded levels: "
+            f"{sorted(load_protocol()["rung_digests"], key=int)}"
         ]
     problems = []
     for s in seeds or [int(x) for x in recorded]:
@@ -98,9 +108,10 @@ def verify_rung(
 
 
 def check_data(data: Path) -> list[str]:
-    """Return problems found when checking a results folder against its `MANIFEST.json`.
+    """Return problems found when checking `data` against its `MANIFEST.json`.
 
-    Checks each listed file's SHA-256 and each prompt directory's `seed_digest`.
+    `data` is a results folder. Checks each listed file's SHA-256 and each
+    prompt directory's `seed_digest`.
     """
     manifest_path = data / "MANIFEST.json"
     if not manifest_path.exists():
@@ -135,7 +146,8 @@ def render_rung(
 ) -> None:
     """Render and certify `arms` of every seed at chain length `m`.
 
-    With `keep_existing`, an arm whose `ARM_FILES` are all present is not rendered again.
+    With `keep_existing`, an arm whose `ARM_FILES` are all present is not
+    rendered again.
     """
     proto = load_protocol()
     tok = None
@@ -169,9 +181,9 @@ def model_entry(key: str) -> dict:
 def serve_command(key: str) -> list[str]:
     """Build the `vllm serve` command for a self-hosted model.
 
-    Reads serving arguments from `smolbench.serving.vllm.EC2_DEPLOY_SPECS` and removes
-    single-sequence settings (`--max-num-seqs 1`, `--enforce-eager`) because Horn runs batch
-    requests.
+    Reads serving arguments from `smolbench.serving.vllm.EC2_DEPLOY_SPECS` and
+    removes single-sequence settings (`--max-num-seqs 1`, `--enforce-eager`)
+    because Horn runs batch requests.
     """
     spec = EC2_DEPLOY_SPECS[key]
     args = list(spec.get("vllm_args", []))
@@ -193,7 +205,10 @@ def serve_command(key: str) -> list[str]:
 def sweep_run(
     key: str, rung: Path, out: Path, endpoint: str | None = None
 ) -> tuple[str, dict]:
-    """Return the sweep script for `key` and the keys of its run on `rung` with the protocol's settings."""
+    """Return the sweep script for `key` and the keys of its run on `rung`.
+
+    The run has the protocol's settings.
+    """
     proto = load_protocol()
     entry = model_entry(key)
     common = {
@@ -222,7 +237,10 @@ def sweep_run(
 
 
 def report(paths: list[Path], rng_seed: int = 0) -> str:
-    """Return pass rates and deltas per model and rung next to the published values."""
+    """Return pass rates and deltas per model and rung.
+
+    They stand next to the published values.
+    """
     cells, dropped = load_rows(paths)
     models = load_protocol()["models"]
     rng = random.Random(rng_seed)
@@ -234,7 +252,8 @@ def report(paths: list[Path], rng_seed: int = 0) -> str:
         seeds = sorted({s for arm in arms.values() for s in arm})
         n = sum(len(v) for arm in arms.values() for v in arm.values())
         lines.append(
-            f"== {model} {rung}: {n} cells, {len(seeds)} seeds, scoring {"/".join(scorings)}"
+            f"== {model} {rung}: {n} cells, {len(seeds)} seeds, "
+            f"scoring {"/".join(scorings)}"
         )
         head = f"   {"":10s} {"pass %":>8s}"
         lines.append(head + (f" {"published":>10s}" if ref else ""))
@@ -247,7 +266,10 @@ def report(paths: list[Path], rng_seed: int = 0) -> str:
             if x in arms and y in arms:
                 mean, lo, hi, p, k = contrast(arms[x], arms[y], rng)
                 name = f"{x}-{y}"
-                row = f"   {name:10s} {mean:+8.1f}  [{lo:+.1f}, {hi:+.1f}]  {format_p(p, k)}  ({k} seeds)"
+                row = (
+                    f"   {name:10s} {mean:+8.1f}  [{lo:+.1f}, {hi:+.1f}]  "
+                    f"{format_p(p, k)}  ({k} seeds)"
+                )
                 if ref and name in ref:
                     row += f"  published {ref[name]:+.1f}"
                 lines.append(row)
@@ -257,7 +279,10 @@ def report(paths: list[Path], rng_seed: int = 0) -> str:
 
 
 def _scorings(paths: list[Path]) -> list[str]:
-    """Return scoring modes found in `paths` (rows without the field default to `iclr`)."""
+    """Return scoring modes found in `paths`.
+
+    Rows without the field default to `iclr`.
+    """
     found: set[str] = set()
     for path in paths:
         lines = row_lines(Path(path).read_text(encoding="utf-8"))
@@ -272,7 +297,10 @@ class ModelsRun(RunModel):
 
 
 class RenderRun(RunModel):
-    """Render a rung and verify it: `model`'s rung (its m) or the chain length `m`."""
+    """Render a rung and verify it.
+
+    The rung is `model`'s rung (its m) or that of the chain length `m`.
+    """
 
     command: Literal["render"]
     model: Optional[str] = None
@@ -305,7 +333,8 @@ class CommandRun(RunModel):
     rung: str
     #: Rows file the sweep writes.
     out: str
-    #: vLLM base URL; null means http://127.0.0.1:8000/v1. Its API key goes in HORN_API_KEY.
+    #: vLLM base URL; null means http://127.0.0.1:8000/v1. Its API key goes
+    # in HORN_API_KEY.
     endpoint: Optional[str] = None
 
 
@@ -334,12 +363,15 @@ def cmd_models(_: ModelsRun) -> int:
     """List the models, their chain lengths, and backends."""
     proto = load_protocol()
     print(
-        f"{"model":28s} {"m":>3s}  {"backend":8s} {"lem":>6s} {"pad":>6s} {"both":>6s}  notes"
+        f"{"model":28s} {"m":>3s}  {"backend":8s} "
+        f"{"lem":>6s} {"pad":>6s} {"both":>6s}  notes"
     )
     for key, e in proto["models"].items():
         r = e["results"]["iclr"]
         print(
-            f"{key:28s} {e["m"]:3d}  {e["backend"]:8s} {r["lem"]:6.1f} {r["pad"]:6.1f} {r["both"]:6.1f}  {e.get("notes", "")}"
+            f"{key:28s} {e["m"]:3d}  {e["backend"]:8s} "
+            f"{r["lem"]:6.1f} {r["pad"]:6.1f} {r["both"]:6.1f}  "
+            f"{e.get("notes", "")}"
         )
     return 0
 
@@ -377,7 +409,10 @@ def _print_verify(rung: Path, m: int, seeds: list[int] | None) -> int:
 
 
 def cmd_command(a: CommandRun) -> int:
-    """Print the serve command (for self-hosted models), the sweep's run file, and the sweep command."""
+    """Print the serve command, the sweep's run file, and the sweep command.
+
+    The serve command is for self-hosted models.
+    """
     entry = model_entry(a.model)
     if entry["backend"] == "vllm":
         print(

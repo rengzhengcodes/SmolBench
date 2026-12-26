@@ -1,15 +1,16 @@
-"""Reasoning length relative to the high-density arm, induction and deduction averaged.
+"""Reasoning length relative to the high-density arm.
 
-One panel of grouped bars. Each group is a model, plus a ``geomean`` group; each bar is
-the ratio of an arm's mean output tokens to the high-density arm of the same model,
-averaged over the two benchmarks on the log scale (geometric mean of the induction and
-deduction token ratios). High density is the dotted line at 1.
+Induction and deduction are averaged.
 
-Induction ratios come from the means of the induction reasoning-length table (thousands
-of tokens). Deduction ratios come from the released Horn rows through
-``horn_results.run_pipeline``. Rows pair by ``PAPER_NAME``; a model without deduction
-rows is left out.
-No interval is drawn: the induction side has none.
+One panel of grouped bars. Each group is a model, plus a ``geomean`` group; each
+bar is the ratio of an arm's mean output tokens to the high-density arm of the
+same model, averaged over the two benchmarks on the log scale (geometric mean of
+the induction and deduction token ratios). High density is the dotted line at 1.
+
+Induction ratios come from the means of the induction reasoning-length table
+(thousands of tokens). Deduction ratios come from the released Horn rows through
+``horn_results.run_pipeline``. Rows pair by ``PAPER_NAME``; a model without
+deduction rows is left out. No interval is drawn: the induction side has none.
 
 ``make_figures.py`` calls ``run`` once per scoring mode.
 """
@@ -26,8 +27,8 @@ import horn_results as hr
 from smolbench.io import tables
 from smolbench.io.figures import ratio_figure
 
-#: Induction reasoning-length table: model -> (high density, high density + whitespace,
-#: low density) mean output tokens in thousands.
+#: Induction reasoning-length table: model -> (high density, high density +
+#: whitespace, low density) mean output tokens in thousands.
 INDUCTION = {
     "gemma-4-e2b": (0.58, 0.48, 3.97),
     "gemma-4-12b": (3.19, 4.84, 46.16),
@@ -61,10 +62,11 @@ def seed_tokens(rows: list[dict]) -> dict[int, list[float]]:
 def combined_ratios(
     models: dict[str, hr.ModelRows],
 ) -> dict[str, dict[str, tuple[float, float, float]]]:
-    """Return paper name -> arm -> (induction ratio, deduction ratio, geometric mean).
+    """Return paper name -> arm -> ratios.
 
-    A ratio is mean output tokens over those of lem; in deduction, over the
-    seeds both arms have. Entries follow ladder order.
+    The ratios are (induction ratio, deduction ratio, geometric mean). A ratio
+    is mean output tokens over those of lem; in deduction, over the seeds both
+    arms have. Entries follow ladder order.
     """
     tokens = {
         model: [seed_tokens(mr.arms[arm]) for arm in ("lem", "pad", "both")]

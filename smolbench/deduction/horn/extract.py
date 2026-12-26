@@ -2,17 +2,18 @@
 
 Two scoring modes differ only in how the final proof block is found:
 
-- `iclr`: The last contiguous run of step lines. Any non-step line ends it, dropping earlier steps
-  separated by prose (echoed instructions, quoted rules, comments). This is the rule used for the
-  ICLR 2027 submission's Horn table.
-- `default`: Same block, but skips prose lines between step lines because the checker already
-  ignores them. A separator still ends the block so drafts above it are not scored: a code fence,
-  a reasoning close tag (`</think>`, `[/THINK]`), a horizontal rule (`--` or longer, `***`,
-  `___`), or a markdown heading.
+- `iclr`: The last contiguous run of step lines. Any non-step line ends it,
+  dropping earlier steps separated by prose (echoed instructions, quoted rules,
+  comments). This is the rule used for the ICLR 2027 submission's Horn table.
+- `default`: Same block, but skips prose lines between step lines because the
+  checker already ignores them. A separator still ends the block so drafts above
+  it are not scored: a code fence, a reasoning close tag (`</think>`,
+  `[/THINK]`), a horizontal rule (`--` or longer, `***`, `___`), or a markdown
+  heading.
 
-In both modes, trailing prose after the last step is skipped. In `iclr` mode, two consecutive
-fences (closing one block and opening another) end the block so a fenced draft above a fenced
-final proof is not scored.
+In both modes, trailing prose after the last step is skipped. In `iclr` mode,
+two consecutive fences (closing one block and opening another) end the block so
+a fenced draft above a fenced final proof is not scored.
 """
 
 from __future__ import annotations
@@ -33,9 +34,11 @@ _THINK_BLOCK_RE = re.compile(
 )
 _FENCE_RE = re.compile(r"^\s*```")
 _LINE_DECOR_RE = re.compile(r"^[\s>*`_-]+|[\s*`_]+$")
-#: Lines that end a ``default`` block: reasoning close tags, horizontal rules, headings.
+#: Lines that end a ``default`` block: reasoning close tags, horizontal rules,
+#: headings.
 _SEPARATOR_RE = re.compile(
-    r"^(?:.*(?:</think>|\[/THINK\]).*|(?:-\s*){2,}|(?:\*\s*){3,}|(?:_\s*){3,}|#{1,6}\s.*)$",
+    r"^(?:.*(?:</think>|\[/THINK\]).*|(?:-\s*){2,}|(?:\*\s*){3,}"
+    r"|(?:_\s*){3,}|#{1,6}\s.*)$",
     re.IGNORECASE,
 )
 
@@ -91,8 +94,8 @@ def verdict_fields(
     """Return the verdict fields a result row stores for a finished response.
 
     Args:
-        finish_reason: `length` scores as `length`. An empty or missing value, as in a stored
-            row without one, counts as `stop`.
+        finish_reason: `length` scores as `length`. An empty or missing value,
+            as in a stored row without one, counts as `stop`.
     """
     answer = extract_answer(content, scoring)
     fields = asdict(verify(theory, rendered, answer, finish_reason or "stop"))

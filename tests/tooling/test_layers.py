@@ -1,4 +1,7 @@
-"""Each layer imports only what it may (the table in ``smolbench/README.md``), here and inside functions."""
+"""Each layer imports only what it may, here and inside functions.
+
+What it may import is the table in ``smolbench/README.md``.
+"""
 
 import ast
 from collections.abc import Iterator
@@ -6,7 +9,8 @@ from pathlib import Path
 
 from tests._paths import REPO_ROOT
 
-#: Layer -> the layers it may import. "experiments" also stands for induction, deduction, notebooks/ and scripts/.
+#: Layer -> the layers it may import. "experiments" also stands for
+# induction, deduction, notebooks/ and scripts/.
 ALLOWED = {
     "common": {"common"},
     "storage": {"storage", "common"},
@@ -32,7 +36,7 @@ ONLY_IN = {
 
 
 def _layer(dotted: str) -> str:
-    """The layer of ``smolbench.<package>...``, or of a file outside smolbench/."""
+    """Layer of ``smolbench.<package>...``, or of a file outside smolbench/."""
     top, _, rest = dotted.partition(".")
     package = rest.partition(".")[0]
     return (
@@ -48,7 +52,10 @@ def _is_module(dotted: str) -> bool:
 
 
 def _imports(path: Path) -> Iterator[str]:
-    """Every module ``path`` imports; ``from package import submodule`` names the submodule."""
+    """Every module ``path`` imports.
+
+    ``from package import submodule`` names the submodule.
+    """
     package = path.relative_to(REPO_ROOT).parts[:-1]
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):

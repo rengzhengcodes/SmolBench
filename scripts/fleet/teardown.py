@@ -2,9 +2,9 @@
 
     scripts/fleet/teardown.py [<config.yaml> <run-name>] [--terminate [--yes]]
 
-Takes no parameters, like ``status.py``; ``configs/teardown.yaml`` holds the one possible run.
-Deleting local state cannot stop billing, because the provider recovers boxes from their tags;
-only termination reclaims them.
+Takes no parameters, like ``status.py``; ``configs/teardown.yaml`` holds the one
+possible run. Deleting local state cannot stop billing, because the provider
+recovers boxes from their tags; only termination reclaims them.
 """
 
 from collections.abc import Sequence
@@ -13,7 +13,7 @@ from smolbench.serving import provider
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print the fleet table and terminate instances only when ``--terminate`` is passed.
+    """Print the fleet table; terminate instances only with ``--terminate``.
 
     ``--yes`` skips the confirmation prompt. No local file is deleted.
 
@@ -27,7 +27,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if "--terminate" not in given:
         print(
-            "(read-only listing -- pass --terminate to actually terminate these instances)"
+            "(read-only listing -- pass --terminate to actually terminate "
+            "these instances)"
         )
         return 0
 

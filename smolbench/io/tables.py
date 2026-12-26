@@ -1,19 +1,23 @@
 """LaTeX tables, and the markdown helpers that share their formatting.
 
-Used by the analysis scripts under ``notebooks/``. A script passes numbers, headings and
-captions and gets the table back as text, which it saves with ``write_texts``.
+Used by the analysis scripts under ``notebooks/``. A script passes numbers,
+headings and captions and gets the table back as text, which it saves with
+``write_texts``.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-# ------------------------------------------------------------------------------ shared
+# ------------------------------------------------------------------------------
+# shared
 
 
 def tabular(
     align: str, heads: Sequence[str], groups: Iterable[Iterable[Sequence[str]]]
 ) -> str:
-    """Return a newline-terminated booktabs ``tabular`` with ``\\addlinespace`` between groups.
+    """Return a newline-terminated booktabs ``tabular``.
+
+    The groups have ``\\addlinespace`` between them.
 
     Args:
         align: Column specification, such as ``"lrr"``.
@@ -38,7 +42,10 @@ def tabular(
 
 
 def md_table(heads: list[str], rows: list[list[str]]) -> str:
-    """Format a newline-terminated markdown table; empty cells render as one space."""
+    """Format a newline-terminated markdown table.
+
+    Empty cells render as one space.
+    """
     lines = [
         "| " + " | ".join(heads) + " |",
         "|" + "|".join(["---"] * len(heads)) + "|",
@@ -57,7 +64,10 @@ def stars(p: float) -> str:
 
 
 def best_worst(arms: Mapping[str, dict]) -> tuple[str | None, str | None]:
-    """Return the arms with the highest and lowest ``mean``, or ``(None, None)`` when all tie."""
+    """Return the arms with the highest and lowest ``mean``.
+
+    Return ``(None, None)`` when all tie.
+    """
     vals = {a: s["mean"] for a, s in arms.items() if s["mean"] is not None}
     if len(vals) < 2 or len(set(vals.values())) == 1:
         return None, None
@@ -65,7 +75,11 @@ def best_worst(arms: Mapping[str, dict]) -> tuple[str | None, str | None]:
 
 
 def half_width(cell: dict, spread: str) -> float:
-    """Return the ``±`` of a cell: its ``sd``, or half its ``lo`` to ``hi`` interval for ``"ci"``."""
+    """Return the ``±`` of a cell.
+
+    The ``±`` is the cell's ``sd``, or half its ``lo`` to ``hi`` interval for
+    ``"ci"``.
+    """
     if spread == "sd":
         return cell["sd"]
     if spread != "ci":
@@ -74,13 +88,17 @@ def half_width(cell: dict, spread: str) -> float:
 
 
 def write_texts(out: Path, texts: Mapping[str, str]) -> list[Path]:
-    """Write each ``file name -> text`` into the existing folder ``out``; return the paths in order."""
+    """Write each ``file name -> text`` into the existing folder ``out``.
+
+    Return the paths in order.
+    """
     for name, text in texts.items():
         (out / name).write_text(text, encoding="utf-8")
     return [out / name for name in texts]
 
 
-# --------------------------------------------------------------------------- deduction
+# ---------------------------------------------------------------------------
+# deduction
 
 
 def pass_rate_table(
@@ -97,18 +115,22 @@ def pass_rate_table(
     """Format pass rates per arm and paired deltas, one row per model.
 
     Args:
-        summary: Model -> ``{"m", "n", "arms", "deltas"}``. ``arms[arm]`` holds ``mean``
-            (None for no data), ``sd``, ``lo`` and ``hi``; ``deltas["a-b"]`` holds ``mean``,
-            ``lo``, ``hi``, ``p``, ``n_seeds`` and optionally ``holm``. A model of
-            ``families`` that is absent prints as "not run".
+        summary: Model -> ``{"m", "n", "arms", "deltas"}``. ``arms[arm]`` holds
+            ``mean`` (None for no data), ``sd``, ``lo`` and ``hi``;
+            ``deltas["a-b"]`` holds ``mean``, ``lo``, ``hi``, ``p``, ``n_seeds``
+            and optionally ``holm``. A model of ``families`` that is absent
+            prints as "not run".
         families: ``(family, models)`` in row order.
         names: Model -> first column.
         arms: Arm -> column heading, in column order.
-        deltas: ``(a, b)`` -> heading of the column "a minus b", in column order.
-        spread: ``"sd"`` for standard deviation or ``"ci"`` for 95% CI half-width.
+        deltas: ``(a, b)`` -> heading of the column "a minus b", in column
+            order.
+        spread: ``"sd"`` for standard deviation or ``"ci"`` for 95% CI
+            half-width.
         flags: Model -> letters set as a superscript on its name.
-        plain: One flat column of models with no family rows, no ``m`` or ``n``, and
-            deltas as point values with no bold, italic, stars, daggers, or CIs.
+        plain: One flat column of models with no family rows, no ``m`` or ``n``,
+            and deltas as point values with no bold, italic, stars, daggers, or
+            CIs.
     """
     with_n = not plain
     ncol = 1 + (0 if plain else 1) + with_n + len(arms) + len(deltas)
@@ -159,7 +181,8 @@ def pass_rate_table(
                     mark = stars(d["p"]) + ("\\dagger" if d.get("holm") else "")
                     sup = f"^{{{mark}}}" if mark else ""
                     row.append(
-                        f"${d["mean"]:+.1f}{sup}$ {{\\scriptsize $[{d["lo"]:+.1f}, {d["hi"]:+.1f}]$}}"
+                        f"${d["mean"]:+.1f}{sup}$ "
+                        f"{{\\scriptsize $[{d["lo"]:+.1f}, {d["hi"]:+.1f}]$}}"
                     )
             rows.append(row)
         groups.append(rows)
@@ -168,7 +191,8 @@ def pass_rate_table(
     return tabular(align, heads, groups)
 
 
-# --------------------------------------------------------------------------- induction
+# ---------------------------------------------------------------------------
+# induction
 
 _ACCURACY_HEADER = r"""\begin{table}[t]
     \centering
@@ -186,7 +210,10 @@ _ACCURACY_HEADER = r"""\begin{table}[t]
 
 
 def fmt_delta(points: float) -> str:
-    """Format a delta in points to one decimal place, wrapping negatives in math mode."""
+    """Format a delta in points to one decimal place.
+
+    Negatives are wrapped in math mode.
+    """
     return f"{points:.1f}" if points >= 0 else f"$-{abs(points):.1f}$"
 
 
@@ -201,11 +228,13 @@ def accuracy_table(
     """Render the induction paper table as a LaTeX ``table`` environment.
 
     Args:
-        models: One ``{"name", "family", "arms", "deltas"}`` per row. ``arms[arm]`` holds
-            ``mean`` and the ``±`` under ``spread``; a change of family adds a gap.
-        arms: The three arms, in the order of the fixed headings: high density, high
-            density + irrelevant, low density.
-        deltas: The two keys of ``deltas`` to print, in the order of the headings.
+        models: One ``{"name", "family", "arms", "deltas"}`` per row.
+            ``arms[arm]`` holds ``mean`` and the ``±`` under ``spread``; a
+            change of family adds a gap.
+        arms: The three arms, in the order of the fixed headings: high density,
+            high density + irrelevant, low density.
+        deltas: The two keys of ``deltas`` to print, in the order of the
+            headings.
         spread: Key of the ``±`` to print.
 
     Raises:
