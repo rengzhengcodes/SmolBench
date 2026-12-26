@@ -30,8 +30,8 @@ RECEIPT = (
 )
 
 
-@pytest.fixture
-def exp(monkeypatch) -> InductionExperiment:
+@pytest.fixture(name="exp")
+def fixture_exp(monkeypatch) -> InductionExperiment:
     """A small periodic experiment, starting with no provider in the environment."""
     monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
     return InductionExperiment(

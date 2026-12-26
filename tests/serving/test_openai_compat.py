@@ -32,8 +32,8 @@ SERVED = {
 }
 
 
-@pytest.fixture
-def ec2_env(stub_server, monkeypatch):
+@pytest.fixture(name="ec2_env")
+def fixture_ec2_env(stub_server, monkeypatch):
     monkeypatch.setenv("EC2_INFERENCE_BASE_URL", stub_server.base_url)
     monkeypatch.setenv("EC2_VLLM_API_KEY", "stub-key")
     return stub_server

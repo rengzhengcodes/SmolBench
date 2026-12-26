@@ -55,8 +55,10 @@ SERVE = {
 }
 
 
-@pytest.fixture
-def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+@pytest.fixture(name="agent")
+def fixture_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> ModuleType:
     """The agent asset loaded by path, with docker, the bash launcher and its directories faked."""
     env = {
         "CONTROL_TOKEN": "tok",
@@ -104,8 +106,8 @@ def write_done(
     path.write_text(json.dumps(body))
 
 
-@pytest.fixture
-def requests_seen(
+@pytest.fixture(name="requests_seen")
+def fixture_requests_seen(
     agent: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> list[SimpleNamespace]:
     """Stand in for the local vLLM: record each request, then let both ranks finish."""

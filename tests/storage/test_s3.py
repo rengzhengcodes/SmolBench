@@ -9,8 +9,8 @@ from smolbench.storage import s3
 from tests.fakes import FakeAws, client_error, raiser, set_fake_key
 
 
-@pytest.fixture
-def fake_key(monkeypatch):
+@pytest.fixture(name="fake_key")
+def fixture_fake_key(monkeypatch):
     """Credentials that let boto3 build a client without a lookup; they reach nothing."""
     set_fake_key(monkeypatch)
 

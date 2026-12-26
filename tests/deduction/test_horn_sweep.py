@@ -35,13 +35,13 @@ def _argv(folder, **keys):
     return [str(folder / "config.yaml"), "one"]
 
 
-@pytest.fixture(scope="module")
-def sweep():
+@pytest.fixture(name="sweep", scope="module")
+def fixture_sweep():
     return horn_sweep
 
 
-@pytest.fixture(scope="module")
-def rung(tmp_path_factory):
+@pytest.fixture(name="rung", scope="module")
+def fixture_rung(tmp_path_factory):
     """Seeds 0 and 1, arms ``lem`` and ``both``."""
     out = tmp_path_factory.mktemp("rungs") / "rung_a"
     _render(out, seeds="0,1", arms=["lem", "both"])

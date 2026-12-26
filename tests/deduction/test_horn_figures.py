@@ -18,8 +18,8 @@ MODEL = "gemma-4-e2b"
 MAKE_FIGURES = "notebooks/deduction/analysis/make_figures.py"
 
 
-@pytest.fixture()
-def data(tmp_path):
+@pytest.fixture(name="data")
+def fixture_data(tmp_path):
     """A results folder with one model: 4 arms x 12 seeds x 3 replicates."""
     rng = random.Random(0)
     rate = {"lem": 0.9, "pad": 0.7, "disc": 0.6, "both": 0.4}

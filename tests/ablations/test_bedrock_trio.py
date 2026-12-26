@@ -68,8 +68,8 @@ def mantle(stub_server, monkeypatch):
     return stub_server
 
 
-@pytest.fixture
-def rs(mantle, monkeypatch):
+@pytest.fixture(name="rs")
+def fixture_rs(mantle, monkeypatch):
     """The induction driver under the stub tokenizer, with a reasoned answer to every question."""
     module = bt.load_run_study()
     monkeypatch.setattr(module, "for_model", lambda _model: StubTokenizer())
@@ -715,8 +715,8 @@ def _swap(old, new):
     return lambda prompt: prompt.replace(old, new, 1)
 
 
-@pytest.fixture
-def prompts(rs, monkeypatch):
+@pytest.fixture(name="prompts")
+def fixture_prompts(rs, monkeypatch):
     """Seed 0 prompts of this branch, and the released ones, whose ``extens`` had the listing only."""
     quizzes = bt.induction_quizzes(0, "deepseek-v3.1")
     mine = {

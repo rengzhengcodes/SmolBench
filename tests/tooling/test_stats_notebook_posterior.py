@@ -54,8 +54,8 @@ def run_cell(source: str, namespace: dict, cwd: Path = REPO_ROOT) -> str:
     return sink.getvalue()
 
 
-@pytest.fixture(scope="module")
-def notebook_run() -> SimpleNamespace:
+@pytest.fixture(name="notebook_run", scope="module")
+def fixture_notebook_run() -> SimpleNamespace:
     """Run every code cell in order, as saved (``RUN_HEAVY = False``); keep the names and the printouts."""
     namespace: dict = {}
     printed = {}
@@ -66,8 +66,8 @@ def notebook_run() -> SimpleNamespace:
     return SimpleNamespace(namespace=namespace, printed=printed)
 
 
-@pytest.fixture(scope="module")
-def calibration(notebook_run: SimpleNamespace) -> tuple[dict, str]:
+@pytest.fixture(name="calibration", scope="module")
+def fixture_calibration(notebook_run: SimpleNamespace) -> tuple[dict, str]:
     source = cell_source(load_notebook(), "CALIBRATED_DEFF_CEILING =")
     return notebook_run.namespace, notebook_run.printed[source]
 

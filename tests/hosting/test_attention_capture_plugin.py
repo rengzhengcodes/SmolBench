@@ -448,8 +448,8 @@ class Box:
         return json.loads(self.uploads[f"put://{job_id}/r{rank}.json"])
 
 
-@pytest.fixture
-def box(monkeypatch, tmp_path):
+@pytest.fixture(name="box")
+def fixture_box(monkeypatch, tmp_path):
     return Box(monkeypatch, tmp_path)
 
 

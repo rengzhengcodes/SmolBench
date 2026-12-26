@@ -12,8 +12,8 @@ from smolbench.io.results_store import LocalResultsStore, ReplicateAddress
 from tests.fakes import graded_marks, make_quizzes, raiser, stub_study
 
 
-@pytest.fixture
-def harness(tmp_path):
+@pytest.fixture(name="harness")
+def fixture_harness(tmp_path):
     return ReplicateHarness(results_dir=tmp_path, seeds=(1, 2), **stub_study())
 
 

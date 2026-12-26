@@ -10,8 +10,8 @@ from smolbench.serving import tokenization
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
 
-@pytest.fixture
-def seen(
+@pytest.fixture(name="seen")
+def fixture_seen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[list[tuple[str, str | None]]]:
     """Record each (repo, revision) `for_model` loads, with its cache empty before and after."""

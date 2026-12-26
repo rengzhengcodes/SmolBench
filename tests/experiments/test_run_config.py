@@ -12,8 +12,8 @@ class Schema(RunModel):
     arms: list[str] | None = None
 
 
-@pytest.fixture
-def config(tmp_path):
+@pytest.fixture(name="config")
+def fixture_config(tmp_path):
     def write(text):
         (tmp_path / "c.yaml").write_text(text)
         return tmp_path / "c.yaml"

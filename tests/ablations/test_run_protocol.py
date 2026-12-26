@@ -27,8 +27,8 @@ from tests.fakes import _argv, raiser
 SMOKE_HORN = {"study": "horn", "smoke": True, "s3": False, "model": NEMO.key}
 
 
-@pytest.fixture
-def rp(monkeypatch):
+@pytest.fixture(name="rp")
+def fixture_rp(monkeypatch):
     """``run_protocol`` sharing this suite's ``bedrock_trio``, so monkeypatches of ``bt`` apply."""
     monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
     return load_by_path(
@@ -36,8 +36,8 @@ def rp(monkeypatch):
     )
 
 
-@pytest.fixture
-def cli(rp, mantle, tmp_path, monkeypatch):
+@pytest.fixture(name="cli")
+def fixture_cli(rp, mantle, tmp_path, monkeypatch):
     """The driver on the stub, with authentication and the probe faked and results under ``tmp_path``."""
     calls = {"mint": 0, "probe": 0, "bucket": []}
 

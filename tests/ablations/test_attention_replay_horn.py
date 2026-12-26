@@ -65,13 +65,13 @@ def _basic(tmp_path: Path, rows=None, torn: str = "") -> dict:
     }
 
 
-@pytest.fixture
-def horn(tmp_path) -> dict:
+@pytest.fixture(name="horn")
+def fixture_horn(tmp_path) -> dict:
     return _basic(tmp_path)
 
 
-@pytest.fixture
-def run(tmp_path, horn, monkeypatch):
+@pytest.fixture(name="run")
+def fixture_run(tmp_path, horn, monkeypatch):
     return lambda box, **kw: horn_replay(
         tmp_path, horn, box, box.s3, monkeypatch, **kw
     )

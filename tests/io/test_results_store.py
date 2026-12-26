@@ -78,14 +78,14 @@ def _no_ambient_store_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
-@pytest.fixture
-def s3_env(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(name="s3_env")
+def fixture_s3_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", URI)
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3_REGION", "us-west-2")
 
 
-@pytest.fixture
-def fake_repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+@pytest.fixture(name="fake_repo")
+def fixture_fake_repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """A temporary repository root, so nothing is written to the checkout."""
     root = tmp_path / "repo"
     root.mkdir()

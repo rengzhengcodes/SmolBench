@@ -34,8 +34,8 @@ from smolbench.deduction.horn.theory import Theory, generate
 from tests._paths import REPO_ROOT
 
 
-@pytest.fixture(scope="module")
-def tok() -> Tokenizer:
+@pytest.fixture(name="tok", scope="module")
+def fixture_tok() -> Tokenizer:
     return Tokenizer()
 
 

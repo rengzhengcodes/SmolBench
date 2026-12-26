@@ -43,8 +43,8 @@ def _write(data, model, seed, arm, correct, stamp=STAMP, null=0):
     return path
 
 
-@pytest.fixture()
-def data(tmp_path):
+@pytest.fixture(name="data")
+def fixture_data(tmp_path):
     """Two models x 3 seeds x 4 arms; gemma-4-e2b seed 0 intens re-collected twice."""
     for model in ("gemma-4-e2b", "glm-4.7"):
         for seed in range(3):

@@ -36,8 +36,8 @@ def load_tokenizer(name: str) -> Tokenizer:
         pytest.skip(f"tiktoken {name} unavailable offline: {exc}")
 
 
-@pytest.fixture(params=["stub", "cl100k_base", "o200k_base"])
-def tokenizer(request: pytest.FixtureRequest) -> Tokenizer:
+@pytest.fixture(name="tokenizer", params=["stub", "cl100k_base", "o200k_base"])
+def fixture_tokenizer(request: pytest.FixtureRequest) -> Tokenizer:
     return load_tokenizer(request.param)
 
 

@@ -184,8 +184,8 @@ def _launch_replies(az):
     }
 
 
-@pytest.fixture
-def block_launch(fake_s3, monkeypatch, tmp_path):
+@pytest.fixture(name="block_launch")
+def fixture_block_launch(fake_s3, monkeypatch, tmp_path):
     """Launch into capacity block cr-0abc, in us-east-2b; the one agent call is stubbed."""
     env = {
         "EC2_CAPACITY_RESERVATION": "cr-0abc",

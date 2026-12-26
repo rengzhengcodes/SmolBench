@@ -12,8 +12,8 @@ from tests._paths import SCRIPTS
 from tests.fakes import client_error
 
 
-@pytest.fixture
-def fake_aws(fake_s3, monkeypatch):
+@pytest.fixture(name="fake_aws")
+def fixture_fake_aws(fake_s3, monkeypatch):
     """One client for every service; it records all calls, so absence assertions can fail."""
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3", raising=False)
     fake_s3.replies["create_policy"] = {"Policy": {"Arn": "arn:new-policy"}}

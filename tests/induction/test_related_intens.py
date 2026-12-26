@@ -322,8 +322,8 @@ def _arm_hash(quiz) -> str:
     return hashlib.sha256(joined).hexdigest()
 
 
-@pytest.fixture(scope="module")
-def run_study(run_study):
+@pytest.fixture(name="run_study", scope="module")
+def fixture_run_study(run_study):
     """The shared driver under the offline tokenizer."""
     run_study.for_model = lambda _model: StubTokenizer()
     return run_study

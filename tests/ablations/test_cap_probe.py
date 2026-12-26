@@ -21,8 +21,8 @@ from tests._paths import load_by_path
 from tests.fakes import FakeAws
 
 
-@pytest.fixture
-def probe(mantle, tmp_path, monkeypatch):
+@pytest.fixture(name="probe")
+def fixture_probe(mantle, tmp_path, monkeypatch):
     """The script on the suite's ``bedrock_trio``, writing under ``tmp_path``."""
     monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
     monkeypatch.setattr(bt, "horn_m", lambda _key: 2)
@@ -43,8 +43,8 @@ def probe(mantle, tmp_path, monkeypatch):
     return module
 
 
-@pytest.fixture
-def argv(tmp_path):
+@pytest.fixture(name="argv")
+def fixture_argv(tmp_path):
     """The command line of a run file whose one entry is a probe; JSON is YAML."""
 
     def write(transport, region, arm="tjunk", **extra):

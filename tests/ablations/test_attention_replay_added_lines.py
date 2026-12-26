@@ -43,8 +43,8 @@ ARMS = ("lem", "pad", "tjunk", "both")
 CELLS = [("m64", 100), ("m64", 101), ("m20", 100), ("m20", 101)]
 
 
-@pytest.fixture(scope="module")
-def rungs(tmp_path_factory) -> Path:
+@pytest.fixture(name="rungs", scope="module")
+def fixture_rungs(tmp_path_factory) -> Path:
     """The cells of ``CELLS``, rendered with every arm."""
     root = tmp_path_factory.mktemp("rungs")
     ar.bt.render_horn_rung(64, [100, 101], rungs_dir=root)

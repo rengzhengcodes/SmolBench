@@ -45,8 +45,8 @@ _BAD_SETTINGS = {
 }
 
 
-@pytest.fixture
-def calls(monkeypatch):
+@pytest.fixture(name="calls")
+def fixture_calls(monkeypatch):
     """Stub the agent round-trip and return the list of (method, path, payload) calls."""
     state, made = dict(_STATE), []
 
@@ -85,8 +85,8 @@ def _served(calls):
     return [payload for _, path, payload in calls if path == "/serve"]
 
 
-@pytest.fixture
-def spec_args(monkeypatch):
+@pytest.fixture(name="spec_args")
+def fixture_spec_args(monkeypatch):
     """The vLLM args of a private copy of the model's spec, free to change."""
     spec = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
     monkeypatch.setitem(EC2_DEPLOY_SPECS, MODEL, spec)

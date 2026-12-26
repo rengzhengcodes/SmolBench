@@ -7,8 +7,8 @@ from tests._paths import NOTEBOOKS
 from tests.fakes import FakeAws, client_error, raiser
 
 
-@pytest.fixture
-def argv(tmp_path):
+@pytest.fixture(name="argv")
+def fixture_argv(tmp_path):
     (tmp_path / "c.yaml").write_text("runs: {t: {dest: analysis/t}}")
     return [str(tmp_path / "c.yaml"), "t"]
 

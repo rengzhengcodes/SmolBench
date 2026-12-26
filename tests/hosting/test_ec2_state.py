@@ -16,8 +16,8 @@ STATE = {
 }
 
 
-@pytest.fixture
-def state_file(tmp_path, monkeypatch):
+@pytest.fixture(name="state_file")
+def fixture_state_file(tmp_path, monkeypatch):
     path = tmp_path / "state.json"
     monkeypatch.setenv("EC2_STATE_FILE", str(path))
     return path

@@ -43,8 +43,8 @@ HORN_IDS = [
 RAN = AssertionError("the capture path was reached")
 
 
-@pytest.fixture
-def cli(monkeypatch):
+@pytest.fixture(name="cli")
+def fixture_cli(monkeypatch):
     # The module shares ``ar`` with the fakes; ``snapshot_env`` stops its ``EC2_*`` defaults from leaking.
     monkeypatch.setitem(sys.modules, "attention_replay", ar)
     return load_by_path(CLI_PATH, "run_attention_under_test", snapshot_env=True)
@@ -553,8 +553,8 @@ def test_an_unverified_serve_is_refused_unless_the_key_is_given(
     )
 
 
-@pytest.fixture
-def audit_cli(cli, no_ec2, monkeypatch):
+@pytest.fixture(name="audit_cli")
+def fixture_audit_cli(cli, no_ec2, monkeypatch):
     """The driver with every route to a box or a plan failing the test."""
     for name in ("replay_model", "plan_replay"):
         monkeypatch.setattr(cli.ar, name, raiser(RAN))
