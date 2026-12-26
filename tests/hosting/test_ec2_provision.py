@@ -658,7 +658,7 @@ _RAISE = object()
         ),  # no snapshot could be built at all
         (None, "gemma-4-12b", {}, _NO_BOX),
         (_OTHER_STATE, "ministral-3-14b", {}, _MISMATCH),
-        # _flag rejects "maybe", which must degrade only the stream field.
+        # env_flag rejects "maybe", which must degrade only the stream field.
         (
             _STATE,
             "ministral-3-14b",
