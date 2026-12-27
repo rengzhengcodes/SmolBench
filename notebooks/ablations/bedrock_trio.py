@@ -1064,15 +1064,6 @@ def _dump_row(row: dict) -> str:
     return line
 
 
-def _horn_parts(client: Any, bucket: str, prefix: str) -> list[str]:
-    """Return row-part keys under ``prefix`` in key (stamp) order."""
-    return sorted(
-        key
-        for key, _ in objects.list_objects(client, bucket, prefix)
-        if re.fullmatch(r"rows--[^/]*\.jsonl", key[len(prefix) :])
-    )
-
-
 def _open_horn_prefix(s3_uri: str, key: str) -> tuple[Any, str, str]:
     """Return a new S3 client, the bucket and the prefix of a model's parts."""
     bucket, base = parse_s3_uri(s3_uri)
@@ -1085,20 +1076,11 @@ def _open_horn_prefix(s3_uri: str, key: str) -> tuple[Any, str, str]:
 
 def _remote_horn_lines(client: Any, bucket: str, prefix: str) -> Iterator[str]:
     """Yield every row line under ``prefix``, in part-key and line order."""
-    for part in _horn_parts(client, bucket, prefix):
-        yield from row_lines(
-            client.get_object(Bucket=bucket, Key=part)["Body"]
-            .read()
-            .decode("utf-8")
-        )
-
-
-def _local_text(out: Path) -> str:
-    """Read a local rows file as UTF-8 text, or ``""`` if absent.
-
-    The text is read without newline translation.
-    """
-    return out.read_bytes().decode("utf-8") if out.exists() else ""
+    keys = sorted(k for k, _ in objects.list_objects(client, bucket, prefix))
+    for key in keys:
+        if re.fullmatch(r"rows--[^/]*\.jsonl", key[len(prefix) :]):
+            body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
+            yield from row_lines(body.decode("utf-8"))
 
 
 def pull_horn_rows(
@@ -1123,18 +1105,15 @@ def pull_horn_rows(
     # lists nothing until it is iterated.
     remote = _remote_horn_lines(*_open_horn_prefix(s3_uri, key))
     out = out or horn_rows_path(key, results_dir)
-    text = _local_text(out)
+    # Bytes: ``read_text`` would translate newlines inside a row.
+    text = out.read_bytes().decode("utf-8") if out.exists() else ""
     have = set(row_lines(text))
     new = [line for line in dict.fromkeys(remote) if line not in have]
     if new:
         out.parent.mkdir(parents=True, exist_ok=True)
+        start = "\n" if text and not text.endswith("\n") else ""
         with out.open("ab") as fh:
-            fh.write(
-                (
-                    ("\n" if text and not text.endswith("\n") else "")
-                    + "".join(f"{x}\n" for x in new)
-                ).encode()
-            )
+            fh.write((start + "".join(f"{x}\n" for x in new)).encode())
     return len(new)
 
 
@@ -1155,12 +1134,10 @@ def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
     """
     client, bucket, prefix = _open_horn_prefix(s3_uri, key)
     remote = set(_remote_horn_lines(client, bucket, prefix))
-    # dict.fromkeys: each missing line once, in file order.
     text = out.read_bytes().decode("utf-8")
-    whole = text if text.endswith("\n") else text[: text.rfind("\n") + 1]
-    new = [
-        line for line in dict.fromkeys(row_lines(whole)) if line not in remote
-    ]
+    whole = row_lines(text[: text.rfind("\n") + 1])
+    # dict.fromkeys: each missing line once, in file order.
+    new = [line for line in dict.fromkeys(whole) if line not in remote]
     if not new:
         return None
     when = utcnow()
@@ -1169,12 +1146,8 @@ def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
     ):
         when += timedelta(seconds=1)
     part = f"{prefix}rows--{format_run_ts(when)}.jsonl"
-    objects.put_new(
-        client,
-        bucket,
-        part,
-        "".join(f"{line}\n" for line in new).encode("utf-8"),
-    )
+    body = "".join(f"{line}\n" for line in new).encode()
+    objects.put_new(client, bucket, part, body)
     return part
 
 

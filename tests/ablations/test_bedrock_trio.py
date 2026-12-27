@@ -444,13 +444,11 @@ def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(
     assert len(s3.sent("list_objects_v2")) == 3
     # Parts are read in stamp order whatever order an endpoint lists them in:
     # the first row wins.
+    s3.objects = {f"p/rows--{i}.jsonl": b"%d" % i for i in (1, 2)}
     s3.list_objects_v2 = lambda **_kw: {
         "Contents": [{"Key": f"p/rows--{i}.jsonl", "Size": 1} for i in (2, 1)]
     }
-    assert bt._horn_parts(s3, "b", "p/") == [
-        "p/rows--1.jsonl",
-        "p/rows--2.jsonl",
-    ]
+    assert list(bt._remote_horn_lines(s3, "b", "p/")) == ["1", "2"]
     pages = iter([{"Contents": [], "IsTruncated": True}] * 3)
     s3.list_objects_v2 = lambda **_kw: next(
         pages
