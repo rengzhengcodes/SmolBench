@@ -294,13 +294,11 @@ def test_retry_cap_and_error_surface(stub_server, script, status):
 
     A 4xx other than 429 raises at once.
     """
-    replies = iter(script)
-
-    def reply(_body):
-        code, body = next(replies)
-        return code, body if code == 200 else {"error": {"message": body}}
-
-    stub_server.reply = reply
+    answers = iter(
+        (code, body if code == 200 else {"error": {"message": body}})
+        for code, body in script
+    )
+    stub_server.reply = lambda _body: next(answers)
     client = _client(f"{stub_server.base_url}/chat/completions")
     if status is None:
         assert client.complete("p", "m", max_retries=2, **CALL).content == "7"
