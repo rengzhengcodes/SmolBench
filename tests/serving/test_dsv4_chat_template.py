@@ -48,11 +48,13 @@ def _encoding() -> dict:
     revision = pinned_revision(spec)
     try:
         path = hf_hub_download(*source, revision=revision)
-    except OSError as err:  # the base of every error the hub raises here
-        pytest.fail(
+    except Exception as err:
+        # The hub client's errors share no narrower base: without a network it
+        # raises OSError (offline mode), RuntimeError or httpx.HTTPError.
+        raise AssertionError(
             f"{source} @{revision} is neither in the Hugging Face cache nor "
-            f"downloadable: {err}"
-        )
+            f"downloadable: {err!r}"
+        ) from err
     digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
     assert digest == ENCODING_SHA256, f"{path} is not the recorded encoding"
     # Not an import, which would leave bytecode in the cache and could run it.
