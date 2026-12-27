@@ -31,7 +31,7 @@ import string
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -1279,6 +1279,48 @@ class HornRunStopped(RuntimeError):
     """
 
 
+def check_horn_limits(
+    reps: int,
+    concurrency: int,
+    push_every: int,
+    max_consecutive_failures: int,
+    rep_indices: Optional[Collection[int]],
+    ramp_start: Optional[int],
+    ramp_minutes: float,
+) -> None:
+    """Refuse the ``run_horn`` options that would go wrong without an error.
+
+    They would wait forever, spend without the failure limit, run no or not all
+    of the named replicates, or fill the append-only bucket with one object per
+    row. ``run_protocol.HornRun`` calls this too, before anything is billed.
+
+    Raises:
+        ValueError: If an option does not meet the limit ``run_horn`` states.
+    """
+    if push_every < 1:
+        raise ValueError(f"push_every: {push_every} must be at least 1")
+    if max_consecutive_failures < 0:
+        raise ValueError(
+            f"max_consecutive_failures: {max_consecutive_failures} must be at "
+            "least 0"
+        )
+    if rep_indices is not None and not set(rep_indices) <= set(range(reps)):
+        raise ValueError(
+            f"rep_indices: {sorted(rep_indices)} must lie in range(reps), "
+            f"that is 0-{reps - 1}"
+        )
+    if ramp_start is not None:
+        if not 1 <= ramp_start <= concurrency:
+            raise ValueError(
+                f"ramp_start: {ramp_start} must be at least 1 and must not "
+                f"exceed concurrency {concurrency}"
+            )
+        if not 0 < ramp_minutes < float("inf"):
+            raise ValueError(
+                f"ramp_minutes: {ramp_minutes} must be positive and finite"
+            )
+
+
 def run_horn(
     model: BedrockModel,
     region: str,
@@ -1312,9 +1354,6 @@ def run_horn(
     ``rep_indices`` and a distinct ``out`` (``horn_rows_path(key, label=...)``)
     allow parallel processes for one model on disjoint cells.
 
-    The limits stated below are not checked here: ``run_protocol.HornRun``
-    checks those of a run file, before anything is billed.
-
     Args:
         rung: Rung folder from ``render_horn_rung``; needs a prompt for every
             arm and seed.
@@ -1338,11 +1377,22 @@ def run_horn(
         The rows written by this call.
 
     Raises:
+        ValueError: If ``check_horn_limits`` refuses an option; nothing is sent.
         RuntimeError: If another sweep holds the rows lock.
         HornRunStopped: If ``max_consecutive_failures`` stopped the run.
         FileNotFoundError: If a requested arm of a seed has no rendered prompt.
         OSError: If ``out`` is gone when its rows are pushed.
     """
+    wanted = None if rep_indices is None else set(rep_indices)
+    check_horn_limits(
+        reps,
+        concurrency,
+        push_every,
+        max_consecutive_failures,
+        wanted,
+        ramp_start,
+        ramp_minutes,
+    )
     push_errors = objects.aws_errors()
     out = out or horn_rows_path(model.key)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1383,8 +1433,7 @@ def run_horn(
         cells = sweep.cells_in(
             rung, list(dict.fromkeys(arms)), list(seeds), reps
         )
-        if rep_indices is not None:
-            wanted = set(rep_indices)
+        if wanted is not None:
             cells = [c for c in cells if c.rep in wanted]
         todo = [c for c in cells if (st.model,) + c.key not in done]
         # The overlap guard, first half: a process that was given cells that the

@@ -869,6 +869,29 @@ def test_horn_survives_a_failed_duplicate_count(
     assert "could not count duplicate rows" in capsys.readouterr().out
 
 
+BAD_ARGUMENTS = {
+    "rep_indices": [{"rep_indices": bad} for bad in ([3], [0, -1], [1, 7])],
+    "max_consecutive_failures": [{"max_consecutive_failures": -1}],
+    "push_every": [{"push_every": bad} for bad in (0, -1)],
+    "ramp_start": [{"concurrency": 8, "ramp_start": bad} for bad in (9, 0, -1)],
+    "ramp_minutes": [
+        {"ramp_start": 2, "ramp_minutes": bad}
+        for bad in (0, -1.0, float("inf"), float("nan"))
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "word, kw",
+    [(word, kw) for word, kws in BAD_ARGUMENTS.items() for kw in kws],
+)
+def test_horn_refuses_bad_arguments_before_sending(mantle, word, kw, horn, out):
+    """The notebook and ``cap_probe`` call it without a ``HornRun``."""
+    with pytest.raises(ValueError, match=word):
+        horn(reps=3, **kw)
+    assert mantle.requests == [] and not out.exists()
+
+
 def test_horn_rep_indices_run_only_those_replicates_later_call_sends_rest(
     mantle, capsys, horn
 ):

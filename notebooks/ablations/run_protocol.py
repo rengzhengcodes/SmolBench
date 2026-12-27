@@ -152,20 +152,16 @@ class HornRun(_Run):
 
     @model_validator(mode="after")
     def _check_against_each_other(self) -> HornRun:
-        """Check two limits that depend on another key.
-
-        ``bt.run_horn`` does not check them.
-        """
-        if self.rep_indices is not None and max(self.rep_indices) >= self.reps:
-            raise ValueError(
-                f"rep_indices: {self.rep_indices} must lie in range(reps), "
-                f"that is 0-{self.reps - 1}"
-            )
-        if self.ramp_start is not None and self.ramp_start > self.concurrency:
-            raise ValueError(
-                f"ramp_start: {self.ramp_start} must not exceed "
-                f"concurrency {self.concurrency}"
-            )
+        """Make the checks of ``bt.run_horn`` before the billed probe."""
+        bt.check_horn_limits(
+            self.reps,
+            self.concurrency,
+            self.push_every,
+            self.max_consecutive_failures,
+            self.rep_indices,
+            self.ramp_start,
+            self.ramp_minutes,
+        )
         return self
 
 
