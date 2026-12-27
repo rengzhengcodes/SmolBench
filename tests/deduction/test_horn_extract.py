@@ -41,13 +41,7 @@ BLOCKS = {
     **{
         f"separator {sep}": (f"{Z}{sep}\n{A}", Z + A if sep == "```" else A, A)
         for sep in (
-            "</think>",
-            "[/THINK]",
-            "---",
-            "--",
-            "***",
-            "___",
-            "```",
+            *"</think> [/THINK] --- -- *** ___ ```".split(),
             "## Final proof",
         )
     },
@@ -83,14 +77,7 @@ def test_a_missing_finish_reason_is_scored_as_stop(finish_reason):
     theory = generate(1, m=3)
     proof = "\n".join(designed_proof(theory)) + "\n"
     fields = verdict_fields(theory, render(theory, "lem"), proof, finish_reason)
-    assert list(fields) == [
-        "answer",
-        "verdict",
-        "steps",
-        "route",
-        "reason",
-        "ignored_lines",
-        "scoring",
-    ]
+    names = "answer verdict steps route reason ignored_lines scoring"
+    assert list(fields) == names.split()
     wanted = {"answer": proof, "verdict": verdict, "scoring": "default"}
     assert wanted.items() <= fields.items()

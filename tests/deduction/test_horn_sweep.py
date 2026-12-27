@@ -296,34 +296,11 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
     # Seed 1 does not load.
     assert _load("bedrock_sweep").main(_argv(tmp_path, **keys)) == 1
     ok, bad = _rows(out)
-    head = [
-        "model",
-        "spec_key",
-        "rung",
-        "arm",
-        "seed",
-        "rep",
-        "provider",
-        "sampling",
-        "ts",
-    ]
-    assert list(ok) == head + [
-        "n_prompt_tokens_rendered",
-        "prompt_tokens",
-        "completion_tokens",
-        "finish_reason",
-        "reasoning_chars",
-        "elapsed_s",
-        "content",
-        "reasoning",
-        "answer",
-        "verdict",
-        "steps",
-        "route",
-        "reason",
-        "ignored_lines",
-        "scoring",
-    ]
+    head = "model spec_key rung arm seed rep provider sampling ts".split()
+    sent = "n_prompt_tokens_rendered prompt_tokens completion_tokens "
+    sent += "finish_reason reasoning_chars elapsed_s content reasoning "
+    scored = "answer verdict steps route reason ignored_lines scoring"
+    assert list(ok) == head + (sent + scored).split()
     assert list(bad) == head + ["verdict", "reason", "elapsed_s"]
     assert bad["verdict"] == "exception"
     assert ok["verdict"] == "success" and ok["provider"] == "bedrock:us-east-2"

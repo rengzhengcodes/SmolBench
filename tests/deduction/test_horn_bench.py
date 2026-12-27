@@ -206,19 +206,8 @@ def test_rendering_without_the_encoding_is_refused(monkeypatch):
 
 
 def test_unknown_arms_are_refused():
-    for bad in (
-        "lem:1",
-        "both:1",
-        "pad:2",
-        "ax",
-        "unf:1",
-        "bothm",
-        "padm",
-        "deep",
-        "dpad",
-        "junk",
-        "nope",
-    ):
+    names = "lem:1 both:1 pad:2 ax unf:1 bothm padm deep dpad junk nope"
+    for bad in names.split():
         with pytest.raises(ValueError):
             render(generate(1), bad)
 
