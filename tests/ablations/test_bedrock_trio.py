@@ -268,8 +268,9 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     assert bt.pull_induction(URI, mirror) == 1
     assert _loaded(mirror) == _cells(bt.INDUCTION_ARMS)
     counts = bt.induction_reasoning_report(mirror)
-    row = counts["deepseek-v3.1", "related_intens"]
-    assert row["marks"] == 9 and row["unreasoned"] == 0
+    for row in counts.values():  # every arm was answered here
+        assert row["marks"] == 9
+        assert row["unreasoned"] == row["empty_response"] == 0
     text = induction_repro.report(mirror / "induction")
     first_words = {
         word for line in text.splitlines() for word in line.split()[:1]
