@@ -623,77 +623,48 @@ def test_server_config(monkeypatch, state, model, env, expected):
 
 _IDLE = "vllm:num_requests_running{} 0.0\n"
 _METRICS = f"# HELP vllm:cache_config_info info\n{_CACHE[0]}\n{_IDLE}"
-
-
-@pytest.mark.parametrize(
-    "probe,resp,expected",
-    [
-        (
-            "_fetch_vllm_version",
-            SimpleNamespace(ok=True, json=lambda: {"version": _VER}),
-            _VER,
-        ),
-        ("_fetch_vllm_version", SimpleNamespace(ok=False), None),
-        (
-            "_fetch_vllm_version",
-            ec2.requests.exceptions.ConnectionError("dead box"),
-            None,
-        ),
-        (
-            "_fetch_vllm_cache_config",
-            SimpleNamespace(ok=True, text=_METRICS),
-            _CACHE,
-        ),
-        (
-            "_fetch_vllm_cache_config",
-            SimpleNamespace(ok=True, text=_IDLE),
-            None,
-        ),
-    ],
-)
-def test_fetch_vllm_probes(monkeypatch, probe, resp, expected):
-    """Both probes return their payload.
-
-    Both degrade to None, never raising.
-    """
-    get = (
-        raiser(resp)
-        if isinstance(resp, Exception)
-        else lambda url, headers, timeout: resp
-    )
-    monkeypatch.setattr(ec2.requests, "get", get)
-    assert getattr(ec2, probe)("203.0.113.10", "vk") == expected
-
-
 _PRINT = {"nvidia_smi": "stub"}
 _BACKEND = "INFO Using Flash Attention backend on V1 engine."
+_LOG = f"INFO boot\n{_BACKEND}\nINFO ready"
+
+
+def _page(ok=True, text="", version=_VER):
+    return SimpleNamespace(ok=ok, text=text, json=lambda: {"version": version})
 
 
 @pytest.mark.parametrize(
-    "status,expected",
+    "probe,reply,expected",
     [
+        ("vllm_version", _page(), _VER),
+        ("vllm_version", _page(ok=False), None),
+        ("vllm_version", requests.exceptions.ConnectionError("dead box"), None),
+        ("vllm_cache_config", _page(text=_METRICS), _CACHE),
+        ("vllm_cache_config", _page(text=_IDLE), None),
+        # A status without a log_tail.
         (
+            "agent_fingerprint",
             {"healthy": True, "fingerprint": _PRINT},
             (_PRINT, None),
-        ),  # no log_tail in this status
+        ),
         (
-            {
-                "fingerprint": _PRINT,
-                "log_tail": f"INFO boot\n{_BACKEND}\nINFO ready",
-            },
+            "agent_fingerprint",
+            {"fingerprint": _PRINT, "log_tail": _LOG},
             (_PRINT, [_BACKEND]),
         ),
-        (RuntimeError("agent unreachable"), (None, None)),
+        ("agent_fingerprint", RuntimeError("agent unreachable"), (None, None)),
     ],
 )
-def test_fetch_agent_fingerprint(monkeypatch, status, expected):
-    agent = (
-        raiser(status)
-        if isinstance(status, Exception)
-        else lambda *a, **kw: status
-    )
-    monkeypatch.setattr(ec2, "_agent", agent)
-    assert ec2._fetch_agent_fingerprint(_STATE) == expected
+def test_a_live_probe_returns_its_payload_or_none_and_never_raises(
+    monkeypatch, probe, reply, expected
+):
+    get = create_autospec(requests.get, side_effect=[reply])
+    monkeypatch.setattr(ec2.requests, "get", get)
+    monkeypatch.setattr(ec2, "_agent", Mock(side_effect=[reply]))
+    about_agent = probe == "agent_fingerprint"
+    args = [_STATE] if about_agent else ["203.0.113.10", "vk"]
+    assert getattr(ec2, f"_fetch_{probe}")(*args) == expected
+    if not about_agent:
+        assert set(get.call_args.kwargs) == {"headers", "timeout"}
 
 
 def test_serve_model_records_the_launched_argv_in_last_serve(
