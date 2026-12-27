@@ -500,21 +500,23 @@ def _reject(mantle, monkeypatch, rejects=lambda n: True):
     monkeypatch.setattr(mantle, "reply", reply)
 
 
-def _slow_cells(monkeypatch, seconds, before=lambda: None):
-    """Make every Horn cell call ``before`` and wait.
+def _nothing():
+    pass
 
-    Return the real ``run_cell``.
-    """
-    sweep = bt.sweep
-    run_cell = sweep.run_cell
+
+def _slow_cells(monkeypatch, seconds, before=_nothing, after=_nothing):
+    """Make every Horn cell call ``before``, wait, run and call ``after``."""
+    run_cell = bt.sweep.run_cell
 
     def cell(*args):
         before()
-        time.sleep(seconds)
-        return run_cell(*args)
+        try:
+            time.sleep(seconds)
+            return run_cell(*args)
+        finally:
+            after()
 
-    monkeypatch.setattr(sweep, "run_cell", cell)
-    return run_cell
+    monkeypatch.setattr(bt.sweep, "run_cell", cell)
 
 
 def _proof_response(mantle, tmp_path, **kw):
@@ -845,31 +847,34 @@ def test_check_induction_prompts_names_the_arm_and_index_of_a_mismatch(prompts):
         bt.check_induction_prompts(without_related, released, tok)
 
 
+def _assert_started_cells_are_kept_and_a_rerun_sends_the_rest(
+    mantle, fake_s3, rung, out
+):
+    """Return how many cells the first run started."""
+    started, local = len(mantle.requests), _lines(out)
+    assert 0 < started < 8, "the queue behind the end of the run is not sent"
+    assert len(local) == started == len(set(local)), "a sent cell has its row"
+    assert _bucket_lines(fake_s3) == sorted(local)
+    assert len(_horn_run(rung, out, s3_uri=URI)) == 8 - started
+    assert len(mantle.requests) == 8
+    return started
+
+
 def test_horn_interrupt_keeps_every_started_cell_and_bills_no_queued_one(
     mantle, fake_s3, monkeypatch, rung, out
 ):
-    dump_row = bt._dump_row
     interrupting_dump = Mock(
-        wraps=dump_row,
+        wraps=bt._dump_row,
         side_effect=chain([DEFAULT, KeyboardInterrupt], repeat(DEFAULT)),
     )
-    _slow_cells(
-        monkeypatch, 0.2
-    )  # keeps most of the queue unstarted when the interrupt lands
-    monkeypatch.setattr(bt, "_dump_row", interrupting_dump)
-    with pytest.raises(KeyboardInterrupt):
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        # Keeps most of the queue unstarted when the interrupt lands.
+        _slow_cells(m, 0.2)
+        m.setattr(bt, "_dump_row", interrupting_dump)
         _horn_run(rung, out, s3_uri=URI, concurrency=2)
-    started, local = len(mantle.requests), _lines(out)
-    assert 2 <= started < 8, "the queue behind the interrupt is cancelled"
-    assert (
-        len(local) == started == len(set(local))
-    ), "a cell that was sent leaves its row"
-    assert _bucket_lines(fake_s3) == sorted(local)
-    monkeypatch.setattr(bt, "_dump_row", dump_row)
-    assert len(_horn_run(rung, out, s3_uri=URI)) == 8 - started
-    assert (
-        len(mantle.requests) == 8
-    ), "the rerun sends only the cells the interrupt dropped"
+    assert 2 <= _assert_started_cells_are_kept_and_a_rerun_sends_the_rest(
+        mantle, fake_s3, rung, out
+    )
 
 
 def test_horn_deadline_in_the_past_starts_no_cell_and_writes_no_row(
@@ -883,24 +888,15 @@ def test_horn_deadline_in_the_past_starts_no_cell_and_writes_no_row(
 def test_horn_deadline_passing_mid_run_keeps_started_cells_rerun_sends_rest(
     mantle, fake_s3, monkeypatch, capsys, rung, out
 ):
-    run_cell = _slow_cells(
-        monkeypatch, 1.0
-    )  # the deadline passes while the first cells run
-    deadline = bt.utcnow() + timedelta(seconds=0.5)
-    rows = _horn_run(rung, out, s3_uri=URI, concurrency=2, deadline=deadline)
-    started = len(mantle.requests)
-    assert (
-        0 < started < 8 and len(rows) == started
-    ), "a cell started before the deadline keeps its row"
-    local = out.read_text().splitlines()
-    assert len(local) == started and _bucket_lines(fake_s3) == sorted(local)
+    with monkeypatch.context() as m:
+        _slow_cells(m, 1.0)  # the deadline passes while the first cells run
+        soon = bt.utcnow() + timedelta(seconds=0.5)
+        rows = _horn_run(rung, out, s3_uri=URI, concurrency=2, deadline=soon)
+    started = _assert_started_cells_are_kept_and_a_rerun_sends_the_rest(
+        mantle, fake_s3, rung, out
+    )
+    assert len(rows) == started
     assert f"{8 - started} of 8 cells left unstarted" in capsys.readouterr().out
-
-    monkeypatch.setattr(bt.sweep, "run_cell", run_cell)
-    assert len(_horn_run(rung, out, s3_uri=URI)) == 8 - started
-    assert (
-        len(mantle.requests) == 8
-    ), "the rerun sends exactly the cells the deadline left"
 
 
 def test_horn_stops_after_consecutive_failures_pushes_and_a_later_run_completes(
@@ -1258,64 +1254,51 @@ def test_an_exception_row_does_not_make_a_retry_a_duplicate(fake_s3, out):
 # ------------------------------------------------- the load ramp
 
 
-def _ramp_run(mantle, tmp_path, monkeypatch, sleep, **kw):
-    """Run the cells of one theory, each holding for ``sleep`` seconds.
+@pytest.fixture(name="ramp_run")
+def fixture_ramp_run(rung, out, monkeypatch):
+    """Run the cells of one theory, each holding for ``seconds``.
 
     Returns the rows and, as each cell began, (cells in flight, seconds since
     the ramp started).
     """
-    rung = _proof_response(mantle, tmp_path, reasoning="plan")
-    sweep, run_cell, clock = bt.sweep, bt.sweep.run_cell, bt._ramp_clock
-    started, lock, inflight, seen = [], threading.Lock(), [0], []
+    clock, started, seen = bt._ramp_clock, [], []
+    lock, inflight = threading.Lock(), [0]
 
     def watched_clock():
         started.append(clock())
         return started[-1]
 
-    def slow_cell(*args):
+    def begin():
         with lock:
             inflight[0] += 1
-            seen.append(
-                (inflight[0], clock() - started[0] if started else 0.0)
-            )  # no ramp, no start time
-        try:
-            time.sleep(sleep)
-            return run_cell(*args)
-        finally:
-            with lock:
-                inflight[0] -= 1
+            # Without a ramp there is no start time.
+            elapsed = clock() - started[0] if started else 0.0
+            seen.append((inflight[0], elapsed))
 
-    monkeypatch.setattr(sweep, "run_cell", slow_cell)
-    monkeypatch.setattr(bt, "_ramp_clock", watched_clock)
-    return _horn_run(rung, tmp_path / "rows.jsonl", **kw), seen
+    def end():
+        with lock:
+            inflight[0] -= 1
+
+    def ramp_run(seconds, **kw):
+        _slow_cells(monkeypatch, seconds, begin, end)
+        monkeypatch.setattr(bt, "_ramp_clock", watched_clock)
+        return _horn_run(rung, out, **kw), seen
+
+    return ramp_run
 
 
 def test_horn_ramp_never_exceeds_the_current_limit_and_reaches_the_concurrency(
-    mantle, tmp_path, monkeypatch
+    mantle, ramp_run
 ):
-    interval = 0.01 * 60  # ramp_minutes=0.01
-    rows, seen = _ramp_run(
-        mantle,
-        tmp_path,
-        monkeypatch,
-        0.25,
-        reps=4,
-        concurrency=8,
-        ramp_start=2,
-        ramp_minutes=0.01,
-    )
+    ramp = {"ramp_start": 2, "ramp_minutes": 0.01}
+    interval = 0.01 * 60
+    rows, seen = ramp_run(0.25, reps=4, concurrency=8, **ramp)
     assert len(rows) == 32 == len(mantle.requests)
     for flying, elapsed in seen:
-        assert flying <= min(8, 2 * 2 ** int(elapsed // interval)), (
-            flying,
-            elapsed,
-        )
-    assert (
-        max(flying for flying, _ in seen) == 8
-    ), "the limit reaches the concurrency"
-    assert (
-        max(flying for flying, elapsed in seen if elapsed < interval) == 2
-    ), "and starts at ramp_start"
+        assert flying <= min(8, 2 * 2 ** int(elapsed // interval)), elapsed
+    # The limit starts at ramp_start and reaches the concurrency.
+    assert max(flying for flying, elapsed in seen if elapsed < interval) == 2
+    assert max(flying for flying, _ in seen) == 8
 
 
 @pytest.mark.parametrize(
@@ -1326,49 +1309,30 @@ def test_horn_ramp_never_exceeds_the_current_limit_and_reaches_the_concurrency(
     ],
 )
 def test_horn_without_a_ramp_or_with_one_at_the_concurrency_starts_every_worker(
-    mantle, tmp_path, monkeypatch, kw, most
+    ramp_run, kw, most
 ):
-    rows, seen = _ramp_run(mantle, tmp_path, monkeypatch, 0.25, **kw)
+    rows, seen = ramp_run(0.25, **kw)
     assert len(rows) == 8 and max(flying for flying, _ in seen) == most
 
 
 def test_cells_waiting_for_the_ramp_give_up_at_the_deadline_or_the_stop(
-    mantle, tmp_path, monkeypatch, capsys
+    mantle, tmp_path, monkeypatch, capsys, rung, ramp_run
 ):
-    begun, slow = time.monotonic(), {
-        "concurrency": 4,
-        "ramp_start": 1,
-        "ramp_minutes": 30,
-    }
-    rows, seen = _ramp_run(
-        mantle,
-        tmp_path,
-        monkeypatch,
-        1.0,
-        deadline=bt.utcnow() + timedelta(seconds=0.4),
-        **slow,
-    )
-    assert (
-        len(rows) == 1 == len(mantle.requests) == len(seen)
-    ), "only the cell that held the single slot ran"
-    assert (
-        "7 of 8 cells left unstarted (deadline passed)"
-        in capsys.readouterr().out
-    )
+    begun, soon = time.monotonic(), bt.utcnow() + timedelta(seconds=0.4)
+    slow = {"concurrency": 4, "ramp_start": 1, "ramp_minutes": 30}
+    rows, seen = ramp_run(1.0, deadline=soon, **slow)
+    # Only the cell that held the single slot ran.
+    assert len(rows) == 1 == len(mantle.requests) == len(seen)
+    printed = capsys.readouterr().out
+    assert "7 of 8 cells left unstarted (deadline passed)" in printed
     _reject(mantle, monkeypatch)
+    slow["max_consecutive_failures"] = 2
     with pytest.raises(bt.HornRunStopped, match="2 consecutive"):
-        _horn_run(
-            tmp_path / "rungs" / "m2",
-            tmp_path / "stop.jsonl",
-            max_consecutive_failures=2,
-            **slow,
-        )
-    assert (
-        2 <= len(mantle.requests) - 1 <= 3
-    ), "one slot: a third cell may start before the stop flag is set"
-    assert (
-        time.monotonic() - begun < 20
-    ), "no waiting cell waited out the 30-minute ramp"
+        _horn_run(rung, tmp_path / "stop.jsonl", **slow)
+    # One slot: a third cell may start before the stop flag is set.
+    assert 2 <= len(mantle.requests) - 1 <= 3
+    # No waiting cell waited out the 30-minute ramp.
+    assert time.monotonic() - begun < 20
 
 
 def test_horn_reference_gives_published_rates_and_output_lengths(tmp_path):
