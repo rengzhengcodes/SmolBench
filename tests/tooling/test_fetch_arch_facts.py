@@ -24,6 +24,17 @@ CONFIG = {
 }
 
 
+@pytest.fixture(name="outputs")
+def fixture_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    """Point the raw and the facts output at files that do not exist yet."""
+    paths = tmp_path / "arch_configs_raw.json", tmp_path / "arch_facts.json"
+    monkeypatch.setattr(faf, "_RAW_PATH", paths[0])
+    monkeypatch.setattr(faf, "_FACTS_PATH", paths[1])
+    return paths
+
+
 def _fake_fetch(calls: list, resolved: str | None = None):
     """A recording fetch stub; ``resolved=None`` means the pin held."""
 
@@ -85,12 +96,8 @@ def test_fetch_reports_a_cache_miss_without_a_network_as_an_outage(
 
 
 def test_spec_revision_refuses_an_unpinned_spec() -> None:
-    assert (
-        faf.spec_revision(
-            {"hf_model_id": "r", "vllm_args": ["--revision", "abc123"]}
-        )
-        == "abc123"
-    )
+    pinned = {"hf_model_id": "r", "vllm_args": ["--revision", "abc123"]}
+    assert faf.spec_revision(pinned) == "abc123"
     for unpinned in (["--tp", "8"], ["--revision"]):
         with pytest.raises(ValueError):
             faf.spec_revision({"hf_model_id": "r", "vllm_args": unpinned})
@@ -129,18 +136,13 @@ def test_cross_check_refuses_a_fixture_row_without_a_compared_field(
 
 
 def test_a_failed_fetch_leaves_the_outputs_as_they_were(
-    tmp_path: Path,
+    outputs: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    raw, facts = (
-        tmp_path / "arch_configs_raw.json",
-        tmp_path / "arch_facts.json",
-    )
+    raw, facts = outputs
     raw.write_text("prior raw")
     facts.write_text("prior facts")
-    monkeypatch.setattr(faf, "_RAW_PATH", raw)
-    monkeypatch.setattr(faf, "_FACTS_PATH", facts)
     lost, good = EC2_DEPLOY_SPECS["glm-4.7"]["hf_model_id"], _fake_fetch([])
     monkeypatch.setattr(
         faf,
@@ -155,26 +157,14 @@ def test_a_failed_fetch_leaves_the_outputs_as_they_were(
 
 
 def test_check_runs_before_the_outputs_are_written(
-    tmp_path: Path,
+    outputs: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    raw, facts = (
-        tmp_path / "arch_configs_raw.json",
-        tmp_path / "arch_facts.json",
-    )
-    monkeypatch.setattr(faf, "_RAW_PATH", raw)
-    monkeypatch.setattr(faf, "_FACTS_PATH", facts)
+    raw, facts = outputs
     monkeypatch.setattr(faf, "_fetch", _fake_fetch([], resolved="f" * 40))
-    assert (
-        faf.main(
-            [
-                str(SCRIPTS / "arch" / "configs" / "fetch_arch_facts.yaml"),
-                "check",
-            ]
-        )
-        == 1
-    )
+    config = SCRIPTS / "arch" / "configs" / "fetch_arch_facts.yaml"
+    assert faf.main([str(config), "check"]) == 1
     assert "CROSS-CHECK MISMATCHES" in capsys.readouterr().out
     assert not raw.exists() and not facts.exists()
 
