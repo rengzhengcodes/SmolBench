@@ -173,15 +173,9 @@ def paired_diff_ci(
         accel = float(np.sum(dev**3)) / den if den > 0 else 0.0
         shifted = z0 + norm.ppf(tails)
         tails = norm.cdf(z0 + shifted / (1 - accel * shifted))
-    lo, hi = np.percentile(star, 100 * tails)
+    lo, hi = np.percentile(star, 100 * tails).tolist()
     se = float(star.std(ddof=1))
-    return {
-        "diff": diff,
-        "lo": float(lo),
-        "hi": float(hi),
-        "se": se,
-        "fallback": fallback,
-    }
+    return {"diff": diff, "lo": lo, "hi": hi, "se": se, "fallback": fallback}
 
 
 def verdict(
