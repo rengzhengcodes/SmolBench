@@ -4065,9 +4065,9 @@ def _audit_job(
                 # legitimately, and must not trip the check.
                 mass = np.asarray(loaded[mass_name])
                 if mass.any():
-                    # joblib hashes shape, dtype and memory order too; C order
-                    # makes equal arrays hash equal however they are stored.
-                    digest = joblib.hash(np.ascontiguousarray(mass))
+                    # Flat, because joblib hashes the strides too: equal arrays
+                    # hash equal however they are stored.
+                    digest = joblib.hash((mass.shape, mass.ravel()))
                     first = digests.setdefault(digest, rank)
                     if first != rank and duplicate is None:
                         duplicate = (
