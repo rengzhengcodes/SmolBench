@@ -933,26 +933,23 @@ class CharTokenizer:
             "|".join(re.escape(s) for s in self.specials) + "|.", re.S
         )
 
-    def encode_offsets(self, text: str) -> list[tuple[int, int]]:
+    def _offsets(self, text: str) -> list[tuple[int, int]]:
         return [m.span() for m in self._re.finditer(text)]
 
-    def encode_ids(self, text: str) -> list[int]:
-        return [
-            self.vocab.setdefault(piece, len(self.vocab))
-            for piece in self._re.findall(text)
-        ]
-
     def encode(self, text: str) -> SimpleNamespace:
-        return SimpleNamespace(
-            ids=self.encode_ids(text), offsets=self.encode_offsets(text)
-        )
+        offsets = self._offsets(text)
+        ids = [
+            self.vocab.setdefault(text[start:end], len(self.vocab))
+            for start, end in offsets
+        ]
+        return SimpleNamespace(ids=ids, offsets=offsets)
 
     def decode_tokens(self, ids: Sequence[int]) -> list[str]:
         pieces = list(self.vocab)
         return [pieces[int(i)] for i in ids]
 
     def token_to_id(self, token: str) -> int | None:
-        return self.encode_ids(token)[0] if token in self.specials else None
+        return self.encode(token).ids[0] if token in self.specials else None
 
 
 # -------------------------------------- notebooks/ablations/attention_replay.py

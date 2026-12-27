@@ -16,6 +16,7 @@ import math
 import os
 import re
 import signal
+import sys
 from itertools import chain, groupby, product, repeat
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +34,7 @@ from smolbench.experiments import attention
 from smolbench.hosting import lifecycle
 from smolbench.io import objects
 from smolbench.io.result_files import marks_from_yaml
+from smolbench.serving import tokenization
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from tests.fakes import (
     CONFIG,
@@ -158,12 +160,42 @@ def test_rebuild_names_a_bad_single_pad_before_the_second_argument() -> None:
             )
 
 
+def test_run_prefix_joins_the_parts_that_are_there() -> None:
+    for prefix, key_dir, key in (
+        ("/a/b/", "deduction/horn/m", "a/b/deduction/horn/m/"),
+        ("", "deduction/horn/m", "deduction/horn/m/"),
+        ("a", "/m", "a//m/"),  # the prefix is never dropped
+    ):
+        assert ar.run_prefix(prefix, ar.Run("lem", Path(), key_dir)) == key
+
+
+def _without_its_first_id() -> Mock:
+    """A tokenizer whose ids are one fewer than its offsets."""
+    tok, short = CharTokenizer(), Mock(spec=("encode",))
+
+    def encode(text: str) -> SimpleNamespace:
+        full = tok.encode(text)
+        return SimpleNamespace(ids=full.ids[1:], offsets=full.offsets)
+
+    short.encode.side_effect = encode
+    return short
+
+
+def test_rebuild_refuses_to_label_an_answer_by_offsets_of_other_tokens() -> (
+    None
+):
+    kw = {"tokenizer": _without_its_first_id(), "label_answer": True}
+    with pytest.raises(AssertionError, match="offsets for 37 completion ids"):
+        _rebuild("abc", DSV31, "plan", "7 is it", **kw)
+
+
+def test_the_stub_tokenizer_has_no_method_that_the_real_one_lacks() -> None:
+    public = {name for name in dir(CharTokenizer) if name[0] != "_"}
+    assert public <= set(dir(tokenization.HFTokenizer))
+
+
 def test_rebuild_names_a_stripped_pad_before_a_token_count_mismatch() -> None:
-    tok = CharTokenizer()
-    short = Mock(spec=("encode",))
-    short.encode.side_effect = lambda text: SimpleNamespace(
-        ids=tok.encode_ids(text)[1:], offsets=tok.encode_offsets(text)
-    )
+    short = _without_its_first_id()
     for pad, reason in (((0, 3), "whitespace that"), ((3, 5), "one piece")):
         for kw in ({"pad_query_span": pad}, {"pad_query_spans": [pad]}):
             with pytest.raises(ValueError, match=reason):
@@ -860,12 +892,14 @@ def test_read_captures_reads_only_jobs_a_manifest_records_as_verified(
 
 
 def test_read_captures_weights_every_job_equally_and_labels_its_mean(
-    tmp_path,
+    tmp_path, monkeypatch
 ) -> None:
     """The mean is that of the job means, not the pooled row mean.
 
     The captures are a long job and a short one.
     """
+    # Only the notebook extra brings pandas; its import fails here.
+    monkeypatch.setitem(sys.modules, "pandas", None)
     run = _run_dir(tmp_path, "intens", seed=7)
     for idx, rows, pe, entropy in ((0, 8, 1.0, 2.0), (1, 2, 3.0, 4.0)):
         kw = {"prompt_entropy": [pe] * 3, "entropy": [entropy] * 3}
@@ -891,6 +925,15 @@ def test_read_captures_weights_every_job_equally_and_labels_its_mean(
     assert out["jobs"] == 3
     _check_stats(out, "prompt_entropy_", v1_jobs=1, jobs=2, mean=2.0)
     _check_stats(out, "entropy_", jobs=3, mean=4.0)
+
+
+def test_mean_and_sd_over_jobs_are_numpys_to_the_last_bit() -> None:
+    rng = np.random.default_rng(0)
+    for size in range(2, 300):
+        values = rng.lognormal(size=size)
+        got = ar._mean_sd_over_jobs([math.nan, *values.tolist(), math.nan])
+        assert got == (values.mean(), size, values.std(ddof=1))
+    assert ar._mean_sd_over_jobs([2.5, math.nan])[:2] == (2.5, 1)
 
 
 def test_read_captures_splits_global_and_sliding_window_layers(

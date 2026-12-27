@@ -72,7 +72,6 @@ import json
 import logging
 import math
 import numbers
-import posixpath
 import re
 import signal
 import sys
@@ -1016,6 +1015,8 @@ def rebuild_sequence(
             its stripped form) is absent from it.
         ValueError: When `pad_query_span` and `pad_query_spans` are both given,
             a range is out of bounds, or ``_pad_tokens`` refuses it.
+        AssertionError: With `label_answer`, when the tokenizer returns a
+            different number of offsets than ids for the completion.
     """
     notes: list[str] = []
     name, spans = "pad_query_spans element", pad_query_spans
@@ -1085,7 +1086,8 @@ def rebuild_sequence(
     # template already emits its own BOS, so no special tokens are added.
     prompt = tokenizer.encode(prompt_text)
     completion = tokenizer.encode(completion_text)
-    prompt_ids, completion_ids = tuple(prompt.ids), tuple(completion.ids)
+    prompt_ids = tuple(int(t) for t in prompt.ids)
+    completion_ids = tuple(int(t) for t in completion.ids)
 
     # Phase 3b: the first answer token, with `label_answer`: the response starts
     # right after the closer, since nothing is inserted.
@@ -1098,6 +1100,11 @@ def rebuild_sequence(
         )
     elif label_answer:
         c_offsets, edge = completion.offsets, len(thinking)
+        if len(c_offsets) != len(completion_ids):
+            raise AssertionError(
+                f"tokenizer returned {len(c_offsets)} offsets for "
+                f"{len(completion_ids)} completion ids"
+            )
         answer_start = next(
             (i for i, (start, _) in enumerate(c_offsets) if start >= edge),
             len(c_offsets),
@@ -1251,7 +1258,11 @@ def run_prefix(s3_prefix: str, run: Run) -> str:
         ... )
         'a/b/deduction/horn/m/m64/lem/'
     """
-    return posixpath.join(s3_prefix.strip("/"), run.key_dir, "")
+    # posixpath.join would drop the prefix before a part that starts with "/".
+    return (
+        "/".join(part for part in (s3_prefix.strip("/"), run.key_dir) if part)
+        + "/"
+    )
 
 
 @dataclass(frozen=True)
@@ -4952,6 +4963,22 @@ def _pool(total: np.ndarray, count: np.ndarray, select: Any) -> np.ndarray:
     )[()]
 
 
+def _mean_sd_over_jobs(values: Sequence[float]) -> tuple[float, int, float]:
+    """Return ``(mean, n_defined, sample_sd)`` of per-job values, skipping NaN.
+
+    Mean is NaN when no value is defined; sample sd (``ddof=1``) is NaN with
+    fewer than two defined values. Filters NaN first to avoid all-NaN reduction
+    warnings.
+    """
+    defined = np.asarray(
+        [v for v in values if not np.isnan(v)], dtype=np.float64
+    )
+    if defined.size == 0:
+        return float("nan"), 0, float("nan")
+    sd = float(defined.std(ddof=1)) if defined.size >= 2 else float("nan")
+    return float(defined.mean()), int(defined.size), sd
+
+
 def _nanmean_columns(rows: Sequence[np.ndarray]) -> np.ndarray:
     """Return the per-column mean of 1-d arrays stacked as rows, skipping NaN.
 
@@ -5053,46 +5080,45 @@ def _arm_stats(
             over those jobs.
         n_skipped: Number of jobs skipped because no manifest verified them.
     """
-    # Late: pandas comes only with the ``notebook`` extra; importing this file,
-    # and capturing, must not need it.
-    import pandas as pd  # pylint: disable=import-outside-toplevel
 
-    jobs = pd.DataFrame(records)
-
-    def mean(name: str) -> float:
-        # NaN goes first: pandas' own skipping sums in another order.
-        return float(jobs[name].dropna().mean())
+    def column(name: str) -> list[Any]:
+        return [record[name] for record in records]
 
     sums, counts = totals
     total = int(counts.sum())
     out: dict[str, Any] = {
         "jobs": len(records),
-        "pad_tokens_mean": mean("pad_tokens"),
+        "pad_tokens_mean": sum(column("pad_tokens")) / len(records),
         # nan, not 0, where no query had a defined baseline (no pad token
         # anywhere).
         "ratio_mean": float(sums.sum() / total) if total else float("nan"),
         "ratio_layer_head": attention_analysis.safe_divide(sums, counts),
         "skipped_unverified": n_skipped,
-        "prompt_entropy_v1_jobs": int(jobs["is_v1"].sum()),
-        "summary_jobs": int(jobs["is_summary"].sum()),
+        "prompt_entropy_v1_jobs": sum(column("is_v1")),
+        "summary_jobs": sum(column("is_summary")),
         # One label per job, in the order of the ``<stat>_per_job`` lists below.
-        "job_labels": [record["label"] for record in records],
+        "job_labels": column("label"),
     }
 
     # Every job counts once: mean over a job's positions, heads and layers
     # first, then over jobs (the footnote's "mean per response"). The class
     # split and the answer statistics appear only for an arm with at least one
     # job that carries them; an arm of earlier captures keeps its key set.
-    n_split, n_answer = map(int, jobs[["has_split", "has_answer"]].sum())
+    n_split, n_answer = sum(column("has_split")), sum(column("has_answer"))
     answer = ("prompt_entropy_answer",) if n_answer else ()
     for stat in _ENTROPY_STATS + answer:
-        out[f"{stat}_mean"] = mean(stat)
-        out[f"{stat}_jobs"] = int(jobs[stat].count())
-        out[f"{stat}_global_mean"] = mean(f"{stat}_global")
+        out[f"{stat}_mean"], out[f"{stat}_jobs"], sd = _mean_sd_over_jobs(
+            column(stat)
+        )
+        out[f"{stat}_global_mean"] = _mean_sd_over_jobs(
+            column(f"{stat}_global")
+        )[0]
         if stat in _ENTROPY_STATS:
-            out[f"{stat}_sd"] = float(jobs[stat].dropna().std())
-            out[f"{stat}_window_mean"] = mean(f"{stat}_window")
-            out[f"{stat}_layer"] = _nanmean_columns(jobs[f"{stat}_layer"])
+            out[f"{stat}_sd"] = sd
+            out[f"{stat}_window_mean"] = _mean_sd_over_jobs(
+                column(f"{stat}_window")
+            )[0]
+            out[f"{stat}_layer"] = _nanmean_columns(column(f"{stat}_layer"))
     # Per key class: each job's own mean first, then the mean over the jobs
     # defined there.
     splits = [
@@ -5100,16 +5126,20 @@ def _arm_stats(
         ("prompt_entropy_by_class_answer", n_answer),
     ]
     for name in ("", "_global"):
-        out[f"mass{name}_mean"] = _nanmean_columns(jobs["mass" + name])
+        out[f"mass{name}_mean"] = _nanmean_columns(column("mass" + name))
         # The per-job values (NaN where undefined), for resampling (see
         # ``entropy_ci``).
         for stat in (*_ENTROPY_STATS, "ratio", *answer):
-            out[f"{stat}{name}_per_job"] = jobs[stat + name].tolist()
+            out[f"{stat}{name}_per_job"] = [
+                float(v) for v in column(stat + name)
+            ]
         for stat, n_jobs in splits:
             if n_jobs:
-                values = np.vstack(jobs[stat + name])
+                values = column(stat + name)
                 out[f"{stat}{name}_mean"] = _nanmean_columns(values)
-                out[f"{stat}{name}_per_job"] = values.tolist()
+                out[f"{stat}{name}_per_job"] = [
+                    [float(v) for v in row] for row in values
+                ]
     if n_split:
         out["prompt_entropy_by_class_jobs"] = n_split
     return out

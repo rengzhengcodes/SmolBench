@@ -799,16 +799,10 @@ class SplitConjunctionTokenizer(CharTokenizer):
     tokenizers split U+2227 this way.
     """
 
-    def encode_offsets(self, text):
+    def _offsets(self, text):
         return [
             (s, e + 1) if text[s : e + 1] == " ∧" else (s, e)
-            for s, e in super().encode_offsets(text)
-        ]
-
-    def encode_ids(self, text):
-        return [
-            self.vocab.setdefault(text[s:e], len(self.vocab))
-            for s, e in self.encode_offsets(text)
+            for s, e in super()._offsets(text)
         ]
 
 
