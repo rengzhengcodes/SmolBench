@@ -84,7 +84,8 @@ def test_marks_round_trip_through_safe_yaml(tmp_path):
     assert (
         "compliance: compliant" in text
     )  # a written label, not an overloaded None
-    assert marks_to_yaml(marks) == text
+    # Raw bytes: read_text would turn CRLF line ends back into LF.
+    assert out.read_bytes() == marks_to_yaml(marks).encode()
     assert read_marks(out) == marks_from_yaml(text) == marks
     assert marks.server_config is marks_from_yaml(text).server_config is None
     stamped = dataclasses.replace(
