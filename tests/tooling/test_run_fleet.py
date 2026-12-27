@@ -108,6 +108,11 @@ def _lane_fleet(log_dir: Path, *keys: str) -> Any:
     )
 
 
+def _child(log_dir: Path, *command: str) -> Any:
+    job = jobs.Job(key="any", command=command, env={})
+    return sup.ChildRun(job=job, log_dir=log_dir)
+
+
 def _lane_run(log_dir: Path, key: str, **state: Any) -> Any:
     return laneruns.LaneRun(
         job=laneenv.lane_job(laneenv.LANES[key]), log_dir=log_dir, **state
@@ -1291,10 +1296,7 @@ def test_a_launch_logs_the_separator_before_the_child_starts(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    job = jobs.Job(
-        key="any", command=(sys.executable, "-c", "print('x')"), env={}
-    )
-    run = sup.ChildRun(job=job, log_dir=tmp_path)
+    run = _child(tmp_path, sys.executable, "-c", "print('x')")
     with caplog.at_level(logging.WARNING):
         for _ in range(2):
             run.launch()
@@ -1304,12 +1306,11 @@ def test_a_launch_logs_the_separator_before_the_child_starts(
 
     # On disk already when the child starts, not only when the log is closed.
     on_disk = []
-
-    def popen(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
-        on_disk.append(run.log.read_text())
-        return _proc(0)
-
-    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *_a, **_k: on_disk.append(run.log.read_text()) or _proc(0),
+    )
     run.log.unlink()
     run.launch()
     assert on_disk == [f"{run.separator}\n"]
@@ -1319,8 +1320,7 @@ def test_a_launch_logs_the_separator_before_the_child_starts(
 def test_a_launch_that_cannot_log_the_separator_still_starts_the_child(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    job = jobs.Job(key="any", command=(sys.executable, "-c", "pass"), env={})
-    run = sup.ChildRun(job=job, log_dir=tmp_path)
+    run = _child(tmp_path, sys.executable, "-c", "pass")
     # Every write to this log fails as on a full disk.
     run.log.symlink_to("/dev/full")
     with caplog.at_level(logging.WARNING):
@@ -1332,8 +1332,7 @@ def test_a_launch_that_cannot_log_the_separator_still_starts_the_child(
 def test_a_separator_that_the_log_takes_only_in_part_is_reported(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    job = jobs.Job(key="any", command=("unused",), env={})
-    run = sup.ChildRun(job=job, log_dir=tmp_path)
+    run = _child(tmp_path, "unused")
     with caplog.at_level(logging.WARNING):
         run._mark_launch(SimpleNamespace(write=lambda line: len(line) - 1))
     assert "any: launch separator cut short" in caplog.text
