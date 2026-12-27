@@ -6,7 +6,6 @@ import json
 import re
 from typing import Any
 
-import numpy as np
 import pytest
 
 from smolbench.experiments import attention
@@ -15,9 +14,7 @@ from tests.fakes import (
     CaptureBox,
     FakeAws,
     raiser,
-    set_meta,
     store_capture,
-    store_edited,
 )
 
 
@@ -238,7 +235,7 @@ def test_token_classes_needs_one_piece_per_token() -> None:
 
 
 @pytest.mark.parametrize("mode", ["mass", "summary"])
-def test_run_capture_batches_sends_longest_first_and_verifies_every_rank(mode):
+def test_run_capture_batches_sends_longest_first_and_reads_every_rank(mode):
     s3, built = FakeAws(), []
     sizes = {"short": (3, 2), "long": (30, 10), "mid": (10, 5)}
     box = CaptureBox(s3)
@@ -254,7 +251,7 @@ def test_run_capture_batches_sends_longest_first_and_verifies_every_rank(mode):
         ["long", "mid"],
         ["short"],
     ]
-    assert (sorted(result.verified), result.failed) == (sorted(sizes), {})
+    assert (sorted(result.captured), result.failed) == (sorted(sizes), {})
     assert result.gates["long"] == {"0": 0.001, "1": 0.001}
     assert all(
         b["served_model_name"] == "served" and b["tp"] == 2 for b in box.batches
@@ -273,9 +270,9 @@ def test_run_capture_batches_sends_longest_first_and_verifies_every_rank(mode):
         "query_start": 30,
         "classes": [0] * 30 + [3] * 10,
     }
-    # Credentials rotate: a fresh client signs each batch and another one
-    # verifies it.
-    assert len(built) == 4
+    # Credentials rotate: a fresh client signs each batch. Nothing is read back.
+    assert len(built) == 2
+    assert not s3.sent("get_object") and not s3.sent("head_object")
 
 
 def test_an_existing_capture_is_skipped_and_never_overwritten() -> None:
@@ -316,20 +313,19 @@ def test_job_keys_present_reads_every_page_and_only_the_jobs_own_keys() -> None:
     assert len(s3.sent("list_objects_v2")) == 3
 
 
-def test_a_failed_rank_a_missing_job_or_a_bad_shape_fails_the_job() -> None:
+def test_a_failed_rank_a_missing_job_or_an_agent_error_fails_the_job() -> None:
     s3 = FakeAws()
     box = CaptureBox(
         s3,
         gate_failures=["a"],
         lost={"b": (0, 1)},
-        bad_shape=["c"],
         # A collection timeout, not an engine death.
         agent_errors={"e": "e: 7/8 ranks done"},
     )
     jobs = [job(name, n, 2) for name, n in zip("abcde", (4, 5, 6, 3, 2))]
     result = run(box, s3, jobs, batch_size=1)
-    assert result.verified == ["d"]
-    assert set(result.failed) == {"a", "b", "c", "e"}
+    assert result.captured == ["c", "d"]
+    assert set(result.failed) == {"a", "b", "e"}
     assert "agent reported an error" in result.failed["e"]
     assert not result.engine_died
     assert "ok=false" in result.failed["a"]
@@ -352,90 +348,6 @@ def test_bad_arguments_raise_before_the_box_or_the_bucket_is_touched() -> None:
         with pytest.raises(ValueError, match=match):
             run(box, None, jobs, factory=never, **kw)
     assert not box.batches
-
-
-def verify(s3: FakeAws, jobs, mode: str | None = None):
-    """The verified and the failed ids, every array of rank 0 checked."""
-    return attention.verify_capture_uploads(
-        s3, "b", jobs, 2, sample=len(jobs), mode=mode or jobs[0].mode
-    )
-
-
-def _one_more_head(a: np.ndarray) -> np.ndarray:
-    return np.concatenate([a, a[:, :1]], axis=1)
-
-
-BY_CLASS = attention.SUMMARY_BY_CLASS_ARRAY
-
-
-@pytest.mark.parametrize(
-    "mode, version, edits, good",
-    [
-        ("mass", None, {}, True),
-        ("mass", None, {"mass": lambda a: a[:, :-1]}, False),
-        ("mass", None, {"entropy": lambda a: a[:, :-1]}, False),
-        # A version-3 upload has no class split; version 4 also requires the
-        # split and the answer sums.
-        ("summary", 3, {}, True),
-        ("summary", 3, {"rows": lambda a: a + 1}, False),
-        ("summary", 3, {"sum_mass": _one_more_head}, False),
-        ("summary", 3, {"classes": lambda a: a[:-1]}, False),
-        ("summary", 3, {"capture_version": None}, False),
-        ("summary", 4, {}, True),
-        ("summary", 4, {BY_CLASS: None}, False),
-        ("summary", 4, {"sum_mass_answer": None}, False),
-        ("summary", 4, {"rows_answer": None}, False),
-        ("summary", 4, {BY_CLASS: _one_more_head}, False),
-        ("summary", 4, {"rows_answer": np.asarray(4, np.int64)}, False),
-    ],
-)
-def test_verification_fails_only_the_job_with_a_bad_array(
-    caplog, mode, version, edits, good
-) -> None:
-    s3, jobs = FakeAws(), [job("a", 5, 3, mode), job("b", 6, 2, mode)]
-    store_edited(s3, jobs[0], version=version, **edits)
-    store_capture(s3, jobs[1])
-    assert verify(s3, jobs) == ((["a", "b"], []) if good else (["b"], ["a"]))
-    if "capture_version" in edits:
-        assert "KeyError" in caplog.text and "capture_version" in caplog.text
-    del s3.objects["p/run/b.r1.npz"]  # rank 0 alone is perfect
-    assert verify(s3, jobs) == ((["a"], ["b"]) if good else ([], ["a", "b"]))
-
-
-@pytest.mark.parametrize(
-    "stored, wrong", [("summary", "mass"), ("mass", "summary")]
-)
-def test_a_capture_verifies_only_in_its_own_mode(stored, wrong) -> None:
-    s3, j = FakeAws(), job("q0", 5, 3, stored)
-    store_capture(s3, j)
-    assert verify(s3, [j]) == (["q0"], [])
-    assert verify(s3, [j], wrong) == ([], ["q0"])
-    with pytest.raises(ValueError, match="mode must be"):
-        verify(s3, [j], "rows")
-
-
-@pytest.mark.parametrize(
-    "meta, edits, good",
-    [
-        ({}, {}, False),  # a cut-off npz fails the job ...
-        ({"bytes": 1}, {}, False),  # ... as does one that is too long ...
-        ({"npz_put": "existing"}, {}, True),  # ... unless the npz is earlier
-        ({"npz_put": "new"}, {}, False),
-        # Every other check still applies to that rank.
-        ({"npz_put": "existing", "n_tokens": 9}, {}, False),
-        ({"npz_put": "existing"}, {"mass": lambda a: a[:, :-1]}, False),
-        ({"npz_put": "existing"}, None, False),  # no npz at all
-    ],
-)
-def test_only_the_size_check_is_skipped_for_an_existing_npz(
-    meta, edits, good
-) -> None:
-    s3, j = FakeAws(), job("q0", 5, 3)
-    store_edited(s3, j, edited=[0], **edits or {})
-    set_meta(s3, j, 0, **{"bytes": 10**9} | meta)
-    if edits is None:
-        del s3.objects[attention.rank_keys(j.key, 0)[0]]
-    assert verify(s3, [j]) == ((["q0"], []) if good else ([], ["q0"]))
 
 
 # ----------------------------------------------------------------- engine death
@@ -472,7 +384,7 @@ def death_run(errors: dict[str, str], status: Any = None, *, hook=None):
     )
     # Every job id lands in exactly one group.
     groups = [
-        *result.verified,
+        *result.captured,
         *result.failed,
         *result.skipped_existing,
         *result.not_sent,
@@ -483,7 +395,7 @@ def death_run(errors: dict[str, str], status: Any = None, *, hook=None):
 
 def test_engine_death_stops_further_batches_and_marks_the_rest_not_sent():
     box, result, seen = death_run({"j2": ENGINE_500, "j3": ENGINE_REFUSED})
-    assert list(box.sent) == ["j1", "j2", "j3"] and result.verified == ["j1"]
+    assert list(box.sent) == ["j1", "j2", "j3"] and result.captured == ["j1"]
     # The job in flight at the death and the one the agent still tried were
     # sent: they failed.
     assert result.failed == {
@@ -543,7 +455,7 @@ def test_a_death_hook_that_raises_does_not_lose_the_result() -> None:
     )
     assert len(seen) == 1
     assert result.not_sent == ["j4", "j5"]
-    assert result.verified == ["j1", "j2"]
+    assert result.captured == ["j1", "j2"]
 
 
 # ------------------------------------------------------------------ fill mode
@@ -574,7 +486,7 @@ def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one(mode):
     # with "exists".
     for field in ("put_urls", "meta_put_urls"):
         assert len(box.sent["part"][field]) == 2
-    assert (sorted(result.verified), result.failed) == (["fresh", "part"], {})
+    assert (sorted(result.captured), result.failed) == (["fresh", "part"], {})
     # Nothing that existed was replaced.
     assert {k: s3.objects[k] for k in before} == before
     assert attention.rank_keys(part.key, 1)[0] in s3.objects
@@ -633,7 +545,7 @@ def test_fill_completes_a_missing_meta_and_reads_a_meta_without_mode_as_mass():
     s3.objects[meta0] = json.dumps(
         {k: v for k, v in json.loads(s3.objects[meta0]).items() if k != "mode"}
     ).encode()
-    assert run(CaptureBox(s3, fill=True), s3, [part], fill=True).verified == [
+    assert run(CaptureBox(s3, fill=True), s3, [part], fill=True).captured == [
         "part"
     ]
     assert json.loads(s3.objects[meta1])["npz_put"] == "existing"

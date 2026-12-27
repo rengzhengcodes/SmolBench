@@ -6,9 +6,13 @@ modes, the key classes, the stored arrays and fill mode.
 
 `mass_job` builds a validated capture request (`Job`). `run_capture_batches`
 sends jobs to the box in batches, waits for each batch (`serving/capture.py`),
-and gates each job on both the box's report and the bucket contents
-(`verify_capture_uploads`). The box uploads directly to the bucket through
-presigned PUT URLs, so it holds no credentials.
+and gates each job on the box's report. The box uploads directly to the bucket
+through presigned PUT URLs, so it holds no credentials.
+
+Nothing here reads an upload back: a job that the box reported as captured is
+not known to be good. The caller must audit the bucket contents before it uses
+or records a capture as verified (`audit_captures` in
+`notebooks/ablations/attention_replay.py`).
 
 Nothing here knows how a caller stores or names its results. The caller supplies
 token sequences, keys, an S3 client factory, and any manifest. The bucket is
@@ -22,7 +26,6 @@ skip of jobs that already have an object (`job_keys_present`).
 
 from __future__ import annotations
 
-import io
 import json
 import logging
 import re
@@ -95,8 +98,8 @@ SUMMARY_V4_ARRAYS: dict[str, tuple[int, ...]] = {
     **SUMMARY_ANSWER_ARRAYS,
 }
 #: Number of key classes in mass mode; the plugin's ``N_CLASSES`` and the last
-#: axis of its ``mass`` array. Kept as a name so the verification check reads
-#: as "the contract's class count", not as a bare 4.
+#: axis of its ``mass`` array. Kept as a name so that a shape check reads as
+#: "the contract's class count", not as a bare 4.
 N_TOKEN_CLASSES: int = 4
 #: Number of prompt key classes (0, 1, 2; class 3 is the response): the last
 #: axis of ``SUMMARY_BY_CLASS_ARRAY`` and the plugin's ``N_PROMPT_CLASSES``.
@@ -510,147 +513,6 @@ def rank_keys(key: str, rank: int) -> tuple[str, str]:
     return f"{stem}.r{rank}.npz", f"{stem}.r{rank}.json"
 
 
-def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
-    """Raise unless a sampled `.npz` has the layout of `mode` and fits `job`.
-
-    `arrays` is the loaded `NpzFile`. `L` and `H_local` are the file's own: no
-    model config is known here. With `T = n_tokens` and `P` response rows:
-
-    * mass: `mass` is `[L, P, H_local, N_TOKEN_CLASSES]`, and `entropy` is the
-      same without the class axis.
-    * summary: `rows` is `P` and every `SUMMARY_V3_ARRAYS` entry is
-      `[L, H_local] + tail`. From `capture_version` 4 on so is every
-      `SUMMARY_V4_ARRAYS` entry, with a 0-d `rows_answer` in `0..P`; an older
-      file is checked for those only if it holds them.
-
-    `classes` must cover every token, so that the uniform baseline
-    `n_c(p) / (p + 1)` is computable offline. `positions` are only gate probes
-    and are not checked.
-
-    Raises:
-        ValueError: If a shape or a value differs.
-        KeyError: If an array is absent (e.g. an upload of another mode, or a
-            summary without `capture_version`).
-    """
-
-    def shape(name: str, *want: Optional[int]) -> tuple[int, ...]:
-        """Return the shape of `name`, which must be `want` (`None`: any)."""
-        got = arrays[name].shape
-        if len(got) != len(want) or any(
-            w not in (None, g) for g, w in zip(got, want)
-        ):
-            raise ValueError(f"{name} shape {got} is not {want}")
-        return got
-
-    n_classes = len(arrays["classes"])
-    if n_classes != job.n_tokens:
-        raise ValueError(f"classes covers {n_classes} of {job.n_tokens} tokens")
-    n_rows = job.n_tokens - job.query_start
-    if mode == "mass":
-        mass = shape("mass", None, n_rows, None, N_TOKEN_CLASSES)
-        shape("entropy", *mass[:3])
-        return
-    if int(arrays["rows"]) != n_rows:
-        raise ValueError(f"rows {arrays["rows"]} != the job's {n_rows} rows")
-    heads = shape("sum_entropy", None, None)
-    v4 = int(arrays["capture_version"]) >= 4
-    for name, tail in {**SUMMARY_V3_ARRAYS, **SUMMARY_V4_ARRAYS}.items():
-        if v4 or name in SUMMARY_V3_ARRAYS or name in arrays:
-            shape(name, *heads, *tail)
-    if v4 or "rows_answer" in arrays:
-        shape("rows_answer")
-        n_answer = int(arrays["rows_answer"])
-        if not 0 <= n_answer <= n_rows:
-            raise ValueError(f"rows_answer {n_answer} is not in 0..{n_rows}")
-
-
-def verify_capture_uploads(
-    client: Any,
-    bucket: str,
-    jobs: Sequence[Job],
-    tp: int,
-    *,
-    mode: str,
-    sample: int = 1,
-) -> tuple[list[str], list[str]]:
-    """Check every rank's uploads and shape-check a sample of the arrays.
-
-    Every rank's `.npz` is HEADed against the size its meta claims, and the
-    meta's `n_tokens` is checked against the job. A job passes only when all
-    `tp` ranks pass. A rank whose meta has `npz_put == "existing"` skips only
-    the size comparison (the contract's "Fill mode" says why).
-
-    Args:
-        client: boto3 S3 client with `head_object` and `get_object`.
-        bucket: Bucket holding the uploads.
-        jobs: Jobs reported as captured.
-        tp: Tensor-parallel degree (ranks uploaded per job).
-        sample: Number of leading jobs whose rank-0 `.npz` is downloaded and
-            shape-checked.
-        mode: Expected array layout, one of `CAPTURE_MODES`. Passing the wrong
-            mode fails every sampled job.
-
-    Returns:
-        `(verified_ids, failed_ids)` from `Job.job_id`, each in input order.
-        Per-job failures (including missing keys inside the `.npz`) are logged,
-        never raised.
-
-    Raises:
-        ValueError: If `mode` is not in `CAPTURE_MODES`.
-    """
-    # Late on purpose: importing this module, and sending jobs up to the upload
-    # check, must not load numpy.
-    import numpy as np  # pylint: disable=import-outside-toplevel
-
-    _check_mode(mode)
-    # A numpy array that holds a mode name passes `_check_mode`. The lookup
-    # refuses it before the first request.
-    mode = {name: name for name in CAPTURE_MODES}[mode]
-    ok: list[str] = []
-    bad: list[str] = []
-    for n, job in enumerate(jobs):
-        try:
-            # Phase 1: every rank must exist and agree with its own meta.
-            for rank in range(tp):
-                npz_key, meta_key = rank_keys(job.key, rank)
-                head = client.head_object(Bucket=bucket, Key=npz_key)
-                meta = json.loads(
-                    client.get_object(Bucket=bucket, Key=meta_key)["Body"]
-                    .read()
-                    .decode()
-                )
-                # ``bytes`` / ``n_tokens`` are the PLUGIN's meta key names; the
-                # HF replay path writes ``npz_bytes`` / ``shape`` instead.
-                if meta.get("npz_put") != "existing" and int(
-                    head["ContentLength"]
-                ) != int(meta["bytes"]):
-                    raise ValueError(
-                        f"rank {rank} size {head["ContentLength"]} "
-                        f"!= meta bytes {meta["bytes"]}"
-                    )
-                if int(meta["n_tokens"]) != job.n_tokens:
-                    raise ValueError(
-                        f"rank {rank} meta n_tokens {meta["n_tokens"]} "
-                        f"!= job's {job.n_tokens}"
-                    )
-            # Phase 2: for the sampled jobs, open rank 0's array itself.
-            if n < sample:
-                npz_key, _ = rank_keys(job.key, 0)
-                body = client.get_object(Bucket=bucket, Key=npz_key)[
-                    "Body"
-                ].read()
-                _check_arrays(np.load(io.BytesIO(body)), job, mode)
-            ok.append(job.job_id)
-        # Every failure is logged and its job reported as failed; the other jobs
-        # must still be verified.
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logging.warning(
-                "attention: %s failed capture verification: %r", job.key, exc
-            )
-            bad.append(job.job_id)
-    return ok, bad
-
-
 def job_keys_present(client: Any, bucket: str, job: Job) -> list[str]:
     """Return `job`'s keys that `bucket` already holds, in listing order.
 
@@ -761,12 +623,13 @@ def fill_refusal(
 class CaptureResult:
     """Outcome of `run_capture_batches`, keyed by `Job.job_id`.
 
-    Every job id lands in exactly one of `verified`, `failed`,
+    Every job id lands in exactly one of `captured`, `failed`,
     `skipped_existing`, and `not_sent`.
     """
 
-    #: Jobs that passed both gates (the box's report and the upload check).
-    verified: list[str] = field(default_factory=list)
+    #: Jobs that every rank of the box reported as captured and uploaded. Their
+    #: objects in the bucket are NOT checked here.
+    captured: list[str] = field(default_factory=list)
     #: job_id -> why the job failed. Includes jobs that fill mode refused to
     #: complete (never sent) and jobs the agent attempted while the engine died.
     failed: dict[str, str] = field(default_factory=dict)
@@ -802,7 +665,7 @@ def run_capture_batches(
     fill: bool = False,
     on_engine_death: Optional[Callable[[Mapping[str, Any]], None]] = None,
 ) -> CaptureResult:
-    """Send `jobs` to a serving capture box in batches and verify what lands.
+    """Send `jobs` to a serving capture box in batches and gate its reports.
 
     Each batch is one `/attn` call against an already-serving box, ordered
     longest sequence first so an OOM prefill fails before cheaper work. Memory
@@ -837,7 +700,7 @@ def run_capture_batches(
             to `skipped_existing`, and incomplete stems are sent with URLs for
             every rank (requires `SMOLBENCH_ATTN_FILL=1` on the box).
         on_engine_death: Optional hook called once when the engine is declared
-            dead, before upload verification, with the `attn_full_status` reply
+            dead, before the reports are read, with the `attn_full_status` reply
             or an `{"error": ...}` dict if the call raised or returned a
             non-mapping. Exceptions raised by the hook are logged and swallowed.
 
@@ -1009,7 +872,7 @@ def run_capture_batches(
                     try:
                         on_engine_death(full_status)
                     # A hook must never lose the result: its error is logged,
-                    # and the upload verification below must go on.
+                    # and the reports below must still be read.
                     except (
                         Exception  # pylint: disable=broad-exception-caught
                     ) as exc:
@@ -1019,8 +882,7 @@ def run_capture_batches(
                             exc,
                         )
 
-        # Phase 5, gate 1: what the box itself reported, per rank.
-        ok_jobs: list[Job] = []
+        # Phase 5b: what the box itself reported, per rank.
         for job_id, job in sent.items():
             if job_id in dead:
                 # The agent attempted these jobs, so they failed (they are not
@@ -1042,25 +904,14 @@ def run_capture_batches(
                     }
                 reason = capture.capture_job_failure(entry, tp)
             if reason is None:
-                ok_jobs.append(job)
+                result.captured.append(job_id)
             else:
                 logging.warning(
                     "attention: %s (%s) failed: %s", job.key, job_id, reason
                 )
                 result.failed[job_id] = reason
 
-        # Phase 6, gate 2: what actually landed in the bucket. A second fresh
-        # client: the batch may have run for hours since the first one was
-        # built.
-        if ok_jobs:
-            verified, failed = verify_capture_uploads(
-                s3_client_factory(), bucket, ok_jobs, tp, mode=mode
-            )
-            result.verified.extend(verified)
-            for job_id in failed:
-                result.failed[job_id] = "upload verification failed"
-
-        # Phase 7: a dead engine ends the run. Later batches are recorded, not
+        # Phase 6: a dead engine ends the run. Later batches are recorded, not
         # sent: no key listing, no presigned URL, so they can be re-sent as is.
         if dead:
             remaining = [j.job_id for j in ordered[start + batch_size :]]

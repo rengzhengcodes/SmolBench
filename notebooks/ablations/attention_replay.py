@@ -3775,8 +3775,7 @@ class ReplayReport:
     instance_type: Optional[str] = None
     tp: Optional[int] = None
     served_model_name: Optional[str] = None
-    #: Jobs that passed the box's report, the upload check AND the content
-    #: audit.
+    #: Jobs that passed the box's report AND the content audit.
     verified: list[str] = field(default_factory=list)
     #: job id -> why the capture failed.
     failed: dict[str, str] = field(default_factory=dict)
@@ -4315,11 +4314,11 @@ def replay_model(
     try:
         report.failed.update(result.failed)
         report.skipped_existing.update(result.skipped_existing)
-        verified_set = set(result.verified)
+        captured = set(result.captured)
         audit = audit_captures(
             make_s3,
             bucket,
-            [j for j in remaining if j.job_id in verified_set],
+            [j for j in remaining if j.job_id in captured],
             tp,
             model=model_key,
             config=config,
@@ -4334,7 +4333,7 @@ def replay_model(
         report.record_audit(audit.items())
         # One manifest per run that had at least one job sent in this
         # invocation.
-        sent = verified_set | set(result.failed)
+        sent = captured | set(result.failed)
         _write_run_manifests(
             make_s3,
             bucket,

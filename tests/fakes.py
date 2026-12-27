@@ -686,11 +686,11 @@ class CaptureBox:
     box counts the tokens it was sent: ``classes`` of another length never arm
     the ranks. A rank gates at ``gate_max_rel`` against the tolerance the serve
     was given (0.03 unless set). Failures by job id: ``lost`` ranks neither
-    upload nor report, ``gate_failures`` report rank 0 not ok, ``bad_shape``
-    uploads miss a row, ``agent_errors`` never reach the ranks. ``full_status``
-    is what ``attn_full_status`` answers, or raises; without it the call is an
-    error. ``provision_exc`` and ``attn_exc`` break their calls and
-    ``shutdown_script`` lists what each shutdown raises (None = nothing).
+    upload nor report, ``gate_failures`` report rank 0 not ok, ``agent_errors``
+    never reach the ranks. ``full_status`` is what ``attn_full_status`` answers,
+    or raises; without it the call is an error. ``provision_exc`` and
+    ``attn_exc`` break their calls and ``shutdown_script`` lists what each
+    shutdown raises (None = nothing).
     """
 
     s3: FakeAws
@@ -698,7 +698,6 @@ class CaptureBox:
     _: dataclasses.KW_ONLY
     lost: dict[str, Sequence[int]] = dataclasses.field(default_factory=dict)
     gate_failures: Sequence[str] = ()
-    bad_shape: Sequence[str] = ()
     agent_errors: dict[str, str] = dataclasses.field(default_factory=dict)
     full_status: Any = None
     meta_version: int | None = None
@@ -799,9 +798,6 @@ class CaptureBox:
         ranks = {}
         for rank in set(range(tp)) - set(self.lost.get(jid, ())):
             blob = capture_npz(cap, rank, tp, mode)
-            if jid in self.bad_shape:
-                cut = dict.fromkeys(_ROW_ARRAYS[:3], lambda a: a[:, :-1])
-                blob = edit_npz(blob, **cut)
             meta = capture_meta(
                 cap,
                 blob,
