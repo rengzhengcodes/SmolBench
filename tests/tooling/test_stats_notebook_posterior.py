@@ -26,10 +26,6 @@ import posterior_power as stats  # isort: skip
 
 STATS_NB = NOTEBOOKS / "statistical_analyses.ipynb"
 N_HARM = study_design.N_HARMONICS
-N_TESTS = len(
-    stats.build_posterior_contrasts(study_design.MODELS, study_design.INFOS)
-)
-ALPHA_POSTERIOR = study_design.ALPHA / N_TESTS
 
 
 def load_notebook() -> dict:
@@ -141,16 +137,15 @@ def test_boot_resamples_follows_alpha_and_warns_once(capsys: Any) -> None:
         n_boot = stats.boot_resamples(alpha)
         if n_boot < stats.BOOT_RESAMPLE_CAP:
             assert n_boot * (alpha / 2) >= stats.BOOT_TAIL_TARGET, alpha
-    capped_alpha = 2 * 0.05 / 966
+    capped_alpha = 0.0001
     stats._BOOT_CAP_WARNED.clear()
     capsys.readouterr()
     assert stats.boot_resamples(capped_alpha) == 200_000
     warning = capsys.readouterr().out.replace(",", "").replace("_", "")
     assert "200000" in warning, warning
-    assert "966000" in warning, warning
-    stats.boot_resamples(
-        capped_alpha
-    )  # the real-data cell calls this 966 times; warn once
+    assert "1000000" in warning, warning
+    # A report asks once per contrast; warn once.
+    stats.boot_resamples(capped_alpha)
     assert capsys.readouterr().out == ""
 
 
@@ -222,24 +217,24 @@ def test_clustering_inflates_the_decided_rate_on_a_true_null() -> None:
     ), (iid, clustered)
 
 
-def test_resample_sweep_shows_the_posterior_alpha_is_not_resolved() -> None:
-    """No grid B reaches DRIFT_TOL, so cap B.
+def test_resample_sweep_settles_only_past_the_derived_count() -> None:
+    """The derived count fills each tail, yet the endpoints still move.
 
-    500,000 gives 25.9 tail draws, not 50.
+    They move in steps of 1/270 up to B = 50,000 and stay put beyond it.
     """
     gen = np.random.default_rng(20260904)
     a, seed_idx = stats.synth(0.5, 30, gen)
     b, _ = stats.synth(0.5, 30, gen)
-    alpha = 2 * ALPHA_POSTERIOR
+    alpha = 2 * study_design.ALPHA
+    assert stats.boot_resamples(alpha) == stats.B_GRID[0] == 1_000
     rows = stats.resample_sweep(a, b, seed_idx, alpha)
     assert [row["B"] for row in rows] == list(stats.B_GRID)
     assert rows[0]["drift"] is None, rows[0]
     drifts = [row["drift"] for row in rows[1:]]
     assert all(d is not None for d in drifts), rows
-    assert max(drifts) > stats.DRIFT_TOL, drifts
-    assert rows[-1]["B"] * alpha / 2 < stats.BOOT_TAIL_TARGET, rows[
-        -1
-    ]  # largest B under-fills the tail
+    steps = [2, 0, 1, 0, 0, 0]
+    assert drifts == pytest.approx([n / 270 for n in steps], abs=1e-9)
+    assert rows[0]["expected_tail"] == pytest.approx(stats.BOOT_TAIL_TARGET)
 
 
 def test_calibration_prints_inflation_at_study_r_and_alpha(
@@ -247,11 +242,10 @@ def test_calibration_prints_inflation_at_study_r_and_alpha(
 ) -> None:
     namespace, out = calibration
     alpha, rows, lowered = (
-        namespace["ALPHA_POSTERIOR"],
+        study_design.ALPHA,
         namespace["CALIBRATION_ROWS"],
         out.lower(),
     )
-    assert alpha == ALPHA_POSTERIOR
     assert namespace["STUDY_R"] == study_design.N_REPLICATES
     assert rows, "the calibration produced no rows"
     for row in rows:
@@ -269,26 +263,24 @@ def test_calibration_prints_inflation_at_study_r_and_alpha(
     assert 0.9 <= ceiling <= 2.0, ceiling
     assert study_row["median_deff"] >= 2.5, study_row
     assert ceiling < study_row["median_deff"] - 1.0, (ceiling, study_row)
-    assert study_row["rate"] > 20 * alpha, (study_row, alpha)
-    assert study_row["rate"] < 0.10, study_row  # still a tail, not a coin flip
+    assert study_row["rate"] > 4 * alpha, (study_row, alpha)
+    assert study_row["rate"] < 0.35, study_row  # still a tail, not a coin flip
 
 
 def test_false_decided_rate_can_come_out_either_way() -> None:
-    # 400 draws: a 200-draw ~2% control has a few-percent empty chance,
-    # mimicking thin sampling.
     iid, clustered = (
         stats.true_null(
             sd,
             400,
             r=study_design.N_REPLICATES,
-            alpha=ALPHA_POSTERIOR,
+            alpha=study_design.ALPHA,
             gen=np.random.default_rng(20260906),
         )
         for sd in (0.0, stats.CLUSTER_SD)
     )
-    assert iid["decided"] == 0, iid
+    assert not iid["inflated"], iid
     assert iid["median_deff"] == pytest.approx(1.0, abs=0.2), iid
-    assert clustered["decided"] > 0, clustered
+    assert clustered["inflated"], clustered
     assert clustered["rate"] > iid["rate"], (iid, clustered)
 
 

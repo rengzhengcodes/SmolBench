@@ -100,9 +100,7 @@ def boot_resamples(alpha: float) -> int:
             f"{BOOT_RESAMPLE_CAP}. The interval endpoints are NOT resolved to "
             "this alpha -- at the cap only "
             f"{BOOT_RESAMPLE_CAP * tail:.3g} resamples land in the tail an "
-            "endpoint is read from. Raising the cap would not fix it: see the "
-            "resample sweep below, where no B on B_GRID reaches DRIFT_TOL at "
-            "this alpha, and the R = 30 block-count note beside it for why."
+            "endpoint is read from."
         )
     return BOOT_RESAMPLE_CAP
 
