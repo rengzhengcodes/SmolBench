@@ -1604,19 +1604,14 @@ def horn_reference(
         ``tokens_median``, and ``tokens_max``.
     """
     wanted = set(keys)
-    cells: dict[tuple[str, str], list[tuple[bool, int, int]]] = (
-        collections.defaultdict(list)
-    )
+    # Per arm: (passed, completion tokens, m) of each cell.
+    cells: dict[tuple[str, str], list[tuple]] = collections.defaultdict(list)
     with Path(path).open(newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh):
             if r["model"] in wanted:
-                cells[(r["model"], r["arm"])].append(
-                    (
-                        r["verdict"] == "success",
-                        int(r["completion_tokens"]),
-                        int(r["m"]),
-                    )
-                )
+                ok = r["verdict"] == "success"
+                toks, m = int(r["completion_tokens"]), int(r["m"])
+                cells[(r["model"], r["arm"])].append((ok, toks, m))
     out = {}
     for (key, arm), rows in cells.items():
         tokens = sorted(toks for _, toks, _ in rows)
