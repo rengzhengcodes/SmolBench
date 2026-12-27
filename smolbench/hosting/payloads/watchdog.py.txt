@@ -3,6 +3,7 @@ import os
 import subprocess
 import time
 import urllib.request
+from pathlib import Path
 
 # Overridable so the repo's offline tests can run the watchdog unprivileged.
 RUN_DIR = os.environ.get("SMOLBENCH_RUN_DIR", "/var/run/smolbench")
@@ -18,9 +19,7 @@ def path(name):
 
 
 def touch(name):
-    target = path(name)
-    with open(target, "a"):
-        os.utime(target, None)
+    Path(RUN_DIR, name).touch()
 
 
 def mtime(name):
