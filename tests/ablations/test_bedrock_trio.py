@@ -10,6 +10,7 @@ import collections
 import json
 import os
 import re
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -51,6 +52,27 @@ def _final(content, reasoning=None, finish_reason="stop"):
     body = chat_completion(content, reasoning_content=reasoning)
     body["choices"][0]["finish_reason"] = finish_reason
     return body
+
+
+def _load_driver(monkeypatch, name):
+    """Load a script on this suite's ``bt``; return it and its minted regions.
+
+    Like the real ``mint_token``, the fake keeps a token already set, here one
+    of another session, which the script must drop.
+    """
+    regions = []
+
+    def mint_token(region):
+        regions.append(region)
+        token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or f"for {region}"
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", token)
+
+    monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
+    monkeypatch.setattr(bt, "horn_m", lambda _key: 2)  # the rung of the tests
+    monkeypatch.setattr(bt, "mint_token", mint_token)
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stale")
+    path = f"notebooks/ablations/{name}.py"
+    return load_by_path(path, f"{name}_under_test"), regions
 
 
 @pytest.fixture(name="rs")

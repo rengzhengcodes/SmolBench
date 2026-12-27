@@ -4,9 +4,7 @@ They use the mantle stub and a fake Converse client.
 """
 
 import json
-import os
 import re
-import sys
 
 import pytest
 
@@ -14,11 +12,11 @@ from test_bedrock_trio import (
     DSV31,
     HIGH,
     _lines,
+    _load_driver,
     _proof_response,
     bt,
 )
 
-from tests._paths import load_by_path
 from tests.fakes import FakeAws, _argv
 
 
@@ -29,20 +27,7 @@ def fixture_probe(mantle, tmp_path, monkeypatch):
     It writes under ``tmp_path``.
     """
     del mantle  # Unused: requested to point every mantle URL at the stub.
-    monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
-    monkeypatch.setattr(bt, "horn_m", lambda _key: 2)
-    monkeypatch.setattr(
-        bt,
-        "mint_token",
-        lambda region: monkeypatch.setenv(
-            "AWS_BEARER_TOKEN_BEDROCK",
-            os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or f"for {region}",
-        ),
-    )
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stale")
-    module = load_by_path(
-        "notebooks/ablations/cap_probe.py", "cap_probe_under_test"
-    )
+    module, _ = _load_driver(monkeypatch, "cap_probe")
     monkeypatch.setattr(module, "PROBE_DIR", tmp_path / "cap_probe")
     monkeypatch.setattr(module, "PROBE_RUNGS", tmp_path / "rungs")
     return module

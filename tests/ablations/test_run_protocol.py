@@ -3,8 +3,6 @@
 They run against the shared OpenAI stub.
 """
 
-import os
-import sys
 from datetime import datetime, timezone
 from unittest.mock import call, create_autospec
 
@@ -17,49 +15,39 @@ from test_bedrock_trio import (
     _arms,
     _final,
     _lines,
+    _load_driver,
     _proof_response,
     bt,
 )
 
 from smolbench.io.result_files import yaml_loads
 from smolbench.experiments.run_config import load_run, parse_seeds
-from tests._paths import REPO_ROOT, load_by_path
+from tests._paths import REPO_ROOT
 from tests.fakes import _argv, raiser
 
 HORN = {"study": "horn", "model": NEMO.key}
 SMOKE_HORN = HORN | {"smoke": True, "s3": False}
 
 
-@pytest.fixture(name="rp")
-def fixture_rp(monkeypatch):
-    """``run_protocol`` sharing this suite's ``bedrock_trio``.
+@pytest.fixture(name="driver")
+def fixture_driver(mantle, monkeypatch):
+    """``run_protocol``, and the regions it asked a token for."""
+    del mantle  # Unused: requested to point every mantle URL at the stub.
+    return _load_driver(monkeypatch, "run_protocol")
 
-    So monkeypatches of ``bt`` apply.
-    """
-    monkeypatch.setitem(sys.modules, "bedrock_trio", bt)
-    return load_by_path(
-        "notebooks/ablations/run_protocol.py", "run_protocol_under_test"
-    )
+
+@pytest.fixture(name="rp")
+def fixture_rp(driver):
+    return driver[0]
 
 
 @pytest.fixture(name="calls")
-def fixture_calls(mantle, tmp_path, monkeypatch):
-    """Fake authentication and the probe; count their calls.
+def fixture_calls(driver, tmp_path, monkeypatch):
+    """Fake the probe and the bucket check; hold the calls made.
 
     Results go under ``tmp_path``.
     """
-    del mantle  # Unused: requested to point every mantle URL at the stub.
-    calls = {"mint": 0, "probe": 0, "bucket": []}
-
-    def mint_token(
-        region,
-    ):  # like the real one, it keeps a token already in the environment
-        del region  # Unused: the driver passes it to the real mint_token.
-        calls["mint"] += 1
-        monkeypatch.setenv(
-            "AWS_BEARER_TOKEN_BEDROCK",
-            os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or "tok",
-        )
+    calls = {"mint": driver[1], "probe": 0, "bucket": []}
 
     def pick_reasoning_args(model, region):
         del model, region  # Unused: the driver passes them to the real one.
@@ -68,15 +56,8 @@ def fixture_calls(mantle, tmp_path, monkeypatch):
 
     monkeypatch.setattr(bt, "RESULTS_DIR", tmp_path / "results")
     monkeypatch.setattr(bt, "RUNGS_DIR", tmp_path / "rungs")
-    monkeypatch.setattr(
-        bt, "horn_m", lambda _key: 2
-    )  # the rung the other tests render
-    monkeypatch.setattr(bt, "mint_token", mint_token)
     monkeypatch.setattr(bt, "pick_reasoning_args", pick_reasoning_args)
     monkeypatch.setattr(bt, "check_bucket", calls["bucket"].append)
-    monkeypatch.setenv(
-        "AWS_BEARER_TOKEN_BEDROCK", "stale"
-    )  # another session's token, which the driver drops
     return calls
 
 
@@ -188,14 +169,14 @@ def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
         tmp_path / "results" / "horn"
     ).exists(), "a smoke run stays out of the protocol folder"
     assert calls == {
-        "mint": 1,
+        "mint": ["us-east-1"],
         "probe": 1,
         "bucket": [],
     }, "s3: false skips the bucket check"
     posts = _posts(mantle)
     assert len(posts) == 2 and {
         r["headers"]["Authorization"] for r in posts
-    } == {"Bearer tok"}, "not the stale token"
+    } == {"Bearer for us-east-1"}, "not the stale token"
     assert (
         posts[0]["body"]["reasoning_effort"] == "high"
         and posts[0]["body"]["model"] == NEMO.bedrock_id
@@ -295,7 +276,7 @@ def test_an_unknown_model_exits_with_1_and_costs_nothing(
     err = capsys.readouterr().err
     assert "unknown model 'gpt-nope'" in err
     assert all(key in err for key in bt.TRIO), err
-    assert calls["mint"] == 0 and mantle.requests == []
+    assert not calls["mint"] and mantle.requests == []
 
 
 def test_the_deadline_is_an_aware_instant_and_a_naive_one_is_refused(
@@ -328,7 +309,7 @@ def test_a_past_deadline_exits_zero_without_authenticating_or_sending(
     past = {"seeds": "100", "deadline": "2020-01-01T00:00:00Z"}
     run(**SMOKE_HORN, **past, arms=["lem"])
     assert mantle.requests == []
-    assert calls["mint"] == calls["probe"] == 0
+    assert not calls["mint"] and calls["probe"] == 0
     assert "deadline has passed" in capsys.readouterr().out
     assert not (tmp_path / "results").exists()
 
@@ -398,7 +379,7 @@ def test_bad_values_are_errors_before_any_billed_call(run, calls, mantle, bad):
     # failures: run again".
     assert (
         isinstance(err.value.code, str)
-        and calls["mint"] == 0
+        and not calls["mint"]
         and calls["probe"] == 0
         and not _posts(mantle)
     )
