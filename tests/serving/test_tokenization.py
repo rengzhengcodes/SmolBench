@@ -5,6 +5,10 @@ from collections.abc import Iterator
 from unittest.mock import Mock, call
 
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Split
+from tokenizers.processors import TemplateProcessing
 
 from smolbench.serving import tokenization
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
@@ -30,8 +34,27 @@ def fixture_seen(
 def test_hf_tokenizer_counts_without_special_tokens() -> None:
     loaded = Mock(spec=["encode"])
     loaded.encode.return_value = Mock(spec=["ids"], ids=(1, 2, 3))
-    assert tokenization.HFTokenizer("fake/repo", loaded).count("hello") == 3
-    assert loaded.mock_calls == [call.encode("hello", add_special_tokens=False)]
+    tokenizer = tokenization.HFTokenizer("fake/repo", loaded)
+    assert tokenizer.count("hello") == 3
+    assert tokenizer.encode("hello") is loaded.encode.return_value
+    assert (
+        loaded.mock_calls
+        == [call.encode("hello", add_special_tokens=False)] * 2
+    )
+
+
+def test_encode_gives_ids_and_character_offsets_and_adds_no_token() -> None:
+    vocab = {"<s>": 0, "é": 1, "漢": 2, "x": 3}
+    loaded = Tokenizer(WordLevel(vocab, unk_token="x"))
+    loaded.pre_tokenizer = Split("", "isolated")
+    loaded.post_processor = TemplateProcessing(
+        single="<s> $A", special_tokens=[("<s>", 0)]
+    )
+    assert loaded.encode("é漢x").ids == [0, 1, 2, 3]
+    tokenizer = tokenization.HFTokenizer("fake/repo", loaded)
+    encoding = tokenizer.encode("é漢x")
+    assert encoding.ids == [1, 2, 3] and tokenizer.count("é漢x") == 3
+    assert encoding.offsets == [(0, 1), (1, 2), (2, 3)]  # not bytes
 
 
 def test_from_repo_disables_truncation_and_padding(
@@ -46,21 +69,23 @@ def test_from_repo_disables_truncation_and_padding(
     tokenizers.Tokenizer.from_file.return_value = Mock(
         spec=["no_truncation", "no_padding"]
     )
+    both = Mock()  # records the calls of the two in their one order
+    both.attach_mock(hub, "hub")
+    both.attach_mock(tokenizers, "tokenizers")
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
     monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
     assert (
         tokenization.HFTokenizer.from_repo("fake/repo", revision="abc").name
         == "fake/repo"
     )
-    assert hub.mock_calls == [
-        call.hf_hub_download(
+    from_file = call.tokenizers.Tokenizer.from_file
+    assert both.mock_calls == [
+        call.hub.hf_hub_download(
             repo_id="fake/repo", filename="tokenizer.json", revision="abc"
-        )
-    ]
-    assert tokenizers.mock_calls == [
-        call.Tokenizer.from_file("t.json"),
-        call.Tokenizer.from_file().no_truncation(),
-        call.Tokenizer.from_file().no_padding(),
+        ),
+        from_file("t.json"),
+        from_file().no_truncation(),
+        from_file().no_padding(),
     ]
 
 

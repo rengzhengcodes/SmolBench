@@ -12,7 +12,7 @@ from botocore.exceptions import ParamValidationError
 
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from smolbench.io.result_files import yaml_dumps, yaml_loads
-from smolbench.experiments.run_config import load_run
+from smolbench.experiments.run_config import load_run, parse_seeds
 from smolbench.induction import repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
 from smolbench.io.tables import fmt_delta
@@ -71,7 +71,8 @@ def _mod():
 
 def test_protocol_record_is_complete():
     proto = repro.load_protocol()
-    assert proto["arms"] == list(ARMS) and proto["seeds"] == "0-29"
+    assert proto["arms"] == list(ARMS)
+    assert parse_seeds(proto["seeds"]) == list(range(30))
     assert len(proto["models"]) == 16
     assert list(proto["seed_digests"]) == list(proto["models"])
     for key, entry in proto["models"].items():
