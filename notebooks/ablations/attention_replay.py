@@ -3664,25 +3664,15 @@ def audit_captures(
 def write_manifest(
     client: Any, bucket: str, run_key_prefix: str, payload: Mapping[str, Any]
 ) -> str:
-    """Write one run's manifest, never overwriting.
+    """Write `payload` as one run's manifest and return its key.
 
-    Writes to ``<run_key_prefix>manifest--<utc stamp with microseconds>.json``.
-    Confirms the key is absent with ``list_objects_v2`` before uploading with
-    ``IfNoneMatch="*"`` so S3 also rejects a concurrent overwrite.
-
-    Args:
-        client: S3 client with ``list_objects_v2`` and ``put_object``.
-        run_key_prefix: Run key prefix with trailing ``/`` (see ``run_prefix``).
-        payload: JSON-serialisable manifest content.
-
-    Returns:
-        The key written.
+    The key is ``<run_key_prefix>manifest--<utc stamp with microseconds>.json``,
+    where `run_key_prefix` ends in ``/`` (see ``run_prefix``).
 
     Raises:
         TypeError: When `payload` holds a value that JSON cannot encode.
         FileExistsError: When the key already exists (two writers within one
-            microsecond), whether seen by the listing or rejected by S3 with
-            HTTP 412.
+            microsecond); ``objects.put_new`` never overwrites.
     """
     key = (
         f"{run_key_prefix}manifest--"
@@ -3727,14 +3717,12 @@ class ReplayReport:
     not_captured: int = 0
     #: Manifest keys written, those before a manifest failure included.
     manifests: list[str] = field(default_factory=list)
-    #: ``"<ExceptionType>: <message>"`` when writing the manifests failed; the
-    #: capture results above are still valid, and the report is returned instead
-    #: of lost.
+    #: ``"<ExceptionType>: <message>"`` when writing a manifest failed; the
+    #: results above are still valid.
     manifest_error: Optional[str] = None
     plan: Optional[ReplayPlan] = None
-    #: Jobs of the batches that were never sent because the engine died
-    #: (``replay_model`` only); they hold no object and can be sent again as
-    #: they are.
+    #: Jobs never sent because the engine died (``replay_model`` only); they
+    #: hold no object and can be sent again.
     not_sent: list[str] = field(default_factory=list)
     #: ``"<job id>: <error>"`` of the job in flight when the serving engine
     #: died, else ``None``.
@@ -3780,27 +3768,14 @@ def run_tag(
 ) -> str:
     """Return the EC2 experiment tag of one replay run.
 
-    Names the study (deduction only), the model, and an optional label so
-    concurrent runs or different studies each provision and terminate their own
-    box. The state file is named after the tag.
-
-    Args:
-        model_key: Roster key.
-        run_label: Distinguishes concurrent runs of one model, for example
-            ``"s0-14"``.
-        study: ``"induction"`` (default) or ``"horn"``.
-
-    Returns:
-        ``EC2_TAG-<model>[-<label>]`` for induction,
-        ``EC2_TAG-horn-<model>[-<label>]`` for deduction, with characters
-        outside ``A-Za-z0-9._-`` replaced by ``-``.
+    It names the study (deduction only), the model and `run_label`, so
+    concurrent runs each provision and terminate their own box. The state file
+    is named after it. Characters outside ``A-Za-z0-9._-`` become ``-``.
 
     Raises:
         ValueError: When `study` is neither ``"induction"`` nor ``"horn"``.
 
     Examples:
-        >>> run_tag("gemma-4-31b")
-        'smolbench-rebuttal-attention-gemma-4-31b'
         >>> run_tag("deepseek-v3.1", "s0-14")
         'smolbench-rebuttal-attention-deepseek-v3.1-s0-14'
         >>> run_tag("gemma-4-31b", study="horn")
@@ -3816,10 +3791,7 @@ def run_tag(
 def _launch_summary(
     plan: ReplayPlan, instance_types: Sequence[str], regions: Sequence[str]
 ) -> str:
-    """Return the text shown before the approval gate.
-
-    It says what would be launched and its size.
-    """
+    """Return the text shown before the approval gate."""
     return (
         "attention replay launch summary\n"
         f"  model: {plan.model}\n"
@@ -3888,14 +3860,11 @@ def replay_model(
 ) -> ReplayReport:
     """Capture one model's stored transcripts on one spot box (billed).
 
-    Order of events: the refusals that need no plan; the offline plan and the
-    launch summary; the approval gate and the other refusals (see Raises); skip
-    jobs with any existing bucket key (in fill mode, send compatible incomplete
-    jobs instead) and return without provisioning if nothing remains; provision
-    one box and run the batches; terminate the box in a ``finally`` block
-    however the capture ends; and, only when the batches returned, audit the
-    uploads by content (downloading arrays takes ~3.5 min/GB in a pilot, so the
-    box must not bill during it) and write one manifest per run with sent jobs.
+    The phases are numbered in the body. A job with any object in the bucket is
+    not sent (fill mode sends the compatible incomplete ones), and nothing is
+    provisioned when no job remains. The box is terminated in a ``finally``
+    block however the capture ends. Only when the batches returned are the
+    uploads audited by content and one manifest written per run with sent jobs.
 
     A failed termination is logged at ERROR and never replaces an error of the
     capture. After a capture that returned, the audit and the manifests still
@@ -3920,17 +3889,13 @@ def replay_model(
         instance_types: Types to hunt, overriding ``INSTANCE_TYPES[model_key]``.
         allow_unverified_serve: Must be the singleton ``True`` to run a model in
             ``SERVE_UNVERIFIED``.
-        batch_size: Passed to ``attention.run_capture_batches``.
-        poll_s: Passed to ``attention.run_capture_batches``.
-        batch_timeout_s: Passed to ``attention.run_capture_batches``.
+        batch_size: Passed to ``attention.run_capture_batches``, as are `poll_s`
+            and `batch_timeout_s`.
         url_ttl_s: Presigned PUT lifetime in seconds; must exceed
             `batch_timeout_s`.
-        audit_arrays: ``"all"`` downloads every captured job's arrays;
-            ``"sample"`` checks one job per run and only meta for the rest (see
-            ``audit_captures``).
+        audit_arrays: ``"all"`` or ``"sample"`` (see ``audit_captures``).
         audit_workers: Jobs audited concurrently after shutdown (at least 1;
-            peak memory scales with it). Each worker uses its own client from
-            `s3_client_factory`.
+            peak memory scales with it).
         run_label: Distinguishes concurrent runs of one model in the tag and
             state file name.
         ec2: Provider module or fake; defaults to
@@ -3943,18 +3908,14 @@ def replay_model(
             keys so only missing rank objects are written. Complete jobs go to
             ``skipped_existing``; partial jobs pass ``attention.fill_refusal``
             (same mode, capture version, and tp) and go to ``refilled``.
-        gate_tol: Plugin self-consistency tolerance; ``serve_settings`` states
-            the accepted range and what ``None`` means.
-        execute_model_timeout_s: Engine step timeout in seconds; see `gate_tol`.
-        gpu_memory_utilization: vLLM's GPU memory fraction; see `gate_tol`.
+        gate_tol: See ``serve_settings``, as for `execute_model_timeout_s`
+            (seconds) and `gpu_memory_utilization`.
         engine_log_dir: Folder for engine-death logs (created if absent);
             defaults to ``STATE_DIR``.
         **select: Additional ``ReplaySelection`` fields.
 
     Returns:
-        Report with verified, failed, skipped, audit-failed, refilled, and
-        unsent jobs, manifests written, ``engine_died``, ``engine_log``,
-        ``serve_settings``, and the plan.
+        The report; ``ReplayReport`` explains its fields.
 
     Raises:
         ShutdownFailed: When batches returned but ``shutdown_instance`` raised
@@ -4022,8 +3983,7 @@ def replay_model(
             "box)"
         )
     # Each override follows the gate's rule: only the True singleton lifts its
-    # refusal. The mass refusal sits directly after the gate, before any client,
-    # so a refused run costs nothing.
+    # refusal, and a refused run costs nothing.
     if (
         sel.study == "horn"
         and sel.mode == "mass"
@@ -4093,15 +4053,13 @@ def replay_model(
     candidates = [p.job for p in planned if p.job.n_tokens <= max_len]
 
     # Phase 4: resume. Append-only: a job with any existing key is never sent.
-    # The presigned URLs sign ``If-None-Match: *``, so S3 would refuse a PUT
-    # onto an existing key with 412: a re-sent job would only fail that way on a
-    # billed box, and a partial rank set cannot be completed by re-sending. The
-    # complete set is both objects of every rank 0..tp-1. The plan's tp is the
-    # one known before the box exists; when it is unknown only rank 0 can be
-    # checked. Fill mode is the one exception: it sends a stem that is
-    # INCOMPLETE and compatible, and the plugin puts only the objects that are
-    # absent. Completeness needs the rank count, so an unknown tp is refused
-    # here, before any client exists, instead of guessing "rank 0 only".
+    # The presigned URLs sign ``If-None-Match: *``, so a re-sent job, partial or
+    # not, would only fail with 412 on a billed box. A complete set is both
+    # objects of every rank 0..tp-1; when the plan's tp is unknown only rank 0
+    # can be checked. Fill mode is the one exception: it sends a stem that is
+    # INCOMPLETE and compatible, and the plugin puts only the absent objects. It
+    # needs the rank count, so an unknown tp is refused before any client
+    # exists.
     expected_tp = plan.tp_estimate
     if fill and not isinstance(expected_tp, int):
         raise ValueError(
@@ -4138,8 +4096,7 @@ def replay_model(
         if missing:
             _record_partial(report, job, present, missing, expected_tp)
     # Every refusal is collected first so one call names them all, and raised
-    # before the box exists: a refused stem would otherwise be found out on
-    # billed hardware.
+    # before the box is billed.
     if refusals:
         raise ValueError(
             f"{model_key}: fill refused {len(refusals)} job(s), "
@@ -4153,8 +4110,8 @@ def replay_model(
 
     # Phase 5: capture, scoped to this driver's tag and state file. The box is
     # shut down in the ``finally`` right after the batches return, BEFORE the
-    # audit: the audit downloads every array to this machine and would otherwise
-    # keep the box idle and billed for as long as that takes.
+    # audit: that downloads every array to this machine (~3.5 min/GB in a pilot)
+    # and would keep the box idle and billed meanwhile.
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     primary: Optional[BaseException] = None
     shutdown_exc: Optional[Exception] = None
@@ -4174,9 +4131,8 @@ def replay_model(
             if isinstance(serve_tail, str) and serve_tail:
                 text += "\n--- serve_log_tail ---\n" + serve_tail
         else:
-            # An unreadable or partial reply (for example the agent was
-            # unreachable): keep the whole reply, it is the only evidence there
-            # will be once the box is terminated.
+            # An unreadable or partial reply (such as an unreachable agent):
+            # keep all of it, the only evidence once the box is terminated.
             text = json.dumps(status, indent=2, sort_keys=True, default=str)
         # Mode "x": a log is never overwritten, like every other artefact of
         # this driver.
@@ -4231,8 +4187,6 @@ def replay_model(
             # it is retried.
             try:
                 ec2.shutdown_instance()
-            # Logged, then raised after the audit unless another error is in
-            # flight.
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 logging.error(
                     "attention_replay: shutdown_instance FAILED%s; a "
@@ -4244,10 +4198,9 @@ def replay_model(
                     ),
                     exc,
                 )
-                # On the success path the failure is kept and raised after the
+                # With no other error in flight the failure is raised after the
                 # audit, which needs only S3 and must not be lost to a failed
-                # termination. With a primary error in flight, that error
-                # propagates instead.
+                # termination.
                 if primary is None:
                     shutdown_exc = exc
             except BaseException:
@@ -4259,10 +4212,8 @@ def replay_model(
                 raise
 
     # Phase 6: audit and manifests, after the box is gone. Reached only when the
-    # batches returned: any exception above has already propagated, and the
-    # audit of a capture that raised would have no result to check.
-    # An engine death is not an error of this call: the box is down, the batches
-    # that did finish are audited below, and the unsent jobs are reported so
+    # batches returned. An engine death is not an error of this call: the
+    # batches that did finish are audited, and the unsent jobs are reported so
     # they can be sent again.
     report.not_sent = list(result.not_sent)
     report.engine_died = result.engine_died
@@ -4319,11 +4270,10 @@ def replay_model(
     # Logged or raised again; a failed shutdown (a box may still be billing) is
     # raised below.
     except BaseException as late_exc:  # pylint: disable=broad-exception-caught
-        # With the box down this error propagates as it always did. With a
-        # failed shutdown it must not hide that failure (a box may still be
-        # billing), so both are logged and the shutdown failure is the one
-        # raised below. Only an interrupt wins over it; the failure is then the
-        # last thing on the screen.
+        # With the box down this error propagates. With a failed shutdown it
+        # must not hide that failure, so both are logged and the shutdown
+        # failure is raised below. Only an interrupt wins over it; the failure
+        # is then the last thing on the screen.
         if shutdown_exc is None:
             raise
         if not isinstance(late_exc, Exception):
@@ -4359,9 +4309,6 @@ def _retry_shutdown_after_interrupt(ec2: Any) -> None:
     SIGINT is ignored during the retry and restored afterwards. Never raises
     ``Exception``: a failed retry is logged at ERROR so the triggering interrupt
     propagates.
-
-    Args:
-        ec2: Provider module or fake with ``shutdown_instance(wait=...)``.
     """
     logging.warning("attention_replay: retrying termination after an interrupt")
     previous = signal.getsignal(signal.SIGINT)
@@ -4386,20 +4333,16 @@ def _retry_shutdown_after_interrupt(ec2: Any) -> None:
 
 
 def _default_s3_factory() -> Any:
-    """Return a fresh boto3 S3 client that uses Signature V4.
+    """Return a fresh S3 client in ``bt.RESULTS_S3_REGION``.
 
-    The client is in ``bt.RESULTS_S3_REGION``. Signature V4 because V2 presigned
-    URLs silently drop ``IfNoneMatch``. Builds a new ``Session`` on every call
-    so rotated credentials are picked up.
+    It uses Signature V4 because V2 presigned URLs silently drop
+    ``IfNoneMatch``. A new one per call picks up rotated credentials.
     """
     return objects.signing_client(bt.RESULTS_S3_REGION)
 
 
 def _group_by_run(planned: Sequence[PlannedJob]) -> dict[Run, list[PlannedJob]]:
-    """Group `planned` by the run that owns a manifest.
-
-    Keeps the planned order of both levels.
-    """
+    """Group `planned` by the run that owns a manifest, keeping both orders."""
     by_run: dict[Run, list[PlannedJob]] = {}
     for item in planned:
         by_run.setdefault(item.run, []).append(item)
@@ -4568,9 +4511,8 @@ def _rank0_tp_and_version(
                 f"rank-0 meta {meta_key}: {name} {value!r} is not "
                 "an integer >= 1"
             )
-    # A mode outside MODES is refused here, as a failure of this one job: handed
-    # on to audit_captures it would raise for the whole group of jobs sharing
-    # its tp and version.
+    # Refused here, as a failure of this one job: audit_captures would raise for
+    # the whole group of jobs sharing its tp and version.
     if mode not in MODES:
         raise ValueError(
             f"rank-0 meta {meta_key}: mode {mode!r} is not one of {MODES}"
@@ -4590,14 +4532,12 @@ def audit_existing(
 ) -> ReplayReport:
     """Audit captures of one model already in the bucket and manifest them.
 
-    S3 only. Plans offline, then per run folder lists keys once and classifies
-    each planned job as not captured, partial (logged, not audited), already
-    audited in an existing manifest (``verified`` or ``audit_failed: ...``,
-    skipped), or candidate. Rank count comes from each job's rank-0 meta ``tp``
-    (winning over ``plan.tp_estimate`` with a warning). Candidates are audited
-    with ``audit_captures``, grouped by rank-0 meta
-    ``(tp, capture_version, mode)``, and each folder writes its manifest (never
-    overwriting) as soon as it finishes so an interrupted call resumes on rerun.
+    S3 only. Each planned job is not captured, partial (logged, not audited),
+    already audited by an existing manifest (skipped), or audited with
+    ``audit_captures`` under the ``tp``, capture version and mode of its own
+    rank-0 meta (whose ``tp`` wins over ``plan.tp_estimate``, with a warning).
+    Each run folder gets its manifest (never overwriting) as soon as it
+    finishes, so an interrupted call resumes on rerun.
 
     Cost: one paginated listing per run, one GET per existing manifest and
     candidate rank-0 meta, then ``audit_captures`` (array downloads dominate;
@@ -4610,22 +4550,18 @@ def audit_existing(
         results_root: Induction root folder; ignored for ``study="horn"``.
         s3_uri: ``s3://bucket/prefix`` holding the captures.
         arrays: ``"all"`` or ``"sample"`` (see ``audit_captures``).
-        workers: Jobs audited concurrently (at least 1); each worker uses its
-            own client.
+        workers: Jobs audited concurrently (at least 1).
         s3_client_factory: Returns a new S3 client per call (used per listing,
             folder audit, and manifest write so rotated credentials are picked
             up). Defaults to ``_default_s3_factory``.
-        **select: Additional ``ReplaySelection`` fields except ``mode`` (each
-            capture is audited in its meta's mode). `capture_max_model_len` sets
-            only the plan field. Pass the label flags used when capturing so
-            planned classes match stored ones.
+        **select: Additional ``ReplaySelection`` fields except ``mode``.
+            `capture_max_model_len` sets only the plan field. Pass the label
+            flags used when capturing so planned classes match stored ones.
 
     Returns:
-        Report with ``verified``, ``audit_failures``, ``skipped_existing``,
-        ``partial``, ``not_captured``, ``manifests``, and ``manifest_error``;
-        ``instance_type`` stays ``None``. Manifests written here carry
-        ``"post_hoc_audit": true``, no ``"serve"`` key, and ``"mode"`` set to
-        the audited jobs' shared mode or ``"mixed"``.
+        The report, whose ``instance_type`` stays ``None``. The manifests carry
+        ``"post_hoc_audit": true``, no ``"serve"`` key, and the audited jobs'
+        shared ``"mode"`` or ``"mixed"``.
 
     Raises:
         ValueError: When `arrays`, `workers`, `s3_uri`, selection fields,
@@ -4656,12 +4592,10 @@ def audit_existing(
         return report
     make_s3 = s3_client_factory or _default_s3_factory
 
-    # Phase 2: list and classify, per run, before any audit starts. Listing is
-    # cheap and an unreadable manifest should stop the call before hours of
-    # downloads, not after.
-    # Design: one listing per run prefix, not one per job. It returns the same
-    # keys ``attention.job_keys_present`` would (every key under ``<stem>.``) in
-    # far fewer calls.
+    # Phase 2: list and classify, per run, before any audit starts: an
+    # unreadable manifest should stop the call before hours of downloads. One
+    # listing per run returns the keys ``attention.job_keys_present`` would
+    # (every key under ``<stem>.``) in far fewer calls.
     client = make_s3()
     # (key prefix of the run, planned jobs to audit, their outcome so far, the
     # rest in groups)
@@ -4693,10 +4627,9 @@ def audit_existing(
             if job.job_id in audited:
                 report.skipped_existing[job.job_id] = present
                 continue
-            # The rank count the capture was made with: its own meta, not the
-            # plan's guess. With no rank-0 meta there is nothing to read, so the
-            # plan's tp (else 1, as replay_model does) sets the expectation and
-            # the missing meta makes it partial.
+            # The rank count comes from the capture's own meta. Without a rank-0
+            # meta the plan's tp (else 1, as in replay_model) sets the
+            # expectation, and the missing meta makes the job partial.
             found: Any = None
             if attention.rank_keys(job.key, 0)[1] in present:
                 try:
@@ -4727,10 +4660,8 @@ def audit_existing(
         if candidates:
             work.append((run_keys_prefix, candidates, outcome, groups))
 
-    # Phase 3: audit and manifest, one run directory at a time. The manifest
-    # goes out as soon as its directory is audited: a call cut short (an expired
-    # session, an interrupt) keeps everything finished, and a rerun finds those
-    # jobs recorded and skips them.
+    # Phase 3: audit and manifest, one run directory at a time, so that a call
+    # cut short (an expired session, an interrupt) keeps everything finished.
     for run_keys_prefix, candidates, outcome, groups in work:
         for (tp, version, group_mode), jobs in groups.items():
             outcome.update(
@@ -4751,11 +4682,9 @@ def audit_existing(
         report.record_audit(
             (item.job.job_id, outcome[item.job.job_id]) for item in candidates
         )
-        # The manifest's mode is the mode of the audited jobs when they share
-        # one. NOTE: a run directory with no readable meta at all has no known
-        # mode (every job there was audited as failed), so it is written as
-        # "mixed" like a directory that holds both modes; the reader does not
-        # use this field.
+        # NOTE: a run directory with no readable meta at all has no known mode
+        # (every job there was audited as failed), so it is written as "mixed"
+        # too; the reader does not use this field.
         tps, modes = {fmt[0] for fmt in groups}, {fmt[2] for fmt in groups}
         # The box's gate figure is not known afterwards (the audit only checks
         # that it is within tolerance), so it is recorded as null.
@@ -4853,22 +4782,13 @@ def pull_captures(
     s3_client_factory: Optional[Callable[[], Any]] = None,
     study: str = "induction",
 ) -> int:
-    """Mirror captures and manifests from S3 to a local directory.
+    """Mirror a study's captures and manifests from S3 for ``read_captures``.
 
-    The local directory is for ``read_captures``. For ``study="induction"``,
-    downloads ``seed=<s>/<arm>--<stamp>/q<i>.r<rank>.{npz,json}`` and
-    ``manifest--*.json`` from ``<prefix>/induction/<model>/``. For
-    ``study="horn"``, downloads
-    ``<rung>/<arm>/s<seed>.rep<rep>.r<rank>.{npz,json}`` and
-    ``manifest--*.json`` from ``<prefix>/deduction/horn/<model>/`` (names in
-    ``[A-Za-z0-9._-]``, not ``.`` or ``..``). Other objects (such as
-    ``_probe/``) are ignored.
-
-    Read-only on S3 (paginated ``list_objects_v2`` and ``get_object`` only; one
-    listing per model or one for all when `models` is ``None``). Local files
-    matching the listed size are kept; others are replaced via a temporary
-    ``<name>.<random>.part`` file renamed into place (removed on download
-    failure).
+    Copies the rank files (``.npz`` and ``.json``) and manifests of
+    ``<prefix>/induction/<model>/`` or ``<prefix>/deduction/horn/<model>/``, and
+    ignores other objects (such as ``_probe/``); ``_STUDY_FILES`` holds the
+    exact names. Read-only on S3. A local file of the listed size is kept, and
+    an interrupted copy leaves no partial file (``objects.mirror_objects``).
 
     Args:
         s3_uri: ``s3://<bucket>[/<prefix>]`` source; normally
@@ -4877,8 +4797,8 @@ def pull_captures(
             ``read_captures``'s ``mirror_root``.
         models: Roster keys to pull; ``None`` pulls every model under the study
             prefix.
-        s3_client_factory: Returns an S3 client with ``list_objects_v2`` and
-            ``get_object``; defaults to ``_default_s3_factory``.
+        s3_client_factory: Returns an S3 client; defaults to
+            ``_default_s3_factory``.
         study: ``"induction"`` or ``"horn"``.
 
     Returns:
@@ -4909,8 +4829,6 @@ def pull_captures(
         # out of `root`.
         return root.joinpath(*files.dirs, *below_root.split("/"))
 
-    # With explicit models, one listing per model prefix; otherwise one
-    # listing of the whole study folder, grouped by the model folder in the key.
     listings = [study_root]
     if models is not None:
         listings = [f"{study_root}{model}/" for model in models]
@@ -4933,19 +4851,15 @@ _POOLED_STATS: dict[str, tuple[int, ...]] = {
 
 
 def _pool(total: np.ndarray, count: np.ndarray, select: Any) -> np.ndarray:
-    """Pool per-layer sums over selected layers with ``count > 0``.
+    """Return the mean of the defined values in the selected layers.
 
-    Divides ``sum(total)`` by ``sum(count)``, matching the mean of all defined
-    values in those layers.
+    That is ``sum(total) / sum(count)`` over the layers with ``count > 0``, or
+    NaN (of shape ``total.shape[1:]``) when none is selected.
 
     Args:
-        total: Array of shape ``[L]`` or ``[L, 3]`` (one sum per key class).
+        total: Per-layer sums of shape ``[L]`` or ``[L, 3]`` (by key class).
         count: Defined-value counts of shape ``[L]``.
-        select: Mask or slice selecting layers to include.
-
-    Returns:
-        Pooled mean, or NaN (matching ``total.shape[1:]``) when no selected
-        layer has ``count > 0``.
+        select: Mask or slice selecting layers.
     """
     keep = np.zeros(count.shape, dtype=bool)
     keep[select] = True
@@ -4987,9 +4901,8 @@ def _job_stats(
         job: Loaded capture dictionary from ``attention_analysis.load_capture``.
         label: ``<folder>/<stem>`` of the job.
         sums: ``[L, H]`` pad-ratio sums from
-            ``attention_analysis.pad_ratio_sums``. A summary job holds them
-            (summed on the box) and a mass job reduces its rows to them, so the
-            two kinds mix freely in one arm.
+            ``attention_analysis.pad_ratio_sums``, which reduces both capture
+            kinds to them, so the kinds mix freely in one arm.
         counts: ``[L, H]`` defined-row counts from the same call.
     """
     by_layer = attention_analysis.entropy_by_layer(job)
@@ -5013,8 +4926,7 @@ def _job_stats(
         "has_answer": "prompt_entropy_answer" in by_layer,
     }
 
-    # Rows are never pooled across jobs: each job is reduced to its own means
-    # here, whichever kind it is, before the average over jobs.
+    # Rows are never pooled across jobs: each job is reduced to its own means.
     for stat, tail in _POOLED_STATS.items():
         # A class split is divided by the defined-row count of the entropy it
         # splits, so the three classes add up to that job's value.
@@ -5086,11 +4998,9 @@ def _arm_stats(
     }
 
     # Every job counts once: mean over a job's positions, heads and layers
-    # first, then over jobs (the footnote's "mean per response"), not over
-    # pooled rows.
-    # The class split and the answer statistics appear only for an arm with at
-    # least one job that carries them; an arm of earlier captures keeps its key
-    # set.
+    # first, then over jobs (the footnote's "mean per response"). The class
+    # split and the answer statistics appear only for an arm with at least one
+    # job that carries them; an arm of earlier captures keeps its key set.
     n_split, n_answer = map(int, jobs[["has_split", "has_answer"]].sum())
     answer = ("prompt_entropy_answer",) if n_answer else ()
     for stat in _ENTROPY_STATS + answer:
@@ -5148,13 +5058,9 @@ _LABEL_SEED = re.compile(r"/seed=(\d+)/[^/]+/[^/]+$|/s(\d+)\.rep\d+$")
 
 
 def job_seed(label: str) -> int:
-    """Return the seed of a job from its ``job_labels`` entry.
+    """Return the seed in a ``job_labels`` entry of ``read_captures``.
 
-    Args:
-        label: ``<folder>/<stem>`` as reported by ``read_captures``.
-
-    Returns:
-        Induction seed or deduction theory seed.
+    It is the induction seed or the deduction theory seed.
 
     Raises:
         ValueError: If `label` matches neither expected path pattern.
@@ -5176,11 +5082,11 @@ def entropy_ci(
 ) -> tuple[float, float, float, int, int]:
     """Bootstrap a percentile confidence interval for one arm's mean entropy.
 
-    The bootstrap resamples seeds. The point estimate is the mean over responses
-    (``<stat>_mean`` of ``read_captures``). Because responses sharing a seed
-    share context (induction: the 9 questions of a replicate; deduction: the
-    replicates of a theory), each bootstrap draw resamples whole seeds with
-    replacement and computes the mean over the drawn seeds' responses.
+    The point estimate is the mean over responses (``<stat>_mean`` of
+    ``read_captures``). Because responses sharing a seed share context
+    (induction: the 9 questions of a replicate; deduction: the replicates of a
+    theory), each bootstrap draw resamples whole seeds with replacement and
+    computes the mean over the drawn seeds' responses.
 
     Args:
         stats: One arm's entry from ``read_captures`` or ``read_entropy_table``.
@@ -5232,12 +5138,11 @@ def entropy_ci(
 
 
 def _earliest_run_dirs(base: Path, arm: str) -> Iterator[Path]:
-    """Yield the earliest ``<arm>--<stamp>`` folder for each seed under `base`.
+    """Yield the earliest ``<arm>--<stamp>`` folder of each seed under `base`.
 
-    ``base`` is ``<mirror>/induction/<model>``. When multiple folders exist for
-    one seed, only the lexicographically smallest stamp is yielded and later
-    ones are logged at INFO. Mirror trees lack ``.superseded`` markers, so that
-    rule from ``find_runs`` does not apply.
+    ``base`` is ``<mirror>/induction/<model>``. The lexicographically smallest
+    stamp wins; later ones are logged at INFO. Mirror trees lack ``.superseded``
+    markers, so that rule from ``find_runs`` does not apply.
     """
     prefix = f"{arm}--"
     found = (d for d in base.glob(f"seed=*/{prefix}*") if d.is_dir())
@@ -5265,13 +5170,11 @@ def _read_folder(
     require_verified: bool,
     expected_heads: int,
 ) -> int:
-    """Add every verified job in `run_dir` to its arm's `records` and `totals`.
+    """Add each verified job in `run_dir` to its arm's `records` and `totals`.
 
-    See ``_arm_stats``.
-
-    When `require_verified` is True, a job must appear with
-    ``status == "verified"`` in at least one ``manifest--*.json`` in `run_dir`;
-    unverified jobs are skipped and reported with one WARNING per folder.
+    ``_arm_stats`` explains the two. With `require_verified`, a job that no
+    ``manifest--*.json`` in `run_dir` lists with ``status == "verified"`` is
+    skipped, with one WARNING per folder.
 
     Returns:
         Number of skipped jobs.
@@ -5363,23 +5266,17 @@ def read_captures(
 ) -> dict[str, dict[str, Any]]:
     """Compute pad-mass ratios and attention entropies per arm.
 
-    Works from a local mirror, offline (no AWS). Reads the tree created by
-    ``pull_captures``::
+    Reads the tree ``pull_captures`` made, offline (no AWS)::
 
         <mirror_root>/induction/<model>/seed=<s>/<arm>--<stamp>/
             q<idx>.r<rank>.npz
         <mirror_root>/deduction/horn/<model>/<rung>/<arm>/
             s<seed>.rep<rep>.r<rank>.npz
 
-    Files are grouped per run folder and stem; ``tp`` is the rank count, which
-    must be exactly ``0..tp-1``. The joined head count must equal the config's
-    so a missing top rank is caught. Mass and summary jobs may be mixed within
-    one arm.
-
-    For induction, when multiple ``<arm>--<stamp>`` folders exist under one
-    ``seed=<s>``, only the lexicographically smallest stamp is read (later ones
-    are logged at INFO); ``.superseded`` markers do not exist in the mirror and
-    are not checked.
+    A job's ranks must be exactly ``0..tp-1`` and its joined head count the
+    config's, so a missing top rank is caught. Mass and summary jobs may be
+    mixed within one arm. Of several induction stamps of an arm and seed only
+    the earliest is read (see ``_earliest_run_dirs``).
 
     Args:
         model_key: Roster key.
@@ -5394,10 +5291,9 @@ def read_captures(
         config: Parsed ``config.json`` for the expected head count. Defaults to
             ``load_model_config(model_key)[0]``, which may download when
             unvendored.
-        require_verified: Whether to read a job only if some
-            ``manifest--<stamp>.json`` in its folder lists it as ``"verified"``
-            (matched by ``mark_index`` for induction, ``job_id`` for deduction).
-            Skipped jobs are counted and reported with one WARNING per folder.
+        require_verified: Whether to skip a job that no manifest in its folder
+            lists as ``"verified"`` (matched by ``mark_index`` for induction,
+            ``job_id`` for deduction), with one WARNING per folder.
 
     Returns:
         Mapping of arm name to statistics dict (arms with no read jobs are
@@ -5538,21 +5434,16 @@ def read_entropy_table(
     *,
     config: Optional[Mapping[str, Any]] = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """Return per-arm statistics for both studies in one dict.
+    """Return ``read_captures`` of both studies, keyed ``(study, arm)``.
 
-    The dict is keyed ``(study, arm)``. Combines
-    ``read_captures(study="induction")`` and ``read_captures(study="horn")``
-    over the same mirror, with induction entries first. A study with no mirror
-    tree or no verified jobs contributes no entries.
+    Induction entries come first. A study with no mirror tree or no verified
+    jobs contributes no entries.
 
     Args:
         model_key: Roster key.
         mirror_root: Root of the local mirror (see ``pull_captures``).
         config: Parsed ``config.json``; loaded once via ``load_model_config``
             when ``None``.
-
-    Returns:
-        Mapping of ``(study, arm)`` to the dict returned by ``read_captures``.
 
     Raises:
         ValueError: As for ``read_captures``. A mirror with several deduction
