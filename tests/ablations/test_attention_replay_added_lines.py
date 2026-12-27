@@ -101,7 +101,7 @@ def _check_classes(tok, query: str, spans, labelled, default) -> int:
     for lo, hi in spans:
         added[lo + shift : hi + shift] = True
     added[text.index(body) + len(body) :] = False
-    offsets = tok.encode_offsets(text)
+    offsets = tok.encode(text).offsets
     want = [
         end > start and bool(added[start:end].all()) for start, end in offsets
     ]
@@ -252,7 +252,7 @@ def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_refused():
     assert _check_classes(tok, query, spans, r, default) == sum(
         hi - lo for lo, hi in spans
     )
-    offsets = tok.encode_offsets(r.prompt_text)
+    offsets = tok.encode(r.prompt_text).offsets
     split = [
         i for i, (a, b) in enumerate(zip(offsets, offsets[1:])) if a[1] > b[0]
     ]

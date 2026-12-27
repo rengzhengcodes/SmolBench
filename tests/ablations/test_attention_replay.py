@@ -236,7 +236,7 @@ def test_real_tokenizer_delimiters_and_class_boundaries(
         ar.check_reasoning_format(model, tok, r.prompt_text)
         # The delimiters are single special tokens of the real vocabulary.
         for special in (fmt.think_close, fmt.end_of_turn):
-            assert tok.encode_ids(special) == [tok.token_to_id(special)]
+            assert tok.encode(special).ids == [tok.token_to_id(special)]
         assert r.completion_ids[-1] == tok.token_to_id(fmt.end_of_turn)
         assert tok.token_to_id(fmt.think_close) in r.completion_ids
         q = len(r.prompt_ids)
@@ -248,7 +248,7 @@ def test_real_tokenizer_delimiters_and_class_boundaries(
         start = r.prompt_text.index(query)
         assert {
             c
-            for (_, e), c in zip(tok.encode_offsets(r.prompt_text), r.classes)
+            for (_, e), c in zip(tok.encode(r.prompt_text).offsets, r.classes)
             if e <= start
         } == {2}
 

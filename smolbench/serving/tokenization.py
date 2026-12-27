@@ -97,7 +97,7 @@ class HFTokenizer:
 
     def count(self, text: str) -> int:
         """Return `text`'s token count under this checkpoint's tokenizer."""
-        return len(self._tokenizer.encode(text, add_special_tokens=False).ids)
+        return len(self.encode(text).ids)
 
     def decode_tokens(self, ids: "list[int]") -> "list[str]":
         """Return the text of each token id in ``ids``, one string per id.
@@ -110,28 +110,17 @@ class HFTokenizer:
             for i in ids
         ]
 
-    def encode_ids(self, text: str) -> "list[int]":
-        """Return the exact token ids of ``text``, adding no special tokens.
+    def encode(self, text: str) -> Any:
+        """Return the ``tokenizers.Encoding`` of ``text``.
 
-        For callers that rebuild a token sequence from text that already
-        contains the chat template's special-token strings.
+        Adds no special tokens, for callers that rebuild a token sequence from
+        text that already contains the chat template's special-token strings.
+        Its ``ids`` and ``offsets`` run in parallel. Offsets are character (not
+        byte) positions into ``text``, so a token that covers only part of a
+        multi-byte character still has a well-defined span; decoding such a
+        token alone would not.
         """
-        return list(self._tokenizer.encode(text, add_special_tokens=False).ids)
-
-    def encode_offsets(self, text: str) -> "list[tuple[int, int]]":
-        """Return each token's character span in ``text``.
-
-        Adds no special tokens. Offsets are character (not byte) positions into
-        ``text``, so a token that covers only part of a multi-byte character
-        still has a well-defined span; decoding such a token alone would not.
-
-        Returns:
-            One ``(start, end)`` pair per id of ``encode_ids(text)``, in the
-            same order.
-        """
-        return list(
-            self._tokenizer.encode(text, add_special_tokens=False).offsets
-        )
+        return self._tokenizer.encode(text, add_special_tokens=False)
 
     def token_to_id(self, token: str) -> "int | None":
         """Return the id of the vocabulary entry ``token``, or None if absent.

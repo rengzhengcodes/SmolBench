@@ -25,7 +25,7 @@ import signal
 import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import huggingface_hub
@@ -1022,6 +1022,11 @@ class CharTokenizer:
             self.vocab.setdefault(piece, len(self.vocab))
             for piece in self._re.findall(text)
         ]
+
+    def encode(self, text: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            ids=self.encode_ids(text), offsets=self.encode_offsets(text)
+        )
 
     def decode_tokens(self, ids: Sequence[int]) -> list[str]:
         pieces = list(self.vocab)

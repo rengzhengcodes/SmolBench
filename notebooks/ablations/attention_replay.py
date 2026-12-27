@@ -1191,8 +1191,7 @@ def rebuild_sequence(
         reasoning: Stored reasoning, or ``None``/empty (rebuilt as an empty
             block).
         response: Stored response text.
-        tokenizer: ``HFTokenizer``-like object with ``encode_ids`` and
-            ``encode_offsets``.
+        tokenizer: ``HFTokenizer``-like object with ``encode``.
         template: ``ChatTemplate``-like object with ``render``.
         fmt: Model thinking delimiters and template kwargs.
         pad_query_span: Half-open ``[start, end)`` pad range inside `query`.
@@ -1216,8 +1215,6 @@ def rebuild_sequence(
             template stripped, non-empty pieces fail tiling for
             `pad_query_span`, or returned class-1
             tokens differ from the union members for `pad_query_spans`.
-        AssertionError: When the tokenizer returns a different number of offsets
-            than ids.
     """
     notes: list[str] = []
     if pad_query_span is not None and not 0 <= pad_query_span[
@@ -1294,10 +1291,9 @@ def rebuild_sequence(
     # across the prompt/completion boundary (the prompt was fixed before the
     # first token was sampled), whereas encoding the concatenation could. The
     # template already emits its own BOS, so no special tokens are added.
-    prompt_ids = tuple(int(t) for t in tokenizer.encode_ids(prompt_text))
-    completion_ids = tuple(
-        int(t) for t in tokenizer.encode_ids(completion_text)
-    )
+    prompt = tokenizer.encode(prompt_text)
+    completion = tokenizer.encode(completion_text)
+    prompt_ids, completion_ids = tuple(prompt.ids), tuple(completion.ids)
 
     # Phase 3b: the first answer token, with `label_answer`. The response starts
     # right after the closer (nothing is inserted), so its offset in the
@@ -1316,12 +1312,7 @@ def rebuild_sequence(
             boundary = (
                 len(completion_text) - len(fmt.end_of_turn) - len(response)
             )
-            c_offsets = tokenizer.encode_offsets(completion_text)
-            if len(c_offsets) != len(completion_ids):
-                raise AssertionError(
-                    f"tokenizer returned {len(c_offsets)} offsets for "
-                    f"{len(completion_ids)} completion ids"
-                )
+            c_offsets = completion.offsets
             answer_start = next(
                 (
                     i
@@ -1341,12 +1332,7 @@ def rebuild_sequence(
     # Phase 4: key classes from character offsets. Offsets, not per-token
     # decode, on purpose: decoding one byte-level BPE token can split a UTF-8
     # character.
-    offsets = tokenizer.encode_offsets(prompt_text)
-    if len(offsets) != len(prompt_ids):
-        raise AssertionError(
-            f"tokenizer returned {len(offsets)} offsets for "
-            f"{len(prompt_ids)} prompt ids"
-        )
+    offsets = prompt.offsets
     pieces = [
         prompt_text[start:end] if start < q_end and end > q_start else ""
         for start, end in offsets
