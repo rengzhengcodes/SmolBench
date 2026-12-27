@@ -3,10 +3,10 @@
 import string
 
 import pytest
+import tiktoken
 from conftest import StubTokenizer
 
 from smolbench.common import Numeric, ToF
-from smolbench.serving.tokenization import TiktokenTokenizer
 from smolbench.induction.periodic import (
     CONDITIONS,
     Prompter,
@@ -44,13 +44,24 @@ def build_quizzes(
     )
 
 
+class TiktokenTokenizer:
+    """A fixed ``tiktoken`` encoding."""
+
+    def __init__(self, encoding_name: str) -> None:
+        self.name = f"tiktoken:{encoding_name}"
+        self._encoding = tiktoken.get_encoding(encoding_name)
+
+    def count(self, text: str) -> int:
+        return len(self._encoding.encode(text))
+
+
 def load_tokenizer(name):
     """The stub, or a tiktoken encoding (skipped if unavailable offline)."""
     if name == "stub":
         return StubTokenizer()
     try:
         return TiktokenTokenizer(name)
-    # Any failure to load the encoding (ImportError, network, cache miss, a
-    # tiktoken plugin's own error) means that it is unavailable, so skip.
+    # Any failure to load the encoding (network, cache miss, a tiktoken plugin's
+    # own error) means that it is unavailable, so skip.
     except Exception as exc:  # pylint: disable=broad-exception-caught
         pytest.skip(f"tiktoken {name} unavailable offline: {exc}")

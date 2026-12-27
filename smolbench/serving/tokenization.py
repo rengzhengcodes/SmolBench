@@ -115,25 +115,6 @@ class HFTokenizer:
         return self._tokenizer.token_to_id(token)
 
 
-class TiktokenTokenizer:
-    """A fixed ``tiktoken`` encoding for tests and offline work.
-
-    It is selected explicitly, never a model-tokenizer fallback.
-    """
-
-    def __init__(self, encoding_name: str = "cl100k_base") -> None:
-        """Load a ``tiktoken`` encoding by any name ``get_encoding`` accepts."""
-        # Late, because only tests and offline work use this encoding.
-        import tiktoken  # pylint: disable=import-outside-toplevel
-
-        self.name = f"tiktoken:{encoding_name}"
-        self._encoding = tiktoken.get_encoding(encoding_name)
-
-    def count(self, text: str) -> int:
-        """Return `text`'s token count under this encoding."""
-        return len(self._encoding.encode(text))
-
-
 def pinned_revision(spec: Mapping[str, Any]) -> str | None:
     """Return the ``--tokenizer-revision`` a deploy spec serves, if pinned.
 
