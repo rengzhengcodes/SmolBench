@@ -41,9 +41,6 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-# Counts tokens with cl100k_base, which must load.
-from smolbench.serving.tokenization import TiktokenTokenizer as Tokenizer
-
 from .theory import Rule, Theory, fresh_words
 
 #: The arms, in ladder order.
@@ -70,6 +67,20 @@ SYSTEM = (
     "You are a careful theorem prover. Answer with a proof in exactly the "
     "requested format and nothing else."
 )
+
+
+class Tokenizer:
+    """Token counter using ``tiktoken`` cl100k_base, which must load."""
+
+    def __init__(self) -> None:
+        # Imported late: only rendering counts tokens, scoring does without it.
+        import tiktoken  # pylint: disable=import-outside-toplevel
+
+        self._enc = tiktoken.get_encoding("cl100k_base")
+
+    def count(self, s: str) -> int:
+        """Return the token count of ``s``."""
+        return len(self._enc.encode(s))
 
 
 def check_arm(arm: str) -> str:
