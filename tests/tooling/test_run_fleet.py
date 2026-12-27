@@ -55,9 +55,8 @@ status_cli, teardown_cli = (
     load_by_path(SCRIPTS / "fleet" / f"{stem}.py", f"_fleet_{stem}_cli")
     for stem in ("status", "teardown")
 )
-laneenv = (
-    fleet.lane_env
-)  # reached through its consumer to preserve module identity
+# Reached through its consumer to preserve module identity.
+laneenv = fleet.lane_env
 
 _CREDS = {
     "AWS_PROFILE": "rengz",
@@ -74,6 +73,7 @@ _SHARDS = {
     "regions": "us-east-2",
 }
 _UP = "INFO:root:serve_model: '{}' is up at http://1.2.3.4:8000/v1"
+_DONE = "INDUCTION STUDY RUN COMPLETE\n"
 _CRASH = "Traceback (most recent call last):\n  KeyError: 'boom'\n"
 # tier -> instance types, GPU pin, budget hours, then that tier's lane keys
 _TIERS = {
@@ -293,10 +293,8 @@ def test_lane_env_and_commands() -> None:
         str(REPO_ROOT / ".venv" / "bin" / "python"),
         str(NOTEBOOKS / "induction" / "run_study.py"),
     ]
-    assert (
-        job.shutdown_command[1] == "-c"
-        and "shutdown_instance" in job.shutdown_command[2]
-    )
+    assert job.shutdown_command[1] == "-c"
+    assert "shutdown_instance" in job.shutdown_command[2]
     assert laneruns.SERVE_HEALTHY_RE.search(_UP.format("gemma-4-e2b"))
     assert not laneruns.SERVE_HEALTHY_RE.search(
         "INFO:root:serve_model: requesting 'gemma-4-e2b' ..."
@@ -352,9 +350,8 @@ def test_fleet_settings_come_from_the_study_config_and_name_no_bucket() -> None:
     assert {key: lane.tag for key, lane in laneenv.LANES.items()} == {
         k: tag_for(k) for k in roster_keys()
     }
-    assert (
-        shardruns.Supervisor is laneruns.Supervisor is sup.Supervisor
-    ), "both share one restart policy"
+    # Both share one restart policy.
+    assert shardruns.Supervisor is laneruns.Supervisor is sup.Supervisor
     sources = [
         *(SCRIPTS / "fleet").glob("*.py"),
         *Path(status.__file__).parent.glob("*.py"),
@@ -378,10 +375,8 @@ def test_tier_table(name: str) -> None:
     assert sorted(tier.members) == sorted(members)
     for key in members:
         assert laneenv.LANES[key].tier is tier
-        assert (
-            laneenv.lane_env(laneenv.LANES[key], base_env={})["EC2_REQUIRE_GPU"]
-            == pin
-        )
+        env = laneenv.lane_env(laneenv.LANES[key], base_env={})
+        assert env["EC2_REQUIRE_GPU"] == pin
         # A capacity reclaim moves the lane along the hunt list, which must
         # not change its tp.
         tps = {
@@ -418,9 +413,8 @@ def test_a_tier_that_disagrees_with_ec2s_hardware_table_fails_at_import(
         instances, "gpu_info", lambda t: gpu if t == itype else gpu_info(t)
     )
     for module in ("induction_run_study", "_scaling_lane_env_bad"):
-        monkeypatch.setitem(
-            laneenv.sys.modules, module, None
-        )  # restored after the reload
+        # Restored after the reload.
+        monkeypatch.setitem(sys.modules, module, None)
     with pytest.raises(SystemExit, match=message):
         load_by_path(
             SCRIPTS / "fleet" / "lane_env.py",
@@ -464,14 +458,10 @@ def test_the_reclaim_patterns_match_what_ec2_and_the_driver_log() -> None:
         "RuntimeError: endpoint unreachable after 10 connection failures\n",
     ):
         assert policy.classify_exit(tail, True) == "reclaim"
-    assert (
-        policy.classify_exit(_CRASH, True)
-        == policy.classify_exit("", True)
-        == "crash"
-    )
-    assert (
-        policy.classify_exit("nothing interesting here\n", False) == "reclaim"
-    )
+    for tail in (_CRASH, ""):
+        assert policy.classify_exit(tail, True) == "crash"
+    gone = policy.classify_exit("nothing interesting here\n", False)
+    assert gone == "reclaim"
 
 
 _BOX = {"region": "us-east-2", "instance_id": "i-1"}
@@ -621,18 +611,16 @@ def test_shard_env_and_state_file(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     plan = _plan(**given)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIATEST")
-    assert (
-        shards.shard_env(plan, 1).items()
-        >= {
-            "INDUCTION_MODELS": "gemma-4-12b",
-            "INDUCTION_SHARD": "1/3",
-            "INDUCTION_FORCE_RERUN": "1",
-            "EC2_EXPERIMENT_TAG": "induction-scaling",
-            "EC2_INSTANCE_TYPES": "g7.12xlarge",
-            "EC2_REQUEST_TIMEOUT_SECONDS": "10800",
-            "AWS_ACCESS_KEY_ID": "AKIATEST",
-        }.items()
-    )
+    expected = {
+        "INDUCTION_MODELS": "gemma-4-12b",
+        "INDUCTION_SHARD": "1/3",
+        "INDUCTION_FORCE_RERUN": "1",
+        "EC2_EXPERIMENT_TAG": "induction-scaling",
+        "EC2_INSTANCE_TYPES": "g7.12xlarge",
+        "EC2_REQUEST_TIMEOUT_SECONDS": "10800",
+        "AWS_ACCESS_KEY_ID": "AKIATEST",
+    }
+    assert shards.shard_env(plan, 1).items() >= expected.items()
     unsharded = {"no_shard": True, "count": 1, "force_rerun": "0-11"}
     solo = _plan(**given | unsharded, state_file=".ec2_state_x.json")
     no_shard = shards.shard_env(solo, 0)
@@ -659,21 +647,16 @@ def test_a_shards_driver_records_its_box_where_the_supervisor_looks(
     )
     assert exc is None, exc
     driver.EXPERIMENT._apply_env()
-    assert (
-        os.environ["EC2_EXPERIMENT_TAG"]
-        == "induction-scaling-gemma-4-12b-s2of3"
-    )
+    tag = "induction-scaling-gemma-4-12b-s2of3"
+    assert os.environ["EC2_EXPERIMENT_TAG"] == tag
     assert os.environ["EC2_STATE_FILE"] == str(shards.state_file_for(plan, 2))
 
 
 def test_shard_tag_defaults_outside_the_fleet_teardown_blast_radius() -> None:
     plan = _plan()
     assert plan.tag == laneenv.STUDY.fleet.standalone_tag
-    assert (
-        plan.tag
-        == load_study_config().fleet.standalone_tag
-        == "induction-scaling"
-    )
+    assert plan.tag == load_study_config().fleet.standalone_tag
+    assert plan.tag == "induction-scaling"
     # The derived tag, rather than the base tag, reaches the instance.
     assert not f"{plan.tag}-gemma-4-12b-s0of3".startswith(
         status.FLEET.tag_prefix
@@ -715,24 +698,18 @@ def test_allowed_fleet_prefix_tag_launches_every_shard_not_already_live(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace
 ) -> None:
     launches = _fake_launches(monkeypatch, rc=0)
+    # A process that ends before the first poll.
+    pids = {"1/3": 2**30}
     monkeypatch.setattr(
         shardruns,
         "find_adoptable",
-        lambda pattern, env: (
-            2**30 if env["INDUCTION_SHARD"] == "1/3" else None
-        ),
-    )  # a process that ends before the first poll
-    (tmp_path / "gemma-4-12b-s1of3.log").write_text(
-        "INDUCTION STUDY RUN COMPLETE\n"
+        lambda pattern, env: pids.get(env["INDUCTION_SHARD"]),
     )
+    (tmp_path / "gemma-4-12b-s1of3.log").write_text(_DONE)
     monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
     monkeypatch.setattr(shardruns.ShardRun, "shutdown", lambda self: None)
-    assert (
-        shards.main(
-            [*_argv(tmp_path, **_SHARDS, tag="scaling"), "--allow-fleet-prefix"]
-        )
-        == 0
-    )
+    argv = _argv(tmp_path, **_SHARDS, tag="scaling")
+    assert shards.main([*argv, "--allow-fleet-prefix"]) == 0
     assert clock.slept and len(launches) == 2
 
 
@@ -827,10 +804,9 @@ def test_each_verdict_has_its_own_schedule_and_cap(
     ]
     assert [d.delay_seconds for d in decisions] == [*delays, None]
     assert f"-- relaunch 1/{len(delays)}" in decisions[0].reason
-    assert (
-        decisions[-1].reason
-        == f"{verb} {len(delays) + 1} time(s) (last rc=1); exceeded {cap}"
-    )
+    count = len(delays) + 1
+    halt = f"{verb} {count} time(s) (last rc=1); exceeded {cap}"
+    assert decisions[-1].reason == halt
     assert vars(counters) == {
         "crash_relaunches": 0,
         "reclaim_relaunches": 0,
@@ -921,9 +897,8 @@ def test_the_budget_alert_uses_a_clock_a_relaunch_cannot_reset(
     lanes.launch(["gemma-4-e2b"])
     clock.jump(3600 * 1000)
     lanes.print_status()
-    assert (
-        "exceeds 2x budget" not in capsys.readouterr().out
-    ), "a wall-clock step is not lane age"
+    # A wall-clock step is not lane age.
+    assert "exceeds 2x budget" not in capsys.readouterr().out
     clock.now += 3600 * 2 * laneenv.LANES["gemma-4-e2b"].tier.budget_hours + 60
     lanes.launch(["gemma-4-e2b"])
     lanes.print_status()
@@ -940,9 +915,8 @@ def test_tail_log_finds_a_reclaim_marker_in_a_large_log(tmp_path: Path) -> None:
     tail = _lane_run(tmp_path, "glm-4.7").tail()
     assert policy.classify_exit(tail, True) == "reclaim"
     assert len(tail.splitlines()) <= 40
-    assert (
-        len(tail) < log.stat().st_size // 4
-    ), "the whole file is still being read"
+    # Not the whole file is read.
+    assert len(tail) < log.stat().st_size // 4
     assert _lane_run(tmp_path, "gemma-4-e2b").tail() == ""
 
 
@@ -969,9 +943,8 @@ def test_the_gate_scan_is_sticky_and_finds_a_line_behind_later_output(
     other.log.write_text("A" * 5000 + "\n")
     assert other.serve_healthy() is False
     other.log.write_text(_UP.format("ministral-3-3b") + "\n")
-    assert (
-        other.serve_healthy() is True
-    ), "a replaced, shorter log must be read from its start"
+    # A replaced, shorter log must be read from its start.
+    assert other.serve_healthy() is True
 
 
 def test_a_failed_family_gate_halts_the_never_launched_lanes(
@@ -981,20 +954,14 @@ def test_a_failed_family_gate_halts_the_never_launched_lanes(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     launches, _ = _fake_fleet(monkeypatch, rc=1, log_text=_CRASH)
-    lanes = _lane_fleet(
-        tmp_path,
-        "gemma-4-e2b",
-        "nemotron-3-nano-4b",
-        "ministral-3-3b",  # the gate lanes
-        "qwen3.5-27b",
-        "glm-4.7",
-    )  # tiers B and D
+    gate = ("gemma-4-e2b", "nemotron-3-nano-4b", "ministral-3-3b")
+    # The last two lanes are of tiers B and D.
+    lanes = _lane_fleet(tmp_path, *gate, "qwen3.5-27b", "glm-4.7")
     with caplog.at_level(logging.ERROR):  # must TERMINATE, not spin
         halted = lanes.run(gate=True)
     assert clock.slept
-    assert (
-        "qwen3.5-27b" not in launches
-    ), "tier B must not launch behind a failed gate"
+    # Tier B must not launch behind a failed gate.
+    assert "qwen3.5-27b" not in launches
     assert set(launches) >= set(fleet.GATE_MODELS) | {"glm-4.7"}
     assert "FAMILY GATE FAILED" in caplog.text
     assert "never launched" in halted["qwen3.5-27b"]
@@ -1003,19 +970,15 @@ def test_a_failed_family_gate_halts_the_never_launched_lanes(
     assert _stored(tmp_path)["qwen3.5-27b"]["halted"] is True
     # Every sweep was empty, which is unknown rather than gone: crashes stay
     # crashes.
-    assert (
-        halted["glm-4.7"]
-        == "crashed 3 time(s) (last rc=1); exceeded MAX_CRASH_RELAUNCHES=2"
-    )
+    reason = "crashed 3 time(s) (last rc=1); exceeded MAX_CRASH_RELAUNCHES=2"
+    assert halted["glm-4.7"] == reason
     assert launches.count("glm-4.7") == 1 + policy.MAX_CRASH_RELAUNCHES == 3
     assert lanes.runs["glm-4.7"].reclaim_relaunches == 0
 
 
 _SERVES = (0, _UP.format("m") + "\n")
-_NOTHING_LEFT = (
-    0,
-    "no outstanding replicates\n",
-)  # a clean exit that never served
+# A clean exit that never served.
+_NOTHING_LEFT = (0, "no outstanding replicates\n")
 
 
 @pytest.mark.parametrize(
@@ -1049,9 +1012,8 @@ def test_tiers_b_and_c_launch_once_and_only_after_every_gate_lane_served(
     behind = ["qwen3.5-27b", "glm-4.5-air"]
     halted = _lane_fleet(tmp_path, *gate, *behind).run(gate=True)
     assert clock.slept
-    assert [m for m in launches if m in behind] == (
-        sorted(behind) if opens else []
-    )
+    launched = [m for m in launches if m in behind]
+    assert launched == (sorted(behind) if opens else [])
     if opens:
         assert not halted and set(launches[-2:]) == set(behind)
     else:
@@ -1137,9 +1099,8 @@ def test_an_adopted_shard_infers_its_exit_from_the_log_and_terminates_its_box(
 
     monkeypatch.setattr(shardruns.ShardRun, "shutdown", shutdown)
     launches = _fake_launches(monkeypatch, rc=0)
-    monkeypatch.setattr(
-        shardruns, "find_adoptable", lambda pattern, env: 2**30
-    )  # no such process
+    # No such process.
+    monkeypatch.setattr(shardruns, "find_adoptable", lambda *_a: 2**30)
     shard, supervisor = _shard_fleet(tmp_path)
     shard.log.write_text(log_text)
     assert shard.adopt()
@@ -1155,21 +1116,12 @@ def test_an_adopted_shard_infers_its_exit_from_the_log_and_terminates_its_box(
     [
         ("\n" * 39, "reclaim", "reclaim"),
         ("\n" * 40 + "x", "reclaim", "crash"),  # a lane reads its last 40 lines
-        (
-            "\n" * 1972,
-            "reclaim",
-            "crash",
-        ),  # a shard reads its last 2,000 characters
+        # A shard reads its last 2,000 characters.
+        ("\n" * 1972, "reclaim", "crash"),
         ("\n" * 1973, "crash", "crash"),
         ("x" * 1973, "crash", "reclaim"),
     ],
-    ids=[
-        "40-lines",
-        "41-lines",
-        "2000-chars",
-        "2001-chars",
-        "2001-chars-1-line",
-    ],
+    ids=["40-lines", "41-lines", "2000-chars", "2001-chars", "1-long-line"],
 )
 def test_how_far_back_a_reclaim_marker_counts(
     tmp_path: Path, later: str, shard_verdict: str, lane_verdict: str
@@ -1190,7 +1142,6 @@ def test_how_far_back_a_reclaim_marker_counts(
 
 
 _RECLAIM = "botocore ... InsufficientInstanceCapacity for g6e.12xlarge\n"
-_DONE = "INDUCTION STUDY RUN COMPLETE\n"
 
 
 def _verdict(run: Any) -> str:
@@ -1387,9 +1338,8 @@ def test_the_dry_run_plan_shows_each_lane_and_hides_the_credentials(
 def test_a_resumed_supervisor_continues_with_the_persisted_counters(
     tmp_path: Path, clock: SimpleNamespace
 ) -> None:
-    assert (
-        _lane_fleet(tmp_path, "glm-4.7").load() == 0
-    ), "no state file is a first run"
+    # No state file is a first run.
+    assert _lane_fleet(tmp_path, "glm-4.7").load() == 0
     saved = _lane_fleet(tmp_path, "glm-4.7", "gemma-4-e2b")
     state = {
         "crash_relaunches": 1,
@@ -1403,9 +1353,8 @@ def test_a_resumed_supervisor_continues_with_the_persisted_counters(
     reason = "crashed 3 time(s) (last rc=1); exceeded MAX_CRASH_RELAUNCHES=2"
     vars(saved.runs["gemma-4-e2b"]).update(halted=True, halt_reason=reason)
     saved.save()
-    assert [p.name for p in tmp_path.iterdir()] == [
-        "fleet_state.json"
-    ], "the temporary file must be gone"
+    # The temporary file must be gone.
+    assert [p.name for p in tmp_path.iterdir()] == ["fleet_state.json"]
     stored = _stored(tmp_path)
     assert sorted(stored) == ["gemma-4-e2b", "glm-4.7"]
     assert stored["glm-4.7"]["lane_started_at_epoch"] == clock.now - 7200
@@ -1435,10 +1384,8 @@ def test_the_first_state_file_format_still_loads(
     assert {name: getattr(run, name) for name in laneruns.PERSISTED} == {
         name: entry[name] for name in laneruns.PERSISTED
     }
-    assert (
-        run.lane_started_at + clock.origin,
-        run.pending_relaunch_at + clock.origin,
-    ) == (entry["lane_started_at_epoch"], entry["pending_relaunch_at_epoch"])
+    for name in ("lane_started_at", "pending_relaunch_at"):
+        assert getattr(run, name) + clock.origin == entry[f"{name}_epoch"]
 
 
 @pytest.mark.parametrize(
@@ -1476,10 +1423,8 @@ def test_a_resumed_lane_is_launched_at_most_once(
     assert halted == (
         {"glm-4.7": state["halt_reason"]} if state.get("halted") else {}
     )
-    assert (
-        lanes.runs["glm-4.7"].lane_started_at + clock.origin
-        == entry["lane_started_at_epoch"]
-    )
+    started_at = lanes.runs["glm-4.7"].lane_started_at + clock.origin
+    assert started_at == entry["lane_started_at_epoch"]
 
 
 def test_a_lane_absent_from_the_state_file_starts_clean(
@@ -1490,9 +1435,8 @@ def test_a_lane_absent_from_the_state_file_starts_clean(
     with caplog.at_level(logging.INFO):
         assert resumed.load() == 1
     assert resumed.runs["qwen3.5-27b"] == _lane_run(tmp_path, "qwen3.5-27b")
-    assert (
-        "qwen3.5-27b" in caplog.text
-    ), "a lane starting clean must be reported"
+    # A lane starting clean must be reported.
+    assert "qwen3.5-27b" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1540,9 +1484,8 @@ def test_a_completed_induction_lane_shuts_down_its_box(
         (1, True),
     ]
     job = laneenv.lane_job(laneenv.LANES["glm-4.7"])
-    assert shutdowns == [
-        (job.shutdown_command, job.env)
-    ], "the shutdown must find the lane's own box"
+    # The shutdown must find the lane's own box.
+    assert shutdowns == [(job.shutdown_command, job.env)]
     assert _stored(tmp_path)["glm-4.7"]["done"] is True
 
 
@@ -1586,10 +1529,8 @@ def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
     )
     monkeypatch.setattr(s3, "fresh_client", aws.fresh)
     regions = list(status.FLEET.regions)
-    assert (
-        status_cli.main([]) == 0
-        and capsys.readouterr().out.count("i-ours") == len(regions) > 1
-    )
+    assert status_cli.main([]) == 0
+    assert capsys.readouterr().out.count("i-ours") == len(regions) > 1
     assert teardown_cli.main(["--terminate", "--yes"]) == 0
     assert f"Terminated {len(regions)} instance(s)" in capsys.readouterr().out
     # Listed by status, listed again by teardown, then terminated in each row's
@@ -1610,11 +1551,8 @@ def test_status_and_teardown_scripts_act_through_provider_only_when_told_to(
     monkeypatch.setattr(status._aws, "ec2_client", lambda region: ec2_client)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
     configs = SCRIPTS / "fleet" / "configs"
-    assert (
-        status_cli.main([])
-        == status_cli.main([str(configs / "status.yaml"), "fleet"])
-        == 0
-    )
+    for argv in ([], [str(configs / "status.yaml"), "fleet"]):
+        assert status_cli.main(argv) == 0
     assert capsys.readouterr().out.count("i-ours") == 2
     assert teardown_cli.main([str(configs / "teardown.yaml"), "fleet"]) == 0
     assert teardown_cli.main(["--yes"]) == teardown_cli.main([]) == 0
@@ -1627,10 +1565,8 @@ def test_status_and_teardown_scripts_act_through_provider_only_when_told_to(
     assert "Terminated 1 instance(s)" in capsys.readouterr().out
     monkeypatch.setattr("builtins.input", lambda _prompt: "Y")
     assert teardown_cli.main(["--terminate"]) == 0
-    assert (
-        ec2_client.calls
-        == [("terminate_instances", {"InstanceIds": ["i-ours"]})] * 2
-    )
+    call = ("terminate_instances", {"InstanceIds": ["i-ours"]})
+    assert ec2_client.calls == [call] * 2
 
 
 @pytest.mark.parametrize(
