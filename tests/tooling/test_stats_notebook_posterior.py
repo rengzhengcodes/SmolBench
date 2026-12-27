@@ -18,7 +18,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from tests._paths import NOTEBOOKS, REPO_ROOT
+from tests._paths import NOTEBOOKS, REPO_ROOT, cell_source
 from tests.analysis._trees import build_tree, power_analysis, study_design
 
 # _trees puts the analysis folder on sys.path.
@@ -35,19 +35,6 @@ ALPHA_POSTERIOR = study_design.ALPHA / N_TESTS
 def load_notebook() -> dict:
     """Parse ``statistical_analyses.ipynb``."""
     return json.loads(STATS_NB.read_text())
-
-
-def cell_source(nb: dict, needle: str) -> str:
-    """Return the unique cell containing `needle`.
-
-    Indexes can silently drift.
-    """
-    sources = ["".join(cell["source"]) for cell in nb["cells"]]
-    hits = [source for source in sources if needle in source]
-    assert (
-        len(hits) == 1
-    ), f"expected exactly one cell containing {needle!r}, got {len(hits)}"
-    return hits[0]
 
 
 def run_cell(source: str, namespace: dict, cwd: Path = REPO_ROOT) -> str:

@@ -11,18 +11,15 @@ import pytest
 from conftest import StubTokenizer
 
 from smolbench.serving import tokenization
-from tests._paths import NOTEBOOKS
+from tests._paths import NOTEBOOKS, cell_source
 
 
 def test_the_noise_length_check_covers_every_question(tmp_path, monkeypatch):
     notebook = NOTEBOOKS / "induction" / "induction_eval.ipynb"
-    sources = [
-        "".join(cell["source"])
-        for cell in json.loads(notebook.read_text(encoding="utf-8"))["cells"]
-    ]
-    (source,) = [
-        text for text in sources if "tok = for_model(VALIDATION_MODEL)" in text
-    ]
+    source = cell_source(
+        json.loads(notebook.read_text(encoding="utf-8")),
+        "tok = for_model(VALIDATION_MODEL)",
+    )
     path = tmp_path / "cell.py"
     path.write_text(source, encoding="utf-8")
     monkeypatch.setattr(

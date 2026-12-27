@@ -1,6 +1,7 @@
 """Single source of truth for repo-relative path anchors.
 
-The anchors are used across the test suite.
+The anchors are used across the test suite, as are the two helpers that load a
+script by its path and find a notebook cell by its text.
 
 tests/ is grouped into subject subdirectories (analysis/, tooling/, one per
 smolbench package, induction/, deduction/) while tests/conftest.py and
@@ -58,3 +59,16 @@ def load_by_path(
         sys.modules[name] = module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     return module
+
+
+def cell_source(nb: dict, needle: str) -> str:
+    """Return the unique cell containing `needle`.
+
+    Indexes can silently drift.
+    """
+    sources = ["".join(cell["source"]) for cell in nb["cells"]]
+    hits = [source for source in sources if needle in source]
+    assert (
+        len(hits) == 1
+    ), f"expected exactly one cell containing {needle!r}, got {len(hits)}"
+    return hits[0]
