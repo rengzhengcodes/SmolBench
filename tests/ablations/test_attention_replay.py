@@ -366,13 +366,14 @@ def test_plan_replay_records_a_missing_template_instead_of_raising(
         "template_for": untemplated,
         "config_for": lambda _model: {},
     }
-    plans = ar.plan_replay(tmp_path, [GEMMA, NEMO], **kw)
-    assert plans[GEMMA].jobs == 0 and plans[GEMMA].errors
-    assert plans[NEMO].marks == 0  # no results at all for this model
-    with pytest.raises(ValueError, match="job_ids selects"):
-        ar.plan_replay(tmp_path, [GEMMA, NEMO], job_ids=["q"], **kw)
+    plan = ar.plan_replay(GEMMA, tmp_path, **kw)
+    assert plan.jobs == 0 and plan.errors
+    # No results at all for this model.
+    assert ar.plan_replay(NEMO, tmp_path, **kw).marks == 0
+    with pytest.raises(TypeError):  # one model a call
+        ar.plan_replay([GEMMA, NEMO], tmp_path, **kw)
     monkeypatch.setitem(ar.INSTANCE_TYPES, GEMMA, ())  # no tp can be derived
-    plan = ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA]
+    plan = ar.plan_replay(GEMMA, tmp_path, **stubs())
     assert "no instance type" in plan.est_basis
 
 
@@ -383,7 +384,7 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
     write_results(tmp_path, DSV31)
     kw = stubs()
     del kw["config_for"]
-    plan = ar.plan_replay(tmp_path, [DSV31], **kw)[DSV31]
+    plan = ar.plan_replay(DSV31, tmp_path, **kw)
     assert (plan.runs, plan.marks, plan.jobs) == (2, 3, 3)
     assert plan.unreasoned_marks == 1 and plan.errors == []
     # Each sequence: BOS, <｜User｜>, the query, <｜Assistant｜>, <think>; then "r"
@@ -436,7 +437,7 @@ def test_deepseek_serves_shorter_context_longer_job_counted_per_arm_never_sent(
     # One token per character.
     write_run(tmp_path, "intens", ["ab", "x" * 50_000], model=DSV31)
     write_run(tmp_path, "noise_intens", ["ab", "cd"], model=DSV31)
-    plan = ar.plan_replay(tmp_path, [DSV31], **stubs())[DSV31]
+    plan = ar.plan_replay(DSV31, tmp_path, **stubs())
     assert (plan.jobs, plan.over_context) == (4, 1)
     assert plan.capture_max_model_len == 49152
     # Exclusions that differ by arm would bias a mean over responses, so each
@@ -699,7 +700,7 @@ def test_a_stored_job_missing_a_rank_is_reported_partial_and_not_sent(
     Ranks 0..tp-2 are stored.
     """
     jobs, s3 = _jobs(tmp_path), FakeAws()
-    tp = ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA].tp_estimate
+    tp = ar.plan_replay(GEMMA, tmp_path, **stubs()).tp_estimate
     assert tp >= 2
     for job in jobs:
         for rank in range(tp):
@@ -740,7 +741,7 @@ def test_seeds_and_job_ids_select_exactly_those_jobs_everywhere(
         path.unlink()
 
     def plan(root, **kw):
-        return ar.plan_replay(root, [GEMMA], **stubs(), **kw)[GEMMA]
+        return ar.plan_replay(GEMMA, root, **stubs(), **kw)
 
     # Every number equals the plan of a folder that holds seed 1 alone; the
     # order of a list is nothing.
@@ -1743,7 +1744,7 @@ def test_related_intens_mark_with_no_usable_intens_query_is_an_error_not_a_job(
     (error,) = errors
     assert f"{path.name}#q{bad}: " in error and reason in error
     # The error is the plan's too, and the other arms still plan.
-    plan = ar.plan_replay(tmp_path, [DSV31], **stubs())[DSV31]
+    plan = ar.plan_replay(DSV31, tmp_path, **stubs())
     assert plan.errors == errors and plan.per_arm["noise_intens"]["marks"] == 1
 
 

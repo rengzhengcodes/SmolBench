@@ -1222,8 +1222,8 @@ def write_rows(path: Path, rows: Sequence[dict], *, torn: str = "") -> Path:
 def horn_plan(horn: dict, **kw: Any) -> Any:
     """Plan the cells of ``horn``: ``study``, ``horn_rows``, ``rungs_dir``."""
     return attention_replay().plan_replay(
-        models=[GEMMA], s3_uri=S3_URI, **horn, **stubs(), **kw
-    )[GEMMA]
+        GEMMA, s3_uri=S3_URI, **horn, **stubs(), **kw
+    )
 
 
 def horn_replay(

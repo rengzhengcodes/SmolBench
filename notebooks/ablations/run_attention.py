@@ -259,7 +259,7 @@ def _print_plan(
         serve: The ``_SERVE_KEYS`` keywords of ``serve_settings``.
         **kwargs: Planning keywords for ``attention_replay.plan_replay``.
     """
-    plan = ar.plan_replay(results_root, [model], s3_uri=s3_uri, **kwargs)[model]
+    plan = ar.plan_replay(model, results_root, s3_uri, **kwargs)
     print(plan.summary())
     for err in plan.errors[:_LIST_LIMIT]:
         print("  error:", err)

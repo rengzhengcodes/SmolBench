@@ -309,12 +309,13 @@ def test_without_approved_the_plan_is_printed_and_nothing_is_built(
     # destination.
     want = {
         "seeds": [0, 1],
-        "s3_uri": cli.default_locations(False)[1],
         "mode": None,
         "job_ids": None,
     } | labels
     given = seen.call_args.kwargs
-    assert seen.call_args.args == (root, [GEMMA]) and "study" not in given
+    s3_uri = cli.default_locations(False)[1]
+    assert seen.call_args.args == (GEMMA, root, s3_uri)
+    assert "study" not in given
     assert {name: given[name] for name in want} == want
     assert not (tmp_path / "reports").exists()
     for bad, word in (

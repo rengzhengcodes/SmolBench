@@ -225,7 +225,7 @@ def test_plan_estimates_each_modes_storage_and_audit_existing_reads_the_mode(
     config = {"num_hidden_layers": 60, "num_attention_heads": 32}
     kw = stubs() | {"config_for": lambda _model: config}
     plans = {
-        mode: ar.plan_replay(tmp_path, [GEMMA], mode=mode, **kw)[GEMMA]
+        mode: ar.plan_replay(GEMMA, tmp_path, mode=mode, **kw)
         for mode in ("mass", "summary", None)
     }
     planned, _ = build_jobs(tmp_path, mode="summary")
@@ -649,11 +649,11 @@ def test_the_response_after_the_reasoning_is_class_4(tmp_path: Path) -> None:
     ar._check_answer_labelled(plain, False)
 
     write_run(tmp_path, "intens", ["ab", "abcd"], model=DSV31)
-    plan = ar.plan_replay(tmp_path, [DSV31], **stubs())[DSV31]
+    plan = ar.plan_replay(DSV31, tmp_path, **stubs())
     assert "class4_tokens" not in plan.per_arm["intens"]
     assert "label_answer_tokens" not in plan.summary()
     kw = stubs() | {"label_answer_tokens": True}
-    plan = ar.plan_replay(tmp_path, [DSV31], **kw)[DSV31]
+    plan = ar.plan_replay(DSV31, tmp_path, **kw)
     # "1" plus the end-of-turn token per mark.
     stats = plan.per_arm["intens"]
     assert (stats["class4_tokens"], stats["class4_tokens_mean"]) == (4, 2.0)

@@ -183,12 +183,7 @@ def test_a_damaged_line_before_the_last_stops_the_plan(
         horn_plan(horn)
 
 
-def test_horn_rows_is_one_file_of_one_model(tmp_path: Path, horn) -> None:
-    with pytest.raises(
-        ValueError,
-        match="horn_rows names the rows file of one model, but 2 models",
-    ):
-        ar.plan_replay(models=[GEMMA, NEMO], s3_uri=S3_URI, **horn)
+def test_horn_rows_is_one_file(tmp_path: Path, horn) -> None:
     with pytest.raises(
         ValueError, match="horn_rows must name one rows file, not the folder"
     ):
@@ -1167,9 +1162,7 @@ def test_cells_whose_added_lines_cannot_be_located_are_refused(
 def test_the_labels_are_accepted_for_the_induction_study(
     tmp_path: Path,
 ) -> None:
-    plan = ar.plan_replay(
-        tmp_path, [GEMMA], s3_uri=S3_URI, label_added_lines=True
-    )[GEMMA]
+    plan = ar.plan_replay(GEMMA, tmp_path, S3_URI, label_added_lines=True)
     assert (
         plan.label_added_lines is True and plan.jobs == 0 and plan.errors == []
     )

@@ -1574,8 +1574,8 @@ class ReplaySelection:
     #: Induction: folder holding ``induction/<model>/...`` (see ``find_runs``).
     #: Ignored for ``study="horn"``.
     results_root: Path = DEFAULT_RESULTS_ROOT
-    #: Deduction only: the rows file of the ONE model planned (refused for
-    #: several). ``None`` (default): ``bt.horn_rows_path(model)`` for each one.
+    #: Deduction only: the rows file of the model planned. ``None`` (default):
+    #: ``bt.horn_rows_path(model)``.
     horn_rows: Optional[Path] = None
     #: Deduction only: the rendered rungs; default ``bt.RUNGS_DIR``.
     rungs_dir: Optional[Path] = None
@@ -2483,10 +2483,10 @@ def _plan_one(
     try:
         _rebuild(model, sel, s3_prefix, built)
     except (TemplateUnavailable, ReasoningFormatError) as exc:
-        # One model's missing template must not stop the other models' plans.
-        # The marks are not counted, but the runs (induction) or folders and
-        # exception rows (deduction) are. The errors found before are kept,
-        # after this one: callers quote the first.
+        # A plan error, so that the plan still shows what is stored. The marks
+        # are not counted, but the runs (induction) or folders and exception
+        # rows (deduction) are. The errors found before are kept, after this
+        # one: callers quote the first.
         built = _Built(
             built.runs,
             built.arm_order,
@@ -2607,59 +2607,40 @@ def _plan_one(
 
 
 def plan_replay(
+    model_key: str,
     results_root: Path = DEFAULT_RESULTS_ROOT,
-    models: Optional[Sequence[str]] = None,
-    *,
     s3_uri: str = DEFAULT_S3_URI,
     **select: Any,
-) -> dict[str, ReplayPlan]:
-    """Plan the replay of each model without AWS access.
+) -> ReplayPlan:
+    """Plan the replay of one model without AWS access.
 
     Args:
+        model_key: Roster key.
         results_root: Induction root holding ``induction/<model>/...``;
             ignored for ``study="horn"``.
-        models: Roster keys; defaults to ``bedrock_trio.TRIO``.
         s3_uri: Destination URI; only its key prefix is used to name jobs.
-        **select: Additional ``ReplaySelection`` fields applied to every model.
-            ``job_ids`` and ``horn_rows`` are accepted for one model only.
+        **select: Additional ``ReplaySelection`` fields.
 
     Returns:
-        Mapping from model key to its plan. Missing result or rows files yield
-        zero marks. A ``TemplateUnavailable`` or ``ReasoningFormatError`` for
-        one model is recorded in that plan's ``errors`` (``jobs == 0``) so
-        other models still plan. For deduction, ``runs`` counts
+        The plan. Missing result or rows files yield zero marks. A
+        ``TemplateUnavailable`` or ``ReasoningFormatError`` is recorded in
+        ``errors`` (``jobs == 0``). For deduction, ``runs`` counts
         ``<rung>/<arm>`` folders.
 
     Raises:
         ValueError: When `s3_uri` is malformed, a selection field is invalid,
-            ``capture_max_model_len`` is invalid for a model's spec, a model's
-            spec pins no tokenizer revision (no model is planned then),
-            ``horn_rows`` names a folder, a line of a rows file other than an
-            unterminated last one is malformed, ``job_ids`` or ``horn_rows`` is
-            used with multiple models, or ``job_ids`` names unbuilt jobs.
+            ``capture_max_model_len`` is invalid for the model's spec, the spec
+            pins no tokenizer revision, ``horn_rows`` names a folder, a line of
+            the rows file other than an unterminated last one is malformed, or
+            ``job_ids`` names unbuilt jobs.
         TypeError: When a keyword is not a ``ReplaySelection`` field, or
             ``horn_rows`` is not a path.
-        KeyError: When a model has no deploy spec, or a selected deduction row
-            has no ``content`` or ``reasoning``.
+        KeyError: When the model has no deploy spec, or a selected deduction
+            row has no ``content`` or ``reasoning``.
     """
     _, prefix = parse_s3_uri(s3_uri)
     sel = ReplaySelection(results_root=results_root, **select)
-    model_list = list(models) if models is not None else list(bt.TRIO)
-    if sel.job_ids is not None and len(model_list) > 1:
-        raise ValueError(
-            f"job_ids selects the jobs of one model, but {len(model_list)} "
-            "models were given: plan each model with its own list"
-        )
-    if sel.horn_rows is not None and model_list:
-        # Looked at here, so that a bad path fails the call whole.
-        sel.rows_file(model_list[0])
-        if len(model_list) > 1:
-            raise ValueError(
-                "horn_rows names the rows file of one model, but "
-                f"{len(model_list)} models were given: "
-                "plan each model with its own file"
-            )
-    return {model: _plan_one(model, sel, prefix)[0] for model in model_list}
+    return _plan_one(model_key, sel, prefix)[0]
 
 
 # ----------------------------------------------------------- audit and manifest
