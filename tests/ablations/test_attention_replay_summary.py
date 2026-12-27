@@ -255,68 +255,49 @@ def test_plan_estimates_each_modes_storage_and_audit_existing_reads_the_mode(
     assert manifest["mode"] == "summary" and manifest["post_hoc_audit"] is True
 
 
-def _assert_same_statistics(a: dict, b: dict, rtol: float) -> None:
-    for stat in ("prompt_entropy", "entropy"):
-        for name in (
-            f"{stat}_mean",
-            f"{stat}_global_mean",
-            f"{stat}_window_mean",
-            f"{stat}_sd",
-            f"{stat}_layer",
-            f"{stat}_per_job",
-            f"{stat}_jobs",
-        ):
-            np.testing.assert_allclose(
-                a[name], b[name], rtol=rtol, err_msg=name
-            )
-    for name in (
-        "ratio_mean",
-        "ratio_layer_head",
-        "mass_mean",
-        "mass_global_mean",
-        "pad_tokens_mean",
-        "jobs",
-    ):
-        np.testing.assert_allclose(
-            a[name], b[name], rtol=max(rtol, 1e-6), err_msg=name
+def _arms(root: Path, caps) -> tuple[dict, ...]:
+    """Two captures read back as a mass, a summary, a mixed and a plugin arm.
+
+    The mixed arm is a mass and a summary capture. The first three hold the same
+    float16 rows, summed on the box or here; the plugin sums the unrounded rows.
+    """
+    return tuple(
+        read_mirrored(
+            root / f"{first}-{second}-{summary}",
+            [(caps[0], first, 4), (caps[1], second, 4)],
+            summary=summary,
         )
+        for first, second, summary in (
+            ("mass", "mass", "summary_f16"),
+            ("summary", "summary", "summary_f16"),
+            ("mass", "summary", "summary_f16"),
+            ("summary", "summary", "summary"),
+        )
+    )
 
 
 def test_read_captures_gives_same_statistics_for_mass_summary_and_mixed_arms(
     tmp_path,
 ) -> None:
     longer = (0,) * 4 + (1,) * 6 + (0,) * 4 + (3,) * 17
-    caps = [
-        synthetic_capture(300),
-        synthetic_capture(301, boost=1.0, classes=longer),
-    ]
-    # The same float16 rows summed on the box or here: the same numbers.
-    out = {
-        name: read_mirrored(
-            tmp_path / name,
-            [(c, kind, 4) for c, kind in zip(caps, name.split("-"))],
-            summary="summary_f16",
-        )
-        for name in ("mass-mass", "summary-summary", "mass-summary")
-    }
-    for name, summaries in (
-        ("summary-summary", 2),
-        ("mass-summary", 1),
-        ("mass-mass", 0),
-    ):
-        _assert_same_statistics(out[name], out["mass-mass"], rtol=1e-9)
-        assert (
-            out[name]["summary_jobs"] == summaries
-            and out[name]["prompt_entropy_v1_jobs"] == 0
-        )
-    # The plugin sums the unrounded rows: the same within float16 precision.
-    plugin = read_mirrored(
-        tmp_path / "plugin", [(cap, "summary", 4) for cap in caps]
-    )
+    first = synthetic_capture(300)
+    second = synthetic_capture(301, boost=1.0, classes=longer)
+    mass, summary, mixed, plugin = _arms(tmp_path, [first, second])
+    parts = "mean global_mean window_mean sd layer per_job jobs".split()
+    others = "ratio_mean ratio_layer_head mass_mean mass_global_mean"
+    rtol = dict.fromkeys(f"{others} pad_tokens_mean jobs".split(), 1e-6)
     for stat in ("prompt_entropy", "entropy"):
-        assert plugin[f"{stat}_mean"] == pytest.approx(
-            out["mass-mass"][f"{stat}_mean"], rel=1e-3
-        )
+        rtol |= dict.fromkeys((f"{stat}_{part}" for part in parts), 1e-9)
+        # Float16 precision.
+        mean = f"{stat}_mean"
+        assert plugin[mean] == pytest.approx(mass[mean], rel=1e-3)
+    for out, summaries in ((summary, 2), (mixed, 1), (mass, 0)):
+        for name, tol in rtol.items():
+            np.testing.assert_allclose(
+                out[name], mass[name], rtol=tol, err_msg=name
+            )
+        assert out["summary_jobs"] == summaries
+        assert out["prompt_entropy_v1_jobs"] == 0
 
 
 def test_read_captures_weights_every_summary_job_equally(tmp_path) -> None:
@@ -549,18 +530,7 @@ def test_answer_rows_read_the_same_from_summary_and_mass_jobs(
     tmp_path: Path,
 ) -> None:
     caps = [_cap(110, 4), _cap(111, 7, boost=1.0)]
-    s, m, mixed = (
-        read_mirrored(
-            tmp_path / "-".join(kinds),
-            [(c, kind, 4) for c, kind in zip(caps, kinds)],
-            summary="summary_f16",
-        )
-        for kinds in (
-            ("summary", "summary"),
-            ("mass", "mass"),
-            ("mass", "summary"),
-        )
-    )
+    m, s, mixed, plugin = _arms(tmp_path, caps)
     # The definition: the mean over the answer rows (the last ones) where a
     # prompt key is seen.
     for name, layers in (("", slice(None)), ("_global", [0, 2])):
@@ -590,9 +560,6 @@ def test_answer_rows_read_the_same_from_summary_and_mass_jobs(
     )
     np.testing.assert_array_equal(
         mixed[f"{split}_mean"], s[f"{split}_per_job"][1]
-    )
-    plugin = read_mirrored(
-        tmp_path / "plugin", [(cap, "summary", 4) for cap in caps]
     )
     np.testing.assert_allclose(
         np.sum(plugin[f"{split}_per_job"], axis=-1),
