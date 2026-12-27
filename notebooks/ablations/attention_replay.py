@@ -3747,9 +3747,8 @@ def write_manifest(
     Raises:
         TypeError: When `payload` holds a value that JSON cannot encode.
         FileExistsError: When the key already exists (two writers within one
-            microsecond): ``objects.put_new`` lists the key first
-            (``list_objects_v2``), and its ``IfNoneMatch="*"`` makes S3 refuse a
-            later one with HTTP 412.
+            microsecond): the ``IfNoneMatch="*"`` of ``objects.put_new`` makes
+            S3 refuse the later one with HTTP 412.
     """
     key = (
         f"{run_key_prefix}manifest--"

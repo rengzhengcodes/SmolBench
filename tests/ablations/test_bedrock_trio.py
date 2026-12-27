@@ -369,8 +369,7 @@ def test_a_torn_last_line_is_neither_pushed_nor_counted(fake_s3, out):
 
 
 def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page():
-    # The key appears between the existence check and the put. S3 says so by
-    # code, by status or both.
+    # The key exists at the put. S3 says so by code, by status or both.
     for code, status in (("PreconditionFailed", 400), ("Conflict", 412)):
         s3 = FakeAws()
         s3.put_object = raiser(client_error(code, "PutObject", status))

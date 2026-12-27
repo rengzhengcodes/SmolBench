@@ -203,8 +203,7 @@ def put_new(
 ) -> None:
     """Write ``body`` to ``key``, refusing to replace an existing object.
 
-    The put sends ``IfNoneMatch="*"``, so S3 rejects a key that appears after
-    the existence check.
+    The put sends ``IfNoneMatch="*"``, so S3 itself refuses a key that exists.
 
     Args:
         put_args: Additional ``put_object`` arguments, such as ``ContentType``.
@@ -217,8 +216,6 @@ def put_new(
     exists = FileExistsError(
         f"refusing to overwrite s3://{bucket}/{key}: the bucket is append-only"
     )
-    if key_exists(client, bucket, key):
-        raise exists
     try:
         client.put_object(
             Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **put_args
