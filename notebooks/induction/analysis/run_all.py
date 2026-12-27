@@ -38,12 +38,8 @@ def main(
 ) -> int:
     """Run the scripts in order, each under a banner that attributes its output.
 
-    Args:
-        argv: ``[<config.yaml> <run-name>]``; ``None`` reads ``sys.argv``.
-        results_dir: Results tree handed to every script.
-
-    Returns:
-        Zero; every failure propagates as an exception.
+    Every script gets ``results_dir``. Returns zero; every failure propagates as
+    an exception.
     """
     chain = [power_analysis]
     if run_from_argv(AnalysisRun, argv).with_sim:

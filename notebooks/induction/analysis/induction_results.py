@@ -85,12 +85,7 @@ CAPTION = (
 
 
 def spread_of(sd: float, n: int, spread: str) -> float:
-    """Return the ``±`` spread for one cell.
-
-    Args:
-        sd: Sample standard deviation over seeds.
-        n: Number of seeds.
-        spread: A ``SPREADS`` key.
+    """Return the ``±`` of a cell with sample deviation ``sd`` over ``n`` seeds.
 
     Returns:
         ``sd``, ``2 * sd``, or the 95% t half-width ``t * sd / sqrt(n)``, with
@@ -117,11 +112,8 @@ def summarise(
 ) -> dict[str, dict]:
     """Compute per-model cell statistics and deltas in ladder order.
 
-    Models outside the roster follow the roster, in name order.
-
-    Args:
-        cells: Mapping of ``(model, arm)`` to ``{seed: accuracy}``, from
-            ``repro.load_cells``.
+    Models outside the roster follow the roster, in name order. ``cells`` maps
+    ``(model, arm)`` to ``{seed: accuracy}``, as ``repro.load_cells`` does.
 
     Returns:
         Mapping of model to ``{"name", "family", "n", "arms", "deltas"}``. Each
@@ -153,10 +145,7 @@ def latex_tables(summary: dict[str, dict]) -> str:
     """Return the contents of ``induction_table.tex``.
 
     ``CAPTION_NOTE`` as a comment, then the LaTeX table for each ``SPREADS``
-    key.
-
-    Args:
-        summary: Output of ``summarise``; every model needs all three arms.
+    key. Every model of ``summary`` needs all three arms.
     """
     seeds = "/".join(map(str, sorted({s["n"] for s in summary.values()})))
     deltas = [f"{a}-{b}" for a, b in DELTAS]
@@ -173,12 +162,9 @@ def latex_tables(summary: dict[str, dict]) -> str:
 def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
     """Return the paper table in markdown, with the seed count per model.
 
-    Args:
-        summary: Output of ``summarise``.
-        spread: A ``SPREADS`` key.
-
     Raises:
-        KeyError: If a model lacks an arm or a delta of the table.
+        KeyError: If a model lacks an arm or a delta of the table, or
+            ``spread`` is not a ``SPREADS`` key.
     """
     head = (
         "| Model | n | high density | high density + irrelevant | "
@@ -198,9 +184,6 @@ def markdown_tables(summary: dict[str, dict]) -> str:
     """Return the contents of ``induction_table.md``.
 
     ``CAPTION_NOTE``, then the markdown table for each ``SPREADS`` key.
-
-    Args:
-        summary: Output of ``summarise``.
     """
     parts = [f"> {CAPTION_NOTE}\n"]
     parts += [
@@ -212,9 +195,6 @@ def markdown_tables(summary: dict[str, dict]) -> str:
 
 def published_mismatches(summary: dict[str, dict]) -> tuple[int, list[str]]:
     """Compare printed cells (mean, sd, deltas) with the published table.
-
-    Args:
-        summary: Output of ``summarise``.
 
     Returns:
         ``(cells compared, one line per cell that differs)``.
@@ -253,9 +233,6 @@ class TableRun(RunModel):
 
 def main(argv: list[str] | None = None) -> int:
     """Check the data, then write and print the tables.
-
-    Args:
-        argv: ``<config.yaml> <run-name>``; ``None`` reads ``sys.argv``.
 
     Returns:
         Exit status: 1 when the data check fails, 0 otherwise.
