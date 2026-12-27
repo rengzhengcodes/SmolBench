@@ -2,9 +2,7 @@
 
 import ast
 import gzip
-import hashlib
 import inspect
-import json
 import os
 import re
 import subprocess
@@ -28,23 +26,6 @@ _PINNED_IMAGE = (
     "vllm/vllm-openai@"
     "sha256:26354b5efac552a9a0ac8e46beb16dde7490b14486c9bb7bd6b818f54d0e93f7"
 )
-
-
-def _run_python(*args, **env):
-    """Run a fresh interpreter with ``env`` added and return its stdout.
-
-    Require success.
-    """
-    proc = subprocess.run(
-        [sys.executable, *args],
-        env=os.environ | env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
-    return proc.stdout
 
 
 def test_payloads_are_stdlib_only_and_parse():
@@ -127,72 +108,18 @@ def test_payload_assets_are_byte_clean():
 
 
 def test_watchdog_runs_once_unprivileged(tmp_path):
-    """One check must survive with no docker or vLLM present.
-
-    It must also stamp the idle clock.
-    """
+    """One check survives without docker or vLLM and stamps the idle clock."""
     watchdog = tmp_path / "watchdog.py"
     watchdog.write_text(WATCHDOG_PY)
-    run_dir = tmp_path / "run"
-    _run_python(
-        str(watchdog),
-        SMOLBENCH_RUN_DIR=str(run_dir),
-        SMOLBENCH_WATCHDOG_ONCE="1",
-        IDLE_TIMEOUT_MIN="30",
+    env = {
+        "SMOLBENCH_RUN_DIR": str(tmp_path / "run"),
+        "SMOLBENCH_WATCHDOG_ONCE": "1",
+        "IDLE_TIMEOUT_MIN": "30",
+    }
+    subprocess.run(
+        [sys.executable, watchdog], env=os.environ | env, timeout=60, check=True
     )
-    assert (run_dir / "last_active").exists()
-
-
-def test_agent_fingerprint_computes_weights_digest_from_a_synthetic_cache(
-    tmp_path,
-):
-    agent_path = tmp_path / "agent.py"
-    agent_path.write_text(AGENT_PY)
-    snap_dir = (
-        tmp_path
-        / "hub"
-        / "models--acme--demo-7b"
-        / "snapshots"
-        / "deadbeefcafe"
-    )
-    snap_dir.mkdir(parents=True)
-    index_bytes = b'{"weight_map": {}}'
-    (snap_dir / "model.safetensors.index.json").write_bytes(index_bytes)
-    sizes = [
-        ("model-00001-of-00002.safetensors", 100),
-        ("model-00002-of-00002.safetensors", 200),
-    ]
-    for name, size in sizes:
-        (snap_dir / name).write_bytes(b"a" * size)
-
-    script = (
-        "import json, runpy\n"
-        f"fingerprint = runpy.run_path({str(agent_path)!r})['fingerprint']\n"
-        "fingerprint.__globals__['LAST_HF_ID'] = 'acme/demo-7b'\n"
-        "print(json.dumps(fingerprint()))\n"
-    )
-    fp = json.loads(
-        _run_python(
-            "-c",
-            script,
-            CONTROL_TOKEN="tok",
-            VLLM_API_KEY="key",
-            VLLM_IMAGE="vllm/vllm-openai@sha256:deadbeef",
-            SMOLBENCH_CACHE_HUB=str(tmp_path / "hub"),
-        )
-    )
-
-    assert fp["hf_snapshots"] == ["deadbeefcafe"]
-    # digest spec: index bytes + repr of sorted (filename, size) pairs
-    assert (
-        fp["weights_digest"]
-        == hashlib.sha256(index_bytes + repr(sizes).encode()).hexdigest()
-    )
-    # docker/nvidia-smi degrade to None, never raise
-    assert fp["image_repo_digests"] is None or isinstance(
-        fp["image_repo_digests"], list
-    )
-    assert fp["nvidia_smi"] is None or isinstance(fp["nvidia_smi"], str)
+    assert (tmp_path / "run" / "last_active").exists()
 
 
 def test_vllm_api_key_is_passed_as_one_token_not_two():

@@ -1,10 +1,11 @@
-"""The control agent's ``/attn`` and ``/serve`` env/files, run offline."""
+"""The control agent's ``/attn``, ``/serve`` and fingerprint, run offline."""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import threading
@@ -68,6 +69,7 @@ def fixture_agent(
     mod = load_by_path(tmp_path / "agent.py", "agent_under_test")
     cache = tmp_path / "hf-cache"
     mod.HF_CACHE, mod.ATTN_DIR = str(cache), str(cache / "attn")
+    mod.real_docker = mod.docker
     mod.docker = lambda *args, **kw: SimpleNamespace(
         stdout="", stderr="", returncode=int(args[0] == "inspect")
     )
@@ -299,3 +301,28 @@ def test_bad_payloads_are_refused_without_starting_anything(
 def test_the_agent_asset_stays_stdlib_only_and_heredoc_safe() -> None:
     assert "import threading" in AGENT_PY and "import requests" not in AGENT_PY
     assert "AGENT_EOF" not in AGENT_PY
+
+
+def test_fingerprint_computes_the_weights_digest_from_a_synthetic_cache(
+    agent,
+) -> None:
+    snapshots = Path(agent.CACHE_HUB, "models--acme--demo-7b", "snapshots")
+    snapshot = snapshots / "deadbeefcafe"
+    snapshot.mkdir(parents=True)
+    index = b'{"weight_map": {}}'
+    (snapshot / "model.safetensors.index.json").write_bytes(index)
+    sizes = [
+        ("model-00001-of-00002.safetensors", 100),
+        ("model-00002-of-00002.safetensors", 200),
+    ]
+    for name, size in sizes:
+        (snapshot / name).write_bytes(b"a" * size)
+    agent.docker, agent.LAST_HF_ID = agent.real_docker, "acme/demo-7b"
+    fp = agent.fingerprint()
+    assert fp["hf_snapshots"] == ["deadbeefcafe"]
+    # Digest spec: index bytes + repr of sorted (filename, size) pairs.
+    digest = hashlib.sha256(index + repr(sizes).encode()).hexdigest()
+    assert fp["weights_digest"] == digest
+    # The docker and nvidia-smi probes degrade to None, never raise.
+    assert isinstance(fp["image_repo_digests"], list | None)
+    assert isinstance(fp["nvidia_smi"], str | None)
