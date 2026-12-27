@@ -4831,7 +4831,7 @@ def pull_captures(
 
     listings = [study_root]
     if models is not None:
-        listings = [f"{study_root}{model}/" for model in models]
+        listings = [study_root + model + "/" for model in models]
     return sum(
         objects.mirror_objects(client, bucket, listing, dest_of)[0]
         for listing in listings
