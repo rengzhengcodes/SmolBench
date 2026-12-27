@@ -3757,11 +3757,9 @@ class ReplayReport:
             return f"failed: {self.failed[job_id]}"
         if job_id in self.skipped_existing:
             return "skipped_existing"
-        return (
-            "excluded_over_context"
-            if job_id in self.over_context
-            else "not_sent"
-        )
+        if job_id in self.over_context:
+            return "excluded_over_context"
+        return "not_sent"
 
     def record_audit(
         self, outcome: Iterable[tuple[str, Optional[str]]]
@@ -3809,12 +3807,9 @@ def run_tag(
         'smolbench-rebuttal-attention-horn-gemma-4-31b'
     """
     _check_study(study)
-    parts = (
-        [EC2_TAG]
-        + (["horn"] if study == "horn" else [])
-        + [model_key]
-        + ([run_label] if run_label else [])
-    )
+    horn = ["horn"] if study == "horn" else []
+    label = [run_label] if run_label else []
+    parts = [EC2_TAG, *horn, model_key, *label]
     return re.sub(r"[^A-Za-z0-9._-]", "-", "-".join(parts))
 
 
@@ -3825,23 +3820,16 @@ def _launch_summary(
 
     It says what would be launched and its size.
     """
-    return "\n".join(
-        [
-            "attention replay launch summary",
-            f"  model: {plan.model}",
-            f"  instance types to hunt: {", ".join(instance_types)}; count: 1",
-            f"  regions: {", ".join(regions)}",
-            (
-                "  spot price: looked up by the provider at launch; "
-                "not known offline"
-            ),
-            (
-                f"  jobs: {plan.jobs} "
-                f"(over-context jobs excluded: {plan.over_context})"
-            ),
-            f"  tokens: total {plan.total_tokens}, longest {plan.max_tokens}",
-            plan.summary(),
-        ]
+    return (
+        "attention replay launch summary\n"
+        f"  model: {plan.model}\n"
+        f"  instance types to hunt: {", ".join(instance_types)}; count: 1\n"
+        f"  regions: {", ".join(regions)}\n"
+        "  spot price: looked up by the provider at launch; not known offline\n"
+        f"  jobs: {plan.jobs} "
+        f"(over-context jobs excluded: {plan.over_context})\n"
+        f"  tokens: total {plan.total_tokens}, longest {plan.max_tokens}\n"
+        f"{plan.summary()}"
     )
 
 
@@ -4043,14 +4031,10 @@ def replay_model(
         and sel.mode == "mass"
         and allow_horn_mass is not True
     ):
-        size = (
-            "unknown (the config or the tp is not available)"
-            if plan.est_capture_bytes is None
-            else (
-                f"{plan.est_capture_bytes} bytes (about "
-                f"{plan.est_capture_bytes / 1e9:.1f} GB)"
-            )
-        )
+        est = plan.est_capture_bytes
+        size = "unknown (the config or the tp is not available)"
+        if est is not None:
+            size = f"{est} bytes (about {est / 1e9:.1f} GB)"
         raise ValueError(
             f"{model_key}: a mass capture of the deduction cells is refused: "
             f"its estimated size is {size}, and it grows with the response "
@@ -4180,11 +4164,9 @@ def replay_model(
 
     def save_engine_log(status: Mapping[str, Any]) -> None:
         """Write the box's log tail to a new file while the box is still up."""
-        directory = (
-            Path(engine_log_dir) if engine_log_dir is not None else STATE_DIR
-        )
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / (
+        folder = Path(STATE_DIR if engine_log_dir is None else engine_log_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (
             f"attention_engine_log--{tag}--"
             f"{format_run_ts(datetime.now(timezone.utc))}.log"
         )
@@ -4304,8 +4286,7 @@ def replay_model(
         )
     try:
         report.failed.update(result.failed)
-        for job_id, keys in result.skipped_existing.items():
-            report.skipped_existing[job_id] = keys
+        report.skipped_existing.update(result.skipped_existing)
         verified_set = set(result.verified)
         audit = audit_captures(
             make_s3,
