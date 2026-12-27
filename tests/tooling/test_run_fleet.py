@@ -199,6 +199,32 @@ def _fake_fleet(
     return _fake_launches(monkeypatch, rc, log_text, scripts), shutdowns
 
 
+def _write_state(log_dir: Path, key: str, **changes: Any) -> dict[str, Any]:
+    """Store one lane as the first supervisor version did; return its entry."""
+    entry = {
+        "phase_index": 0,
+        "gate_scan_offset": 4096,
+        "crash_relaunches": 0,
+        "reclaim_relaunches": 0,
+        "cot_checked": True,
+        "gate_passed": True,
+        "halted": False,
+        "halt_reason": "",
+        "done": False,
+        "lane_started_at_epoch": 1_000_000.0 - 7200,
+        "pending_relaunch_at_epoch": None,
+        **changes,
+    }
+    state = json.dumps({"lanes": {key: entry}})
+    (log_dir / "fleet_state.json").write_text(state)
+    return entry
+
+
+def _stored(log_dir: Path) -> dict[str, dict]:
+    """The lanes of the state file."""
+    return json.loads((log_dir / "fleet_state.json").read_text())["lanes"]
+
+
 def test_lane_env_and_commands() -> None:
     env = laneenv.lane_env(
         laneenv.LANES["gemma-4-e2b"],
@@ -993,8 +1019,7 @@ def test_a_failed_family_gate_halts_the_never_launched_lanes(
     assert "never launched" in halted["qwen3.5-27b"]
     assert "qwen3.5-27b" in caplog.text and "never launched" in caplog.text
     assert "fleet finished with" in caplog.text
-    state = json.loads((tmp_path / "fleet_state.json").read_text())
-    assert state["lanes"]["qwen3.5-27b"]["halted"] is True
+    assert _stored(tmp_path)["qwen3.5-27b"]["halted"] is True
     # Every sweep was empty, which is unknown rather than gone: crashes stay
     # crashes.
     assert (
@@ -1032,12 +1057,8 @@ def test_tiers_b_and_c_launch_once_and_only_after_every_gate_lane_served(
 ) -> None:
     # The tier B lane resumes with a relaunch that is already due when the gate
     # starts waiting.
-    entry = _state_entry(
-        reclaim_relaunches=1, pending_relaunch_at_epoch=clock.now - 5
-    )
-    (tmp_path / "fleet_state.json").write_text(
-        json.dumps({"lanes": {"qwen3.5-27b": entry}})
-    )
+    due = {"reclaim_relaunches": 1, "pending_relaunch_at_epoch": clock.now - 5}
+    _write_state(tmp_path, "qwen3.5-27b", **due)
     gate = {
         "gemma-4-e2b": gemma,
         "nemotron-3-nano-4b": [others],
@@ -1057,8 +1078,7 @@ def test_tiers_b_and_c_launch_once_and_only_after_every_gate_lane_served(
             halted[key].startswith("never launched: family gate failed")
             for key in behind
         )
-        state = json.loads((tmp_path / "fleet_state.json").read_text())["lanes"]
-        assert all(state[key]["halted"] for key in behind)
+        assert all(_stored(tmp_path)[key]["halted"] for key in behind)
 
 
 def test_the_gate_fails_when_every_lane_that_served_was_halted_since(
@@ -1446,24 +1466,6 @@ def test_the_dry_run_plan_names_the_credentials_and_hides_their_values(
         )
 
 
-def _state_entry(**changes: Any) -> dict[str, Any]:
-    """One lane as the first supervisor version stored it."""
-    return {
-        "phase_index": 0,
-        "gate_scan_offset": 4096,
-        "crash_relaunches": 0,
-        "reclaim_relaunches": 0,
-        "cot_checked": True,
-        "gate_passed": True,
-        "halted": False,
-        "halt_reason": "",
-        "done": False,
-        "lane_started_at_epoch": 1_000_000.0 - 7200,
-        "pending_relaunch_at_epoch": None,
-        **changes,
-    }
-
-
 def test_a_resumed_supervisor_continues_with_the_persisted_counters(
     tmp_path: Path, clock: SimpleNamespace
 ) -> None:
@@ -1486,7 +1488,7 @@ def test_a_resumed_supervisor_continues_with_the_persisted_counters(
     assert [p.name for p in tmp_path.iterdir()] == [
         "fleet_state.json"
     ], "the temporary file must be gone"
-    stored = json.loads((tmp_path / "fleet_state.json").read_text())["lanes"]
+    stored = _stored(tmp_path)
     assert sorted(stored) == ["gemma-4-e2b", "glm-4.7"]
     assert stored["glm-4.7"]["lane_started_at_epoch"] == clock.now - 7200
     assert stored["glm-4.7"]["pending_relaunch_at_epoch"] == clock.now + 600
@@ -1507,12 +1509,8 @@ def test_a_resumed_supervisor_continues_with_the_persisted_counters(
 def test_the_first_state_file_format_still_loads(
     tmp_path: Path, clock: SimpleNamespace
 ) -> None:
-    entry = _state_entry(
-        reclaim_relaunches=4, pending_relaunch_at_epoch=1_000_600.0
-    )
-    (tmp_path / "fleet_state.json").write_text(
-        json.dumps({"lanes": {"glm-4.7": entry}})
-    )
+    due = {"reclaim_relaunches": 4, "pending_relaunch_at_epoch": 1_000_600.0}
+    entry = _write_state(tmp_path, "glm-4.7", **due)
     lanes = _lane_fleet(tmp_path, "glm-4.7")
     assert lanes.load() == 1
     run = lanes.runs["glm-4.7"]
@@ -1545,10 +1543,7 @@ def test_a_resumed_lane_is_launched_at_most_once(
     state: dict[str, Any],
     launch_times: list[float],
 ) -> None:
-    entry = _state_entry(**state)
-    (tmp_path / "fleet_state.json").write_text(
-        json.dumps({"lanes": {"glm-4.7": entry}})
-    )
+    entry = _write_state(tmp_path, "glm-4.7", **state)
     launches, shutdowns = _fake_fleet(monkeypatch, rc=0)
     real_launch, launched_at = laneruns.LaneRun.launch, []
     monkeypatch.setattr(
@@ -1630,8 +1625,7 @@ def test_a_completed_induction_lane_shuts_down_its_box(
     assert shutdowns == [
         (job.shutdown_command, job.env)
     ], "the shutdown must find the lane's own box"
-    state = json.loads((tmp_path / "fleet_state.json").read_text())
-    assert state["lanes"]["glm-4.7"]["done"] is True
+    assert _stored(tmp_path)["glm-4.7"]["done"] is True
 
 
 def test_teardown_terminates_by_tag() -> None:
