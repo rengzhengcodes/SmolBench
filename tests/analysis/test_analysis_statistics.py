@@ -422,10 +422,22 @@ def test_censored_contrasts_are_counted_and_rendered(
 def test_interaction_diagnostic_is_defined_under_separation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    designs = []
+    fit_glm = power_analysis.sm.GLM
+
+    def recording_glm(endog: np.ndarray, exog: np.ndarray, **kwargs: object):
+        designs.append(exog)
+        return fit_glm(endog, exog, **kwargs)
+
+    monkeypatch.setattr(power_analysis.sm, "GLM", recording_glm)
     monkeypatch.setattr(power_analysis, "N_SIMS_OMNIBUS_DIAGNOSTIC", 5)
     rates = {(m, i): np.ones(N_HARMONICS) for m in MODELS for i in INFOS}
     power = power_analysis.omnibus_interaction_power(rates, N_REPLICATES)
     assert isinstance(power, float) and 0.0 <= power <= 1.0
+    # A design that lost interaction columns would only read as low power.
+    null_rank, full_rank = map(np.linalg.matrix_rank, designs[:2])
+    assert null_rank == len(MODELS) + len(INFOS) + N_HARMONICS - 2
+    assert full_rank - null_rank == power_analysis.DF_INTERACTION
 
 
 def test_part2_reports_every_icc_and_its_design_effect(
