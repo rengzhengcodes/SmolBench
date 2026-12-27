@@ -266,7 +266,7 @@ def attn_run(name, tp, jobs):
 
 
 class Handler(BaseHTTPRequestHandler):
-    """Token-authed control API: GET /status; POST /serve, /sync-up, /stop, /shutdown."""
+    """Token-authed control API: GET /status; POST /serve, /sync-up, /shutdown."""
 
     def _reply(self, code, obj):
         """Send `obj` as a JSON response with HTTP status `code`."""
@@ -325,9 +325,6 @@ class Handler(BaseHTTPRequestHandler):
             self._sync_up(payload)
         elif self.path == "/attn":
             self._attn(payload)
-        elif self.path == "/stop":
-            docker("rm", "-f", "vllm")
-            self._reply(200, {"ok": True})
         elif self.path == "/shutdown":
             # Reply first; the OS halt (=> spot termination) races the socket.
             self._reply(200, {"ok": True, "shutting_down": True})
@@ -366,7 +363,7 @@ class Handler(BaseHTTPRequestHandler):
         """Replace the vLLM container with one serving the requested model.
 
         Kills any in-flight launcher, then starts an async bash script that
-        stages weights (S3 mirror + HF) and LoRA adapters before `docker run`;
+        stages weights (S3 mirror + HF) before `docker run`;
         replies 202 immediately -- callers poll /status for readiness.
         """
         global SERVE_PROC, LAST_HF_ID
@@ -376,7 +373,6 @@ class Handler(BaseHTTPRequestHandler):
             tp = int(payload.get("tp", 1))
             max_len = int(payload.get("max_model_len", 16384))
             vllm_args = [str(a) for a in payload.get("vllm_args", [])]
-            adapters = payload.get("adapters") or []  # LoRA: staged from S3 below
             env = dict(payload.get("env") or {})  # -> docker -e NAME=value
             files = dict(payload.get("files") or {})  # -> HF_CACHE/<relpath>
             for k, v in list(env.items()) + list(files.items()):
@@ -435,12 +431,6 @@ class Handler(BaseHTTPRequestHandler):
                 "else aws s3 sync --only-show-errors --exclude '*.incomplete' %s %s || true; fi\n"
                 "rm -f $T\n"
             ) % (loc, s3p, loc, s3p, loc, s3p, loc)
-        # Stage LoRA adapters S3 -> hub cache; --region since box may != bucket.
-        for ad in adapters:
-            d = shlex.quote("/opt/hf-cache/lora/" + str(ad["name"]))
-            rg = " --region " + shlex.quote(str(ad["region"])) if ad.get("region") else ""
-            script += "mkdir -p %s\naws s3 sync%s --only-show-errors --exclude 'checkpoint-*/*' %s %s\n" % (
-                d, rg, shlex.quote(str(ad["s3"])), d)
         # an orphaned launcher may have re-created vllm since our rm -f above
         script += "docker rm -f vllm >/dev/null 2>&1\n" + shlex.join(cmd)
         log = open(SERVE_LOG, "wb")

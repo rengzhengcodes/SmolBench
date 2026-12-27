@@ -252,14 +252,6 @@ class Experiment:
         """
         return self.harness.sync_down()
 
-    def agent_status(self) -> dict[str, Any]:
-        """Return the provisioned instance's control-agent status.
-
-        This billed AWS call diagnoses lifecycle problems without serving.
-        """
-        self._apply_env()
-        return provider.agent_status()
-
     def teardown(self) -> None:
         """Terminate this experiment's EC2 spot instance and clear its state.
 

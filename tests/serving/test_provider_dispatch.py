@@ -100,7 +100,6 @@ def test_importing_the_provider_freezes_no_ec2_setting():
         ),
         ("shutdown_instance", {"wait": False}, {"wait": False}),
         ("shutdown_instance", {}, {"wait": True}),
-        ("agent_status", {}, {}),
         ("attn_start", STATE | JOBS, STATE | JOBS),
         ("attn_status", STATE, STATE),
         ("attn_full_status", STATE, STATE),

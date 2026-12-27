@@ -3,6 +3,7 @@
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
 
+import base64
 import gzip
 from contextlib import nullcontext
 from datetime import datetime
@@ -296,11 +297,30 @@ def test_a_security_group_lost_to_a_racing_run_is_found_again_or_fails(
     assert ingress == ([("sg-1", 8000), ("sg-1", 9000)] if visible else [])
 
 
-def test_decode_user_data_round_trips():
-    assert ec2._decode_user_data(pack_user_data(_SCRIPT)) == _SCRIPT
-    assert ec2._decode_user_data(_SCRIPT.encode()) == _SCRIPT
-    with pytest.raises(UnicodeDecodeError):
-        ec2._decode_user_data(b"\xff\xfe\x00\x01not-gzip-not-utf8")
+@pytest.mark.parametrize(
+    "pack, recovered",
+    [
+        (pack_user_data, True),
+        (str.encode, False),  # uncompressed
+        (lambda _script: b"\xff\xfe\x00\x01not-gzip-not-utf8", False),
+    ],
+)
+def test_lost_state_is_recovered_from_packed_user_data_only(
+    fake_s3, caplog, pack, recovered
+):
+    """``None`` makes the caller refuse the box, not launch a second one."""
+    script = f"{_SCRIPT}CONTROL_TOKEN=ct\nVLLM_API_KEY=vk\n"
+    value = base64.b64encode(pack(script)).decode()
+    fake_s3.replies["describe_instance_attribute"] = {
+        "UserData": {"Value": value}
+    }
+    box = _GROUP | {"InstanceId": "i-live"}
+    state = ec2._recover_state_from_instance("us-west-2", box)
+    if recovered:
+        assert (state["control_token"], state["vllm_api_key"]) == ("ct", "vk")
+    else:
+        assert state is None
+        assert "could not read instance user-data" in caplog.text
 
 
 _LIVE = {

@@ -645,25 +645,6 @@ def _find_tagged_instance() -> Optional[tuple[str, dict[str, Any]]]:
     return None
 
 
-def _decode_user_data(raw: bytes) -> str:
-    """Decode already-base64-decoded user-data bytes into the rendered script.
-
-    User-data ships gzip-compressed (``payloads.pack_user_data``), so gunzip
-    first and fall back to plain UTF-8, since a live instance can outlive the
-    code change that provisioned it. Both exceptions below land in
-    ``_recover_state_from_instance``'s best-effort ``except Exception``.
-
-    Raises:
-        UnicodeDecodeError: ``raw`` is neither valid gzip nor valid UTF-8 text.
-        EOFError: ``raw`` is gzip-magic-prefixed but truncated (the magic
-            matches, so the ``BadGzipFile`` plain-text fallback is not taken).
-    """
-    try:
-        return gzip.decompress(raw).decode()
-    except gzip.BadGzipFile:
-        return raw.decode()
-
-
 def _recover_state_from_instance(
     region: str, instance: dict[str, Any]
 ) -> Optional[dict[str, Any]]:
@@ -672,16 +653,17 @@ def _recover_state_from_instance(
     The per-experiment secrets ride in the instance's user-data (the
     ``/etc/smolbench/env`` heredoc), so ``DescribeInstanceAttribute`` recovers
     them -- the in-account visibility the security model already accepts.
-    Returns None when the user-data will not parse (a foreign or older-format
-    instance), leaving the caller to refuse reuse.
+    Returns None when the user-data is not the gzip-compressed script of
+    ``payloads.pack_user_data`` (a foreign instance), leaving the caller to
+    refuse reuse.
     """
     try:
         attr = _aws.ec2_client(region).describe_instance_attribute(
             InstanceId=instance["InstanceId"], Attribute="userData"
         )
-        user_data = _decode_user_data(
+        user_data = gzip.decompress(
             base64.b64decode(attr["UserData"]["Value"])
-        )
+        ).decode()
     # Logged: recovery is best-effort, and the caller refuses reuse on None.
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logging.warning(
@@ -1558,7 +1540,7 @@ def _wait_model_ready(state: dict[str, Any], model: str) -> None:
         serve_rc = status.get("serve_rc")
         if container in ("exited", "dead"):
             # Include the launcher's own output: a container that dies
-            # pre-entrypoint (bad mount, missing adapter file, OOM-kill)
+            # pre-entrypoint (bad mount, OOM-kill)
             # leaves docker logs EMPTY, so the docker-run error lives only in
             # the serve script's output.
             raise RuntimeError(
@@ -1903,10 +1885,6 @@ def serve_model(
         # the instance at provision time, so it never crosses plain HTTP.
         "vllm_args": list(spec.get("vllm_args", [])),
     }
-    if spec.get("adapters"):
-        # LoRA adapters staged from S3 on the box before launch (see
-        # _serve).
-        serve_payload["adapters"] = [dict(a) for a in spec["adapters"]]
     if settings is not None:
         settings.apply(
             serve_payload, context_overridden=max_model_len is not None
@@ -2004,14 +1982,6 @@ def serve_model(
         logging.info("serve_model: leaving %r serving (no teardown).", model)
 
 
-def agent_status() -> dict[str, Any]:
-    """Return the control agent's view.
-
-    The view is the container state, health, and recent docker logs.
-    """
-    return _agent(_require_state(), "GET", "/status")
-
-
 def attn_start(
     state: dict[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2025,8 +1995,8 @@ def attn_start(
 
     Args:
         state: State of the box the caller provisioned and served for capture.
-            The ``attn_*`` calls take it instead of reading the state file like
-            ``agent_status``, which could retarget a replacement box mid-run.
+            The ``attn_*`` calls take it instead of reading the state file,
+            which could retarget a replacement box mid-run.
         payload: The ``/attn`` body: ``served_model_name``, ``tp``, and
             ``jobs``, each job carrying its prompt/completion token ids, the
             positions to capture, and its presigned PUT URLs. Sent verbatim.

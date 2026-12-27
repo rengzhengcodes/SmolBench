@@ -155,14 +155,6 @@ def shutdown_instance(wait: bool = True) -> None:
     _ec2().lifecycle.shutdown_instance(wait)
 
 
-def agent_status() -> dict[str, Any]:
-    """Return the control agent's view of the instance.
-
-    See ``lifecycle.agent_status``.
-    """
-    return _ec2().lifecycle.agent_status()
-
-
 def attn_start(
     state: dict[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:

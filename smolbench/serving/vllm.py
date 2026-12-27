@@ -46,11 +46,6 @@ class DeploySpec(TypedDict, total=False):
     #: unpinned tokenizer is not loaded: ``tokenization.for_model`` and the
     #: attention replay refuse a spec that names another repo here.
     tokenizer_hf_id: str
-    #: LoRA adapters to stage from S3 and register with vLLM, as
-    #: ``[{"name": ..., "s3": "<prefix>/<base_key>[/<sub>]", "region": ...}]``.
-    #: ``lifecycle.serve_model`` consumes this field and passes the staging plan
-    #: to the on-box agent. Base-only studies never set it.
-    adapters: list
 
 
 # Each spec key is ``--served-model-name``; prefix caching is off everywhere

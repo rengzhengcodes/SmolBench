@@ -82,8 +82,10 @@ def test_each_experiment_exports_its_own_tag_and_state_file(
     monkeypatch.setattr(
         os, "environ", {**os.environ, "EC2_EXPERIMENT_TAG": "scaling-driver"}
     )
+    exported = []
     monkeypatch.setattr(
-        "smolbench.hosting.lifecycle.agent_status", lambda: dict(os.environ)
+        "smolbench.hosting.lifecycle.shutdown_instance",
+        lambda wait: exported.append(dict(os.environ)),
     )
     built = [
         (build(**kw), tag)
@@ -100,7 +102,8 @@ def test_each_experiment_exports_its_own_tag_and_state_file(
     ]
     # Exported before every call, whichever experiment ran last.
     for exp, tag in (*built, *built):
-        env = exp.agent_status()
+        exp.teardown()
+        env = exported.pop()
         assert exp.experiment_tag == env["EC2_EXPERIMENT_TAG"] == tag
         assert env["EC2_STATE_FILE"] == str(
             repo_root() / f".ec2_state_{tag}.json"

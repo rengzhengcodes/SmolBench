@@ -40,8 +40,8 @@ Each seed drives quiz and decoding randomness. Recreate prompts with
 
 ### Offline vs. billed methods
 
-`summarize()` reads stored marks. Provisioning, running, status, and teardown
-use billed EC2 instances.
+`summarize()` reads stored marks. Provisioning, running, and teardown use
+billed EC2 instances.
 
 ## Reproducing the ICLR 2027 results
 

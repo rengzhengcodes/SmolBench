@@ -168,7 +168,6 @@ def test_provision_asks_for_no_machine_without_a_results_store(
     "method, ec2_fn, returns",
     [
         ("provision", "provision_spot_instance", STATE),
-        ("agent_status", "agent_status", {"healthy": True}),
         ("teardown", "shutdown_instance", None),
     ],
 )

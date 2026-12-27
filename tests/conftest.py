@@ -330,7 +330,6 @@ def no_ec2(monkeypatch: pytest.MonkeyPatch) -> None:
         "attn_start",
         "attn_status",
         "attn_full_status",
-        "agent_status",
     ):
         monkeypatch.setattr(ec2, name, refuse)
     monkeypatch.setattr(attention_replay(), "_default_s3_factory", refuse)
