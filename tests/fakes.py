@@ -940,12 +940,19 @@ class CharTokenizer:
         ]
         return SimpleNamespace(ids=ids, offsets=offsets)
 
-    def decode_tokens(self, ids: Sequence[int]) -> list[str]:
-        pieces = list(self.vocab)
-        return [pieces[int(i)] for i in ids]
-
     def token_to_id(self, token: str) -> int | None:
         return self.encode(token).ids[0] if token in self.specials else None
+
+
+def decode_tokens(
+    tok: CharTokenizer | HFTokenizer, ids: Sequence[int]
+) -> list[str]:
+    """The text of each id, special tokens included, of a stub or a real one."""
+    if isinstance(tok, CharTokenizer):
+        pieces = list(tok.vocab)
+        return [pieces[int(i)] for i in ids]
+    decode = tok._tokenizer.decode
+    return [decode([int(i)], skip_special_tokens=False) for i in ids]
 
 
 # -------------------------------------- notebooks/ablations/attention_replay.py

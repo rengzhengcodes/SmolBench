@@ -119,7 +119,7 @@ def test_concurrent_cells_second_rung_and_torn_tail(
 
     def complete(prompt, model, seed, **_kw):
         sent.append((prompt, seed))
-        return sweep.ChatResult(proofs[prompt], None, 1, 1, 0, 2, model, "stop")
+        return sweep.ChatResult(proofs[prompt], None, 1, 1, 2, model, "stop")
 
     monkeypatch.setattr(
         sweep, "ChatClient", lambda **_kw: SimpleNamespace(complete=complete)
@@ -146,7 +146,7 @@ def test_concurrent_cells_second_rung_and_torn_tail(
 def test_a_response_that_did_not_finish_is_an_exception_row(finish_reason):
     """It is retried, though a stored row without a reason is scored."""
     result = sweep.ChatResult(
-        "derive a(c) from b(c)", None, 1, 1, 0, 2, "m", finish_reason
+        "derive a(c) from b(c)", None, 1, 1, 2, "m", finish_reason
     )
     assert sweep.score(None, None, result, "iclr") == {
         "answer": "",

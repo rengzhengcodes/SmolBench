@@ -23,16 +23,15 @@ from tests.fakes import raiser
 MODEL = "qwen2.5-1.5b"
 CALL = {"seed": 1, "context_length": 100}
 CAP = {"prompt_tokens": 5, "completion_tokens": 32768, "total_tokens": 50}
-# Expected ChatResult tails: prompt, completion, cached and total tokens, model,
-# finish reason.
-BARE = (0, 0, 0, None, MODEL, None)
-CUT = (5, 32768, 0, 50, MODEL, "length")
+# Expected ChatResult tails: prompt, completion and total tokens, model, finish
+# reason.
+BARE = (0, 0, None, MODEL, None)
+CUT = (5, 32768, 50, MODEL, "length")
 QUIZ = (Numeric(prompt="q", answer=42),)
 SERVED = {
     "prompt_tokens": 12,
     "completion_tokens": 3,
     "total_tokens": 15,
-    "prompt_tokens_details": {"cached_tokens": 5},
 }
 
 
@@ -54,7 +53,7 @@ def _body(content, finish_reason=None, model=None, **kwargs):
     [
         (
             _body("7", "stop", "served", usage=SERVED),
-            ("7", None, 12, 3, 5, 15, "served", "stop"),
+            ("7", None, 12, 3, 15, "served", "stop"),
         ),
         (_body("7", usage=None), ("7", None, *BARE)),
         (
@@ -77,7 +76,7 @@ def _body(content, finish_reason=None, model=None, **kwargs):
         # Over-window usage only warns: the generation is already billed.
         (
             _body("7", usage={"total_tokens": 999}),
-            ("7", None, 0, 0, 0, 999, MODEL, None),
+            ("7", None, 0, 0, 999, MODEL, None),
         ),
     ],
 )
@@ -95,10 +94,7 @@ def test_complete_chat_result_fields(ec2_env, monkeypatch, body, expected):
     assert sent["stream_options"] == {"include_usage": True}
 
 
-def test_a_null_content_logs_one_warning_and_no_context_guard(
-    ec2_env, monkeypatch, caplog
-):
-    monkeypatch.setenv("EC2_INFO", "1")
+def test_a_null_content_logs_one_warning_and_no_context_guard(ec2_env, caplog):
     caplog.set_level(logging.INFO)
     for usage in ({"total_tokens": 999}, {"total_tokens": 50}, None):
         caplog.clear()

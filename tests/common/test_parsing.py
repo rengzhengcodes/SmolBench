@@ -174,8 +174,7 @@ def test_grade_records_scores_and_compliance() -> None:
         marks.correct,
         marks.incorrect,
         marks.invalid,
-        marks.noncompliant,
-    ) == (3, 1, 1, 4)
+    ) == (3, 1, 1)
 
 
 @pytest.mark.parametrize("n_responses", [1, 3])

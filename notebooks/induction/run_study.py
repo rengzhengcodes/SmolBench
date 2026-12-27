@@ -155,7 +155,7 @@ def base_experiment_tag() -> str:
     """
     tag = default_tag()
     try:
-        validate_experiment_tag(tag, None)
+        validate_experiment_tag(tag)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     return tag

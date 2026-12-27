@@ -40,6 +40,7 @@ from tests.fakes import (
     audit_existing,
     build_jobs,
     cached_checkpoint,
+    decode_tokens,
     capture_npz,
     chat_template,
     edit_npz,
@@ -203,7 +204,7 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
     planned, errors = build_jobs(UNUSED, **horn, tok=tok)
     assert not errors and len(planned) == 4
     for item in planned:
-        job, pieces = item.job, tok.decode_tokens(item.job.prompt_token_ids)
+        job, pieces = item.job, decode_tokens(tok, item.job.prompt_token_ids)
         prompt = "".join(pieces)
         query = HORN_PROMPTS[item.run.arm] + f"Seed {item.seed}."
         assert prompt.index(HORN_SYSTEM) < prompt.index(query)
@@ -219,7 +220,7 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
             } == classes
         assert job.classes.index(3) == job.query_start == len(pieces)
         assert 1 not in job.classes
-        completion = "".join(tok.decode_tokens(job.completion_token_ids))
+        completion = "".join(decode_tokens(tok, job.completion_token_ids))
         assert completion == (
             "<|channel>thought\nI see a(x).<channel|>"
             "derive b(x) from a(x)<turn|>"

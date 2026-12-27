@@ -13,19 +13,13 @@ build = functools.partial(Experiment, notebook_dir="somewhere", **stub_study())
 
 
 @pytest.mark.parametrize(
-    "tag, lane",
-    [
-        # A bare fleet prefix could terminate every lane.
-        ("scaling-", None),
-        ("scaling", None),
-        ("scaling--s0of2", "-s0of2"),
-        ("", None),
-        ("   ", None),
-    ],
+    # A bare fleet prefix could terminate every lane.
+    "tag",
+    ["scaling-", "scaling", "", "   "],
 )
-def test_an_unsafe_tag_is_refused(tag: str, lane: str | None) -> None:
+def test_an_unsafe_tag_is_refused(tag: str) -> None:
     with pytest.raises(ValueError) as exc:
-        validate_experiment_tag(tag, lane)
+        validate_experiment_tag(tag)
     assert repr(tag) in str(exc.value) or tag.strip() in str(exc.value)
 
 
@@ -49,13 +43,13 @@ def test_bad_settings_are_refused_at_construction(kw: dict, match: str) -> None:
 
 
 def test_safe_tags_are_accepted() -> None:
-    for tag, lane in (
-        ("induction-scaling", None),
-        ("scaling-glm-4.7", None),
-        ("induction-scaling-s0of3", "-s0of3"),
-        ("x" * 128, None),
+    for tag in (
+        "induction-scaling",
+        "scaling-glm-4.7",
+        "induction-scaling-s0of3",
+        "x" * 128,
     ):
-        assert validate_experiment_tag(tag, lane) is None
+        assert validate_experiment_tag(tag) is None
 
 
 def test_the_info_arms_have_no_shared_default() -> None:

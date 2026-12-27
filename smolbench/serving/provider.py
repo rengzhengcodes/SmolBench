@@ -3,7 +3,7 @@
 Ask a model, run its EC2 instance, and submit jobs to the fleet.
 
 ``complete`` and ``evaluate`` go to the backend named by INFERENCE_PROVIDER,
-set in keys.env (default "ec2"). "aws" (alias "bedrock") selects Bedrock
+set in keys.env (default "ec2"). "aws" selects Bedrock
 (AWS_INFERENCE_BASE_URL overrides the URL); "ec2" selects a self-provisioned
 vLLM spot instance whose endpoint is resolved at call time from the state file
 written by ``provision_spot_instance``.
@@ -43,7 +43,6 @@ VENV_PYTHON: Path = _jobs.VENV_PYTHON
 #: Provider name -> module implementing complete/evaluate.
 _PROVIDER_MODULES: dict[str, str] = {
     "aws": "smolbench.serving.bedrock",
-    "bedrock": "smolbench.serving.bedrock",
     "ec2": "smolbench.serving.ec2",
 }
 
@@ -58,7 +57,7 @@ def provider_module() -> ModuleType:
     if name not in _PROVIDER_MODULES:
         raise ValueError(
             f"Unknown INFERENCE_PROVIDER={name!r}. "
-            "Valid options: 'aws'/'bedrock', 'ec2'."
+            "Valid options: 'aws', 'ec2'."
         )
     return importlib.import_module(_PROVIDER_MODULES[name])
 

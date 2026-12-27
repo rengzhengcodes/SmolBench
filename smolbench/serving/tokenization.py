@@ -43,7 +43,7 @@ class HFTokenizer:
         Args:
             name: Name of the wrapped tokenizer.
             tokenizer: Duck-typed on ``encode(text, add_special_tokens=False)``
-                (``.ids`` and ``.offsets``), ``decode``, and ``token_to_id``.
+                (``.ids`` and ``.offsets``) and ``token_to_id``.
         """
         self.name = name
         self._tokenizer = tokenizer
@@ -98,17 +98,6 @@ class HFTokenizer:
     def count(self, text: str) -> int:
         """Return `text`'s token count under this checkpoint's tokenizer."""
         return len(self.encode(text).ids)
-
-    def decode_tokens(self, ids: "list[int]") -> "list[str]":
-        """Return the text of each token id in ``ids``, one string per id.
-
-        Returns:
-            One decoded string per id, special tokens included.
-        """
-        return [
-            self._tokenizer.decode([int(i)], skip_special_tokens=False)
-            for i in ids
-        ]
 
     def encode(self, text: str) -> Any:
         """Return the ``tokenizers.Encoding`` of ``text``.

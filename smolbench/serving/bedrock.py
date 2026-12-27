@@ -22,8 +22,6 @@ Environment variables:
         caller's model id.
     AWS_BEDROCK_MAX_PARALLEL_REQUESTS: Optional ``evaluate`` fan-out
         (default 8).
-    AWS_BEDROCK_INFO: Optional flag for verbose logging.
-    AWS_BEDROCK_INFO_RESPONSE: Optional flag for verbose response logging.
     AWS_BEDROCK_CONTEXT_LENGTH: Optional token guard override.
 
 All environment configuration is read at call time, so refreshing
@@ -231,7 +229,6 @@ class BedrockClient:
             reasoning="".join(reasoning) or None,
             prompt_tokens=usage.get("inputTokens", 0),
             completion_tokens=usage.get("outputTokens", 0),
-            cached_prompt_tokens=usage.get("cacheReadInputTokens", 0),
             total_tokens=usage.get("totalTokens"),
             model=model,
             finish_reason=_STOP_TO_FINISH.get(stop or "", stop or "unknown"),

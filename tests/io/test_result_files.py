@@ -74,7 +74,6 @@ def test_marks_round_trip_through_safe_yaml(tmp_path):
             ),
         ),
     )
-    assert marks.noncompliant == 2  # every label but COMPLIANT counts
     out = tmp_path / "rep_1.yaml"
     write_marks(marks, out)
     text = out.read_text()

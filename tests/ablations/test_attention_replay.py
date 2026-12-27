@@ -55,6 +55,7 @@ from tests.fakes import (
     audit_existing,
     build_jobs,
     cached_checkpoint,
+    decode_tokens,
     chat_template,
     client_error,
     edit_npz,
@@ -78,8 +79,9 @@ no_s3 = raiser(AssertionError("an S3 client was built"))
 def _prompt_pad(tok, rebuilt) -> str:
     """The text of the class-1 prompt tokens."""
     return "".join(
-        tok.decode_tokens(
-            [i for i, c in zip(rebuilt.prompt_ids, rebuilt.classes) if c == 1]
+        decode_tokens(
+            tok,
+            [i for i, c in zip(rebuilt.prompt_ids, rebuilt.classes) if c == 1],
         )
     )
 

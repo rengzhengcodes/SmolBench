@@ -33,7 +33,7 @@ CONFIG = {"max_parallel": ec2.default_max_parallel, "stream": ec2.streams}
         ("ec2", "ec2"),
         (None, "ec2"),
         ("aws", "bedrock"),
-        ("bedrock", "bedrock"),
+        ("bedrock", ValueError),  # not a second name of "aws"
         ("nonsense", ValueError),
     ],
 )

@@ -96,7 +96,7 @@ class Experiment:
             suffix = f"-s{index}of{count}"
             if not tag.endswith(suffix):
                 tag += suffix
-        validate_experiment_tag(tag, None)
+        validate_experiment_tag(tag)
         object.__setattr__(self, "experiment_tag", tag)
 
     @property
@@ -272,7 +272,7 @@ def default_tag() -> str:
     return tag or study_config.load_study_config().fleet.standalone_tag
 
 
-def validate_experiment_tag(tag: str, lane: Optional[str]) -> None:
+def validate_experiment_tag(tag: str) -> None:
     """Raise for an unsafe experiment lifecycle tag.
 
     Rejects empty, filename-unsafe, and bare fleet-prefix tags because recovery
@@ -280,17 +280,12 @@ def validate_experiment_tag(tag: str, lane: Optional[str]) -> None:
 
     Args:
         tag: Experiment tag to validate.
-        lane: Optional lane suffix already appended to ``tag``.
 
     Raises:
         ValueError: If ``tag`` is unsafe (charset, length, emptiness, bare
             prefix).
     """
-    # Validate the study identity rather than its lane suffix.
-    base = tag
-    if lane and tag.endswith(lane):
-        base = tag[: -len(lane)]
-    if not tag.strip() or not base.strip():
+    if not tag.strip():
         raise ValueError(
             f"EC2_EXPERIMENT_TAG={tag!r} is empty; ec2's tag-based recovery "
             "and teardown key off it."
@@ -303,7 +298,7 @@ def validate_experiment_tag(tag: str, lane: Optional[str]) -> None:
         )
 
     fleet_prefix = study_config.load_study_config().fleet.tag_prefix
-    if base in (fleet_prefix, fleet_prefix.removesuffix("-")):
+    if tag in (fleet_prefix, fleet_prefix.removesuffix("-")):
         raise ValueError(
             f"EC2_EXPERIMENT_TAG={tag!r} is the bare fleet prefix "
             f"{fleet_prefix!r}, which names every lane; fleet teardown "

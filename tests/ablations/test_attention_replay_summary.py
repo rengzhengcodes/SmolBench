@@ -32,6 +32,7 @@ from tests.fakes import (
     audit_existing,
     build_jobs,
     capture_job,
+    decode_tokens,
     capture_npz,
     chat_template,
     edit_npz,
@@ -605,7 +606,7 @@ def test_the_extens_listing_is_class_1_only_with_the_flag(
             continue
         ids, classes = item.job.prompt_token_ids, item.job.classes
         labelled = [i for i, c in zip(ids, classes) if c == 1]
-        assert "".join(tok.decode_tokens(labelled)) == LISTING
+        assert "".join(decode_tokens(tok, labelled)) == LISTING
         assert 1 not in before.classes
         assert all(n in (1, old) for old, n in zip(before.classes, classes))
         assert any("pad span by construction" in note for note in item.notes)

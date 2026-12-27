@@ -140,7 +140,6 @@ def grade(
     quiz: Quiz,
     responses: list[tuple[str, Optional[str]]],
     model: str,
-    log_invalid: bool = False,
 ) -> Marks:
     """Return graded ``Marks`` of ``(content, reasoning)`` pairs in quiz order.
 
@@ -151,7 +150,6 @@ def grade(
         quiz: Questions whose responses are graded.
         responses: Content and reasoning pairs in quiz order.
         model: Model label stored on the returned ``Marks``.
-        log_invalid: Log unparseable responses at INFO.
 
     Raises:
         ValueError: If ``quiz`` and ``responses`` differ in length.
@@ -181,10 +179,6 @@ def grade(
                 # Avoid treating a future falsy violation label as compliant.
                 compliance = COMPLIANT if compliance is None else compliance
                 score = int(q.score(value))
-            elif log_invalid:
-                logging.info(
-                    "unparseable response (%s): %r", compliance, raw[:120]
-                )
         mark_list.append(
             Mark(
                 query=q.prompt,
@@ -223,8 +217,6 @@ class ChatResult:
     prompt_tokens: int
     #: Completion tokens; 0 when absent.
     completion_tokens: int
-    #: Cached prompt tokens; 0 when absent.
-    cached_prompt_tokens: int
     #: Total tokens; None skips the context guard.
     total_tokens: Optional[int]
     #: Reported model or requested model.
@@ -302,8 +294,7 @@ class ChatClient:
         """Return the full chat-completion result of querying a model.
 
         Extra arguments cannot override the seed or streaming keys. Reads
-        ``{env_prefix}_STREAM_COMPLETIONS``, ``{env_prefix}_INFO``, and
-        ``{env_prefix}_INFO_RESPONSE``.
+        ``{env_prefix}_STREAM_COMPLETIONS``.
 
         Args:
             prompt: User prompt to send.
@@ -392,8 +383,6 @@ class ChatClient:
                     body = (
                         collect_stream(response) if stream else response.json()
                     )
-                if self.env_flag("INFO") and self.env_flag("INFO_RESPONSE"):
-                    logging.info(body)
 
                 choice = body["choices"][0]
                 msg = choice["message"]
@@ -430,24 +419,11 @@ class ChatClient:
                         total_tokens,
                         context_length,
                     )
-                elif self.env_flag("INFO"):
-                    logging.info(
-                        "Response:\n%s\n was %s <= %s",
-                        body,
-                        total_tokens,
-                        context_length,
-                    )
                 return ChatResult(
                     content=content,
                     reasoning=reasoning,
                     prompt_tokens=int(usage.get("prompt_tokens") or 0),
                     completion_tokens=int(usage.get("completion_tokens") or 0),
-                    cached_prompt_tokens=int(
-                        (usage.get("prompt_tokens_details") or {}).get(
-                            "cached_tokens"
-                        )
-                        or 0
-                    ),
                     total_tokens=total_tokens,
                     model=body.get("model") or model,
                     finish_reason=choice.get("finish_reason"),
@@ -562,4 +538,4 @@ class ChatClient:
             if show_progress:
                 _render_progress(completed, total, model)
 
-        return grade(quiz, responses, model, log_invalid=self.env_flag("INFO"))
+        return grade(quiz, responses, model)

@@ -130,8 +130,3 @@ class Marks:
     def invalid(self) -> int:
         """Return the number of invalid marks."""
         return sum(1 for m in self.marks if m.score is None)
-
-    @property
-    def noncompliant(self) -> int:
-        """Count format violations independent of correctness."""
-        return sum(1 for m in self.marks if m.compliance != COMPLIANT)

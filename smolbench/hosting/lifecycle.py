@@ -152,8 +152,7 @@ EC2_INSTANCE_ROLE_NAME: str = os.getenv(
 # EC2_INFERENCE_BASE_URL / EC2_VLLM_API_KEY bypass the state file and point
 # the inference path at any OpenAI-compatible server (the StubServer in
 # tests/conftest.py). They are read at call time, in
-# endpoint(), not here; so are EC2_INFO and
-# EC2_INFO_RESPONSE (verbose logging), by the shared ChatClient.
+# endpoint(), not here.
 
 #: Optional hardware pin, ``"<gpu-name-substring>:<count>"`` (e.g.
 #: ``"L40S:1"``). When set, a lane REFUSES to serve on a box whose silicon
