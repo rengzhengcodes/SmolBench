@@ -113,10 +113,10 @@ def test_labels_follow_ascending_periods_whatever_order_the_caller_wrote():
 
 
 def test_labels_beyond_the_int64_sample_space_are_refused():
-    charset, message = string.ascii_lowercase, r"26\*\*14 exceeds the int64"
+    charset = string.ascii_lowercase
     longest = random_labels(2, 0, charset, min_length=13)
     assert {len(label) for label in longest} == {13}
-    with pytest.raises(ValueError, match=message + " sample space"):
+    with pytest.raises(OverflowError):
         random_labels(2, 0, charset, min_length=14)
 
 

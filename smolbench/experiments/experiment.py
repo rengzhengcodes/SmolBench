@@ -51,14 +51,15 @@ class Experiment:
             experiments get a ``-s<index>of<count>`` suffix if not already
             present, so shards never share an instance. Resolved and frozen at
             construction.
-        shard: ``(index, count)`` stride for disjoint shard seed subsets;
+        shard: ``(index, count)`` stride for disjoint shard seed subsets,
+            ``0 <= index < count`` (checked where the driver parses it);
             concurrent shards get distinct ``experiment_tag`` values and derived
             state files.
         force_seeds: Seeds to collect despite resume skipping them.
 
     Raises:
-        ValueError: If ``state_file`` is blank, ``experiment_tag`` is unsafe
-            (see ``validate_experiment_tag``), or shard bounds are invalid.
+        ValueError: If ``state_file`` is blank or ``experiment_tag`` is unsafe
+            (see ``validate_experiment_tag``).
     """
 
     notebook_dir: str
@@ -81,13 +82,6 @@ class Experiment:
                 "state_file must name a file; an empty value resolves to the "
                 "repo root and ec2 cannot persist state there."
             )
-        if self.shard is not None:
-            index, count = self.shard
-            if count < 1 or not 0 <= index < count:
-                raise ValueError(
-                    f"shard {self.shard!r}: need count >= 1 and "
-                    "0 <= index < count."
-                )
         tag = self.experiment_tag
         if tag is None:
             tag = default_tag()

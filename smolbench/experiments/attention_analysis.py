@@ -93,7 +93,7 @@ def load_capture(
         read: Returns the bytes of the object at a key.
         prefix: Key prefix including its trailing ``"/"``.
         job_id: Job identifier and key stem (e.g. ``"q0"``).
-        tp: Tensor-parallel degree (number of rank uploads). Must be at least 1.
+        tp: Tensor-parallel degree (number of rank uploads). At least 1.
 
     Returns:
         ``kind`` (``"mass"`` or ``"summary"``) and stored arrays by name, in the
@@ -107,10 +107,9 @@ def load_capture(
         version 4, ``SUMMARY_V4_ARRAYS`` and ``rows_answer`` (int).
 
     Raises:
-        ValueError: When ``tp < 1``, ranks have different kinds, a summary
-            rank holds only part of the version-4 arrays, or ranks disagree on
-            array names or shared fields (the message names the field and
-            rank).
+        ValueError: When ranks have different kinds, a summary rank holds only
+            part of the version-4 arrays, or ranks disagree on array names or
+            shared fields (the message names the field and rank).
         Exception: Whatever `read` raises is propagated unchanged, so
             a missing rank cannot yield a short head axis silently.
 
@@ -122,9 +121,6 @@ def load_capture(
         ... # doctest: +SKIP
         (36, 1200, 64, 4)
     """
-    # Guard first: ``range(0)`` would read nothing and leave no rank 0.
-    if tp < 1:
-        raise ValueError(f"tp must be >= 1, got {tp}")
     ranks: list[dict[str, Any]] = []
     for rank in range(tp):
         key = rank_keys(f"{prefix}{job_id}.npz", rank)[0]

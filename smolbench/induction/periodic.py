@@ -107,8 +107,8 @@ def random_labels(
     Label length includes safety headroom above the unique-label minimum.
 
     Raises:
-        ValueError: If the label length makes more labels than an int64 can
-            index.
+        OverflowError: From ``rng.choice``, if the label length makes more
+            labels than an int64 can index.
     """
     # A one-label configuration must not generate an empty label.
     length: int = max(
@@ -117,12 +117,6 @@ def random_labels(
         int(np.ceil(np.emath.logn(len(charset), count)))
         * LABEL_LENGTH_SAFETY_FACTOR,
     )
-    if len(charset) ** length > np.iinfo(np.int64).max:
-        # ``rng.choice`` requires an int64 population.
-        raise ValueError(
-            f"{len(charset)}**{length} exceeds the int64 sample space "
-            "rng.choice supports; reduce length (or count, which drives it)."
-        )
     indices = np.random.default_rng(seed).choice(
         len(charset) ** length, size=count, replace=False
     )

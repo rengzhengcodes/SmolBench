@@ -28,10 +28,6 @@ def test_an_unsafe_tag_is_refused(tag: str) -> None:
     [
         *(({"state_file": name}, "state_file") for name in ("", "  ")),
         *(
-            ({"shard": shard, "state_file": "s.json"}, "shard")
-            for shard in ((0, 0), (2, 2), (-1, 1), (3, 3), (-1, 2), (5, 3))
-        ),
-        *(
             ({"experiment_tag": tag}, "EC2_EXPERIMENT_TAG")
             for tag in ("", "team/run", "../x", "a b", "..", "x" * 129)
         ),

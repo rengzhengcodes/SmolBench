@@ -67,18 +67,13 @@ class HFTokenizer:
             RuntimeError: If the repository does not provide a usable
                 ``tokenizer.json``.
         """
-        try:
-            # Late, so that importing this module loads neither heavy package.
-            # pylint: disable-next=import-outside-toplevel
-            from huggingface_hub import hf_hub_download
+        # Late, so that importing this module loads neither heavy package.
+        # pylint: disable-next=import-outside-toplevel
+        from huggingface_hub import hf_hub_download
 
-            # pylint: disable-next=import-outside-toplevel
-            from tokenizers import Tokenizer as HFTokenizerImpl
-        except ImportError as exc:  # pragma: no cover -- both are core deps
-            raise ImportError(
-                "HFTokenizer needs `huggingface_hub` and `tokenizers` "
-                f"(pip install smolbench): {exc}"
-            ) from exc
+        # pylint: disable-next=import-outside-toplevel
+        from tokenizers import Tokenizer as HFTokenizerImpl
+
         try:
             path = hf_hub_download(
                 repo_id=repo_id,

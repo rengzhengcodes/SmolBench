@@ -235,6 +235,15 @@ def test_main_reports_the_run_complete_at_its_two_clean_ends_only(
     assert done not in capsys.readouterr().out
 
 
+def test_only_the_driver_checks_the_shard_bounds(run_study, monkeypatch):
+    for raw in ("0/0", "2/2", "-1/1", "3/3", "-1/2", "5/3"):
+        monkeypatch.setenv("INDUCTION_SHARD", raw)
+        with pytest.raises(SystemExit, match="need count >= 1"):
+            run_study._parse_shard("INDUCTION_SHARD")
+    monkeypatch.setenv("INDUCTION_SHARD", "2/3")
+    assert run_study._parse_shard("INDUCTION_SHARD") == (2, 3)
+
+
 def test_a_bare_fleet_prefix_is_rejected_even_with_a_lane():
     """With the lane suffix, ``scaling--...`` would be a valid tag."""
     env = {
