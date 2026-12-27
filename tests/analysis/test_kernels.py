@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.stats import binomtest, chi2, permutation_test
 from statsmodels.duration.survfunc import survdiff
-from statsmodels.stats.contingency_tables import StratifiedTable
+from statsmodels.stats.contingency_tables import StratifiedTable, Table
 from statsmodels.stats.multitest import multipletests
 
 from tests.analysis._trees import (
@@ -96,23 +96,18 @@ def test_one_exact_mcnemar_serves_every_call_site_and_matches_binomtest() -> (
     assert multiplicity_sim.mcnemar_exact_p is study_design.mcnemar_exact_p
 
 
-def test_trend_stat_matches_the_single_stratum_closed_form() -> None:
-    """With one stratum the Mantel trend statistic is ``(N - 1) r**2``.
-
-    This is for rung scores 1..N_RUNGS.
-    """
+def test_trend_stat_matches_the_linear_by_linear_test() -> None:
+    """With one stratum it is the squared linear-by-linear z-score."""
     rng = np.random.default_rng(5)
     n = N_REPLICATES
     shape = (1, study_design.N_RUNGS, 1)
-    x = np.repeat(np.arange(1, study_design.N_RUNGS + 1), n)
     for _ in range(20):
         succ = rng.binomial(n, rng.uniform(0.2, 0.9, size=shape), size=shape)
-        y = np.concatenate(
-            [[1] * int(s) + [0] * (n - int(s)) for s in succ[0, :, 0]]
-        )
-        r = np.corrcoef(x, y)[0, 1]
+        counts = np.column_stack([n - succ[0], succ[0]])
+        table = Table(counts, shift_zeros=False)
+        expected = table.test_ordinal_association().zscore ** 2
         ours = multiplicity_sim.trend_stat(succ, n)[0]
-        assert np.isclose(ours, (x.size - 1) * r * r, atol=1e-9), (ours, succ)
+        assert np.isclose(ours, expected, atol=1e-9), (ours, succ)
 
 
 def test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary():
