@@ -6,6 +6,7 @@ It runs against the fakes of ``tests/fakes.py``.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import numpy as np
@@ -605,71 +606,66 @@ def test_a_death_hook_that_raises_does_not_lose_the_result() -> None:
 # ------------------------------------------------------------------ fill mode
 
 
-def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one() -> (
-    None
-):
+@pytest.mark.parametrize("mode", ["mass", "summary"])
+def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one(mode):
     s3 = FakeAws()
-    part, done, fresh = job("part", 6, 3), job("done", 5, 3), job("fresh", 4, 2)
-    store_capture(
-        s3, part, ranks=[0]
-    )  # rank 0 stored by an earlier run, rank 1 lost
+    part = job("part", 6, 3, mode)
+    done, fresh = job("done", 5, 3, mode), job("fresh", 4, 2, mode)
+    # Rank 0 was stored by an earlier run, rank 1 was lost.
+    store_capture(s3, part, ranks=[0])
     box = CaptureBox(s3, fill=True)
-    result = run(box, s3, [part])
+    result = run(box, s3, [part], mode=mode)
     assert not box.batches and set(result.skipped_existing) == {"part"}
     store_capture(s3, done)
     before = dict(s3.objects)
-    result = run(box, s3, [part, done, fresh], fill=True)
+    result = run(box, s3, [part, done, fresh], fill=True, mode=mode)
     assert sorted(box.sent) == ["fresh", "part"]
     assert set(result.skipped_existing) == {"done"}
     # URLs for EVERY rank, existing ones included: the box answers those
     # with "exists".
-    assert (
-        len(box.sent["part"]["put_urls"])
-        == len(box.sent["part"]["meta_put_urls"])
-        == 2
-    )
+    for field in ("put_urls", "meta_put_urls"):
+        assert len(box.sent["part"][field]) == 2
     assert (sorted(result.verified), result.failed) == (["fresh", "part"], {})
-    assert {
-        k: s3.objects[k] for k in before
-    } == before  # nothing that existed was replaced
+    # Nothing that existed was replaced.
+    assert {k: s3.objects[k] for k in before} == before
     assert attention.rank_keys(part.key, 1)[0] in s3.objects
 
 
+def _rank0_meta(j: attention.Job) -> str:
+    return attention.rank_keys(j.key, 0)[1]
+
+
 @pytest.mark.parametrize(
-    "stored, damage, needle",
+    "mode, stored, damage, needle",
     [
-        ({"mode": "summary", "capture_version": 3}, None, "mode"),
-        ({"capture_version": 1}, None, "capture_version"),
+        ("mass", {"mode": "summary", "capture_version": 3}, None, "mode"),
+        ("mass", {"capture_version": 1}, None, "capture_version"),
+        ("summary", {"version": 3}, None, "capture_version.*this run writes 4"),
         # A meta without a version is version 1.
         (
+            "mass",
             {},
-            lambda s3, j: s3.objects.update(
-                {attention.rank_keys(j.key, 0)[1]: b"{}"}
-            ),
+            lambda s3, j: s3.objects.update({_rank0_meta(j): b"{}"}),
             "capture_version",
         ),
-        ({}, lambda s3, j: set_meta(s3, j, 0, tp=4), "tp"),
-        (
-            {},
-            lambda s3, j: s3.objects.pop(attention.rank_keys(j.key, 0)[1]),
-            "meta",
-        ),
-        ({"ranks": [0, 2]}, None, "unexpected"),  # a key outside ranks 0..tp-1
+        ("mass", {"tp": 4}, None, "tp"),
+        ("mass", {}, lambda s3, j: s3.objects.pop(_rank0_meta(j)), "meta"),
+        # A key outside ranks 0..tp-1.
+        ("mass", {"ranks": [0, 2]}, None, "unexpected"),
     ],
 )
 def test_fill_refuses_a_stem_it_cannot_safely_complete(
-    stored, damage, needle
+    mode, stored, damage, needle
 ) -> None:
     s3 = FakeAws()
-    part, fresh = job("part", 6, 3), job("fresh", 4, 2)
+    part, fresh = job("part", 6, 3, mode), job("fresh", 4, 2, mode)
     store_capture(s3, part, **{"ranks": [0], **stored})
     if damage:
         damage(s3, part)
     box = CaptureBox(s3)
-    result = run(box, s3, [part, fresh], fill=True)
+    result = run(box, s3, [part, fresh], fill=True, mode=mode)
     assert list(box.sent) == ["fresh"]
-    assert "part" in result.failed and needle in result.failed["part"]
-    assert "fill" in result.failed["part"]
+    assert re.search(f"fill.*{needle}", result.failed["part"])
     assert not any(
         url["Key"].startswith("p/run/part.") for url in s3.sent("presign")
     )
@@ -694,18 +690,3 @@ def test_fill_completes_a_missing_meta_and_reads_a_meta_without_mode_as_mass():
         "part"
     ]
     assert json.loads(s3.objects[meta1])["npz_put"] == "existing"
-
-
-@pytest.mark.parametrize("stored_version", [3, 4])
-def test_fill_never_completes_a_version_3_summary_with_version_4_objects(
-    stored_version,
-) -> None:
-    s3, j = FakeAws(), job("s7", 6, 3, "summary")
-    store_capture(s3, j, ranks=[0], version=stored_version)
-    reason = attention.fill_refusal(
-        s3, "b", j, 2, "summary", list(attention.rank_keys(j.key, 0))
-    )
-    if stored_version == 4:
-        assert reason is None
-    else:
-        assert "capture_version" in reason and "this run writes 4" in reason
