@@ -283,15 +283,20 @@ def test_a_capture_serve_refuses_a_spec_that_would_corrupt_the_capture(
 
 
 @pytest.mark.parametrize("case", [*_UNFIT_SPECS, "missing-asset"])
-def test_a_refused_apply_leaves_the_payload_unchanged(monkeypatch, case):
-    """No ``--enforce-eager`` and a new GPU share: there are edits to leak."""
+@pytest.mark.parametrize("share", [None, 0.9])
+def test_a_refused_apply_leaves_the_payload_unchanged(monkeypatch, case, share):
+    """A new GPU share, then without ``--enforce-eager``, has edits to leak.
+
+    Without one, the args are the spec's own, as in a default capture serve.
+    """
     refusal = ValueError
     if case == "missing-asset":
         refusal = FileNotFoundError
         missing = raiser(refusal("plugin"))
         monkeypatch.setattr(payloads, "attention_capture_plugin_py", missing)
     removed, added, kwargs, _ = _UNFIT_SPECS.get(case, _unfit(""))
-    removed = {*removed, "--enforce-eager"}
+    if share is not None:
+        removed = {*removed, "--enforce-eager"}
     args = [a for a in EC2_DEPLOY_SPECS[MODEL]["vllm_args"] if a not in removed]
     payload = {
         "served_model_name": MODEL,
@@ -300,7 +305,7 @@ def test_a_refused_apply_leaves_the_payload_unchanged(monkeypatch, case):
     } | kwargs
     before = copy.deepcopy(payload)
     with pytest.raises(refusal):
-        ec2.CaptureSettings(gpu_memory_utilization=0.9).apply(
+        ec2.CaptureSettings(gpu_memory_utilization=share).apply(
             payload, context_overridden=bool(kwargs)
         )
     assert payload == before
