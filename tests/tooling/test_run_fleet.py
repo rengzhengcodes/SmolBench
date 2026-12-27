@@ -563,19 +563,29 @@ def test_reasoning_fraction(
     assert fleet.reasoning_fraction(store, lane) == expected
 
 
+# One row of `status.fleet_rows`.
+_ROW = {
+    "region": "us-east-2",
+    "instance_id": "i-ours",
+    "lane": "glm-4.7",
+    "instance_type": "p5e.48xlarge",
+    "availability_zone": "us-east-2b",
+    "state": "running",
+    "age_hours": 3.5,
+    "experiment_tag": "scaling-glm-4.7",
+}
+
+
 def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
     None
 ):
-    base = {
-        "InstanceType": "p5e.48xlarge",
-        "State": {"Name": "running"},
-        "Placement": {"AvailabilityZone": "us-east-2b"},
-        "LaunchTime": datetime.now(UTC) - timedelta(hours=2.0),
-    }
     boxes = [
         {
-            **base,
             "InstanceId": i,
+            "InstanceType": "p5e.48xlarge",
+            "State": {"Name": "running"},
+            "Placement": {"AvailabilityZone": "us-east-2b"},
+            "LaunchTime": datetime.now(UTC) - timedelta(hours=2.0),
             "Tags": [{"Key": "smolbench:experiment", "Value": tag}],
         }
         for i, tag in [
@@ -599,17 +609,8 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
     filters = {f["Name"]: sorted(f["Values"]) for f in sent["Filters"]}
     assert filters["tag:smolbench:experiment"] == ["scaling-*"]
     assert filters["instance-state-name"] == ["pending", "running"]
-    row = {
-        "lane": "glm-4.7",
-        "region": "us-east-2",
-        "instance_id": "i-abc",
-        "state": "running",
-        "instance_type": "p5e.48xlarge",
-        "availability_zone": "us-east-2b",
-        "age_hours": 3.5,
-    }
-    text = status.format_fleet_table([row])
-    assert "glm-4.7" in text and "i-abc" in text and "p5e.48xlarge" in text
+    text = status.format_fleet_table([_ROW])
+    assert "glm-4.7" in text and "i-ours" in text and "p5e.48xlarge" in text
     assert status.format_fleet_table([]).strip() != ""
 
 
@@ -1568,28 +1569,20 @@ def test_a_completed_induction_lane_shuts_down_its_box(
 
 
 def test_teardown_terminates_by_tag() -> None:
-    rows = [
-        {
-            "region": "us-east-2",
-            "instance_id": "i-ours",
-            "lane": "glm-4.7",
-            "experiment_tag": "scaling-glm-4.7",
-        },
-        {
-            "region": "us-east-1",
-            "instance_id": "i-theirs",
-            "lane": "x",
-            "experiment_tag": "induction-scaling-gemma-4-12b-s0of3",
-        },
-    ]
+    theirs = {
+        "region": "us-east-1",
+        "instance_id": "i-theirs",
+        "lane": "x",
+        "experiment_tag": "induction-scaling-gemma-4-12b-s0of3",
+    }
     clients = {
         r: FakeAws(replies={"terminate_instances": None})
         for r in ("us-east-1", "us-east-2")
     }
     terminated = teardown.terminate_fleet(
-        rows, client_factory=clients.__getitem__
+        [_ROW, theirs], client_factory=clients.__getitem__
     )
-    assert [r["instance_id"] for r in terminated] == ["i-ours"]
+    assert terminated == [_ROW]
     assert clients["us-east-2"].calls == [
         ("terminate_instances", {"InstanceIds": ["i-ours"]})
     ]
@@ -1634,18 +1627,8 @@ def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
 def test_status_and_teardown_scripts_act_through_provider_only_when_told_to(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    row = {
-        "region": "us-east-2",
-        "instance_id": "i-ours",
-        "lane": "glm-4.7",
-        "instance_type": "p5e.48xlarge",
-        "availability_zone": "us-east-2b",
-        "state": "running",
-        "age_hours": 3.5,
-        "experiment_tag": "scaling-glm-4.7",
-    }
     ec2_client = FakeAws(replies={"terminate_instances": None})
-    monkeypatch.setattr(status, "fleet_rows", lambda: [row])
+    monkeypatch.setattr(status, "fleet_rows", lambda: [_ROW])
     monkeypatch.setattr(status._aws, "ec2_client", lambda region: ec2_client)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
     configs = SCRIPTS / "fleet" / "configs"
