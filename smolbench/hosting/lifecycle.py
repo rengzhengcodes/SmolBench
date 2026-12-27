@@ -440,7 +440,7 @@ def _clear_state(instance_id: Optional[str] = None) -> None:
         instance_id: Instance being torn down; if given, only removes the file
             when it records this instance.
     """
-    try:
+    with contextlib.suppress(OSError):
         if instance_id is not None:
             current = _load_state()
             if (
@@ -455,8 +455,6 @@ def _clear_state(instance_id: Optional[str] = None) -> None:
                 )
                 return
         state_path().unlink()
-    except OSError:
-        pass
 
 
 def _require_state() -> dict[str, Any]:
@@ -2103,7 +2101,9 @@ def shutdown_instance(wait: bool = True) -> None:
     if state is not None:
         region, instance_id = state["region"], state["instance_id"]
         if state.get("s3_cache"):
-            try:  # warn when a cache upload would be cut short by the halt
+            # Only warns when the halt would cut a cache upload short; the
+            # termination below must go on.
+            with contextlib.suppress(Exception):
                 status = _probe_status(state, timeout=10)
                 if status.get("sync_started") and status.get("sync_rc") is None:
                     logging.warning(
@@ -2112,9 +2112,6 @@ def shutdown_instance(wait: bool = True) -> None:
                         "re-downloads whatever is missing (wait and re-run "
                         "this cell to let it finish)."
                     )
-            # The probe only feeds a warning; the termination below must go on.
-            except Exception:  # pylint: disable=broad-exception-caught
-                pass
         try:  # best-effort graceful halt; termination below is authoritative
             _agent(state, "POST", "/shutdown", timeout=10, connect_retries=0)
         # Logged: the authoritative termination below must go on.
