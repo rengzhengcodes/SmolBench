@@ -31,8 +31,8 @@ def fixture_seen(
 
 
 def test_hf_tokenizer_counts_without_special_tokens() -> None:
-    loaded = Mock()
-    loaded.encode.return_value.ids = (1, 2, 3)
+    loaded = Mock(spec=["encode"])
+    loaded.encode.return_value = Mock(spec=["ids"], ids=(1, 2, 3))
     assert tokenization.HFTokenizer("fake/repo", loaded).count("hello") == 3
     assert loaded.mock_calls == [call.encode("hello", add_special_tokens=False)]
 
@@ -41,8 +41,14 @@ def test_from_repo_disables_truncation_and_padding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A ``truncation`` stanza in tokenizer.json must not cap ``count``."""
-    hub, tokenizers = Mock(), Mock()
+    # A spec refuses any other name, as the real modules would.
+    hub = Mock(spec=["hf_hub_download"])
     hub.hf_hub_download.return_value = "t.json"
+    tokenizers = Mock(spec=["Tokenizer"])
+    tokenizers.Tokenizer = Mock(spec=["from_file"])
+    tokenizers.Tokenizer.from_file.return_value = Mock(
+        spec=["no_truncation", "no_padding"]
+    )
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
     monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
     assert (

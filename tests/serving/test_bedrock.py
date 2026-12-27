@@ -135,6 +135,7 @@ def test_a_bound_mantle_client_ignores_the_provider_overrides(
 
 def test_mantle_models_are_listed_on_the_named_path(monkeypatch):
     get = mock.Mock()
+    get.return_value = mock.Mock(spec=["raise_for_status", "json"])
     get.return_value.json.return_value = {"data": [{"id": "a"}, {"id": "b"}]}
     monkeypatch.setattr("smolbench.serving.client.requests.get", get)
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
