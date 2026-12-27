@@ -208,6 +208,10 @@ def test_the_ratios_follow_the_ladder_and_leave_out_other_models(mf, data):
         {m: models[MODEL] for m in shuffled}
     )
     assert list(ratios) == list(mf.horn_results.PAPER_NAME.values())
+    # Another model is read before it is left out, so a damaged one is refused.
+    damaged = mf.horn_results.ModelRows(1, False, {"lem": [], "pad": []})
+    with pytest.raises(KeyError, match="both"):
+        mf.horn_reasoning_figure.combined_ratios({"not-in-the-ladder": damaged})
 
 
 def test_the_figure_scripts_declare_their_runs(mf):

@@ -1123,6 +1123,18 @@ def rebuild_sequence(
     if single and spans[0][0] == spans[0][1]:
         spans = ()
         notes.append("no pad class (deduction)")
+    members: list[int] = []
+    if pad_query_spans is not None or spans:
+        members, n_straddle = _pad_tokens(
+            offsets, pieces, spans, query, located, q_start, tiled=single
+        )
+        notes.append(
+            f"pad span by construction: {len(members)} tokens class 1, "
+            f"{n_straddle} straddle an edge of the span"
+            if single
+            else f"pad ranges by construction: {len(members)} tokens class 1 "
+            f"in {len(spans)} ranges, {n_straddle} straddle an edge of a range"
+        )
     classes = attention.token_classes(
         prompt_ids,
         completion_ids,
@@ -1131,19 +1143,8 @@ def rebuild_sequence(
         pad_spans=None if spans is None else (),
         answer_start=answer_start,
     )
-    if pad_query_spans is not None or spans:
-        members, n_straddle = _pad_tokens(
-            offsets, pieces, spans, query, located, q_start, tiled=single
-        )
-        for index in members:
-            classes[index] = 1
-        notes.append(
-            f"pad span by construction: {len(members)} tokens class 1, "
-            f"{n_straddle} straddle an edge of the span"
-            if single
-            else f"pad ranges by construction: {len(members)} tokens class 1 "
-            f"in {len(spans)} ranges, {n_straddle} straddle an edge of a range"
-        )
+    for index in members:
+        classes[index] = 1
     return Rebuilt(
         prompt_ids=prompt_ids,
         completion_ids=completion_ids,

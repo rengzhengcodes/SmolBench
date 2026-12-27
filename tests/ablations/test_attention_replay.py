@@ -158,6 +158,18 @@ def test_rebuild_names_a_bad_single_pad_before_the_second_argument() -> None:
             )
 
 
+def test_rebuild_names_a_stripped_pad_before_a_token_count_mismatch() -> None:
+    tok = CharTokenizer()
+    short = Mock(spec=("encode",))
+    short.encode.side_effect = lambda text: SimpleNamespace(
+        ids=tok.encode_ids(text)[1:], offsets=tok.encode_offsets(text)
+    )
+    for pad, reason in (((0, 3), "whitespace that"), ((3, 5), "one piece")):
+        for kw in ({"pad_query_span": pad}, {"pad_query_spans": [pad]}):
+            with pytest.raises(ValueError, match=reason):
+                _rebuild(SPACED, tokenizer=short, **kw)
+
+
 def test_a_tokenizer_without_the_formats_delimiters_is_refused() -> None:
     tok = CharTokenizer(("<|turn>",))  # no <|channel>, <channel|> or <turn|>
     with pytest.raises(ar.ReasoningFormatError):

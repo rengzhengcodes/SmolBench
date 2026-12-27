@@ -66,12 +66,15 @@ def combined_ratios(
     seeds both arms have. Entries follow ladder order; a model outside it is
     left out.
     """
+    tokens = {
+        model: [seed_tokens(mr.arms[arm]) for arm in ("lem", "pad", "both")]
+        for model, mr in models.items()
+    }
     out = {}
-    for model in (m for m in hr.MODELS if m in models):
-        arms_of = models[model].arms
+    for model in (m for m in hr.MODELS if m in tokens):
         out[hr.PAPER_NAME[model]] = ratios = {}
         high, *others = INDUCTION[model]
-        lem, *arms = (seed_tokens(arms_of[a]) for a in ("lem", "pad", "both"))
+        lem, *arms = tokens[model]
         for arm, thousands, by_seed in zip(("pad", "both"), others, arms):
             # Sorted, because the order of the float sums sets their last bits.
             if seeds := sorted(lem.keys() & by_seed.keys()):
