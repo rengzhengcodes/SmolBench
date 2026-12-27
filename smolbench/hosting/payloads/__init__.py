@@ -19,17 +19,13 @@ its file on every call.
 """
 
 import gzip
-from pathlib import Path
-
-# __file__-anchored per repo convention: resolves identically under an editable
-# venv and a built wheel (assets ship via [tool.setuptools.package-data]).
-_HERE = Path(__file__).resolve().parent
+from importlib import resources
 
 
 def _asset(name: str) -> str:
     # Universal-newline read_text (never newline=""): a CRLF-corrupted checkout
     # still yields the LF bytes the heredocs and the 16 KB cap were sized for.
-    return (_HERE / name).read_text(encoding="utf-8")
+    return resources.files(__name__).joinpath(name).read_text(encoding="utf-8")
 
 
 # Control agent: the notebook's only way to drive the instance (no SSH, no SSM
