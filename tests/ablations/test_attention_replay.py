@@ -1694,56 +1694,45 @@ def test_audit_existing_audits_and_records_captures_that_were_never_audited(
     tmp_path, caplog
 ) -> None:
     s3, jobs = _stored(tmp_path)
+    ids = [job.job_id for job in jobs]
     # An old capture, audited as version 1.
     store_edited(s3, jobs[0], version=1, prompt_entropy=None)
     set_meta(s3, jobs[1], 0, n_tokens=999)
-    assert (
-        _mirror_and_read(s3, tmp_path / "before") == {}
-    )  # the state the function exists to repair
+    # The state the function exists to repair.
+    assert _mirror_and_read(s3, tmp_path / "before") == {}
     with caplog.at_level(logging.WARNING):
         report = audit_existing(tmp_path, s3)
-    assert report.verified == [jobs[0].job_id, jobs[2].job_id]
-    assert (
-        list(report.audit_failures) == [jobs[1].job_id]
-        and "n_tokens" in report.audit_failures[jobs[1].job_id]
-    )
+    assert report.verified == [ids[0], ids[2]]
+    assert list(report.audit_failures) == [ids[1]]
+    assert "n_tokens" in report.audit_failures[ids[1]]
     assert report.instance_type is None and report.manifest_error is None
-    assert (
-        not report.partial
-        and not report.skipped_existing
-        and report.not_captured == 0
-    )
+    assert not report.partial and not report.skipped_existing
+    assert report.not_captured == 0
     # One manifest per run folder, marked post hoc, with the captures' own tp
     # and mode.
-    assert sorted(report.manifests) == sorted(
-        k for k in s3.objects if "manifest--" in k
-    )
-    manifests = [json.loads(s3.objects[key]) for key in report.manifests]
-    assert [
-        (
-            m["post_hoc_audit"],
-            m["tp"],
-            m["mode"],
-            m["model"],
-            m["instance_type"],
-        )
-        for m in manifests
-    ] == [(True, 2, "mass", GEMMA, None)] * 2
-    entries = {e["job_id"]: e for m in manifests for e in m["jobs"]}
-    assert [entries[j.job_id]["mark_index"] for j in jobs] == [0, 1, 0]
-    statuses = [entries[j.job_id]["status"] for j in jobs]
-    assert statuses[0] == statuses[2] == "verified" and statuses[1].startswith(
-        "audit_failed: rank 0: meta n_tokens"
-    )
+    stored = [key for key in s3.objects if "manifest--" in key]
+    assert sorted(report.manifests) == sorted(stored) and len(stored) == 2
+    expected = {
+        "post_hoc_audit": True,
+        "tp": 2,
+        "mode": "mass",
+        "model": GEMMA,
+        "instance_type": None,
+    }
+    for key in stored:
+        manifest = json.loads(s3.objects[key])
+        assert {name: manifest[name] for name in expected} == expected
+    entries = {entry["job_id"]: entry for entry in _entries(s3, report)}
+    assert [entries[i]["mark_index"] for i in ids] == [0, 1, 0]
+    good, bad, also_good = (entries[i]["status"] for i in ids)
+    assert good == also_good == "verified"
+    assert bad.startswith("audit_failed: rank 0: meta n_tokens")
     # The plan guessed tp=8; the capture's own meta says 2, and the log says the
     # meta won.
     assert "capture meta says tp=2" in caplog.text
     after = _mirror_and_read(s3, tmp_path / "after")
-    assert (
-        after["intens"]["jobs"] == 1
-        and after["intens"]["skipped_unverified"] == 1
-    )
-    assert after["noise_intens"]["jobs"] == 1
+    assert after["intens"]["jobs"] == after["noise_intens"]["jobs"] == 1
+    assert after["intens"]["skipped_unverified"] == 1
 
 
 @pytest.mark.usefixtures("no_ec2")
@@ -1752,53 +1741,38 @@ def test_audit_existing_skips_only_jobs_with_an_audit_outcome(tmp_path) -> None:
     folders = [job.key.rsplit("/", 1)[0] + "/" for job in jobs]
     # A later replay listed job 1 as stored without auditing it, so it still
     # needs an audit.
-    for folder, entries in (
-        (folders[0], {jobs[0]: "verified", jobs[1]: "skipped_existing"}),
-        (folders[2], {jobs[2]: "audit_failed: rank 0: an old verdict"}),
+    for folder, statuses in (
+        (folders[0], {0: "verified", 1: "skipped_existing"}),
+        (folders[2], {2: "audit_failed: rank 0: an old verdict"}),
     ):
-        s3.objects[folder + "manifest--earlier.json"] = json.dumps(
-            {
-                "jobs": [
-                    {"job_id": job.job_id, "status": status}
-                    for job, status in entries.items()
-                ]
-            }
-        ).encode()
+        entries = [
+            {"job_id": jobs[i].job_id, "status": status}
+            for i, status in statuses.items()
+        ]
+        manifest = json.dumps({"jobs": entries}).encode()
+        s3.objects[folder + "manifest--earlier.json"] = manifest
     report = audit_existing(tmp_path, s3)
-    assert sorted(report.skipped_existing) == sorted(
-        [jobs[0].job_id, jobs[2].job_id]
-    )
+    skipped = sorted([jobs[0].job_id, jobs[2].job_id])
+    assert sorted(report.skipped_existing) == skipped
     assert report.verified == [jobs[1].job_id]
     # Only the intens run had something to audit, so only it gets a new
     # manifest.
-    assert len(report.manifests) == 1 and report.manifests[0].startswith(
-        folders[0]
-    )
+    (written,) = report.manifests
+    assert written.startswith(folders[0])
 
 
 @pytest.mark.usefixtures("no_ec2")
 def test_audit_existing_finds_manifests_under_a_prefix_with_glob_characters(
     tmp_path,
 ) -> None:
-    s3, prefix = FakeAws(), "run[1]/a*b"
-    s3.bucket = "bucket"
-    write_results(tmp_path)
-    jobs = [item.job for item in build_jobs(tmp_path, prefix)[0]]
-    for job in jobs:
-        store_capture(s3, job)
-
-    def run():
-        return ar.audit_existing(
-            GEMMA,
-            tmp_path,
-            f"s3://bucket/{prefix}",
-            s3_client_factory=lambda: s3,
-            **stubs(),
-        )
-
+    prefix = "run[1]/a*b"
+    s3, jobs = _stored(tmp_path, prefix=prefix)
+    s3.bucket, uri = "bucket", f"s3://bucket/{prefix}"
+    kw = {"s3_client_factory": lambda: s3, **stubs()}
+    first = ar.audit_existing(GEMMA, tmp_path, uri, **kw)
+    again = ar.audit_existing(GEMMA, tmp_path, uri, **kw)
     ids = sorted(job.job_id for job in jobs)
-    assert ids and sorted(run().verified) == ids
-    again = run()
+    assert ids and sorted(first.verified) == ids
     assert sorted(again.skipped_existing) == ids and not again.verified
 
 
@@ -1806,37 +1780,27 @@ def test_audit_existing_finds_manifests_under_a_prefix_with_glob_characters(
 def test_audit_existing_keeps_finished_folders_and_touches_only_chosen_seeds(
     tmp_path, monkeypatch
 ) -> None:
-    _two_seeds(tmp_path)
-    s3, jobs = FakeAws(), [p.job for p in build_jobs(tmp_path)[0]]
-    for job in jobs:
-        store_capture(s3, job)
-    second_folder_explodes = Mock(
-        wraps=ar.audit_captures,
-        side_effect=chain([DEFAULT, RuntimeError("boom")], repeat(DEFAULT)),
-    )
+    s3, jobs = _stored(tmp_path, _two_seeds)
+    outcomes = chain([DEFAULT, RuntimeError("boom")], repeat(DEFAULT))
+    second_explodes = Mock(wraps=ar.audit_captures, side_effect=outcomes)
     with monkeypatch.context() as patch:
-        patch.setattr(ar, "audit_captures", second_folder_explodes)
+        patch.setattr(ar, "audit_captures", second_explodes)
         with pytest.raises(RuntimeError, match="boom"):
             audit_existing(tmp_path, s3, seeds=[1])
     (done,) = s3.puts
     finished = [e["job_id"] for e in json.loads(s3.objects[done])["jobs"]]
-    seed1 = [job.job_id for job in jobs if job.job_id.startswith("s1.")]
+    ids = sorted(job.job_id for job in jobs)
+    seed0, seed1 = ([i for i in ids if i.startswith(s)] for s in ("s0.", "s1."))
     # The rerun resumes: the finished folder is skipped, the other one is
     # audited.
     resumed = audit_existing(tmp_path, s3, seeds=[1])
-    assert (
-        finished
-        and sorted(finished + resumed.verified) == sorted(seed1)
-        and resumed.plan.jobs == 3
-    )
-    assert sorted(resumed.skipped_existing) == sorted(finished) and all(
-        "seed=1/" in key for key in s3.puts
-    )
+    assert finished and sorted(finished + resumed.verified) == seed1
+    assert resumed.plan.jobs == 3
+    assert sorted(resumed.skipped_existing) == sorted(finished)
+    assert all("seed=1/" in key for key in s3.puts)
     rest = audit_existing(tmp_path, s3)
-    assert len(rest.verified) == 3 and all(
-        j.startswith("s0.") for j in rest.verified
-    )
-    assert sorted(rest.skipped_existing) == sorted(seed1)
+    assert len(rest.verified) == 3 and sorted(rest.verified) == seed0
+    assert sorted(rest.skipped_existing) == seed1
 
 
 @pytest.mark.usefixtures("no_ec2")
@@ -1844,32 +1808,22 @@ def test_audit_existing_keeps_report_without_manifest_and_never_audits_twice(
     tmp_path, monkeypatch
 ) -> None:
     s3, jobs = _stored(tmp_path)
-    with (
-        monkeypatch.context() as patch
-    ):  # an audit writes nothing but manifests
-        patch.setattr(
-            s3, "put_object", raiser(RuntimeError("manifest PUT denied"))
-        )
+    ids = [job.job_id for job in jobs]
+    denied = raiser(RuntimeError("manifest PUT denied"))
+    with monkeypatch.context() as patch:
+        # An audit writes nothing but manifests.
+        patch.setattr(s3, "put_object", denied)
         report = audit_existing(tmp_path, s3)
-    assert (
-        report.manifest_error and "manifest PUT denied" in report.manifest_error
-    )
-    assert report.manifests == [] and report.verified == [
-        jobs[0].job_id,
-        jobs[1].job_id,
-    ]
+    assert "manifest PUT denied" in report.manifest_error
+    assert report.manifests == [] and report.verified == ids[:2]
     assert not any("manifest--" in k for k in s3.objects)
     audit_existing(tmp_path, s3)
     puts = list(s3.puts)
     again = audit_existing(tmp_path, s3)
-    assert (
-        not again.verified and not again.audit_failures and not again.manifests
-    )
-    assert sorted(again.skipped_existing) == sorted(j.job_id for j in jobs)
-    assert (
-        all(keys for keys in again.skipped_existing.values())
-        and s3.puts == puts
-    )
+    assert not again.verified and not again.audit_failures
+    assert not again.manifests and s3.puts == puts
+    assert sorted(again.skipped_existing) == sorted(ids)
+    assert all(again.skipped_existing.values())
 
 
 @pytest.mark.usefixtures("no_ec2")
@@ -1877,24 +1831,19 @@ def test_audit_existing_refuses_bad_arguments_and_an_unreadable_manifest(
     tmp_path,
 ) -> None:
     s3, jobs = _stored(tmp_path)
-    for kw, word in (
-        ({"arrays": "every"}, "arrays"),
-        ({"workers": 0}, "workers"),
+    for kw, error, word in (
+        ({"arrays": "every"}, ValueError, "arrays"),
+        ({"workers": 0}, ValueError, "workers"),
+        # A stored capture is audited in its own mode.
+        ({"mode": "mass"}, TypeError, "keyword argument"),
+        ({"seed": [0]}, TypeError, "keyword argument"),
     ):
-        with pytest.raises(ValueError, match=word):
+        with pytest.raises(error, match=word):
             audit_existing(tmp_path, s3, **kw)
-    for unknown in (
-        {"mode": "mass"},
-        {"seed": [0]},
-    ):  # a stored capture is audited in its own mode
-        with pytest.raises(TypeError, match="keyword argument"):
-            audit_existing(tmp_path, s3, **unknown)
-    assert (
-        audit_existing(tmp_path, s3, seeds=[]).plan.jobs == 0 and not s3.calls
-    )
-    s3.objects[jobs[2].key.rsplit("/", 1)[0] + "/manifest--broken.json"] = (
-        b"not json"
-    )
+    assert audit_existing(tmp_path, s3, seeds=[]).plan.jobs == 0
+    assert not s3.calls
+    folder = jobs[2].key.rsplit("/", 1)[0]
+    s3.objects[f"{folder}/manifest--broken.json"] = b"not json"
     with pytest.raises(ValueError, match="unreadable manifest"):
         audit_existing(tmp_path, s3)
     assert not s3.puts, "nothing was written before the refusal"
@@ -1913,13 +1862,8 @@ def test_audit_existing_reports_a_job_with_missing_rank_objects_as_partial(
     assert report.partial == [jobs[0].job_id] and report.not_captured == 1
     assert report.verified == [jobs[1].job_id]
     assert all(key in caplog.text for key in gone)
-    recorded = {
-        e["job_id"]
-        for k in report.manifests
-        for e in json.loads(s3.objects[k])["jobs"]
-    }
-    assert recorded == {
-        jobs[1].job_id
-    }, "a partial or absent job must not appear in a manifest"
+    # A partial or absent job must not appear in a manifest.
+    recorded = {entry["job_id"] for entry in _entries(s3, report)}
+    assert recorded == {jobs[1].job_id}
     # The partial job is audited by nobody, so it is still not readable.
     assert _mirror_and_read(s3, tmp_path / "mirror")["intens"]["jobs"] == 1
