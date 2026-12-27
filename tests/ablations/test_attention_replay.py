@@ -437,10 +437,8 @@ def test_replay_refuses_before_any_client_and_the_gates_say_what_would_launch(
 
 def test_find_runs_reads_only_the_models_own_folder(tmp_path: Path) -> None:
     path = write_run(tmp_path, "intens", ["ab"])
-    padded = path.parent.with_name(
-        "seed=07"
-    )  # the path on disk is kept, not rebuilt from the number
-    path.parent.rename(padded)
+    # The path on disk is kept, not rebuilt from the number.
+    path.parent.rename(path.parent.with_name("seed=07"))
     write_run(tmp_path, "intens", ["ab"], seed=3)
     superseded = write_run(tmp_path, "extens", ["ab"], seed=3)
     superseded.with_suffix(".superseded").touch()
@@ -448,45 +446,26 @@ def test_find_runs_reads_only_the_models_own_folder(tmp_path: Path) -> None:
     # "extens" run.
     for name in ("intens--a--0.yaml", "extens--.yaml"):
         (superseded.parent / name).touch()
-    other = (
-        tmp_path / "induction" / NEMO
-    )  # a malformed tree of another model is not this one's problem
+    # A malformed tree of another model is not this one's problem.
+    other = tmp_path / "induction" / NEMO
     (other / "seed=x").mkdir(parents=True)
     (other / "seed=x" / path.name).touch()
     (other / "seed=1").touch()
     runs = ar.find_runs(tmp_path, GEMMA)
-    assert [(run.seed, run.arm, run.path.parent.name) for run in runs] == [
-        (3, "intens", "seed=3"),
-        (7, "intens", "seed=07"),
-    ]
-    assert (
-        all(run.path.is_file() for run in runs)
-        and ar.find_runs(tmp_path, DSV31) == []
-    )
-    with pytest.raises(
-        ValueError, match="seed=x: seed directory name must be seed=<int>"
-    ):
+    folders = [(run.seed, run.arm, run.path.parent.name) for run in runs]
+    assert folders == [(3, "intens", "seed=3"), (7, "intens", "seed=07")]
+    assert all(run.path.is_file() for run in runs)
+    assert ar.find_runs(tmp_path, DSV31) == []
+    malformed = "seed=x: seed directory name must be seed=<int>"
+    with pytest.raises(ValueError, match=malformed):
         ar.find_runs(tmp_path, NEMO)
 
 
-@pytest.mark.parametrize(
-    "text, bad",
-    [
-        ("a â\u0086\u0092 b", True),
-        ("á»«", True),
-        ("x Ã© y", True),
-        ("a ∧ b → c", False),
-        ("ừ", False),
-        ("plain ascii", False),
-        ("", False),
-        (None, False),
-        ("café", False),
-    ],
-)
-def test_looks_misdecoded_flags_utf8_read_as_latin1_and_passes_clean_text(
-    text, bad
-) -> None:
-    assert ar.looks_misdecoded(text) is bad
+def test_looks_misdecoded_flags_utf8_read_as_latin1_and_passes_clean_text():
+    for text in ("a â\u0086\u0092 b", "á»«", "x Ã© y"):
+        assert ar.looks_misdecoded(text) is True, text
+    for text in ("a ∧ b → c", "ừ", "plain ascii", "", None, "café"):
+        assert ar.looks_misdecoded(text) is False, text
 
 
 def test_a_misdecoded_mark_is_reported_and_not_planned(tmp_path: Path) -> None:
@@ -494,17 +473,17 @@ def test_a_misdecoded_mark_is_reported_and_not_planned(tmp_path: Path) -> None:
 
     The run's other marks still plan.
     """
+    arrow = "â\u0086\u0092"  # "→" read as latin-1
     rows = [
         ("ab", "r", "1"),
-        ("ab", "r", "â\u0086\u0092"),  # q1: "→" read as latin-1
+        ("ab", "r", arrow),
         ("a → b", "r", "1"),
         ("ab", "x Ã©", "1"),
         ("a á»« b", "r", "1"),
     ]
     path = write_run(tmp_path, "intens", rows, model=DSV31)
-    assert (
-        marks_from_yaml(path.read_text()).marks[1].response == "â\u0086\u0092"
-    )  # stored as-is
+    # Stored as it is.
+    assert marks_from_yaml(path.read_text()).marks[1].response == arrow
     jobs, errors = build_jobs(tmp_path, model=DSV31)
     assert [j.mark_index for j in jobs] == [0, 2]
     assert len(errors) == 3, errors
@@ -1672,13 +1651,11 @@ def test_a_prompt_entropy_failure_names_the_rule_the_side_and_the_cell(
 
 
 def _ci_stats(values, seeds):
+    label = "/m/deduction/horn/x/m64/lem/s{}.rep{}"
     return {
         "prompt_entropy_per_job": list(values),
         "prompt_entropy_global_per_job": list(values),
-        "job_labels": [
-            f"/m/deduction/horn/x/m64/lem/s{s}.rep{i}"
-            for i, s in enumerate(seeds)
-        ],
+        "job_labels": [label.format(s, i) for i, s in enumerate(seeds)],
     }
 
 
@@ -1693,80 +1670,62 @@ def test_entropy_ci_resamples_seeds_not_responses() -> None:
 
 
 def test_entropy_ci_is_reproducible_weights_responses_refuses_bad_arguments():
-    stats = _ci_stats([1.0, 1.0, 1.0, 4.0, float("nan")], [1, 1, 1, 2, 3])
-    first, again = ar.entropy_ci(stats, n_boot=500), ar.entropy_ci(
-        stats, n_boot=500
-    )
+    stats = _ci_stats([1.0, 1.0, 1.0, 4.0, math.nan], [1, 1, 1, 2, 3])
+    first, again = (ar.entropy_ci(stats, n_boot=500) for _ in range(2))
     assert first == again
     mean, lower, upper, n, n_seeds = first
     # The mean over the four defined responses, not over the two seed means
     # (2.5).
     assert mean == pytest.approx(1.75) and (n, n_seeds) == (4, 2)
     assert 1.0 <= lower <= mean <= upper <= 4.0
-    assert all(
-        math.isnan(v) for v in ar.entropy_ci(_ci_stats([float("nan")], [1]))[:3]
-    )
-    assert (
-        ar.job_seed(f"/m/induction/{GEMMA}/seed=12/extens--{STAMP_A}/q3") == 12
-    )
+    undefined = ar.entropy_ci(_ci_stats([math.nan], [1]))
+    assert all(math.isnan(v) for v in undefined[:3])
+    same = _ci_stats([2.5] * 6, [1, 1, 2, 2, 3, 3])
+    interval = ar.entropy_ci(same, layers="global", n_boot=200)[:3]
+    assert interval == (2.5, 2.5, 2.5)
+    for name, bad in (
+        ("stat", "mass"),
+        ("layers", "window"),
+        ("n_boot", 0),
+        ("level", 1.0),
+    ):
+        with pytest.raises(ValueError):
+            ar.entropy_ci(same, **{name: bad})
+
+
+def test_job_seed_reads_the_label_of_either_study() -> None:
+    induction = f"/m/induction/{GEMMA}/seed=12/extens--{STAMP_A}/q3"
+    assert ar.job_seed(induction) == 12
     assert ar.job_seed(f"/m/deduction/horn/{GEMMA}/m64/tjunk/s187.rep2") == 187
     with pytest.raises(ValueError, match="no seed"):
         ar.job_seed("/m/somewhere/q3")
-    identical = _ci_stats([2.5] * 6, [1, 1, 2, 2, 3, 3])
-    assert ar.entropy_ci(identical, layers="global", n_boot=200)[:3] == (
-        2.5,
-        2.5,
-        2.5,
-    )
-    for bad in (
-        {"stat": "mass"},
-        {"layers": "window"},
-        {"n_boot": 0},
-        {"level": 1.0},
-    ):
-        with pytest.raises(ValueError):
-            ar.entropy_ci(identical, **bad)
 
 
-def test_write_manifest_maps_s3_precondition_failed_to_file_exists(
-    monkeypatch,
-) -> None:
-    """The key appeared between the listing and the put: S3 answers 412."""
-    s3 = FakeAws({"p/run/manifest--fixed.json": b"{}"})
+def test_write_manifest_never_replaces_a_key(monkeypatch) -> None:
     monkeypatch.setattr(ar, "format_run_ts", lambda _now: "fixed")
-    monkeypatch.setattr(
-        s3, "list_objects_v2", lambda **_: {"Contents": []}
-    )  # blind to the racing writer
+    # The listing shows the key: refused before any put. Then it does not (a
+    # racing writer): S3 answers 412.
+    s3 = FakeAws({"p/run/manifest--fixed.json": b"{}"})
     with pytest.raises(FileExistsError):
         ar.write_manifest(s3, "b", "p/run/", {"jobs": []})
-    listed = FakeAws(dict(s3.objects))
-    with pytest.raises(
-        FileExistsError
-    ):  # the listing shows the key: refused before any put
-        ar.write_manifest(listed, "b", "p/run/", {"jobs": []})
-    assert not listed.puts
-    fresh = FakeAws()
-    assert (
-        ar.write_manifest(fresh, "b", "p/other/", {"jobs": []})
-        == "p/other/manifest--fixed.json"
-    )
-    assert fresh.sent("put_object")[0]["IfNoneMatch"] == "*"
-    denied = FakeAws()
-    monkeypatch.setattr(
-        denied, "put_object", raiser(client_error("AccessDenied", "PutObject"))
-    )
-    with pytest.raises(
-        ClientError
-    ):  # any other S3 error still surfaces unchanged
-        ar.write_manifest(denied, "b", "p/run/", {"jobs": []})
+    monkeypatch.setattr(s3, "list_objects_v2", lambda **_: {"Contents": []})
+    with pytest.raises(FileExistsError):
+        ar.write_manifest(s3, "b", "p/run/", {"jobs": []})
+    assert not s3.puts
+    key = ar.write_manifest(s3, "b", "p/other/", {"jobs": []})
+    assert key == "p/other/manifest--fixed.json"
+    assert s3.sent("put_object")[0]["IfNoneMatch"] == "*"
+    # Any other S3 error still surfaces unchanged.
+    denied = client_error("AccessDenied", "PutObject")
+    monkeypatch.setattr(s3, "put_object", raiser(denied))
+    with pytest.raises(ClientError):
+        ar.write_manifest(s3, "b", "p/new/", {"jobs": []})
 
 
 def test_write_manifest_refuses_a_value_json_cannot_encode() -> None:
-    s3 = FakeAws()
+    s3, jobs = FakeAws(), [{"gate_max_rel": np.float32(0.01)}]
     with pytest.raises(TypeError, match="float32 is not JSON serializable"):
-        ar.write_manifest(
-            s3, "b", "p/run/", {"jobs": [{"gate_max_rel": np.float32(0.01)}]}
-        )
+        ar.write_manifest(s3, "b", "p/run/", {"jobs": jobs})
     assert not s3.puts
 
 
