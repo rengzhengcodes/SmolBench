@@ -293,9 +293,9 @@ def test_a_uri_with_two_trailing_slashes_is_malformed() -> None:
         parse_s3_uri(f"s3://{BUCKET}/team//")
 
 
+@pytest.mark.usefixtures("s3_env")
 def test_sync_down_translates_and_guards(
     monkeypatch: pytest.MonkeyPatch,
-    s3_env: None,
     fake_repo: Path,
     fake_s3: FakeAws,
     tmp_path: Path,
@@ -304,7 +304,6 @@ def test_sync_down_translates_and_guards(
 
     The run goes into ``{prefix}{tag}_{info}/rep_{seed}.yaml``.
     """
-    del s3_env  # Unused: the fixture points the results store at S3.
     results = fake_repo / "notebooks/periodic/results"
     body, rerun = marks_to_yaml(RIGHT).encode(), marks_to_yaml(WRONG).encode()
     fake_s3.objects[log_key("gpt-oss-120b", 1776, "extens")] = body
@@ -384,8 +383,8 @@ def test_the_committed_sync_run_names_real_models_and_the_study_folder() -> (
     )
 
 
+@pytest.mark.usefixtures("s3_env")
 def test_harness_runs_summarizes_and_syncs_down(
-    s3_env: None,
     fake_repo: Path,
     fake_s3: FakeAws,
     monkeypatch: pytest.MonkeyPatch,
@@ -395,7 +394,6 @@ def test_harness_runs_summarizes_and_syncs_down(
 
     sync_down lands it.
     """
-    del s3_env  # Unused: the fixture points the results store at S3.
     evaluated: list[tuple[int, int]] = []
 
     def evaluate(quiz: Any, model: str, seed: int, **_kwargs: Any) -> Marks:
@@ -536,8 +534,8 @@ def test_a_marker_retires_one_run_for_every_reader(
     assert len(fake_s3.objects) == len(logged) + 4
 
 
+@pytest.mark.usefixtures("s3_env")
 def test_all_four_readers_resolve_one_tree_alike(
-    s3_env: None,
     fake_repo: Path,
     fake_s3: FakeAws,
     tmp_path: Path,
@@ -548,7 +546,6 @@ def test_all_four_readers_resolve_one_tree_alike(
     The store's ``exists`` shares it too; ``select_runs`` is
     ``repro.select_runs``.
     """
-    del s3_env  # Unused: the fixture points the results store at S3.
     arms = ("intens", "intens--v2", "extens")
     expected = {
         (
