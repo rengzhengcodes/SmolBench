@@ -184,15 +184,13 @@ def _induce(harness):
 def test_induction_writes_released_layout_sends_only_missing_arms_and_resumes(
     mantle, rs, tmp_path, monkeypatch
 ):
-    answered = mantle.default_response
-    # The paper arms first, with what Bedrock sometimes returns: the bare answer
-    # as reasoning and no content.
+    # What Bedrock sometimes returns: the bare answer as reasoning and no
+    # content. The S3 test below has the usual answers.
     mantle.default_response = _final("", reasoning="280")
     with monkeypatch.context() as m:
         m.setattr(bt, "INDUCTION_ARMS", bt.INDUCTION_PAPER_ARMS)
         _induce(_harness(tmp_path))
     assert len(mantle.requests) == 27, "three arms x 9 questions"
-    mantle.default_response = answered
     harness = _harness(tmp_path)
     for _ in range(2):  # the second run bills nothing
         _induce(harness)
@@ -213,10 +211,9 @@ def test_induction_writes_released_layout_sends_only_missing_arms_and_resumes(
     assert data["server_config"]["extra_args"] == extra_args
     report = bt.induction_reasoning_report(tmp_path)
     assert set(report) == _cells(bt.INDUCTION_ARMS)
-    for (_, arm), v in report.items():
-        assert v["marks"] == 9 and v["unreasoned"] == 0
-        blank = 0 if arm == "related_intens" else 9
-        assert v["empty_response"] == v["null_score"] == blank
+    for row in report.values():
+        assert row["marks"] == 9 and row["unreasoned"] == 0
+        assert row["empty_response"] == row["null_score"] == 9
 
 
 def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
@@ -269,8 +266,8 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     assert _loaded(mirror) == _cells(bt.INDUCTION_ARMS)
     counts = bt.induction_reasoning_report(mirror)
     for row in counts.values():  # every arm was answered here
-        assert row["marks"] == 9
-        assert row["unreasoned"] == row["empty_response"] == 0
+        assert row["marks"] == 9 and row["unreasoned"] == 0
+        assert row["empty_response"] == row["null_score"] == 0
     text = induction_repro.report(mirror / "induction")
     first_words = {
         word for line in text.splitlines() for word in line.split()[:1]
