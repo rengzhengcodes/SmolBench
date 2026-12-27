@@ -101,10 +101,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Annotated, Any, Optional, Union
 
 import joblib
 import numpy as np
+import pydantic
 
 from smolbench.deduction.horn import render as horn_render
 from smolbench.deduction.horn.theory import Theory
@@ -1908,6 +1909,15 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     return built
 
 
+#: Checks the ``job_ids`` allow-list. An empty one is refused instead of meaning
+#: "nothing", so fill mode can never take it for "no filter" and re-send
+#: everything. A string or bytes object is refused too.
+_JOB_IDS = pydantic.TypeAdapter(
+    Annotated[frozenset[pydantic.StrictStr], pydantic.Field(min_length=1)],
+    config=pydantic.ConfigDict(title="job_ids"),
+)
+
+
 @dataclass(frozen=True)
 class ReplaySelection:
     """Which stored transcripts one call replays, and how their jobs are built.
@@ -2020,7 +2030,13 @@ class ReplaySelection:
             name: _int_set(getattr(self, name), name)
             for name in ("reps", "seeds")
         }
-        clean["job_ids"] = _job_id_set(self.job_ids)
+        if self.job_ids is not None:
+            # A generator or a dict view is refused; the adapter would take it.
+            if not isinstance(self.job_ids, (Sequence, set, frozenset)):
+                raise ValueError(
+                    f"job_ids must be a sequence or a set, got {self.job_ids!r}"
+                )
+            clean["job_ids"] = _JOB_IDS.validate_python(self.job_ids)
         for name, value in clean.items():
             object.__setattr__(self, name, value)
 
@@ -2808,45 +2824,6 @@ def _estimate_bytes(
         total,
         f"{formula}; layers={layers}, heads={heads}, tp={tp}; config: {source}",
     )
-
-
-def _job_id_set(job_ids: Optional[Sequence[str]]) -> Optional[frozenset[str]]:
-    """Validate the ``job_ids`` allow-list and return it as a frozen set.
-
-    ``None`` means no filter. An empty allow-list is refused instead of meaning
-    "nothing" so fill mode can never treat an empty list as "no filter" and
-    re-send everything.
-
-    Args:
-        job_ids: ``None`` for no filter, or a non-string sequence/set/frozenset
-            of job ids.
-
-    Returns:
-        ``None`` for no filter, else the ids with duplicates collapsed.
-
-    Raises:
-        ValueError: When `job_ids` is a ``str`` or ``bytes``, not a
-            sequence/set/frozenset, empty, or contains a non-string.
-    """
-    if job_ids is None:
-        return None
-    if isinstance(job_ids, (str, bytes)) or not isinstance(
-        job_ids, (Sequence, set, frozenset)
-    ):
-        raise ValueError(
-            "job_ids must be a sequence of job id strings or None, "
-            f"got {job_ids!r}"
-        )
-    ids = list(job_ids)
-    if not ids:
-        raise ValueError(
-            "job_ids is empty: an allow-list that selects nothing is a mistake "
-            "(pass None for no filter)"
-        )
-    bad = [item for item in ids if not isinstance(item, str)]
-    if bad:
-        raise ValueError(f"job_ids must hold strings only, got {bad[0]!r}")
-    return frozenset(ids)
 
 
 def serve_settings(
