@@ -1622,9 +1622,22 @@ DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S: int = 3600
 MIN_CAPTURE_EXECUTE_TIMEOUT_S: int = 300
 
 
-#: A finite number in (0, 1). ``InstanceOf`` keeps the object as given; the
-#: bounds also refuse a bool, NaN and infinity.
-_Share = Annotated[InstanceOf[numbers.Real], Field(gt=0, lt=1)]
+#: A finite number in (0, 1); the bounds also refuse a bool, NaN and infinity.
+_SHARE_RULE = TypeAdapter(
+    Optional[Annotated[InstanceOf[numbers.Real], Field(gt=0, lt=1)]]
+)
+#: What each ``CaptureSettings`` field accepts, in the order of the checks.
+#: ``InstanceOf`` converts nothing. Built once: a build takes about 0.5 ms.
+_CAPTURE_RULES: dict[str, TypeAdapter[Any]] = {
+    "execute_model_timeout_s": TypeAdapter(
+        Optional[
+            Annotated[InstanceOf[int], Field(ge=MIN_CAPTURE_EXECUTE_TIMEOUT_S)]
+        ]
+    ),
+    "fill": TypeAdapter(InstanceOf[bool]),
+    "gate_tol": _SHARE_RULE,
+    "gpu_memory_utilization": _SHARE_RULE,
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1641,26 +1654,24 @@ class CaptureSettings:
     #: ``VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS``, the seconds vLLM allows one model
     #: step: an int >= ``MIN_CAPTURE_EXECUTE_TIMEOUT_S``. None means
     #: ``DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S``.
-    execute_model_timeout_s: Optional[
-        Annotated[InstanceOf[int], Field(ge=MIN_CAPTURE_EXECUTE_TIMEOUT_S)]
-    ] = None
+    execute_model_timeout_s: Optional[int] = None
     #: ``SMOLBENCH_ATTN_GATE_TOL``, in (0, 1). None leaves the plugin's own
     #: default.
-    gate_tol: Optional[_Share] = None
+    gate_tol: Optional[float] = None
     #: ``SMOLBENCH_ATTN_FILL=1``: the plugin completes partially stored
     #: captures.
-    fill: InstanceOf[bool] = False
+    fill: bool = False
     #: Replaces the spec's ``--gpu-memory-utilization``, in (0, 1).
-    gpu_memory_utilization: Optional[_Share] = None
+    gpu_memory_utilization: Optional[float] = None
 
     def __post_init__(self) -> None:
-        for field in dataclasses.fields(self):
-            value = getattr(self, field.name)
+        for name, rule in _CAPTURE_RULES.items():
+            value = getattr(self, name)
             try:
-                TypeAdapter(field.type).validate_python(value)
+                rule.validate_python(value)
             except ValidationError as err:
                 raise ValueError(
-                    f"{field.name} must be valid, got {value!r}: "
+                    f"{name} must be valid, got {value!r}: "
                     f"{err.errors()[0]["msg"]}"
                 ) from None
 
