@@ -13,6 +13,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+import requests
 from botocore.exceptions import ClientError, WaiterError
 
 from smolbench.hosting.payloads import pack_user_data
@@ -605,6 +606,41 @@ def test_a_wait_that_runs_out_says_what_it_waited_for(
         monkeypatch.setattr(ec2, "_probe_status", raiser(RuntimeError("down")))
     with pytest.raises(TimeoutError, match=words):
         wait(*args)
+
+
+@pytest.mark.parametrize(
+    "error,retries,failures,sleeps",
+    [
+        (requests.exceptions.ConnectionError, 4, 2, [15, 15]),  # then answers
+        (requests.exceptions.ConnectionError, 2, 9, [15, 15]),  # runs out
+        (requests.exceptions.ConnectionError, 0, 9, []),
+        (requests.exceptions.ReadTimeout, 4, 9, []),  # connected: no retry
+    ],
+)
+def test_agent_retries_only_a_lost_connection(
+    monkeypatch, error, retries, failures, sleeps
+):
+    raised, slept = [], []
+
+    def request(*_args, **_kwargs):
+        if len(raised) < failures:
+            raised.append(error("lost"))
+            raise raised[-1]
+        return SimpleNamespace(ok=True, json=lambda: {"healthy": True})
+
+    monkeypatch.setattr(ec2.requests, "request", request)
+    monkeypatch.setattr(ec2.time, "sleep", slept.append)
+    state = {"public_ip": "1.2.3.4", "control_token": "t"}
+
+    if failures <= retries:
+        reply = ec2._agent(state, "GET", "/status", connect_retries=retries)
+        assert reply == {"healthy": True}
+    else:
+        with pytest.raises(error) as excinfo:
+            ec2._agent(state, "GET", "/status", connect_retries=retries)
+        assert excinfo.value is raised[-1]
+    assert slept == sleeps
+    assert len(raised) == min(failures, len(sleeps) + 1)
 
 
 _VER = "0.27.2rc1.dev122+g8efa13b70"
