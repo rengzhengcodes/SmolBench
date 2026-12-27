@@ -275,7 +275,9 @@ def test_lane_env_and_commands() -> None:
         laneenv.run_study.MODELS
     )
     assert len(tags) == len(states) == 21
-    assert all(t.startswith("scaling-") for t in tags)
+    # `LaneFleet.present` finds a lane in the sweep by its key: a tag that names
+    # it otherwise would turn every crash into a reclaim.
+    assert tags == {f"scaling-{key}" for key in laneenv.LANES}
     assert all(
         s.startswith(".ec2_state_scaling_") and s.endswith(".json")
         for s in states
@@ -511,6 +513,27 @@ def test_an_unreachable_box_is_a_crash_while_aws_lists_it(
         dies(*args)
     assert policy.classify_exit(str(raised.value), True) == "crash"
     assert policy.classify_exit(str(raised.value), False) == "reclaim"
+
+
+def test_an_unreachable_lane_is_a_reclaim_once_the_sweep_misses_its_box(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace
+) -> None:
+    del clock  # Unused: the fixture makes each tick instant.
+    monkeypatch.setattr(ec2, "_load_state", lambda: _BOX)
+    with pytest.raises(RuntimeError) as raised:
+        ec2.raise_endpoint_unreachable(OSError("refused"))
+    _fake_fleet(monkeypatch, rc=1, log_text=f"{raised.value}\n")
+    rows = [_ROW]
+    monkeypatch.setattr(status, "fleet_rows", lambda: list(rows))
+    lanes = _lane_fleet(tmp_path, "glm-4.7")
+    (run,) = lanes.runs.values()
+    lanes.launch([run.key])
+    lanes.tick()
+    assert (run.crash_relaunches, run.reclaim_relaunches) == (1, 0)
+    rows.clear()
+    lanes.ticks = laneruns.DESCRIBE_EVERY_N_TICKS - 1  # the next tick sweeps
+    lanes.tick()
+    assert (run.crash_relaunches, run.reclaim_relaunches) == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -1296,7 +1319,7 @@ def test_a_separator_that_the_log_takes_only_in_part_is_reported(
 def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace
 ) -> None:
-    calls = []
+    calls, asked = [], []
 
     def popen(cmd: tuple[str, ...], **kwargs: Any) -> SimpleNamespace:
         shard = kwargs["env"]["INDUCTION_SHARD"]
@@ -1305,6 +1328,11 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
 
     monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(shardruns, "find_adoptable", lambda pattern, env: None)
+    monkeypatch.setattr(
+        shardruns.ShardFleet,
+        "present",
+        lambda _, key: asked.append(key) or True,
+    )
     monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
     config = tmp_path / "config"
     config.mkdir()
@@ -1314,6 +1342,7 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
     cmd = (python, "-u", driver)
     assert calls[:2] == [(cmd, f"{i}/3", str(REPO_ROOT), True) for i in (0, 2)]
     assert len(calls) == 2 * (1 + policy.MAX_CRASH_RELAUNCHES)
+    assert len(asked) == len(calls), "each exit asks whether the box runs"
     assert sorted(p.name for p in tmp_path.glob("*.log")) == [
         "gemma-4-12b-s0of3.log",
         "gemma-4-12b-s2of3.log",
