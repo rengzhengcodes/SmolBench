@@ -131,8 +131,11 @@ def _report(tmp_path, kind="report", folder="results") -> dict:
         # What the caller exported wins; only the variable left unset takes the
         # default.
         (
-            {"EC2_S3_MODEL_CACHE": "s3://mine", "EC2_MAX_LIFETIME_MIN": "60"},
-            ["s3://mine", "us-west-2", 60],
+            {
+                "EC2_S3_MODEL_CACHE": "s3://mine/cache",
+                "EC2_MAX_LIFETIME_MIN": "60",
+            },
+            ["s3://mine/cache", "us-west-2", 60],
         ),
     ],
 )
@@ -458,8 +461,12 @@ DEATH = {
 def test_failed_or_unsent_jobs_and_an_engine_death_are_printed_and_exit_3(
     main, tmp_path, monkeypatch, capsys, fields, printed
 ) -> None:
-    _record(monkeypatch, "replay_model", ar.ReplayReport(GEMMA, **fields))
-    main("--approved", code=3, results_root=_root(tmp_path))
+    report = ar.ReplayReport(GEMMA, **fields)
+    seen = _record(monkeypatch, "replay_model", report)
+    labels = {"label_added_lines": True, "label_answer_tokens": True}
+    main("--approved", code=3, results_root=_root(tmp_path), **labels)
+    # The labels reach an induction run too.
+    assert seen.call_args.kwargs.items() >= labels.items()
     out = capsys.readouterr().out
     assert all(text in out for text in printed), out
     assert _report(tmp_path).items() >= fields.items()
