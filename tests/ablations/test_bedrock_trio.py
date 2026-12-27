@@ -344,9 +344,11 @@ def test_push_and_pull_horn_rows_are_append_only_and_exact(
 
 
 def test_a_torn_last_line_is_neither_pushed_nor_counted(fake_s3, out):
-    row = {"spec_key": "k", "arm": "lem", "verdict": "success"}
-    first = json.dumps(row | {"reasoning": "r"}) + "\n"
-    second = json.dumps(row | {"arm": "pad", "reasoning": ""}) + "\n"
+    done = {"arm": "lem", "verdict": "success", "reasoning": "r"}
+    wrong = {"arm": "pad", "verdict": "wrong", "reasoning": ""}
+    first, second = (
+        json.dumps({"spec_key": "k"} | row) + "\n" for row in (done, wrong)
+    )
 
     def pushed():
         return fake_s3.objects[bt.push_horn_rows(NEMO.key, URI, out=out)]
