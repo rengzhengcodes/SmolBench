@@ -624,10 +624,6 @@ class ChatTemplate:
         def raise_exception(message: str) -> None:
             raise jinja2.TemplateError(message)
 
-        def strftime_now(fmt: str) -> str:
-            # The replay date, not the collection date.
-            return datetime.now().strftime(fmt)
-
         def tojson(
             value: Any,
             ensure_ascii: bool = False,
@@ -649,7 +645,8 @@ class ChatTemplate:
             extensions=["jinja2.ext.loopcontrols"],
         )
         env.globals["raise_exception"] = raise_exception
-        env.globals["strftime_now"] = strftime_now
+        # The replay date, not the collection date.
+        env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
         env.filters["tojson"] = tojson
         self.source = source
         self.bos_token = bos_token
@@ -1535,21 +1532,13 @@ class _Built:
 
 #: Allowed spelling of a rung or arm name in a rows file. Both become a folder
 #: name in the rungs directory and a key component, so ``/`` and every other
-#: unusual character is refused (and ``.`` and ``..`` are refused separately:
-#: this class admits them).
-_HORN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+#: unusual character is refused, and so are ``.`` and ``..``.
+_HORN_NAME_RE = re.compile(r"^(?!\.{1,2}\Z)[A-Za-z0-9._-]+$")
 
 
 def _horn_name_ok(name: Any) -> bool:
-    """Return whether `name` has the allowed spelling.
-
-    Allowed: it matches ``[A-Za-z0-9._-]+`` and is not ``.`` or ``..``.
-    """
-    return (
-        isinstance(name, str)
-        and bool(_HORN_NAME_RE.match(name))
-        and name not in (".", "..")
-    )
+    """Return whether `name` is a string ``_HORN_NAME_RE`` allows."""
+    return isinstance(name, str) and bool(_HORN_NAME_RE.match(name))
 
 
 def _natural_key(text: str) -> list[Union[int, str]]:
@@ -1603,15 +1592,9 @@ def _horn_cell_key(row: Any) -> tuple[str, str, int, int]:
             raise ValueError(
                 f"{label} {name!r} is not a folder name made of [A-Za-z0-9._-]"
             )
-    for label, number in (("seed", seed), ("rep", rep)):
-        if (
-            isinstance(number, bool)
-            or not isinstance(number, int)
-            or number < 0
-        ):
-            raise ValueError(
-                f"{label} {number!r} is not a non-negative integer"
-            )
+    for label, num in (("seed", seed), ("rep", rep)):
+        if isinstance(num, bool) or not isinstance(num, int) or num < 0:
+            raise ValueError(f"{label} {num!r} is not a non-negative integer")
     if not isinstance(row["verdict"], str):
         raise ValueError(f"verdict {row["verdict"]!r} is not a string")
     if row["verdict"] != "exception" and not isinstance(row.get("ts"), str):
@@ -1650,9 +1633,6 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     built = _Built(arm_order=_horn_arm_order((), sel.arms))
     try:
         chunks = rows_path.read_bytes().split(b"\n")
-    except FileNotFoundError:
-        built.errors.append(f"{rows_path}: the rows file does not exist")
-        return built
     except OSError as exc:
         built.errors.append(
             f"{rows_path}: cannot read the rows file: "
@@ -1667,40 +1647,34 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
             continue
         try:
             row = json.loads(chunk.decode("utf-8"))
-            key = rung, arm, seed, rep = _horn_cell_key(row)
-        except (
-            ValueError
-        ) as exc:  # UnicodeDecodeError and JSONDecodeError are ValueErrors too
+            key = _horn_cell_key(row)
+        except ValueError as exc:
+            # UnicodeDecodeError and JSONDecodeError are ValueErrors too.
             # Skipping a damaged row could make a later row of its cell the
             # earliest one.
+            where = f"{rows_path}: line {index + 1}"
             if index < len(chunks) - 1:
-                raise ValueError(
-                    f"{rows_path}: line {index + 1}: {exc}"
-                ) from exc
+                raise ValueError(f"{where}: {exc}") from exc
             # Torn: the last line, cut off before its newline (after a newline
             # the last piece is empty), so it does not parse. A last line that
             # parses but has a bad shape is reported with that reason.
-            what = str(exc)
-            if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
-                what = (
-                    "torn last line (no trailing newline and it does not "
-                    f"parse: {exc}); a writer was cut off or is still writing"
-                )
-            built.errors.append(f"{rows_path}: line {index + 1}: {what}")
+            torn = isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError))
+            built.errors.append(
+                f"{where}: torn last line (no trailing newline and it does not "
+                f"parse: {exc}); a writer was cut off or is still writing"
+                if torn
+                else f"{where}: {exc}"
+            )
             continue
         # Filters first: a filtered-out row takes no part in the cells or the
         # counts.
         if any(
             wanted is not None and value not in wanted
-            for value, wanted in (
-                (arm, sel.arms),
-                (seed, sel.seeds),
-                (rep, sel.reps),
-            )
+            for value, wanted in zip(key[1:], (sel.arms, sel.seeds, sel.reps))
         ):
             continue
         if row["verdict"] == "exception":
-            built.exception_rows[arm] += 1
+            built.exception_rows[key[1]] += 1
         elif key not in best or row["ts"] < best[key][1]["ts"]:
             best[key] = index, row  # equal stamps: the earlier line stays
 
@@ -1727,10 +1701,8 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
         stem = f"s{seed}.rep{rep}"
         items.append(
             _Item(
-                (
-                    f"{rows_path} line {index + 1} "
-                    f"({rung}/{arm} seed {seed} rep {rep})"
-                ),
+                f"{rows_path} line {index + 1} "
+                f"({rung}/{arm} seed {seed} rep {rep})",
                 run,
                 index,
                 _UNSAFE_ID_CHAR.sub("-", f"horn.{rung}.{arm}.{stem}"),
