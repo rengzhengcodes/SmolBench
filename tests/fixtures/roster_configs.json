@@ -1,8 +1,6 @@
 {
  "deepseek-v3.1": {
   "architecture": "DeepseekV3ForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 163840,
   "native_max_len": 163840,
   "num_attention_heads": 128,
@@ -11,8 +9,6 @@
  },
  "deepseek-v4-flash": {
   "architecture": "DeepseekV4ForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 1048576,
   "native_max_len": 1048576,
   "num_attention_heads": 64,
@@ -21,8 +17,6 @@
  },
  "deepseek-v4-pro": {
   "architecture": "DeepseekV4ForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 1048576,
   "native_max_len": 1048576,
   "num_attention_heads": 128,
@@ -31,8 +25,6 @@
  },
  "exaone-4.0-32b": {
   "architecture": "Exaone4ForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 131072,
   "native_max_len": 131072,
   "num_attention_heads": 40,
@@ -41,8 +33,6 @@
  },
  "exaone-4.5-33b": {
   "architecture": "Exaone4_5_ForConditionalGeneration",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 40,
@@ -51,8 +41,6 @@
  },
  "gemma-4-12b": {
   "architecture": "Gemma4UnifiedForConditionalGeneration",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 16,
@@ -61,8 +49,6 @@
  },
  "gemma-4-31b": {
   "architecture": "Gemma4ForConditionalGeneration",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 32,
@@ -71,8 +57,6 @@
  },
  "gemma-4-e2b": {
   "architecture": "Gemma4ForConditionalGeneration",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 131072,
   "native_max_len": 131072,
   "num_attention_heads": 8,
@@ -81,8 +65,6 @@
  },
  "glm-4.5-air": {
   "architecture": "Glm4MoeForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 131072,
   "native_max_len": 131072,
   "num_attention_heads": 96,
@@ -91,8 +73,6 @@
  },
  "glm-4.7": {
   "architecture": "Glm4MoeForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 202752,
   "native_max_len": 202752,
   "num_attention_heads": 96,
@@ -101,8 +81,6 @@
  },
  "glm-4.7-flash": {
   "architecture": "Glm4MoeLiteForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 202752,
   "native_max_len": 202752,
   "num_attention_heads": 20,
@@ -111,8 +89,6 @@
  },
  "k-exaone-236b-a23b": {
   "architecture": "ExaoneMoeForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 64,
@@ -121,8 +97,6 @@
  },
  "ministral-3-14b": {
   "architecture": "Mistral3ForConditionalGeneration",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 32,
@@ -131,8 +105,6 @@
  },
  "ministral-3-3b": {
   "architecture": "Mistral3ForConditionalGeneration",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 32,
@@ -141,8 +113,6 @@
  },
  "ministral-3-8b": {
   "architecture": "Mistral3ForConditionalGeneration",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 32,
@@ -151,8 +121,6 @@
  },
  "nemotron-3-nano-30b-a3b": {
   "architecture": "NemotronHForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 32,
@@ -161,8 +129,6 @@
  },
  "nemotron-3-nano-4b": {
   "architecture": "NemotronHForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 40,
@@ -171,8 +137,6 @@
  },
  "nemotron-3-super-120b-a12b": {
   "architecture": "NemotronHForCausalLM",
-  "linear_num_key_heads": null,
-  "linear_num_value_heads": null,
   "max_position_embeddings": 262144,
   "native_max_len": 262144,
   "num_attention_heads": 32,
