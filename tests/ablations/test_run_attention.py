@@ -175,8 +175,9 @@ def test_the_provider_defaults_are_set_before_the_provider_is_imported(
     """
     script = textwrap.dedent(
         f"""
-        import importlib.util, json, socket, sys
+        import json, socket, sys
         sys.path[:0] = [{str(REPO_ROOT)!r}]
+        from tests._paths import load_by_path
 
         def refuse(*a, **k):
             raise AssertionError("network or AWS touched at import")
@@ -185,11 +186,7 @@ def test_the_provider_defaults_are_set_before_the_provider_is_imported(
         import botocore.client
         botocore.client.ClientCreator.create_client = refuse
         assert "smolbench.hosting.lifecycle" not in sys.modules
-        spec = importlib.util.spec_from_file_location("run_attention_probe", """
-        f"""{str(CLI_PATH)!r})
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["run_attention_probe"] = module
-        spec.loader.exec_module(module)
+        load_by_path({str(CLI_PATH)!r}, "run_attention_probe")
         assert not {{"boto3", "smolbench.hosting.lifecycle","""
         """ "smolbench.serving.ec2"} & set(sys.modules)
         from smolbench.serving import provider

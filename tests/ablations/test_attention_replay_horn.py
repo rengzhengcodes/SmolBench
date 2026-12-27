@@ -23,7 +23,6 @@ from tests.fakes import (
     NEMO,
     S3_PREFIX,
     S3_URI,
-    STAMP_A,
     TWO_LAYERS,
     CaptureBox,
     CharTokenizer,
@@ -32,12 +31,12 @@ from tests.fakes import (
     audit_existing,
     build_jobs,
     cached_checkpoint,
-    capture_npz,
     chat_template,
     horn_plan,
     horn_replay,
     horn_row,
     raiser,
+    read_mirrored,
     set_meta,
     store_capture,
     synthetic_capture,
@@ -587,15 +586,8 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
         "s101.rep0"
     ]
     # The induction tree beside it: one mass capture of one arm.
-    run_dir = mirror / "induction" / GEMMA / "seed=0" / f"intens--{STAMP_A}"
-    run_dir.mkdir(parents=True)
     cap = synthetic_capture(600, layers=TWO_LAYERS)
-    for rank in range(2):
-        (run_dir / f"q0.r{rank}.npz").write_bytes(
-            capture_npz(cap, rank, 2, "mass")
-        )
-    jobs = [{"job_id": "j", "mark_index": 0, "status": "verified"}]
-    (run_dir / "manifest--x.json").write_text(json.dumps({"jobs": jobs}))
+    read_mirrored(mirror, [(cap, "mass", 4)])
     table = ar.read_entropy_table(GEMMA, mirror, config=CONFIG)
     assert sorted(table) == [
         ("horn", "lem"),
