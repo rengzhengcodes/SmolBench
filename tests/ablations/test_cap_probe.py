@@ -19,7 +19,7 @@ from test_bedrock_trio import (
 )
 
 from tests._paths import load_by_path
-from tests.fakes import FakeAws
+from tests.fakes import FakeAws, _argv
 
 
 @pytest.fixture(name="probe")
@@ -50,24 +50,19 @@ def fixture_probe(mantle, tmp_path, monkeypatch):
 
 @pytest.fixture(name="argv")
 def fixture_argv(tmp_path):
-    """The command line of a run file whose one entry is a probe.
-
-    JSON is YAML.
-    """
+    """The command line of a run file whose one entry is a probe."""
 
     def write(transport, region, arm="tjunk", **extra):
-        keys = {
-            "transport": transport,
-            "region": region,
-            "model": DSV31.key,
-            "arm": arm,
-            "max_tokens": 9000,
-            "seeds": "100",
-        }
-        (tmp_path / "config.yaml").write_text(
-            json.dumps({"runs": {"one": keys | extra}})
+        return _argv(
+            tmp_path,
+            transport=transport,
+            region=region,
+            model=DSV31.key,
+            arm=arm,
+            max_tokens=9000,
+            seeds="100",
+            **extra,
         )
-        return [str(tmp_path / "config.yaml"), "one"]
 
     return write
 
@@ -124,25 +119,22 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
     ), "a rerun skips the cell already there"
 
 
-def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(
-    probe, argv, tmp_path, monkeypatch, capsys
-):
-    events = [
-        {"contentBlockDelta": {"delta": {"text": "no proof"}}},
-        {"messageStop": {"stopReason": "end_turn"}},
-        {
-            "metadata": {
-                "usage": {
-                    "inputTokens": 5,
-                    "outputTokens": 100,
-                    "totalTokens": 105,
-                }
-            }
-        },
-    ]
-    runtime = FakeAws(
-        replies={"converse_stream": lambda **_kw: {"stream": events}}
-    )
+@pytest.fixture(name="converse")
+def fixture_converse(monkeypatch):
+    """A fake Converse client; ``converse.text`` is the reply it streams."""
+    usage = {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}
+
+    def stream(**_kw):
+        delta = {"text": runtime.text}
+        return {
+            "stream": [
+                {"contentBlockDelta": {"delta": delta}},
+                {"messageStop": {"stopReason": "end_turn"}},
+                {"metadata": {"usage": usage}},
+            ]
+        }
+
+    runtime = FakeAws(replies={"converse_stream": stream})
     monkeypatch.setattr(
         "boto3.client",
         lambda service, region_name, config: runtime.fresh(
@@ -150,11 +142,18 @@ def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(
         ),
     )
     monkeypatch.setattr("dotenv.load_dotenv", lambda *_a: False)
+    return runtime
+
+
+def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(
+    probe, argv, converse, tmp_path, capsys
+):
+    converse.text = "no proof"
     assert probe.main(argv("converse", "us-east-2", arm="pad")) == 0
-    assert runtime.sent("fresh_client") == [
+    assert converse.sent("fresh_client") == [
         {"service": "bedrock-runtime", "region": "us-east-2"}
     ]
-    (call,) = runtime.sent("converse_stream")
+    (call,) = converse.sent("converse_stream")
     assert (
         call["modelId"] == "deepseek.v3-v1:0"
         and call["inferenceConfig"]["maxTokens"] == 9000
@@ -174,38 +173,16 @@ def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(
 
 @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
 def test_the_converse_probe_reads_a_reply_with_a_unicode_line_separator(
-    probe, argv, tmp_path, monkeypatch, capsys, sep
+    probe, argv, converse, tmp_path, capsys, sep
 ):
-    events = [
-        {"contentBlockDelta": {"delta": {"text": f"no{sep}proof"}}},
-        {"messageStop": {"stopReason": "end_turn"}},
-        {
-            "metadata": {
-                "usage": {
-                    "inputTokens": 5,
-                    "outputTokens": 100,
-                    "totalTokens": 105,
-                }
-            }
-        },
-    ]
-    runtime = FakeAws(
-        replies={"converse_stream": lambda **_kw: {"stream": events}}
-    )
-    monkeypatch.setattr(
-        "boto3.client",
-        lambda service, region_name, config: runtime.fresh(
-            service, region_name
-        ),
-    )
-    monkeypatch.setattr("dotenv.load_dotenv", lambda *_a: False)
+    converse.text = f"no{sep}proof"
     for _ in range(2):  # the second run finds the cell done
         assert probe.main(argv("converse", "us-east-2", arm="pad")) == 0
         assert (
             "completion_tokens=100 over_card_cap(8192)=False"
             in capsys.readouterr().out
         )
-    assert len(runtime.sent("converse_stream")) == 1
+    assert len(converse.sent("converse_stream")) == 1
     out = (
         tmp_path
         / "cap_probe"
