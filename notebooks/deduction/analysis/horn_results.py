@@ -234,9 +234,8 @@ def mean_ci(
     """
     if x.size == 0:
         return None, None, None
-    if (
-        x.size == 1
-    ):  # percentiles interpolate, so one infinite value would give nan
+    # Percentiles interpolate, so one infinite value would give nan.
+    if x.size == 1:
         return (float(x[0]),) * 3
     draws = x[rng.integers(0, x.size, size=(N_BOOT, x.size))].mean(axis=1)
     return float(x.mean()), *np.percentile(draws, [2.5, 97.5]).tolist()
@@ -251,15 +250,6 @@ def arm_stats(
         ValueError: If there is only one seed, which has no spread.
     """
     means = np.array([sum(v) / len(v) for v in per_seed.values()], dtype=float)
-    if means.size == 0:
-        return {
-            "mean": None,
-            "lo": None,
-            "hi": None,
-            "sd": None,
-            "n": 0,
-            "n_seeds": 0,
-        }
     if means.size == 1:
         raise ValueError(f"one seed only {list(per_seed)}; a spread needs two")
     mean, lo, hi = mean_ci(means, rng)
@@ -267,7 +257,7 @@ def arm_stats(
         "mean": mean,
         "lo": lo,
         "hi": hi,
-        "sd": float(means.std(ddof=1)),
+        "sd": float(means.std(ddof=1)) if means.size else None,
         "n": sum(len(v) for v in per_seed.values()),
         "n_seeds": int(means.size),
     }
