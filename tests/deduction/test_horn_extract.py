@@ -47,8 +47,8 @@ BLOCKS = {
             "--",
             "***",
             "___",
-            "## Final proof",
             "```",
+            "## Final proof",
         )
     },
 }
@@ -76,17 +76,10 @@ def test_extract_answer_removes_reasoning_blocks(mode):
     assert extract_answer(None, mode) == ""
 
 
-@pytest.mark.parametrize(
-    "finish_reason,verdict",
-    [
-        ("stop", "success"),
-        ("", "success"),
-        (None, "success"),
-        ("length", "length"),
-    ],
-)
-def test_a_missing_finish_reason_is_scored_as_stop(finish_reason, verdict):
+@pytest.mark.parametrize("finish_reason", ["stop", "", None, "length"])
+def test_a_missing_finish_reason_is_scored_as_stop(finish_reason):
     """Stored rows without a finish reason keep the score of their answer."""
+    verdict = "length" if finish_reason == "length" else "success"
     theory = generate(1, m=3)
     proof = "\n".join(designed_proof(theory)) + "\n"
     fields = verdict_fields(theory, render(theory, "lem"), proof, finish_reason)
@@ -99,8 +92,5 @@ def test_a_missing_finish_reason_is_scored_as_stop(finish_reason, verdict):
         "ignored_lines",
         "scoring",
     ]
-    assert (fields["answer"], fields["verdict"], fields["scoring"]) == (
-        proof,
-        verdict,
-        "default",
-    )
+    wanted = {"answer": proof, "verdict": verdict, "scoring": "default"}
+    assert wanted.items() <= fields.items()
