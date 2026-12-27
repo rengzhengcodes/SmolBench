@@ -117,16 +117,15 @@ CAPTURE_FOLDER: str = "attention-v2"
 DEFAULT_S3_URI: str = f"s3://{BUCKET}/bedrock-trio/{CAPTURE_FOLDER}"
 #: The induction arms replayed; the same arms the collection ran.
 ARMS: tuple[str, ...] = tuple(bt.INDUCTION_ARMS)
-#: Folder that holds ``induction/<model>/seed=<s>/<arm>--<stamp>.yaml``; this is
-#: the convention of ``smolbench.induction.repro`` (its ``data`` argument).
+#: Folder that holds ``induction/<model>/seed=<s>/<arm>--<stamp>.yaml``, as the
+#: ``data`` argument of ``smolbench.induction.repro``.
 DEFAULT_RESULTS_ROOT: Path = bt.RESULTS_DIR / "induction"
 #: Directory of the EC2 state file this driver uses. The state holds secrets,
 #: and generated files stay inside the repository tree, anchored on this file.
 STATE_DIR: Path = _HERE / "attention_state"
-#: Prefix of the EC2 experiment tag of a capture box (reattach, recovery,
-#: termination). The provider reattaches to a live instance with its tag, so
-#: each run gets its own tag and state file (``run_tag``); two runs that shared
-#: them would share one box.
+#: Prefix of the EC2 experiment tag of a capture box. The provider reattaches to
+#: a live instance with its tag, so each run gets its own tag and state file
+#: (``run_tag``); two runs that shared them would share one box.
 EC2_TAG: str = "smolbench-rebuttal-attention"
 
 #: Spot instance types hunted per model, in preference order.
@@ -143,9 +142,7 @@ INSTANCE_TYPES: dict[str, tuple[str, ...]] = {
 
 #: Models whose serving on the pinned vLLM image is not verified, with the
 #: reason. ``replay_model`` refuses them (``ServeUnverified``) unless told
-#: otherwise. They can still be planned, and they are capture-supported: the
-#: plugin wraps vLLM's ``Attention.forward`` and its multi-head latent attention
-#: (MLA) path.
+#: otherwise; they can still be planned.
 SERVE_UNVERIFIED: dict[str, str] = {
     "deepseek-v3.1": (
         "on 2026-09-19, on the vLLM image pinned as EC2_VLLM_IMAGE in the EC2 "
@@ -159,10 +156,9 @@ SERVE_UNVERIFIED: dict[str, str] = {
     ),
 }
 
-#: Context length to serve per model for capture, overriding the spec's
+#: Context length to serve per model for capture, in place of the spec's
 #: ``max_model_len``. DeepSeek-V3.1: vLLM's startup memory-profiling run at the
-#: full 131072 tokens under eager mode is unmeasured, so capture uses a shorter
-#: context.
+#: full 131072 tokens under eager mode is unmeasured.
 CAPTURE_MAX_MODEL_LEN: dict[str, int] = {"deepseek-v3.1": 49152}
 
 
@@ -205,10 +201,9 @@ def resolve_capture_max_model_len(
 
 
 #: How a rebuilt capture can differ from the hosted generation. Plans and
-#: manifests carry this text, so it is frozen; the functions that apply an item
-#: state its details. One effect of item 7 that it leaves out: the rule takes
-#: the longest run, so a longer whitespace run elsewhere in the query is
-#: labelled instead of the pad.
+#: manifests carry this text, so it is frozen. One effect of item 7 that it
+#: leaves out: a longer whitespace run elsewhere in the query is labelled
+#: instead of the pad.
 APPROXIMATIONS: tuple[str, ...] = (
     "1. token ids are re-encoded from stored text; the sampler's own token "
     "split is unknown",
@@ -271,53 +266,35 @@ _SPECIAL_TOKEN_RE = re.compile(r"<[^<>\s]*>")
 #: Allowed deviation of ``mass.sum(-1) + sink`` from 1 in the content audit.
 _ROW_SUM_TOL: float = 2e-2
 #: Smallest entropy, mass or sink value the audit accepts: float16 rounding of a
-#: zero only, so a row with a negative mass that compensates a large positive
-#: one (sum still 1) is refused.
+#: zero only, so a negative mass cannot compensate a large positive one.
 _ROUNDING_FLOOR: float = -1e-3
-#: Slack added to the entropy ceiling ``ln(attended keys)``: the box stores
-#: entropy as float16, whose spacing near the largest values (~12 nats) is about
-#: 8e-3.
+#: Slack added to the entropy ceiling ``ln(attended keys)``: float16 spacing
+#: near the largest values (~12 nats) is about 8e-3.
 _ENTROPY_CEIL_TOL: float = 1e-2
 #: Absolute part of the slack in the ``prompt_entropy`` chain-rule cross-check
-#: (nats). Five float16 quantities enter the check (the prompt mass ``m``, the
-#: response mass ``r``, the sink mass ``s``, the whole-row entropy ``H`` and
-#: ``prompt_entropy`` ``Hp``). float16 keeps about 3 significant decimal digits
-#: (relative error up to 2**-11), so ``H`` and ``Hp`` of about 11 nats are
-#: stored to within about 4e-3, ``m * Hp`` inherits that scaled by ``m`` plus
-#: ``m``'s own relative error times ``Hp``, and the grouping term
-#: ``G = -(m ln m + r ln r + s ln s)`` has slope ``-(ln p + 1)`` in each mass,
-#: which is unbounded as ``p`` goes to 0 or 1 but multiplied by an error
-#: proportional to ``p`` itself. Measured on clean synthetic captures built from
-#: real softmax rows (every combination of global or windowed layer, with or
-#: without a sink, flat, peaked and mixed logits, response part random, one-hot
-#: or uniform, 8 to 33000 keys, 1200 rows per configuration for the short
-#: sequences and about 190 for the long ones), the largest violation of either
-#: side before any tolerance was 0.0086 nats, and the largest violation as a
-#: fraction of this tolerance was 0.13. The value 0.05 therefore keeps a margin
-#: of 5.8 times on the absolute part alone (7.9 times with the relative part);
-#: that is above the required 3 times, so the starting value was kept.
+#: (nats). Five float16 quantities enter the check (the prompt, response and
+#: sink masses, the whole-row entropy ``H`` and ``prompt_entropy`` ``Hp``), each
+#: with a relative error up to 2**-11, about 4e-3 for an entropy of 11 nats.
+#: On clean synthetic captures from real softmax rows (global and windowed
+#: layers, with and without a sink, flat to peaked logits, 8 to 33000 keys) the
+#: largest violation before any tolerance was 0.0086 nats, so 0.05 keeps a
+#: margin of 5.8 times (7.9 times with the relative part); 3 times was required.
 _PE_CHAIN_ABS_TOL: float = 0.05
 #: Relative part of the slack:
 #: ``tol = _PE_CHAIN_ABS_TOL + _PE_CHAIN_REL_TOL * (1 + H)``, since the float16
 #: spacing of ``H`` and ``Hp`` grows with their size.
 _PE_CHAIN_REL_TOL: float = 2e-3
 #: The loosest self-consistency tolerance a capture may declare in its meta
-#: (``gate_tol``). The audit refuses a rank above it. A recapture of jobs that
-#: lost one rank at a gate figure of 0.031 to 0.040 (against the plugin default,
-#: ``PLUGIN_DEFAULT_GATE_TOL``) needs 0.05, and that figure was approved as the
-#: ceiling. Design: the cap lives here, in the audit, and not only in the serve
-#: call, because a capture must not certify itself with a tolerance as loose as
-#: it likes: the audit compares the gate figure with the tolerance the meta
-#: declares, so without a cap any figure would pass.
+#: (``gate_tol``); the audit refuses a rank above it. The audit compares the
+#: gate figure with the declared tolerance, so without a cap a capture could
+#: certify itself. 0.05 was approved for the recapture of jobs that lost one
+#: rank at a figure of 0.031 to 0.040.
 MAX_GATE_TOL: float = 0.05
-#: The plugin's tolerance when ``SMOLBENCH_ATTN_GATE_TOL`` is unset (the string
-#: ``"3e-2"`` in the plugin source; a test pins the two together).
-#: ``serve_settings`` reports it as the effective tolerance of a run that passed
-#: no ``gate_tol``.
+#: The plugin's tolerance when ``SMOLBENCH_ATTN_GATE_TOL`` is unset, that is for
+#: a run that passed no ``gate_tol`` (a test pins it to the plugin source).
 PLUGIN_DEFAULT_GATE_TOL: float = 0.03
-#: Capture modes of the induction replay, ``mass`` first (the default). A subset
-#: of ``attention.CAPTURE_MODES``: ``rows`` has no key classes, so this replay
-#: never uses it.
+#: Capture modes of the replay: ``attention.CAPTURE_MODES`` without ``rows``,
+#: which has no key classes.
 MODES: tuple[str, ...] = ("mass", "summary")
 #: Capture versions the audit accepts for each mode; a run requires the one in
 #: ``attention.CAPTURE_VERSIONS``. No version is in both rows, so an audit of
@@ -326,9 +303,8 @@ MODES: tuple[str, ...] = ("mass", "summary")
 #: Summary: 3 is what is stored in the bucket, without the class split; 4 added
 #: ``sum_prompt_entropy_by_class`` and is audited further (``_summary_checks``).
 ACCEPTED_VERSIONS = {"mass": (1, 2), "summary": (3, 4)}
-#: Number of eight-byte values (float64 or int64) a version-4 summary npz, what
-#: the plugin writes, holds per (layer, head): 26, as the ``est_basis`` text of
-#: ``_estimate_bytes`` says.
+#: Number of eight-byte values a version-4 summary npz holds per (layer, head):
+#: 26, as the ``est_basis`` text of ``_estimate_bytes`` says.
 _SUMMARY_VALUES_PER_HEAD: int = sum(
     math.prod(tail)
     for tail in (
@@ -337,27 +313,19 @@ _SUMMARY_VALUES_PER_HEAD: int = sum(
     )
 )
 #: Relative part of the tolerance of the version-4 identity
-#: ``sum_prompt_entropy_by_class.sum(-1) == sum_prompt_entropy``. Both sides are
-#: float64 sums of float32 values the box derived from the SAME float32
-#: ``p ln p`` terms of each row, summed in two orders (a ``torch.sum`` over the
-#: prompt keys; a matmul with the class one-hot for the split). Every term has
-#: the same sign, so each row's float32 sum has a relative error of at most
-#: about ``k * 2**-24`` for ``k`` serial additions; the stored sums were
-#: measured to agree to 5.4e-9 relative on the CPU (1000 rows, 11000 prompt
-#: keys), and the GPU's blocked reductions at 1.2e5 keys are expected well below
-#: 1e-5. The matmul may run in TF32 when ``VLLM_FLOAT32_MATMUL_PRECISION`` is
-#: not ``highest`` (the default is), which rounds each term to a relative 2**-11
-#: (4.9e-4); 1e-3 covers that with a margin of 2, as the mass audit's TF32
-#: allowance does, and is still far below any difference between classes.
+#: ``sum_prompt_entropy_by_class.sum(-1) == sum_prompt_entropy``. Both sides sum
+#: the SAME float32 ``p ln p`` terms, in two orders (a ``torch.sum`` and a
+#: matmul with the class one-hot). They were measured to agree to 5.4e-9
+#: relative on the CPU (1000 rows, 11000 prompt keys). The matmul may run in
+#: TF32 when ``VLLM_FLOAT32_MATMUL_PRECISION`` is not ``highest`` (the default
+#: is), which rounds each term to a relative 2**-11 (4.9e-4); 1e-3 covers that
+#: with a margin of 2 and is still far below any difference between classes.
 _BY_CLASS_IDENTITY_RTOL: float = 1e-3
-#: Absolute part of that tolerance, per row with a defined prompt entropy
-#: (nats): it covers a cell whose prompt entropy is near 0 (every row a point
-#: mass), where the relative part vanishes.
+#: Absolute part of that tolerance, in nats per row with a defined prompt
+#: entropy: it covers a cell whose prompt entropy is near 0.
 _BY_CLASS_IDENTITY_ATOL_PER_ROW: float = 1e-6
 
-
-#: The two studies this driver replays; ``"induction"`` is the default of every
-#: entry point.
+#: The two studies this driver replays.
 STUDIES: tuple[str, ...] = ("induction", "horn")
 
 
@@ -410,8 +378,6 @@ class ShutdownFailed(RuntimeError):
 
     def __init__(self, message: str, report: "ReplayReport") -> None:
         super().__init__(message)
-        #: The finished report: verified, failed and audit-failed jobs and the
-        #: manifests.
         self.report = report
 
 
@@ -452,8 +418,7 @@ class ReasoningFormat:
     prompt_markers: tuple[str, ...] = ()
 
 
-#: Thinking delimiters per roster key. See ``check_reasoning_format`` for how
-#: each is validated.
+#: Thinking delimiters per roster key; ``check_reasoning_format`` checks them.
 REASONING_FORMATS: dict[str, ReasoningFormat] = {
     "deepseek-v3.1": ReasoningFormat(
         template_kwargs={"thinking": True},
@@ -1245,15 +1210,12 @@ class PlannedJob:
     #: index in the rows file.
     mark_index: int
     notes: tuple[str, ...]
-    #: Induction: always ``None``: the stored marks carry no token counts, so
-    #: the rebuilt length cannot be compared with the hosted service's
-    #: (approximation 10). Deduction:
+    #: Induction: always ``None`` (approximation 10). Deduction:
     #: ``{"prompt_tokens": ..., "completion_tokens": ...}`` as the service
     #: counted them.
     bedrock_token_counts: Optional[dict[str, int]] = None
-    #: Deduction only: the cell's theory seed.
+    #: Deduction only: the cell's theory seed and replicate number.
     seed: Optional[int] = None
-    #: Deduction only: the cell's replicate number.
     rep: Optional[int] = None
     #: Deduction only: the 16-hex digest of ``prompt.md`` the row recorded and
     #: the rebuild checked.
@@ -1277,20 +1239,16 @@ def looks_misdecoded(text: Optional[str]) -> bool:
     try:
         return text.encode("latin-1").decode("utf-8") != text
     except UnicodeError:
-        # UnicodeEncodeError (a character above U+00FF) or UnicodeDecodeError
-        # (the bytes are not UTF-8): the text was not produced by the defect.
+        # A character above U+00FF, or bytes that are not UTF-8.
         return False
 
 
-#: The arm whose pad is stated by construction (added rule lines plus trailing
-#: whitespace).
+#: The arm whose pad (added rule lines plus trailing whitespace) is located
+#: against the ``intens`` query, which its own query extends.
 RELATED_ARM: str = "related_intens"
-#: The arm whose query the ``related_intens`` query extends; the pad is located
-#: against it.
 RELATED_BASE_ARM: str = "intens"
-#: The arm whose added lines (the position listing after the rules) are class 1
-#: with ``label_added_lines``; located against the ``intens`` query like the
-#: related pad.
+#: The arm whose added lines (the position listing after the rules), located the
+#: same way, are class 1 with ``label_added_lines``.
 EXTENS_ARM: str = "extens"
 
 
@@ -1594,9 +1552,8 @@ class ReplaySelection:
     arms: Optional[Sequence[str]] = None
     reps: Optional[Sequence[int]] = None
     #: Only the runs (induction) or cells (deduction) of these seeds; every
-    #: count, token total, per-arm number and the storage estimate then cover
-    #: only them. ``None`` (default) is every seed; an empty sequence selects
-    #: nothing.
+    #: count and the storage estimate then cover only them. ``None`` (default)
+    #: is every seed; an empty sequence selects nothing.
     seeds: Optional[Sequence[int]] = None
     #: Allow-list of job ids (both studies); ``None`` (default) keeps every job.
     #: Only these are planned, sent, audited and manifested
@@ -1606,11 +1563,10 @@ class ReplaySelection:
     #: ``horn.<rung>.<arm>.s<seed>.rep<rep>``.
     job_ids: Optional[Sequence[str]] = None
     #: Capture mode, ``"mass"`` or ``"summary"``; ``None`` (default) means
-    #: ``"mass"`` for induction and ``"summary"`` for deduction. It is set on
-    #: every job and picks the storage estimate. Summary mode stores sums over
-    #: the response rows instead of per-row arrays, so its objects do not grow
-    #: with the response length. The captures of the two modes of one job share
-    #: a key, so a job captured in one mode is never re-sent in the other.
+    #: ``"mass"`` for induction and ``"summary"`` for deduction. The objects of
+    #: summary mode do not grow with the response length. The captures of the
+    #: two modes of one job share a key, so a job captured in one mode is never
+    #: re-sent in the other.
     mode: Optional[str] = None
     #: Capture context of this call (both studies), replacing
     #: ``resolve_capture_max_model_len(model, spec)``: an integer with
@@ -1625,9 +1581,8 @@ class ReplaySelection:
     #: token, is a plan error. The job keys do not depend on the flag: capture
     #: under a new ``s3_uri`` prefix, since a stored job is never re-sent.
     label_added_lines: bool = False
-    #: Both studies: label the answer tokens as class 4 instead of 3
-    #: (`label_answer` of ``rebuild_sequence``). A job with none is a plan
-    #: error. The job keys do not depend on this flag either.
+    #: Both studies: label the answer tokens as class 4 instead of 3. A job with
+    #: none is a plan error. The job keys do not depend on this flag either.
     label_answer_tokens: bool = False
     #: ``model -> object`` overrides of the pinned tokenizer, chat template and
     #: ``config.json`` (tests and offline use).
