@@ -189,24 +189,26 @@ def test_load_rows_dedupes_cells_and_keeps_rungs_apart(tmp_path):
 
 
 @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
-def test_a_row_with_a_unicode_line_separator_counts(tmp_path, sep):
-    row = _row(1, 0, "lem", "success") | {
-        "scoring": "default",
-        "content": f"one{sep}two",
-    }
-    path = tmp_path / "a.jsonl"
+def test_every_reader_keeps_a_row_with_a_unicode_line_separator(tmp_path, sep):
+    """A row cut in two would never count, and every rerun would pay for it."""
+    read_rows, path = _load("calibration_pick").read_rows, tmp_path / "a.jsonl"
+    row = _row(1, 0, "lem", "success")
+    row |= {"scoring": "default", "content": f"one{sep}two"}
     whole = json.dumps(row, ensure_ascii=False) + "\n"
     assert sep in whole
-    path.write_text(whole, encoding="utf-8")
-    assert load_rows([path]) == ({("glm-4.7", "m2"): {"lem": {1: [True]}}}, {})
-    assert "== glm-4.7 m2: 1 cells, 1 seeds, scoring default" in repro.report(
-        [path]
-    )
-    path.write_text(whole + "{torn", encoding="utf-8")
-    assert load_rows([path]) == (
-        {("glm-4.7", "m2"): {"lem": {1: [True]}}},
-        {"unparsable": 1},
-    )
+    cells = {("glm-4.7", "m2"): {"lem": {1: [True]}}}
+    key = ("zai.glm-4.7", "m2", "lem", 1, 0)
+    for tail, dropped in (("", {}), ("\n", {}), ("{torn", {"unparsable": 1})):
+        path.write_text(whole + tail, encoding="utf-8")
+        assert load_rows([path]) == (cells, dropped)
+        header = "== glm-4.7 m2: 1 cells, 1 seeds, scoring default"
+        assert header in repro.report([path])
+        assert sweep.done_keys(path) == {key}
+        assert key in sweep.SkipSet([str(path)])
+        if not dropped:
+            assert read_rows(path) == [row]
+    with pytest.raises(json.JSONDecodeError):
+        read_rows(path)
 
 
 def test_load_rows_cells_refuse_a_name_without_rows(tmp_path):
