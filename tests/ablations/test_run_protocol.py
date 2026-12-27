@@ -124,61 +124,41 @@ def test_parse_seeds_rejects_malformed_lists(text):
 
 def test_defaults_are_the_protocol_and_smoke_switches_them(rp, tmp_path):
     def load(study, **keys):
-        return load_run(
-            *_argv(tmp_path, study=study, model="m", **keys), rp.ProtocolRun
-        )
+        argv = _argv(tmp_path, study=study, model="m", **keys)
+        return load_run(*argv, rp.ProtocolRun)
 
     ind, horn = load("induction"), load("horn")
-    assert (
-        ind.seeds == list(range(30)) and ind.concurrency == 12 and not ind.smoke
-    )
-    assert (
-        horn.seeds == list(range(100, 200))
-        and horn.reps == 3
-        and horn.arms == list(bt.HORN_ARMS)
-    )
-    assert (
-        horn.concurrency,
-        horn.max_consecutive_failures,
-        horn.push_every,
-        horn.deadline,
-    ) == (24, 8, 200, None)
-    assert (
-        horn.rep_indices,
-        horn.rows_label,
-        horn.ramp_start,
-        horn.ramp_minutes,
-    ) == (None, None, None, 30)
-    smoke = load("horn", smoke=True)
-    assert load("induction", smoke=True).seeds == [0, 1] and (
-        smoke.seeds,
-        smoke.reps,
-    ) == ([100, 101], 1)
-    assert load("horn", smoke=True, seeds="100", reps=2).reps == 2
-    assert (
-        load("horn", seeds="100-102").seeds
-        == load("horn", seeds=[100, 101, 102, 100]).seeds
-        == [100, 101, 102]
-    )
-    for given, indices in (
-        ([0, 2], [0, 2]),
-        ([1], [1]),
-        ([2, 0], [2, 0]),
-        ([1, 1], [1]),
-    ):
-        assert load("horn", rep_indices=given).rep_indices == indices
+    assert ind.seeds == list(range(30))
+    assert ind.concurrency == 12 and not ind.smoke
     nulls = dict.fromkeys(
         ("rep_indices", "rows_label", "ramp_start", "deadline")
     )
-    assert (
-        load("horn", **nulls) == horn
-        and load("horn", smoke=True, **nulls) == smoke
-    ), "null is their default"
+    want = nulls | {
+        "seeds": list(range(100, 200)),
+        "reps": 3,
+        "arms": list(bt.HORN_ARMS),
+        "concurrency": 24,
+        "max_consecutive_failures": 8,
+        "push_every": 200,
+        "ramp_minutes": 30,
+    }
+    assert horn.model_dump(include=set(want)) == want
+    smoke = load("horn", smoke=True)
+    assert load("induction", smoke=True).seeds == [0, 1]
+    assert (smoke.seeds, smoke.reps) == ([100, 101], 1)
+    assert load("horn", smoke=True, seeds="100", reps=2).reps == 2
+    for seeds in ("100-102", [100, 101, 102, 100]):
+        assert load("horn", seeds=seeds).seeds == [100, 101, 102]
+    for indices in ([0, 2], [1], [2, 0]):
+        assert load("horn", rep_indices=indices).rep_indices == indices
+    assert load("horn", rep_indices=[1, 1]).rep_indices == [1]
+    # Null is their default.
+    assert load("horn", **nulls) == horn
+    assert load("horn", smoke=True, **nulls) == smoke
     for key in ("seeds", "reps", "arms", "concurrency", "ramp_minutes"):
+        problem = rf"horn\.{key}: Input should be a valid"
         for is_smoke in (False, True):
-            with pytest.raises(
-                ValueError, match=rf"horn\.{key}: Input should be a valid"
-            ):
+            with pytest.raises(ValueError, match=problem):
                 load("horn", smoke=is_smoke, **{key: None})
 
 
@@ -322,30 +302,23 @@ def test_the_deadline_is_an_aware_instant_and_a_naive_one_is_refused(
     rp, tmp_path
 ):
     def deadline(value):
-        return load_run(
-            *_argv(tmp_path, study="horn", model="m", deadline=value),
-            rp.ProtocolRun,
-        ).deadline
+        argv = _argv(tmp_path, study="horn", model="m", deadline=value)
+        return load_run(*argv, rp.ProtocolRun).deadline
 
-    instant = datetime(2026, 11, 16, 10, 30, tzinfo=timezone.utc)
-    assert (
-        deadline("2026-11-16T10:30:00Z")
-        == deadline("2026-11-16T11:30:00+01:00")
-        == instant
-    )
-    assert (
-        deadline(yaml_loads("2026-11-16T11:30:00+01:00")) == instant
-    ), "unquoted in the file"
-    for naive in ("2026-11-16T10:30:00", yaml_loads("2026-11-16T10:30:00")):
-        with pytest.raises(
-            ValueError, match="horn.deadline: Input should have timezone info"
-        ):
-            deadline(naive)
-    with pytest.raises(
-        ValueError,
-        match="horn.deadline: .*Invalid isoformat string: 'tomorrow'",
+    # The last one is unquoted in the file.
+    offset = "2026-11-16T11:30:00+01:00"
+    for value in ("2026-11-16T10:30:00Z", offset, yaml_loads(offset)):
+        assert deadline(value) == datetime(
+            2026, 11, 16, 10, 30, tzinfo=timezone.utc
+        )
+    naive = "2026-11-16T10:30:00"
+    for value, problem in (
+        (naive, "Input should have timezone info"),
+        (yaml_loads(naive), "Input should have timezone info"),
+        ("tomorrow", ".*Invalid isoformat string: 'tomorrow'"),
     ):
-        deadline("tomorrow")
+        with pytest.raises(ValueError, match=f"horn.deadline: {problem}"):
+            deadline(value)
 
 
 def test_a_past_deadline_exits_zero_without_authenticating_or_sending(
