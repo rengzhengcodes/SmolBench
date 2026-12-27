@@ -351,13 +351,10 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
         ("non-monotone-ceiling", (0.99, 0.93, 0.96)),
     ):
         label = f"{kind} " + "/".join(f"{r:.2f}" for r in rates)
-        succ = np.stack(
-            [
-                rng.binomial(N_REPLICATES, r, (n_sims, N_HARMONICS))
-                for r in rates
-            ],
-            axis=1,
-        )
+        # Drawn rung by rung, then simulations first.
+        p = np.array(rates)[:, None, None]
+        size = (N_RUNGS, n_sims, N_HARMONICS)
+        succ = rng.binomial(N_REPLICATES, p, size).swapaxes(0, 1)
         tr = trend_stat(succ, N_REPLICATES)
         gc = gcmh_stat(succ, N_REPLICATES)
         pair_stats = [
@@ -729,13 +726,10 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
         f"  true-effect deltas: {np.sort(true_diff[~is_null])}"
     )
 
-    succ = np.empty(
-        (n_sims, N_FAMILIES, N_RUNGS, N_INFOS, N_HARMONICS), dtype=np.int32
-    )
-    for f, r, i in np.ndindex(N_FAMILIES, N_RUNGS, N_INFOS):
-        succ[:, f, r, i, :] = rng.binomial(
-            N_REPLICATES, rates[f, r, i], (n_sims, N_HARMONICS)
-        )
+    # Drawn cell by cell in the order of `rates`, then simulations first.
+    size = (*rates.shape, n_sims, N_HARMONICS)
+    succ = rng.binomial(N_REPLICATES, rates[..., None, None], size)
+    succ = np.moveaxis(succ, -2, 0)
     pv = np.column_stack(
         [
             cmh_p(succ[:, *a, :], succ[:, *b, :], N_REPLICATES)
