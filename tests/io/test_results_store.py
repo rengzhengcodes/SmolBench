@@ -437,6 +437,8 @@ def test_a_marker_retires_one_run_for_every_reader(
         assert store.list_runs(addr) == left and store.load_marks(addr) == marks
         assert store.list_seeds("stub-model", "decode", info) == [1776]
         assert store.list_seeds("stub-model", "decode", other) == []
+        with pytest.raises(FileNotFoundError, match="no logged run"):
+            store.load_marks(at(info=other))
         assert sync_down(results, TAGS) == 1 and read_marks(synced) == marks
         marker = f"{lane}/seed=1776/{info}--{left[0]}.superseded"
         assert store.supersede(addr, left[0], why) == marker
@@ -460,9 +462,13 @@ def test_a_marker_retires_one_run_for_every_reader(
     # Replacement runs restore the seed until they are retired together.
     for ts in (TS2, TS2 + timedelta(days=1)):
         store.dump_marks(RIGHT, addr, ts)
+        key = f"{lane}/seed=1776/{info}--{format_run_ts(ts)}"
+        logged |= dict.fromkeys((f"{key}.yaml", f"{key}.superseded"))
     assert store.list_seeds("stub-model", "decode", info) == [1776]
     assert store.supersede_all(addr, why) == 2 and store.list_runs(addr) == []
-    assert len(fake_s3.objects) == len(logged) + 4
+    assert sorted(fake_s3.objects) == sorted(logged)
+    before = dict(fake_s3.objects)
+    assert store.supersede_all(addr, why) == 0 and fake_s3.objects == before
 
 
 @pytest.mark.usefixtures("s3_env")

@@ -74,6 +74,9 @@ def test_an_access_failure_is_not_a_missing_key_or_a_bug(
 ):
     assert s3.error_code(exc) == code
     assert isinstance(exc, objects.aws_errors()) == is_aws
+    if is_aws:  # the classes also serve an ``except`` clause
+        with pytest.raises(objects.aws_errors()):
+            raise exc
     assert objects.is_access_failure(exc) == is_access
 
 

@@ -234,7 +234,11 @@ def _client(url, **kwargs):
 def test_the_unreachable_hook_fires_once_and_on_connection_failures_only(
     stub_server, closed_url, monkeypatch, error, cap, calls
 ):
-    stub_server.reply = lambda _body: (500, {})
+    # A request beyond max_retries would be answered.
+    stub_server.reply = lambda _body: (
+        500 if len(stub_server.requests) <= 3 else 200,
+        chat_completion("42"),
+    )
     url, diagnosed = stub_server.base_url, []
     if error is requests.exceptions.ConnectionError:
         url = closed_url

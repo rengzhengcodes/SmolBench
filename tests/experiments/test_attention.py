@@ -76,9 +76,16 @@ def test_a_mass_job_gates_inside_the_completion_and_carries_its_mode(mode):
         "query_start": 10,
         "classes": [0] * 10 + [3] * 9,
     }
-    for classes in ([0, 2, 3, 4], [0, 0, 4, 4]):  # an answer suffix
-        built = attention.mass_job(**MASS_JOB | {"classes": classes}, mode=mode)
-        assert built.classes == tuple(classes)
+    for prompt, completion, classes in (  # an answer suffix
+        ((1, 2), (3, 4), (0, 2, 3, 4)),
+        ((1, 2), (3, 4), (0, 0, 4, 4)),
+        ((1, 2), (3, 4, 5), (0, 2, 3, 4, 4)),
+        ((1,), (3, 4), (0, 4, 4)),
+    ):
+        built = attention.mass_job(
+            "q0", prompt, completion, [*classes], "p/q0.npz", mode=mode
+        )
+        assert built.classes == classes
 
 
 def test_mass_is_the_builders_default_and_a_rows_job_adds_no_keys() -> None:
@@ -396,7 +403,7 @@ def test_verification_fails_only_the_job_with_a_bad_array(
     if "capture_version" in edits:
         assert "KeyError" in caplog.text and "capture_version" in caplog.text
     del s3.objects["p/run/b.r1.npz"]  # rank 0 alone is perfect
-    assert verify(s3, jobs)[1] == (["b"] if good else ["a", "b"])
+    assert verify(s3, jobs) == ((["a"], ["b"]) if good else ([], ["a", "b"]))
 
 
 @pytest.mark.parametrize(
@@ -565,6 +572,11 @@ def test_a_death_hook_that_raises_does_not_lose_the_result() -> None:
 # ------------------------------------------------------------------ fill mode
 
 
+def refusal(s3: FakeAws, j: attention.Job) -> str | None:
+    present = attention.job_keys_present(s3, "bucket", j)
+    return attention.fill_refusal(s3, "bucket", j, 2, j.mode, present)
+
+
 @pytest.mark.parametrize("mode", ["mass", "summary"])
 def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one(mode):
     s3 = FakeAws()
@@ -575,6 +587,7 @@ def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one(mode):
     box = CaptureBox(s3, fill=True)
     result = run(box, s3, [part], mode=mode)
     assert not box.batches and set(result.skipped_existing) == {"part"}
+    assert refusal(s3, part) is None
     store_capture(s3, done)
     before = dict(s3.objects)
     result = run(box, s3, [part, done, fresh], fill=True, mode=mode)
@@ -621,6 +634,7 @@ def test_fill_refuses_a_stem_it_cannot_safely_complete(
     store_capture(s3, part, **{"ranks": [0], **stored})
     if damage:
         damage(s3, part)
+    assert re.search(needle, refusal(s3, part))
     box = CaptureBox(s3)
     result = run(box, s3, [part, fresh], fill=True, mode=mode)
     assert list(box.sent) == ["fresh"]

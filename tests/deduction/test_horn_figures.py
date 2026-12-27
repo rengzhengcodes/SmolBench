@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import random
+from statistics import fmean
 
 import pytest
 
@@ -103,12 +104,13 @@ def test_make_figures_writes_both_scorings(mf, data, tmp_path):
         summary = json.loads((out / mode / "horn_summary.json").read_text())
         arms = summary["models"][MODEL]["arms"]
         for arm in ARMS:
-            # Every seed has 3 replicates, so this is the mean of seed means.
-            cells = [r for r in rows if r["arm"] == arm]
-            if mode == "default":
-                cells = [r["scoring_default"] for r in cells]
-            passed = [r["verdict"] == "success" for r in cells]
-            assert arms[arm]["mean"] == pytest.approx(sum(passed) / len(passed))
+            per_seed = {}
+            for row in (r for r in rows if r["arm"] == arm):
+                cell = row if mode == "iclr" else row["scoring_default"]
+                passed = per_seed.setdefault(row["seed"], [])
+                passed.append(cell["verdict"] == "success")
+            expected = fmean(map(fmean, per_seed.values()))
+            assert arms[arm]["mean"] == pytest.approx(expected)
         for name in (
             "horn_table.tex",
             "horn_table_full.tex",

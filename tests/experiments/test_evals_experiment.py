@@ -120,11 +120,12 @@ def test_sync_down_delegates_to_the_harness(
 
 
 @pytest.mark.parametrize(
-    "n, count", [(5, 2), *((30, count) for count in (1, 2, 3, 4, 7, 30))]
+    "kw, count",
+    [({"n_replicates": 5}, 2), *(({}, n) for n in (1, 2, 3, 4, 7, 30))],
 )
-def test_a_shard_is_a_stride_of_the_seeds(n: int, count: int) -> None:
-    seeds = build(n_replicates=n).seeds
-    assert seeds == tuple(range(n))
+def test_a_shard_is_a_stride_of_the_seeds(kw: dict, count: int) -> None:
+    seeds = build(**kw).seeds
+    assert seeds == tuple(range(kw.get("n_replicates", 30)))
     for index in range(count):
-        shard = build(n_replicates=n, shard=(index, count), state_file="s.json")
+        shard = build(**kw, shard=(index, count), state_file="s.json")
         assert shard.seeds == seeds[index::count]
