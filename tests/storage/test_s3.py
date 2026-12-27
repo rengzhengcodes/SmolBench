@@ -1,7 +1,4 @@
-"""The shared bucket template, offline.
-
-Clients, error codes and the access-failure rule.
-"""
+"""The shared bucket template, offline: clients, presigned PUTs, errors."""
 
 from urllib.parse import parse_qs, urlsplit
 
@@ -16,10 +13,7 @@ from tests.fakes import FakeAws, client_error, raiser, set_fake_key
 
 @pytest.fixture(autouse=True)
 def _fake_key(monkeypatch):
-    """Credentials that let boto3 build a client without a lookup.
-
-    They reach nothing.
-    """
+    """Credentials that let boto3 build a client and that reach nothing."""
     set_fake_key(monkeypatch)
 
 
@@ -46,10 +40,7 @@ def test_the_clients_are_built_for_their_region():
 
 
 def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it():
-    """Signed, S3 refuses a PUT onto an existing key.
-
-    A default client's SigV2 URL drops the condition.
-    """
+    """Signed, S3 refuses to replace a key; a SigV2 URL drops the header."""
     target = (
         "smolbench-rebuttals-414266451290",
         "bedrock-trio/attention/q0.r0.npz",

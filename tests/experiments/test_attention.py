@@ -1,7 +1,4 @@
-"""The store-agnostic capture client, offline.
-
-It runs against the fakes of ``tests/fakes.py``.
-"""
+"""The store-agnostic capture client, offline, on ``tests/fakes.py``."""
 
 from __future__ import annotations
 
@@ -279,10 +276,7 @@ def test_run_capture_batches_sends_longest_first_and_verifies_every_rank(mode):
 
 
 def test_an_existing_capture_is_skipped_and_never_overwritten() -> None:
-    """No presigned PUT is ever minted for a key that already exists.
-
-    Append-only.
-    """
+    """Append-only: no presigned PUT is minted for a key that exists."""
     s3 = FakeAws()
     done, partial, fresh = (
         job("done", 5, 3),
@@ -476,11 +470,9 @@ DOWN = {
 
 
 def death_run(errors: dict[str, str], status: Any = None, *, hook=None):
-    """Runs five jobs in batches [j1, j2, j3], [j4, j5].
+    """Run jobs in batches [j1, j2, j3], [j4, j5] on a box of this status.
 
     Returns the box, the result and what the hook got.
-
-    ``status`` is the box's full status, ``DOWN`` when it is not given.
     """
     if status is None:
         status = DOWN
@@ -638,10 +630,7 @@ def test_fill_refuses_a_stem_it_cannot_safely_complete(
 
 
 def test_fill_completes_a_missing_meta_and_reads_a_meta_without_mode_as_mass():
-    """The new meta says the npz existed.
-
-    Rank 1's npz landed earlier and its meta did not.
-    """
+    """Rank 1's npz landed earlier, which its new meta must say."""
     s3 = FakeAws()
     part = job("part", 6, 3)
     store_capture(s3, part)

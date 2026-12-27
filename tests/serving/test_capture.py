@@ -8,10 +8,7 @@ from smolbench.serving import capture
 
 
 def _box(*replies: dict) -> SimpleNamespace:
-    """An instance whose ``/status`` gives ``replies`` in turn.
-
-    It raises when asked once too often.
-    """
+    """An instance whose ``/status`` gives ``replies`` in turn, then raises."""
     left = iter(replies)
     return SimpleNamespace(attn_status=lambda _state: next(left))
 

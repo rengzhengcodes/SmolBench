@@ -1,7 +1,4 @@
-"""Synthetic results trees and script handles shared by the analysis tests.
-
-This is not a conftest, to not shadow.
-"""
+"""Synthetic results trees and script handles shared by the analysis tests."""
 
 import hashlib
 import sys
@@ -31,10 +28,7 @@ __all__ = ["build_tree", "power_analysis", "run_all", "study_design"]
 def build_tree(
     root: Path, depth: int, rate: float = 0.90, invalid: float = 0.0
 ) -> None:
-    """Write ``{model}_{info}/rep_{seed}.yaml`` for every cell.
-
-    A cell is `rate` correct, 0.10 on the zero arm.
-    """
+    """Write every cell's replicates, `rate` correct (0.10 on the zero arm)."""
     n = study_design.N_HARMONICS
     for model, info in product(study_design.MODELS, study_design.INFOS):
         cell_dir = root / f"{model}_{info}"

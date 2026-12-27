@@ -1,9 +1,8 @@
-"""Lint the EC2 deploy pins.
+"""Lint the EC2 deploy pins: roster, image digest, tp and required GPU.
 
-The pins are the roster, image digest, tensor-parallel derivation and GPU
-requirement. The study rungs are checked against
-``tests/fixtures/roster_configs.json`` (facts of each checkpoint's config.json,
-vendored 2026-08-11; re-vendor a row when its rung is swapped).
+The study rungs are checked against ``tests/fixtures/roster_configs.json``
+(facts of each checkpoint's config.json, vendored 2026-08-11; re-vendor a row
+when its rung is swapped).
 """
 
 # Tests read private members of the code under test.
@@ -47,20 +46,14 @@ KNOWN_PARSERS = {
 
 
 def _flag(key, flag):
-    """The value after ``flag`` in a spec's vLLM args.
-
-    None when it is absent.
-    """
+    """The value after ``flag`` in a spec's vLLM args, or None."""
     args = EC2_DEPLOY_SPECS[key]["vllm_args"]
     return args[args.index(flag) + 1] if flag in args else None
 
 
 @pytest.mark.parametrize("key", sorted(EC2_DEPLOY_SPECS))
 def test_every_spec_is_deterministic_pinned_and_path_safe(key):
-    """The key is an S3 key component and a served model name.
-
-    It is also a state-file suffix.
-    """
+    """The key is an S3 key part, a served name and a state-file suffix."""
     args = EC2_DEPLOY_SPECS[key]["vllm_args"]
     assert args[-len(DETERMINISM_ARGS) :] == DETERMINISM_ARGS
     assert "--no-enable-prefix-caching" in args
@@ -115,10 +108,7 @@ def test_a_study_spec_matches_its_checkpoint(key):
 
 
 def test_ec2_vllm_image_default_is_digest_pinned():
-    """Reads the source so an env override cannot mask a drift.
-
-    The drift is one to a mutable tag.
-    """
+    """Reads the source: an env override must not mask a mutable tag."""
     match = re.search(
         r'os\.getenv\("EC2_VLLM_IMAGE",\s*"([^"]+)"', inspect.getsource(ec2)
     )
@@ -224,10 +214,7 @@ def test_derive_tp(model, instance_type, spec, expected):
 
 
 def test_hardware_pin_blocks_a_gpu_swap_but_allows_a_size_swap(monkeypatch):
-    """EC2_REQUIRE_GPU pins the silicon and count, not the size.
-
-    An unmapped type never matches.
-    """
+    """EC2_REQUIRE_GPU pins silicon and count; an unmapped type never fits."""
     monkeypatch.setattr(ec2, "EC2_REQUIRE_GPU", "L40S:1")
     ec2._assert_required_gpu({"instance_type": "g6e.2xlarge"}, "ministral-3-3b")
     ec2._assert_required_gpu({"instance_type": "g6e.4xlarge"}, "ministral-3-3b")

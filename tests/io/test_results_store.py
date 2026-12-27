@@ -1,7 +1,4 @@
-"""Replicate results store.
-
-Local tree, S3 append-only log, env resolution, sync_down.
-"""
+"""The replicate results store: local tree, S3 log, resolution, sync_down."""
 
 import dataclasses
 import hashlib
@@ -95,10 +92,7 @@ def fixture_fake_repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 def test_local_layout_is_the_unchanged_analysis_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keyed by tag/info/seed only; last write wins.
-
-    model and run_ts do not appear.
-    """
+    """Keyed by tag/info/seed only, not model or run_ts; last write wins."""
     store = LocalResultsStore(tmp_path)
     assert not store.exists(ADDR)
     store.dump_marks(RIGHT, ADDR, TS1)
@@ -141,10 +135,7 @@ def test_local_layout_is_the_unchanged_analysis_tree(
 
 
 def test_s3_log_is_append_only_and_earliest_wins(fake_s3: FakeAws) -> None:
-    """A re-run adds a key; reads and list_seeds take the earliest.
-
-    Pinned key scheme.
-    """
+    """A re-run adds a key of a pinned scheme; readers take the earliest."""
     store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
     with pytest.raises(FileNotFoundError):
         store.load_marks(ADDR)
@@ -289,10 +280,7 @@ def test_sync_down_translates_and_guards(
     fake_s3: FakeAws,
     tmp_path: Path,
 ) -> None:
-    """model -> tag, earliest run only.
-
-    The run goes into ``{prefix}{tag}_{info}/rep_{seed}.yaml``.
-    """
+    """Earliest run only, to ``{prefix}{tag}_{info}/rep_{seed}.yaml``."""
     results = fake_repo / "notebooks/periodic/results"
     body, rerun = marks_to_yaml(RIGHT).encode(), marks_to_yaml(WRONG).encode()
     fake_s3.objects[log_key("gpt-oss-120b", 1776, "extens")] = body
@@ -377,10 +365,7 @@ def test_harness_runs_summarizes_and_syncs_down(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The store is the cached log store; a run logs only to S3.
-
-    sync_down lands it.
-    """
+    """A run logs only to S3, once; sync_down lands it."""
     evaluated: list[tuple[int, int]] = []
 
     def evaluate(quiz: Any, model: str, seed: int, **_kwargs: Any) -> Marks:
@@ -522,11 +507,7 @@ def test_all_four_readers_resolve_one_tree_alike(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The S3 store, ``select_runs`` and ``find_runs`` share one naming rule.
-
-    The store's ``exists`` shares it too; ``select_runs`` is
-    ``repro.select_runs``.
-    """
+    """Store, ``exists``, ``repro.select_runs`` and ``find_runs`` agree."""
     arms = ("intens", "intens--v2", "extens")
     expected = {
         # And no "intens" run at seed 1.
@@ -602,10 +583,7 @@ def test_all_four_readers_resolve_one_tree_alike(
 
 
 def test_a_malformed_seed_key_in_the_log_is_skipped(fake_s3: FakeAws) -> None:
-    """A stray object cannot stop a lane.
-
-    The local readers refuse such a folder.
-    """
+    """It cannot stop a lane, though the local readers refuse such a folder."""
     store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
     store.dump_marks(RIGHT, ADDR, TS1)
     for folder in ("seed=x", "seed=", "1776", "seed=1776/nested"):

@@ -50,10 +50,7 @@ def test_provider_module_resolution(monkeypatch, env_value, expected):
 
 
 def test_importing_the_provider_freezes_no_ec2_setting():
-    """The settings freeze at the first call instead.
-
-    The lifecycle's and the chat client's freeze together.
-    """
+    """The lifecycle's and the client's freeze together at the first call."""
     code = (
         "import os, sys; from smolbench.serving import provider\n"
         "assert not {'boto3', 'smolbench.hosting.lifecycle',"
@@ -114,10 +111,7 @@ def test_importing_the_provider_freezes_no_ec2_setting():
 def test_an_instance_call_reaches_the_lifecycle_as_given(
     monkeypatch, name, kwargs, received
 ):
-    """The replaced lifecycle function gets every argument.
-
-    It takes only what the real one takes.
-    """
+    """The fake takes only the arguments that the real function takes."""
     reply = object()
     fake = create_autospec(getattr(lifecycle, name), return_value=reply)
     monkeypatch.setattr(lifecycle, name, fake)

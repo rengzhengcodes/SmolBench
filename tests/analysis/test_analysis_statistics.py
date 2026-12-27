@@ -139,10 +139,7 @@ def test_replicates_needed_is_memoized_on_its_rate_vectors() -> None:
 
 
 def test_sizing_answers_are_pinned() -> None:
-    """R(80%), R(90%), TOST R, Fisher and gate power at the study seed.
-
-    A row names its alpha; the rest is at the study's uncorrected one.
-    """
+    """At the study seed, and its uncorrected alpha where a row names none."""
     pilot_a = power_analysis.shrunk_rates(
         np.array([1, 1, 0, 1, 1, 1, 0, 1, 1.0])
     )
@@ -189,10 +186,7 @@ def test_sizing_answers_are_pinned() -> None:
 def test_replicates_needed_uses_common_random_numbers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every R reads a prefix of the same two nested Bernoulli streams.
-
-    There is one stream per arm.
-    """
+    """Every R reads a prefix of the same two Bernoulli streams, one per arm."""
     streams, curves = [], []
     draw, cross = (
         power_analysis._cumulative_successes,

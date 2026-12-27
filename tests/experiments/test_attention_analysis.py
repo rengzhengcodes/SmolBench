@@ -1,7 +1,4 @@
-"""Tests of the offline reader of capture uploads.
-
-They cover rank concatenation, per-layer entropy and the pad-mass ratio.
-"""
+"""The offline reader of capture uploads: ranks, entropy, pad-mass ratio."""
 
 import numpy as np
 import pytest
@@ -22,10 +19,7 @@ CLASSES = [0, 1, 1, 0, 3, 3]
 
 
 def test_whitespace_ratio_divides_the_pad_mass_by_the_uniform_baseline():
-    """A ratio of 1.0 means "exactly uniform over the causal prefix".
-
-    Below 1.0 means pad avoidance.
-    """
+    """1.0 is uniform over the causal prefix, less is pad avoidance."""
     mass = np.zeros((1, 2, 1, 4), np.float32)
     mass[0, 0, 0, 1] = 0.4  # == 2/5: classes[:5] has 2 pad tokens
     mass[0, 1, 0, 1] = 0.5  # == 1.5 x 2/6
@@ -177,10 +171,7 @@ def test_load_capture_joins_summary_ranks_in_rank_order(version) -> None:
 
 
 def test_the_synthetic_summary_matches_its_definition_on_known_rows() -> None:
-    """Guards the shared helper.
-
-    It is the ground truth of the plugin's tests and of these.
-    """
+    """Guards the ground truth of the plugin's tests and of these."""
     cap = synthetic_capture(1)
     s = cap["summary"]
     np.testing.assert_allclose(
@@ -279,10 +270,7 @@ def test_entropy_by_layer_gives_the_same_means_and_counts_for_both_kinds(
 
 
 def test_entropy_by_layer_of_a_summary_with_no_defined_prompt_entropy_is_nan():
-    """query_start == 0 gives a count of 0 and NaN, never 0/0 noise.
-
-    There is no prompt key anywhere.
-    """
+    """query_start == 0 has no prompt key: count 0 and NaN, never 0/0."""
     s = synthetic_capture(8, layers=((0, False),))["summary"]
     undefined = {
         name: np.zeros_like(s[name])

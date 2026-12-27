@@ -44,10 +44,7 @@ equivalence_deltas = [0.10, 0.15, 0.20]
 def test_the_committed_config_is_the_studys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Bucket, fleet and roster are pinned.
-
-    No environment variable changes them.
-    """
+    """Bucket, fleet and roster are pinned; no environment changes them."""
     config = sc.load_study_config()
     assert config.results == sc.ResultsConfig(
         "smolbench-results-414266451290", "us-west-2", ""

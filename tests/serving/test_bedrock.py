@@ -1,7 +1,4 @@
-"""The Bedrock adapter: Converse requests and answers, and bound calls.
-
-The calls are bound to one bedrock-mantle path.
-"""
+"""The Bedrock adapter: Converse, and calls bound to one mantle path."""
 
 import functools
 from unittest import mock
@@ -90,10 +87,7 @@ def test_the_provider_client_names_the_missing_key(stub_server, monkeypatch):
 def test_a_bound_mantle_client_ignores_the_provider_overrides(
     stub_server, monkeypatch
 ):
-    """A leftover override must not redirect or re-key the Horn runs.
-
-    The Horn runs name their endpoint.
-    """
+    """A leftover override must not redirect or re-key the Horn runs."""
     monkeypatch.setattr(
         bedrock,
         "MANTLE_URL",

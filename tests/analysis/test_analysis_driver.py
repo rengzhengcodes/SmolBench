@@ -1,7 +1,4 @@
-"""Tests of the analysis driver.
-
-They cover the banner over the report and loading the scripts by path.
-"""
+"""The analysis driver: its banner, and loading the scripts by path."""
 
 import os
 import subprocess
@@ -30,10 +27,7 @@ def test_the_driver_prints_a_banner_and_runs_the_report(
     ids=lambda p: p.stem,
 )
 def test_analysis_scripts_import_by_path(path):
-    """Siblings must resolve from the script's own folder.
-
-    This is with only the repository root on ``PYTHONPATH``.
-    """
+    """Siblings resolve with only the repository root on ``PYTHONPATH``."""
     result = subprocess.run(
         [
             sys.executable,

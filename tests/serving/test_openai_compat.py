@@ -281,10 +281,7 @@ def test_an_unreachable_instance_is_diagnosed_from_its_state(
     ],
 )
 def test_retry_cap_and_error_surface(stub_server, script, status):
-    """The Nth failure raises with the API's error body.
-
-    A 4xx other than 429 raises at once.
-    """
+    """The Nth failure, or a 4xx other than 429, raises the API's error."""
     answers = iter(
         (code, body if code == 200 else {"error": {"message": body}})
         for code, body in script
@@ -387,10 +384,7 @@ def test_evaluate_restores_quiz_order_under_parallel_fan_out(stub_server):
 
 
 def test_metadata_get_auth_and_check_status(stub_server):
-    """Bearer auth; check_status=True raises on an HTTP error.
-
-    check_status=False passes the error's body on.
-    """
+    """Bearer auth; only check_status=True raises on an HTTP error."""
     url = f"{stub_server.base_url}/models"
     assert metadata_get(url, "sekret-key", check_status=False) == {
         "data": [{"id": "stub-model"}]

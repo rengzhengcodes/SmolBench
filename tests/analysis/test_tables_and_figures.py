@@ -1,7 +1,4 @@
-"""The shared LaTeX tables and the attention-entropy figure.
-
-The tables are ``smolbench.io.tables``; the figure is ``plot_entropy.py``.
-"""
+"""The LaTeX tables of ``io.tables`` and the figures, entropy plot included."""
 
 import json
 import math

@@ -20,10 +20,7 @@ def fixture_harness(tmp_path):
 def test_a_run_pools_the_arms_and_stores_each_one(
     harness, evaluated, tmp_path, monkeypatch
 ):
-    """The factory gets the model and each arm its own marks.
-
-    The factory gets the model because the noise arm is token-matched.
-    """
+    """The factory gets the model, as the noise arm is token-matched to it."""
     args = {"max_completion_tokens": 64}
     config = {"instance_type": "g7.12xlarge", "tp": 2}
     harness.run_replicates("stub-model", extra_args=args)

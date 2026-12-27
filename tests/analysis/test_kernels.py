@@ -1,7 +1,4 @@
-"""Pin the analysis' statistical kernels.
-
-They are pinned against brute force and reference libraries.
-"""
+"""Pin the statistical kernels against brute force and reference libraries."""
 
 import numpy as np
 import pytest

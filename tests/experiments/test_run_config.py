@@ -1,7 +1,4 @@
-"""Tests for ``smolbench/experiments/run_config.py``.
-
-A run file is refused rather than half-read.
-"""
+"""Run files: a bad one is refused rather than half-read."""
 
 import pytest
 
