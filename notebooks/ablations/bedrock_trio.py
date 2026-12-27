@@ -739,21 +739,15 @@ def check_induction_prompts(
                 f"extens[{i}]: no {QUESTION_START!r} after the template head"
                 " in the intens prompt"
             )
-        if end == cut:
-            raise AssertionError(
-                f"extens[{i}]: the intens prompt has no rules block"
-            )
+        _need(end > cut, f"extens[{i}]: the intens prompt has no rules block")
         expected = old[:cut] + prompt[cut:end] + old[cut:]
         _need(
             extens.prompt == expected,
             f"extens[{i}]: not the released prompt with the intens prompt's"
             " rules block inserted before the listing",
         )
-        same_count = tokenizer.count(noise.prompt) == tokenizer.count(
-            extens.prompt
-        )
         _need(
-            same_count,
+            tokenizer.count(noise.prompt) == tokenizer.count(extens.prompt),
             f"noise_intens[{i}]: token count differs from the extens prompt's",
         )
     _need(
