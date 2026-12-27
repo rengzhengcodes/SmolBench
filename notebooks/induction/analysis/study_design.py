@@ -76,11 +76,8 @@ def mcnemar_exact_p(
 ) -> Union[float, np.ndarray]:
     """Return two-sided exact conditional McNemar p-values.
 
-    Returns 1.0 when there are no discordant pairs.
-
-    Args:
-        b: First discordant count.
-        c: Second discordant count.
+    ``b`` and ``c`` are the discordant counts; the p-value is 1.0 when there
+    are no discordant pairs.
     """
     nd = b + c
     # NumPy evaluates both branches.
@@ -123,13 +120,7 @@ def cmh_p(
 ) -> np.ndarray:
     """Compute the two-sided chi-square (df=1) p-value of ``cmh_stat``.
 
-    Args:
-        succ_a: Success counts for the first condition, shaped ``(..., K)``.
-        succ_b: Success counts for the second condition, shaped ``(..., K)``.
-        n: Trial count per condition and stratum.
-
-    Returns:
-        Two-sided chi-square (df=1) p-value per leading batch index.
+    It takes the same arguments and returns one p-value per batch index.
     """
     return chi2.sf(cmh_stat(succ_a, succ_b, n), df=1)
 
@@ -278,15 +269,12 @@ class CellMarks:
 def load_marks(
     results_dir: Path = RESULTS_DIR, only_seed: Optional[int] = None
 ) -> CellMarks:
-    """Read replicates into per-condition maps.
+    """Read replicates into the per-condition maps of every roster cell.
 
     Args:
         results_dir: Root of the synced ``<model>_<info>/rep_<seed>.yaml`` tree.
         only_seed: Read this replicate alone, ignoring every other seed in the
             lanes.
-
-    Returns:
-        Correct and valid maps for every roster cell.
 
     Raises:
         SystemExit: If a lane has no replicate seeds, an unexpected seed, or a
@@ -334,9 +322,7 @@ def load_marks(
 def common_seeds(marks: CellMarks, *keys: CellKey) -> list[int]:
     """Return the replicate seeds present in every cell of ``keys``, ascending.
 
-    Args:
-        marks: Parsed marks from ``load_marks``.
-        *keys: Cells to intersect; at least one.
+    ``keys`` needs at least one cell.
     """
     return sorted(set.intersection(*(set(marks.correct[k]) for k in keys)))
 
@@ -345,11 +331,6 @@ def aligned(
     marks: CellMarks, key_a: CellKey, key_b: CellKey
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Build item-matched vectors for one contrast.
-
-    Args:
-        marks: Parsed marks from ``load_marks``.
-        key_a: First cell being compared.
-        key_b: Second cell being compared.
 
     Returns:
         Matched correct marks of each arm, then seed-index and harmonic-index
@@ -372,24 +353,15 @@ def aligned(
 
 
 def seed_diffs(a: np.ndarray, b: np.ndarray, seed_idx: np.ndarray) -> list[int]:
-    """Return one arm difference per unique seed.
-
-    Args:
-        a: First arm's matched marks.
-        b: Second arm's matched marks.
-        seed_idx: Replicate index for each matched mark.
-    """
+    """Return each unique seed's difference in correct marks, `a` minus `b`."""
     d = a.astype(np.int64) - b.astype(np.int64)
     return [int(d[seed_idx == s].sum()) for s in np.unique(seed_idx)]
 
 
 def signflip_exact_p(diffs: Iterable[int]) -> float:
-    """Return an exact seed-level two-sided sign-flip p-value.
+    """Return an exact two-sided sign-flip p-value of per-seed arm differences.
 
     Seeds, not marks, are independent because harmonic items share a seed.
-
-    Args:
-        diffs: Per-seed arm differences.
 
     Raises:
         ValueError: If ``diffs`` is empty.
@@ -412,10 +384,7 @@ def signflip_exact_p(diffs: Iterable[int]) -> float:
 def cmh_unpaired_p(a: np.ndarray, b: np.ndarray, harm_idx: np.ndarray) -> float:
     """Return the continuity-corrected 2x2xK CMH p-value by harmonic stratum.
 
-    Args:
-        a: First arm's matched marks.
-        b: Second arm's matched marks.
-        harm_idx: Harmonic index for each matched mark.
+    The arguments are matched marks and their harmonics, as from ``aligned``.
 
     Raises:
         ValueError: If ``harm_idx`` is empty.
@@ -434,17 +403,9 @@ def design_effect(
 ) -> Optional[float]:
     """Return observed over independence-assumed variance.
 
-    Returns ``None`` for unmeasurable cases (fewer than three seeds, or
-    non-finite or non-positive assumed variance) so NaNs cannot pass filters.
-
-    Args:
-        a: First arm's matched marks.
-        b: Second arm's matched marks.
-        seed_idx: Replicate index for each matched mark.
-        harm_idx: Harmonic index for each matched mark.
-
-    Returns:
-        Observed over independence-assumed variance ratio, or ``None``.
+    Takes the arrays of ``aligned``. Returns ``None`` for unmeasurable cases
+    (fewer than three seeds, or non-finite or non-positive assumed variance) so
+    NaNs cannot pass filters.
     """
     diffs = seed_diffs(a, b, seed_idx)
     # A two-seed variance has one degree of freedom: the ratio would be noise,
@@ -463,13 +424,6 @@ def design_effect(
 
 def labeled_rows(marks: CellMarks, contrasts: Iterable[Contrast]) -> list[dict]:
     """Compute every paired statistic of a contrast family.
-
-    There is one row per contrast.
-
-    Args:
-        marks: Parsed marks from ``load_marks``.
-        contrasts: ``(label, key_a, key_b)`` triples as built by
-            ``build_primary_contrasts``.
 
     Returns:
         One dict per contrast with keys ``label``, ``key_a``, ``key_b``, ``n``,
