@@ -2519,14 +2519,11 @@ def serve_settings(
         )
 
     # Phase 2: replace each unset setting with the value the serve would use.
-    if gpu_memory_utilization is None:
-        args = list(spec.get("vllm_args") or ())
-        flag = "--gpu-memory-utilization"
-        share: Optional[float] = (
-            float(args[args.index(flag) + 1]) if flag in args else None
-        )
-    else:
-        share = float(gpu_memory_utilization)
+    share = gpu_memory_utilization
+    args = list(spec.get("vllm_args") or ())
+    flag = "--gpu-memory-utilization"
+    if share is None and flag in args:
+        share = float(args[args.index(flag) + 1])
     return {
         "execute_model_timeout_s": (
             provider.default_capture_execute_timeout_s()
@@ -2537,7 +2534,7 @@ def serve_settings(
             PLUGIN_DEFAULT_GATE_TOL if gate_tol is None else float(gate_tol)
         ),
         "fill": fill,
-        "gpu_memory_utilization": share,
+        "gpu_memory_utilization": None if share is None else float(share),
         "max_model_len": int(capture_max_model_len),
     }
 
