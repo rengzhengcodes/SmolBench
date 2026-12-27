@@ -2542,6 +2542,16 @@ def serve_settings(
     }
 
 
+def _token_stats(planned: Sequence[PlannedJob], max_len: int) -> dict[str, int]:
+    """Return the token total, the longest job and the jobs over `max_len`."""
+    sizes = [p.job.n_tokens for p in planned]
+    return {
+        "total_tokens": sum(sizes),
+        "max_tokens": max(sizes, default=0),
+        "over_context": sum(size > max_len for size in sizes),
+    }
+
+
 def _plan_one(
     model: str, sel: ReplaySelection, s3_prefix: str
 ) -> tuple[ReplayPlan, list[PlannedJob]]:
@@ -2631,35 +2641,23 @@ def _plan_one(
     per_arm: dict[str, dict[str, Any]] = {}
     for arm in built.arm_order:
         jobs_of_arm = [p for p in all_planned if p.run.arm == arm]
-        sizes = [p.job.n_tokens for p in jobs_of_arm]
         stats = per_arm[arm] = {
-            "marks": len(sizes),
-            "total_tokens": sum(sizes),
-            "max_tokens": max(sizes, default=0),
-            "over_context": sum(1 for size in sizes if size > max_len),
+            "marks": len(jobs_of_arm),
+            **_token_stats(jobs_of_arm, max_len),
         }
         if horn:
-            stats.update(
-                {
-                    "errors": built.errors_by_arm[arm],
-                    "exception_rows": built.exception_rows[arm],
-                    "prompt_tokens": sum(
-                        int(p.job.query_start)  # type: ignore[arg-type]
-                        for p in jobs_of_arm
-                    ),
-                    "bedrock_prompt_tokens": sum(
-                        p.bedrock_token_counts["prompt_tokens"]
-                        for p in jobs_of_arm
-                    ),
-                    "bedrock_completion_tokens": sum(
-                        p.bedrock_token_counts["completion_tokens"]
-                        for p in jobs_of_arm
-                    ),
-                    "est_capture_bytes": estimate(jobs_of_arm)[
-                        0
-                    ],  # the arm values add up to the total exactly
-                }
+            stats["errors"] = built.errors_by_arm[arm]
+            stats["exception_rows"] = built.exception_rows[arm]
+            stats["prompt_tokens"] = sum(
+                int(p.job.query_start)  # type: ignore[arg-type]
+                for p in jobs_of_arm
             )
+            for name in ("prompt_tokens", "completion_tokens"):
+                stats[f"bedrock_{name}"] = sum(
+                    p.bedrock_token_counts[name] for p in jobs_of_arm
+                )
+            # The arm values add up to the total exactly.
+            stats["est_capture_bytes"] = estimate(jobs_of_arm)[0]
         # Only with the labels (both studies): the per-arm dict of a default
         # plan keeps its keys.
         for labelled, class_id in (
@@ -2673,7 +2671,6 @@ def _plan_one(
                     sum(counts) / len(counts) if counts else 0.0
                 )
 
-    sizes_all = [p.job.n_tokens for p in all_planned]
     plan = ReplayPlan(
         model=model,
         runs=len(built.runs),
@@ -2682,9 +2679,7 @@ def _plan_one(
         unreasoned_marks=built.unreasoned,
         errors=built.errors,
         per_arm=per_arm,
-        total_tokens=sum(sizes_all),
-        max_tokens=max(sizes_all, default=0),
-        over_context=sum(1 for size in sizes_all if size > max_len),
+        **_token_stats(all_planned, max_len),
         instance_types=instance_types,
         tp_estimate=tp,
         serve_verified=model not in SERVE_UNVERIFIED,
