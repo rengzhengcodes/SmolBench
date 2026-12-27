@@ -116,10 +116,8 @@ def test_a_bound_mantle_client_ignores_the_provider_overrides(
     )
     client.complete("p", "served-id", 1)
     (request,) = stub_server.requests
-    assert (
-        request["path"] == "/us-east-2/openai/v1/chat/completions"
-        and request["body"]["model"] == "served-id"
-    )
+    assert request["path"] == "/us-east-2/openai/v1/chat/completions"
+    assert request["body"]["model"] == "served-id"
     assert request["headers"]["Authorization"] == "Bearer tok"
     # A missing token is an error, not an empty bearer, and no other key stands
     # in for it.

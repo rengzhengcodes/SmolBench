@@ -64,9 +64,8 @@ def test_the_committed_config_is_the_studys(
     # Every deploy spec but the smoke entry is a rung: seven families of three,
     # flattened in order.
     keys, families = sc.roster_keys(), config.roster.families
-    assert len(keys) == 21 and set(keys) == set(EC2_DEPLOY_SPECS) - {
-        "qwen2.5-1.5b"
-    }
+    assert len(keys) == 21
+    assert set(keys) == set(EC2_DEPLOY_SPECS) - {"qwen2.5-1.5b"}
     assert [len(rungs) for rungs in families.values()] == [3] * 7
     assert keys == tuple(key for rungs in families.values() for key in rungs)
     assert len({sc.tag_for(key) for key in keys}) == 21

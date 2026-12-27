@@ -172,7 +172,6 @@ def test_capture_settings_are_checked_by_the_lifecycle(monkeypatch):
 
 def test_derive_tp_supplies_the_models_head_count():
     assert HEADS == 20
-    assert (
-        provider.derive_tp(MODEL, "p5.48xlarge", {"tp": 1}) == 4
-    )  # gcd(20 heads, 8 GPUs)
+    # gcd(20 heads, 8 GPUs).
+    assert provider.derive_tp(MODEL, "p5.48xlarge", {"tp": 1}) == 4
     assert provider.derive_tp("unknown", "p5.48xlarge", {"tp": 3}) == 3

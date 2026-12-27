@@ -51,9 +51,8 @@ def test_a_run_pools_the_arms_and_stores_each_one(
     dataclasses.replace(harness, force_seeds=frozenset({1})).run_replicates(
         "stub-model", server_config=config
     )
-    config["tp"] = (
-        99  # a later caller mutation must not reach the stored provenance
-    )
+    # A later caller mutation must not reach the stored provenance.
+    config["tp"] = 99
     assert [m.server_config for m in dumped] == [
         {"instance_type": "g7.12xlarge", "tp": 2}
     ] * 2

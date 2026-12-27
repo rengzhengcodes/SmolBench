@@ -117,8 +117,7 @@ def test_for_model_resolution(
         tokenization.for_model("model-that-does-not-exist")
     tokenization.for_model("plain-model")  # cached: loads nothing
     tokenization.for_model("equals-model")
-    with pytest.raises(
-        ValueError, match="--tokenizer-revision has no value"
-    ):  # never HEAD unasked
+    # Never HEAD unasked.
+    with pytest.raises(ValueError, match="--tokenizer-revision has no value"):
         tokenization.for_model("bare-flag-model")
     assert seen == [("Org/M", "abc"), ("Org/E", "def")]

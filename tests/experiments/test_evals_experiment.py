@@ -14,7 +14,8 @@ build = functools.partial(Experiment, notebook_dir="somewhere", **stub_study())
 
 @pytest.mark.parametrize(
     "tag, lane",
-    [  # a bare fleet prefix could terminate every lane
+    [
+        # A bare fleet prefix could terminate every lane.
         ("scaling-", None),
         ("scaling", None),
         ("scaling--s0of2", "-s0of2"),
@@ -106,9 +107,8 @@ def test_each_experiment_exports_its_own_tag_and_state_file(
         )
         assert env["INFERENCE_PROVIDER"] == "ec2"
     del os.environ["EC2_EXPERIMENT_TAG"]
-    assert (
-        build().experiment_tag == "induction-scaling"
-    )  # the study's standalone tag
+    # The study's standalone tag.
+    assert build().experiment_tag == "induction-scaling"
 
 
 def test_sync_down_delegates_to_the_harness(

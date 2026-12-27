@@ -123,10 +123,8 @@ def test_mass_job_refuses_malformed_jobs(bad, match) -> None:
 
 def test_versions_and_array_names_match_the_plugin() -> None:
     source = payloads.attention_capture_plugin_py()
-    assert (
-        "\nCAPTURE_VERSION = 2\n" in source
-        and "\nSUMMARY_CAPTURE_VERSION = 4\n" in source
-    )
+    assert "\nCAPTURE_VERSION = 2\n" in source
+    assert "\nSUMMARY_CAPTURE_VERSION = 4\n" in source
     assert "\nANSWER_CLASS = 4\n" in source and attention.ANSWER_CLASS == 4
     assert attention.CAPTURE_VERSIONS == {"rows": 2, "mass": 2, "summary": 4}
     assert set(attention.SUMMARY_ARRAYS) == {
@@ -180,25 +178,13 @@ def classes_of(prompt, completion=(), **kw) -> list[int]:
             {},
             [2, 0, 0, 2, 0] + [1] * 10 + [3, 3],
         ),
-        (
-            (1, 6) + (4,) * 8,
-            (),
-            {},
-            [0, 0] + [1] * 8,
-        ),  # 32 chars, the floor itself
-        (
-            (1, 6) + (4,) * 7 + (3,) * 3,
-            (2,),
-            {},
-            [0, 0] + [2] * 10 + [3],
-        ),  # 31 chars, one below it
+        # 32 characters, the floor itself.
+        ((1, 6) + (4,) * 8, (), {}, [0, 0] + [1] * 8),
+        # 31 characters, one below it.
+        ((1, 6) + (4,) * 7 + (3,) * 3, (2,), {}, [0, 0] + [2] * 10 + [3]),
         ((1, 6) + (4,) * 5, (2,), {}, [0, 0] + [2] * 5 + [3]),
-        (
-            (4,) * 8 + (6,) + (4,) * 8,
-            (1,),
-            {},
-            [1] * 8 + [0] + [2] * 8 + [3],
-        ),  # equal runs: the first
+        # Of equal runs, the first.
+        ((4,) * 8 + (6,) + (4,) * 8, (1,), {}, [1] * 8 + [0] + [2] * 8 + [3]),
         # A span replaces the rule: every non-empty token inside it is pad,
         # whatever it holds.
         (SPANS, (1,), {"pad_span": (4, 8)}, [0, 0, 1, 1, 2, 0, 3]),
@@ -320,11 +306,8 @@ def test_an_existing_capture_is_skipped_and_never_overwritten() -> None:
     # A second invocation finds everything present and starts no batch at all.
     again_box = CaptureBox(s3)
     again = run(again_box, s3, [done, partial, fresh])
-    assert not again_box.batches and set(again.skipped_existing) == {
-        "done",
-        "partial",
-        "fresh",
-    }
+    assert not again_box.batches
+    assert set(again.skipped_existing) == {"done", "partial", "fresh"}
 
 
 def test_job_keys_present_reads_every_page_and_only_the_jobs_own_keys() -> None:
@@ -343,29 +326,19 @@ def test_a_failed_rank_a_missing_job_or_a_bad_shape_fails_the_job() -> None:
         gate_failures=["a"],
         lost={"b": (0, 1)},
         bad_shape=["c"],
+        # A collection timeout, not an engine death.
         agent_errors={"e": "e: 7/8 ranks done"},
-    )  # a collection timeout, not an engine death
-    jobs = [
-        job("a", 4, 2),
-        job("b", 5, 2),
-        job("c", 6, 2),
-        job("d", 3, 2),
-        job("e", 2, 2),
-    ]
+    )
+    jobs = [job(name, n, 2) for name, n in zip("abcde", (4, 5, 6, 3, 2))]
     result = run(box, s3, jobs, batch_size=1)
     assert result.verified == ["d"]
     assert set(result.failed) == {"a", "b", "c", "e"}
-    assert (
-        "agent reported an error" in result.failed["e"]
-        and not result.engine_died
-    )
-    assert (
-        "ok=false" in result.failed["a"]
-        and "never reported" in result.failed["b"]
-    )
-    assert (
-        result.gates["a"]["0"] == 0.4
-    )  # the failing rank's gate is still on record
+    assert "agent reported an error" in result.failed["e"]
+    assert not result.engine_died
+    assert "ok=false" in result.failed["a"]
+    assert "never reported" in result.failed["b"]
+    # The failing rank's gate is still on record.
+    assert result.gates["a"]["0"] == 0.4
 
 
 def test_bad_arguments_raise_before_the_box_or_the_bucket_is_touched() -> None:
@@ -531,9 +504,7 @@ def death_run(errors: dict[str, str], status: Any = None, *, hook=None):
     return box, result, seen
 
 
-def test_engine_death_stops_further_batches_and_marks_the_rest_not_sent() -> (
-    None
-):
+def test_engine_death_stops_further_batches_and_marks_the_rest_not_sent():
     box, result, seen = death_run({"j2": ENGINE_500, "j3": ENGINE_REFUSED})
     assert list(box.sent) == ["j1", "j2", "j3"] and result.verified == ["j1"]
     # The job in flight at the death and the one the agent still tried were
@@ -578,14 +549,11 @@ def test_an_engine_death_needs_a_trailing_engine_error_and_an_unhealthy_status(
     errors, status, dead, asked
 ) -> None:
     box, result, seen = death_run(errors, status)
-    assert (
-        box.full_status_calls == asked
-        and len(seen) == dead
-        and len(box.batches) == (1 if dead else 2)
-    )
-    assert (result.engine_died is not None) is dead and result.not_sent == (
-        ["j4", "j5"] if dead else []
-    )
+    assert box.full_status_calls == asked
+    assert len(seen) == dead
+    assert len(box.batches) == (1 if dead else 2)
+    assert (result.engine_died is not None) is dead
+    assert result.not_sent == (["j4", "j5"] if dead else [])
     assert set(result.failed) == set(errors)
     assert dead or not any(
         "engine died" in reason for reason in result.failed.values()
@@ -596,11 +564,9 @@ def test_a_death_hook_that_raises_does_not_lose_the_result() -> None:
     _, result, seen = death_run(
         {"j3": ENGINE_REFUSED}, hook=raiser(OSError("disk full"))
     )
-    assert (
-        len(seen) == 1
-        and result.not_sent == ["j4", "j5"]
-        and result.verified == ["j1", "j2"]
-    )
+    assert len(seen) == 1
+    assert result.not_sent == ["j4", "j5"]
+    assert result.verified == ["j1", "j2"]
 
 
 # ------------------------------------------------------------------ fill mode

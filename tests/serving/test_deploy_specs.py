@@ -29,9 +29,8 @@ from smolbench.serving.vllm import (
 from tests._paths import FIXTURES
 
 ROSTER = json.loads((FIXTURES / "roster_configs.json").read_text())
-STUDY_KEYS = sorted(
-    set(EC2_DEPLOY_SPECS) - {"qwen2.5-1.5b"}
-)  # the smoke canary is no study rung
+# The smoke canary is no study rung.
+STUDY_KEYS = sorted(set(EC2_DEPLOY_SPECS) - {"qwen2.5-1.5b"})
 #: vLLM's reasoning-parser names, vendored from vllm/reasoning/__init__.py.
 KNOWN_PARSERS = {
     "deepseek_r1",
@@ -64,10 +63,8 @@ def test_every_spec_is_deterministic_pinned_and_path_safe(key):
     """
     args = EC2_DEPLOY_SPECS[key]["vllm_args"]
     assert args[-len(DETERMINISM_ARGS) :] == DETERMINISM_ARGS
-    assert (
-        "--no-enable-prefix-caching" in args
-        and "--enable-prefix-caching" not in args
-    )
+    assert "--no-enable-prefix-caching" in args
+    assert "--enable-prefix-caching" not in args
     assert re.fullmatch(r"[0-9a-f]{40}", _flag(key, "--revision"))
     assert _flag(key, "--tokenizer-revision") == _flag(key, "--revision")
     assert _flag(key, "--gpu-memory-utilization") == (
@@ -78,10 +75,8 @@ def test_every_spec_is_deterministic_pinned_and_path_safe(key):
 
 
 def test_the_study_roster_is_the_vendored_one():
-    assert (
-        sorted(ROSTER) == STUDY_KEYS == sorted(MODEL_ATTENTION_HEADS)
-        and len(STUDY_KEYS) == 21
-    )
+    assert sorted(ROSTER) == STUDY_KEYS == sorted(MODEL_ATTENTION_HEADS)
+    assert len(STUDY_KEYS) == 21
 
 
 @pytest.mark.parametrize("key", STUDY_KEYS)
@@ -103,9 +98,8 @@ def test_a_study_spec_matches_its_checkpoint(key):
     assert _flag(key, "--reasoning-parser") in KNOWN_PARSERS | {None}
     multimodal = facts["architecture"].endswith("ForConditionalGeneration")
     assert ("--language-model-only" in spec["vllm_args"]) == multimodal
-    assert (
-        "--trust-remote-code" not in spec["vllm_args"]
-    )  # every roster architecture is in-tree
+    # Every roster architecture is in-tree.
+    assert "--trust-remote-code" not in spec["vllm_args"]
     # Only V4 lacks a template of its own; overriding V3.1's would discard the
     # vendor's handling.
     v4 = key.startswith("deepseek-v4")
@@ -128,9 +122,8 @@ def test_ec2_vllm_image_default_is_digest_pinned():
     match = re.search(
         r'os\.getenv\("EC2_VLLM_IMAGE",\s*"([^"]+)"', inspect.getsource(ec2)
     )
-    assert match and re.fullmatch(
-        r"vllm/vllm-openai@sha256:[0-9a-f]{64}", match.group(1)
-    )
+    assert match
+    assert re.fullmatch(r"vllm/vllm-openai@sha256:[0-9a-f]{64}", match.group(1))
 
 
 @pytest.mark.parametrize(
@@ -186,10 +179,8 @@ def test_a_spec_with_its_own_gpu_share_in_either_spelling_gets_no_second_one():
             ["--a", "-1", "--b", "-O3"],
             {"--a": ("-1", 0, 2), "--b": (None, 2, 3)},
         ),
-        (
-            ["--a_b=c_d", "--a-b", "2"],
-            {"--a-b": ("2", 1, 3)},
-        ),  # one flag to vLLM; the last wins
+        # One flag to vLLM; the last wins.
+        (["--a_b=c_d", "--a-b", "2"], {"--a-b": ("2", 1, 3)}),
     ],
 )
 def test_vllm_flags_are_read_in_every_spelling_vllm_accepts(args, expected):

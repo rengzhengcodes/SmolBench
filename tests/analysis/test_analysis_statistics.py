@@ -61,9 +61,8 @@ def test_load_marks_rejects_an_extra_seed_and_a_partial_replicate(
     build_tree(tmp_path, depth=2)
     cell_dir = tmp_path / "_".join(FIRST_CELL)
     path = cell_dir / "rep_0.yaml"
-    shutil.copyfile(
-        path, cell_dir / "rep_bogus.yaml"
-    )  # an unparsable filename is skipped
+    # An unparsable filename is skipped.
+    shutil.copyfile(path, cell_dir / "rep_bogus.yaml")
     assert sorted(study_design.load_marks(tmp_path).correct[FIRST_CELL]) == [
         0,
         1,
@@ -81,9 +80,8 @@ def test_load_marks_rejects_an_extra_seed_and_a_partial_replicate(
 def test_the_pilot_loader_reads_only_the_base_seed(tmp_path: Path) -> None:
     build_tree(tmp_path, depth=2)
     cell_dir = tmp_path / "_".join(FIRST_CELL)
-    (cell_dir / "rep_1.yaml").write_text(
-        "not a replicate"
-    )  # beyond the pilot: never opened
+    # Beyond the pilot: never opened.
+    (cell_dir / "rep_1.yaml").write_text("not a replicate")
     outcomes = power_analysis.load_outcomes(tmp_path)
     assert list(outcomes) == [
         (model, info) for model in MODELS for info in INFOS
@@ -92,10 +90,8 @@ def test_the_pilot_loader_reads_only_the_base_seed(tmp_path: Path) -> None:
         float(mark.score == 1)
         for mark in read_marks(cell_dir / "rep_0.yaml").marks
     ]
-    assert (
-        outcomes[FIRST_CELL].tolist() == expected
-        and outcomes[FIRST_CELL].dtype == float
-    )
+    assert outcomes[FIRST_CELL].tolist() == expected
+    assert outcomes[FIRST_CELL].dtype == float
     (cell_dir / "rep_0.yaml").unlink()
     with pytest.raises(SystemExit, match="with seed 0"):
         power_analysis.load_outcomes(tmp_path)
@@ -228,8 +224,7 @@ def test_replicates_needed_uses_common_random_numbers(
     crit = chi2.isf(study_design.ALPHA, df=1)
     for r in (1, 5, N_REPLICATES, power_analysis.MAX_REPLICATES):
         stat = study_design.cmh_stat(
-            *(cum[:, r - 1].astype(np.int64) for cum in streams),
-            r,
+            *(cum[:, r - 1].astype(np.int64) for cum in streams), r
         )
         assert curve[r] == float((stat > crit).mean()), r
     for target, r_hit in needed.items():
@@ -333,9 +328,8 @@ def test_censored_contrasts_are_counted_and_rendered(
     assert "fully powered" in render(0)
 
 
-@pytest.mark.filterwarnings(
-    "error"
-)  # separation makes statsmodels warn per IRLS step; none may escape
+# Separation makes statsmodels warn per IRLS step; none may escape.
+@pytest.mark.filterwarnings("error")
 def test_interaction_diagnostic_is_defined_under_separation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -21,9 +21,7 @@ from tests.fakes import (
 CLASSES = [0, 1, 1, 0, 3, 3]
 
 
-def test_whitespace_ratio_divides_the_pad_mass_by_the_uniform_baseline() -> (
-    None
-):
+def test_whitespace_ratio_divides_the_pad_mass_by_the_uniform_baseline():
     """A ratio of 1.0 means "exactly uniform over the causal prefix".
 
     Below 1.0 means pad avoidance.
@@ -115,21 +113,15 @@ def test_load_capture_joins_mass_ranks_and_refuses_disagreeing_ones() -> None:
     store_capture(s3, capture_job(cap, mode="mass"), cap)
     out = load_stored(s3)
     assert out["kind"] == "mass" and out["query_start"] == 14
-    for name in (
-        "mass",
-        "entropy",
-        "sink",
-        "prompt_entropy",
-    ):  # rank order along the head axis
+    # Rank order along the head axis.
+    for name in ("mass", "entropy", "sink", "prompt_entropy"):
         np.testing.assert_array_equal(out[name], cap[name], err_msg=name)
         assert out[name].dtype == np.float16
-    assert list(out["classes"]) == list(cap["classes"]) and list(
-        out["layers"]
-    ) == [0, 1, 2, 3]
+    assert list(out["classes"]) == list(cap["classes"])
+    assert list(out["layers"]) == [0, 1, 2, 3]
     assert list(out["sliding_window"]) == [0, 5, 0, 9]
-    assert [kw["Key"] for kw in s3.sent("get_object")] == list(
-        RANKS
-    )  # one read per rank, in order
+    # One read per rank, in order.
+    assert [kw["Key"] for kw in s3.sent("get_object")] == list(RANKS)
     s3.objects[RANKS[1]] = edit_npz(s3.objects[RANKS[1]], prompt_entropy=None)
     with pytest.raises(ValueError, match="prompt_entropy"):
         load_stored(s3)
@@ -170,23 +162,18 @@ def test_load_capture_joins_summary_ranks_in_rank_order(version) -> None:
         "layers",
         "sliding_window",
     }
-    assert (
-        out["kind"] == "summary"
-        and out["rows"] == 11
-        and out["query_start"] == 14
-    )
+    assert out["kind"] == "summary"
+    assert out["rows"] == 11
+    assert out["query_start"] == 14
     for name in names:
         np.testing.assert_array_equal(
             out[name], cap["summary"][name], err_msg=name
         )
-    assert out["sum_mass"].shape == (4, 4, 4) and out["sum_entropy"].shape == (
-        4,
-        4,
-    )
+    assert out["sum_mass"].shape == (4, 4, 4)
+    assert out["sum_entropy"].shape == (4, 4)
     np.testing.assert_array_equal(out["classes"], cap["classes"])
-    assert list(out["sliding_window"]) == [0, 5, 0, 9] and list(
-        out["layers"]
-    ) == [0, 1, 2, 3]
+    assert list(out["sliding_window"]) == [0, 5, 0, 9]
+    assert list(out["layers"]) == [0, 1, 2, 3]
 
 
 def test_the_synthetic_summary_matches_its_definition_on_known_rows() -> None:
@@ -214,9 +201,8 @@ def test_the_synthetic_summary_matches_its_definition_on_known_rows() -> None:
         s["sum_prompt_entropy_by_class"].sum(-1), s["sum_prompt_entropy"]
     )
     # The chain rule's two-sided bound holds row by row, so on the sums.
-    assert (s["sum_chain_lo"] <= s["sum_m_hp"] + 1e-9).all() and (
-        s["sum_m_hp"] <= s["sum_chain_hi"] + 1e-9
-    ).all()
+    assert (s["sum_chain_lo"] <= s["sum_m_hp"] + 1e-9).all()
+    assert (s["sum_m_hp"] <= s["sum_chain_hi"] + 1e-9).all()
 
 
 def test_safe_divide_refuses_a_negative_count() -> None:
@@ -224,9 +210,7 @@ def test_safe_divide_refuses_a_negative_count() -> None:
         attention_analysis.safe_divide(np.ones(3), np.asarray([1, 0, -2]))
 
 
-def test_entropy_by_layer_averages_over_positions_and_heads_skipping_nan() -> (
-    None
-):
+def test_entropy_by_layer_averages_over_positions_and_heads_skipping_nan():
     nan = np.nan
     # [L=3, P=2, H=2]: all defined, half NaN (a window past the prompt), nothing
     # defined.
@@ -254,9 +238,8 @@ def test_entropy_by_layer_averages_over_positions_and_heads_skipping_nan() -> (
     old = attention_analysis.entropy_by_layer(
         {"prompt_entropy": None, "entropy": ent}
     )
-    assert np.isnan(old["prompt_entropy"]).all() and old[
-        "prompt_entropy_count"
-    ].tolist() == [0, 0, 0]
+    assert np.isnan(old["prompt_entropy"]).all()
+    assert old["prompt_entropy_count"].tolist() == [0, 0, 0]
     np.testing.assert_allclose(old["entropy"], [3.0, 1.0, 2.0])
 
 
@@ -308,10 +291,8 @@ def test_entropy_by_layer_of_a_summary_with_no_defined_prompt_entropy_is_nan():
     out = attention_analysis.entropy_by_layer(
         {"kind": "summary", **s, **undefined}
     )
-    assert (
-        out["prompt_entropy_count"].tolist() == [0]
-        and np.isnan(out["prompt_entropy"]).all()
-    )
+    assert out["prompt_entropy_count"].tolist() == [0]
+    assert np.isnan(out["prompt_entropy"]).all()
     assert out["entropy_count"].tolist() == [11 * 4]
 
 

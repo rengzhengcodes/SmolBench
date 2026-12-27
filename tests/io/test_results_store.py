@@ -19,11 +19,7 @@ from smolbench.experiments import replicates
 from smolbench.experiments.run_config import load_run
 from smolbench.serving import provider
 from smolbench.io import results_store as rs
-from smolbench.io.result_files import (
-    marks_to_yaml,
-    read_marks,
-    write_marks,
-)
+from smolbench.io.result_files import marks_to_yaml, read_marks, write_marks
 from smolbench.io.results_store import (
     LocalResultsStore,
     ReplicateAddress,
@@ -129,9 +125,8 @@ def test_local_layout_is_the_unchanged_analysis_tree(
         (cell / name).write_text("x")
     assert store.list_seeds(None, "decode", "intens") == [2, 10, 1776]
     assert store.list_seeds(None, "never_ran", "intens") == []
-    assert (
-        store.supersede_all(dataclasses.replace(ADDR, seed=999), "gone") == 0
-    )  # nothing to retire
+    # Nothing to retire.
+    assert store.supersede_all(dataclasses.replace(ADDR, seed=999), "gone") == 0
     # Retiring renames the file and keeps its bytes.
     monkeypatch.setattr(rs, "utcnow", lambda: TS1)
     live = (cell / "rep_1776.yaml").read_bytes()
@@ -191,9 +186,8 @@ def test_s3_log_is_append_only_and_earliest_wins(fake_s3: FakeAws) -> None:
     noise = dataclasses.replace(ADDR, info="noise_intens")
     store.dump_marks(RIGHT, noise, TS1)
     assert store.exists(noise)
-    assert not store.exists(
-        dataclasses.replace(ADDR, info="int")
-    )  # "--" stops a prefix-of-info match
+    # "--" stops a prefix-of-info match.
+    assert not store.exists(dataclasses.replace(ADDR, info="int"))
     # A model-less address is for local storage only.
     logged = len(fake_s3.objects)
     with pytest.raises(ValueError):
@@ -232,13 +226,8 @@ def test_resolve_store(
     for uri, rel, prefix, base, experiment in [
         (URI, "notebooks/periodic_moe/results", "", "", "periodic_moe"),
         (URI, "notebooks/divisor/results", "one_hop_", "", "divisor/one_hop"),
-        (
-            URI,
-            "notebooks/brand_new/results",
-            "",
-            "",
-            "brand_new",
-        ),  # need not exist
+        # The folder need not exist.
+        (URI, "notebooks/brand_new/results", "", "", "brand_new"),
         (
             f"{URI}/team/base",
             "notebooks/periodic/results",
@@ -368,9 +357,7 @@ def test_a_sync_run_without_tags_is_refused(tmp_path: Path) -> None:
         sync_results.main(argv)
 
 
-def test_the_committed_sync_run_names_real_models_and_the_study_folder() -> (
-    None
-):
+def test_the_committed_sync_run_names_real_models_and_the_study_folder():
     run = load_run(
         SCRIPTS / "results" / "configs" / "sync_results.yaml",
         "induction",
@@ -450,26 +437,21 @@ def test_harness_runs_summarizes_and_syncs_down(
         "correct=0 incorrect=0 invalid=0 acc=n/a" in out
     )
     fake_s3.objects.clear()
-    stamps = iter(
-        [TS1, TS2]
-    )  # one per pooled call: a per-dump utcnow() would exhaust this
+    # One per pooled call: a per-dump utcnow() would exhaust this.
+    stamps = iter([TS1, TS2])
     monkeypatch.setattr(replicates, "utcnow", lambda: next(stamps))
     harness.run_replicates("stub-model")
     keys = {
         seed: [k for k in fake_s3.objects if f"seed={seed}/" in k]
         for seed in (1, 2)
     }
-    assert [len(v) for v in keys.values()] == [
-        2,
-        2,
-    ]  # both infos logged, per seed
+    # Both infos are logged, per seed.
+    assert [len(v) for v in keys.values()] == [2, 2]
     stamps_of = {
         seed: {k.rsplit("--", 1)[1] for k in v} for seed, v in keys.items()
     }
-    assert (
-        len(stamps_of[1]) == len(stamps_of[2]) == 1
-        and stamps_of[1] != stamps_of[2]
-    )
+    assert len(stamps_of[1]) == len(stamps_of[2]) == 1
+    assert stamps_of[1] != stamps_of[2]
 
 
 @pytest.mark.usefixtures("s3_env")
@@ -523,9 +505,8 @@ def test_a_marker_retires_one_run_for_every_reader(
     assert sync_down(results, TAGS) == 0 and not synced.exists()
     assert stray.read_bytes() == b"local"
     # Presence probes stay marker-blind for resume skipping.
-    assert store.exists(addr) and store.exists(
-        dataclasses.replace(addr, seed=2)
-    )
+    assert store.exists(addr)
+    assert store.exists(dataclasses.replace(addr, seed=2))
     # Replacement runs restore the seed until they are retired together.
     for ts in (TS2, TS2 + timedelta(days=1)):
         store.dump_marks(RIGHT, addr, ts)
@@ -548,10 +529,8 @@ def test_all_four_readers_resolve_one_tree_alike(
     """
     arms = ("intens", "intens--v2", "extens")
     expected = {
-        (
-            1,
-            "intens--v2",
-        ): f"seed=1/intens--v2--{STAMP1}.yaml",  # and no "intens" run at seed 1
+        # And no "intens" run at seed 1.
+        (1, "intens--v2"): f"seed=1/intens--v2--{STAMP1}.yaml",
         (3, "intens"): f"seed=3/intens--{STAMP2}.yaml",
         (7, "intens"): f"seed=07/intens--{STAMP1}.yaml",
         (7, "extens"): f"seed=07/extens--{STAMP2}.yaml",
@@ -573,9 +552,8 @@ def test_all_four_readers_resolve_one_tree_alike(
     ]
     model_dir = tmp_path / "induction" / GEMMA
     for name in names:
-        body = marks_to_yaml(
-            dataclasses.replace(RIGHT, model=name)
-        ).encode()  # the body names its file
+        # The body names its file.
+        body = marks_to_yaml(dataclasses.replace(RIGHT, model=name)).encode()
         fake_s3.objects[f"induction/{GEMMA}/{name}"] = body
         (model_dir / name).parent.mkdir(parents=True, exist_ok=True)
         (model_dir / name).write_bytes(body)

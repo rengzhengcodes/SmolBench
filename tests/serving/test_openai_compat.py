@@ -86,15 +86,13 @@ def test_complete_chat_result_fields(ec2_env, monkeypatch, body, expected):
     plain = ec2.complete("p", MODEL, **CALL)
     assert "stream" not in ec2_env.requests[-1]["body"]
     assert dataclasses.astuple(plain) == expected
-    monkeypatch.setenv(
-        "EC2_STREAM_COMPLETIONS", "1"
-    )  # transport changes, data does not
+    # The transport changes, the data does not.
+    monkeypatch.setenv("EC2_STREAM_COMPLETIONS", "1")
     ec2_env.queue_response(body)
     assert ec2.complete("p", MODEL, **CALL) == plain
     sent = ec2_env.requests[-1]["body"]
-    assert sent["stream"] is True and sent["stream_options"] == {
-        "include_usage": True
-    }
+    assert sent["stream"] is True
+    assert sent["stream_options"] == {"include_usage": True}
 
 
 def test_a_null_content_logs_one_warning_and_no_context_guard(
@@ -107,9 +105,8 @@ def test_a_null_content_logs_one_warning_and_no_context_guard(
         ec2_env.queue_response(_body(None, "length", usage=usage))
         ec2.complete("p", MODEL, **CALL)
         messages = [r.getMessage() for r in caplog.records if r.name == "root"]
-        assert len(messages) == 1 and messages[0].startswith(
-            "Body returned none value"
-        )
+        assert len(messages) == 1
+        assert messages[0].startswith("Body returned none value")
 
 
 def test_extra_args_never_replace_the_seed(ec2_env):
@@ -125,13 +122,13 @@ def _stream_of(frames):
 @pytest.mark.parametrize(
     "frames",
     [
+        # A malformed chunk.
         [
             'data: {"choices": [{"delta": {"content": "4"}}]}',
             "data: {truncated",
-        ],  # malformed chunk
-        [
-            'data: {"choices": [{"delta": {"content": "4"}}]}'
-        ],  # no [DONE] and no finish_reason
+        ],
+        # No [DONE] and no finish_reason.
+        ['data: {"choices": [{"delta": {"content": "4"}}]}'],
         [b"data: \xff\xfe", b"data: [DONE]"],  # not UTF-8
     ],
 )
@@ -181,9 +178,8 @@ def test_provider_dispatch_grades_and_orders(ec2_env, monkeypatch):
     result = provider.complete("p", MODEL, **CALL)
     assert (result.content, result.total_tokens) == ("7", 10)
     provider.complete("p", "ministral-3-14b", system="extra", **CALL)
-    assert ec2_env.requests[-1]["body"][
-        "messages"
-    ] == [  # provider prompt, caller's, then the user
+    # The provider's prompt, the caller's, then the user's.
+    assert ec2_env.requests[-1]["body"]["messages"] == [
         {"role": "system", "content": MINISTRAL_THINK_SYSTEM},
         {"role": "system", "content": "extra"},
         {"role": "user", "content": "p"},

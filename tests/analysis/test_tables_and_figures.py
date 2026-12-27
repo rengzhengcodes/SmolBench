@@ -33,13 +33,7 @@ def _cell(mean, half=0.1):
 
 
 def test_pass_rate_table_marks_the_full_layout_and_not_the_plain_one():
-    delta = {
-        "mean": -12.34,
-        "lo": -20.0,
-        "hi": 1.0,
-        "p": 0.004,
-        "n_seeds": 9,
-    }
+    delta = {"mean": -12.34, "lo": -20.0, "hi": 1.0, "p": 0.004, "n_seeds": 9}
     summary = {
         "a": {
             "m": 6,
