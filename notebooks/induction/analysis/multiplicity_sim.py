@@ -269,8 +269,7 @@ def part3(
         Type-I error and binary-correlation rows.
     """
     _log("\n=== PART 3: within-replicate clustering -> actual Type I error ===")
-    crit05 = chi2.isf(ALPHA, df=1)
-    critb = chi2.isf(ALPHA_PRIMARY, df=1)
+    crits = chi2.isf([ALPHA, ALPHA_PRIMARY], df=1)
     rows = []
     # ICC_GRID plus 0.1: the CMH Type-I inflation is already ~1.3x at icc=0.1
     # (measured), so PART 3 resolves its onset; PART 2 keeps the coarser grid
@@ -285,10 +284,9 @@ def part3(
         if p == 0.70 and variant == "shared":
             continue
         thr = norm.ppf(p)
-        r05 = rb = 0
-        done = 0
+        hits = np.zeros(2, dtype=np.int64)
         phis = []
-        while done < n_sims:
+        for done in range(0, n_sims, chunk):
             s = min(chunk, n_sims - done)
             normal = functools.partial(rng.standard_normal, dtype=np.float32)
             u_a = normal((s, N_REPLICATES, 1))
@@ -303,18 +301,17 @@ def part3(
             if len(phis) < 3:
                 phis.append(_binary_phi(ma))
             st = cmh_stat(ma.sum(axis=1), mb.sum(axis=1), N_REPLICATES)
-            r05 += int((st > crit05).sum())
-            rb += int((st > critb).sum())
-            done += s
+            hits += (st[:, None] > crits).sum(axis=0)
+        t05, tb = (count / n_sims for count in hits.tolist())
         row = {
             "p": p,
             "icc": icc,
             "variant": variant,
             "phi_binary": float(np.mean(phis)),
-            "t1_alpha05": r05 / n_sims,
-            "t1_alpha_bonf": rb / n_sims,
-            "infl05": (r05 / n_sims) / ALPHA,
-            "inflb": (rb / n_sims) / ALPHA_PRIMARY,
+            "t1_alpha05": t05,
+            "t1_alpha_bonf": tb,
+            "infl05": t05 / ALPHA,
+            "inflb": tb / ALPHA_PRIMARY,
             "n_sims": n_sims,
         }
         rows.append(row)
