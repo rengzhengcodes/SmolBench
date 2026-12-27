@@ -1427,6 +1427,14 @@ def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
     box.failed("g", *reasons)
 
 
+def test_mla_keys_keep_their_dtype_when_k_pe_has_another(box) -> None:
+    gen = torch.Generator().manual_seed(5)
+    kv_c, k_pe = _bf16(gen, 6, 5), torch.randn(6, 1, 2, generator=gen)
+    k, _ = box.plugin._mla_kv(_mla(0), kv_c, k_pe, 6)
+    assert k.dtype == torch.bfloat16
+    assert torch.equal(k[..., 4:], k_pe.bfloat16().expand(6, 2, 2))
+
+
 #: case -> (sizes differing from 16 tokens of a 2-head, qk 4+2, v 3, lora 5
 #: layer, detail or None).
 _SHAPE_CASES = {
