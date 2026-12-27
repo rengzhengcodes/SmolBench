@@ -24,37 +24,39 @@ def fixture_fake_aws(fake_s3, monkeypatch):
     return fake_s3
 
 
-RESULTS_BUCKET, REBUTTALS_BUCKET = (
-    "smolbench-results-414266451290",
-    "smolbench-rebuttals-414266451290",
-)
+CONFIG = SCRIPTS / "results" / "configs" / "provision_results_bucket.yaml"
+REBUTTALS_BUCKET = "smolbench-rebuttals-414266451290"
+RESULTS_POLICY = "SmolbenchResultsBucketRW"
 
 
 @pytest.mark.parametrize(
-    "argv,bucket,policy",
+    "argv,uri,bucket,policy",
     [
-        ([], RESULTS_BUCKET, "SmolbenchResultsBucketRW"),
+        ([], "", "smolbench-results-414266451290", RESULTS_POLICY),
         (
-            [
-                str(
-                    SCRIPTS
-                    / "results"
-                    / "configs"
-                    / "provision_results_bucket.yaml"
-                ),
-                "rebuttals",
-            ],
+            [str(CONFIG), "rebuttals"],
+            "",
             REBUTTALS_BUCKET,
             "SmolbenchRebuttalsBucketRW",
         ),
+        (
+            [],
+            "s3://redirected-bucket/analysis/2026-08-16",
+            "redirected-bucket",
+            RESULTS_POLICY,
+        ),
     ],
-    ids=["default", "another bucket"],
+    ids=["default", "another bucket", "SMOLBENCH_RESULTS_S3"],
 )
-def test_main_sends_exactly_these_calls(argv, bucket, policy, fake_aws):
+def test_main_sends_exactly_these_calls(
+    argv, uri, bucket, policy, fake_aws, monkeypatch
+):
     """A private, versioned bucket, and a grant on it and its objects.
 
     The grant covers nothing wider.
     """
+    if uri:
+        monkeypatch.setenv("SMOLBENCH_RESULTS_S3", uri)
     document = {
         "Version": "2012-10-17",
         "Statement": [
@@ -128,18 +130,6 @@ def test_ensure_bucket_tolerates_only_an_existing_bucket(fake_aws):
             s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
 
 
-def test_main_provisions_the_bucket_smolbench_results_s3_names(
-    fake_aws, monkeypatch
-):
-    monkeypatch.setenv(
-        "SMOLBENCH_RESULTS_S3", "s3://redirected-bucket/analysis/2026-08-16"
-    )
-    assert p.main([]) == 0
-    assert fake_aws.sent("create_bucket")[0]["Bucket"] == "redirected-bucket"
-    document = json.loads(fake_aws.sent("create_policy")[0]["PolicyDocument"])
-    assert document == s3.policy_document("redirected-bucket")
-
-
 def test_a_new_bucket_without_its_own_policy_name_is_refused(
     fake_aws, tmp_path
 ):
@@ -153,25 +143,19 @@ def test_a_new_bucket_without_its_own_policy_name_is_refused(
 
 
 def test_ensure_policy_reuses_an_existing_policy_without_new_versions(fake_aws):
-    existing = "arn:aws:iam::414266451290:policy/SmolbenchResultsBucketRW"
+    existing = f"arn:aws:iam::414266451290:policy/{RESULTS_POLICY}"
     fake_aws.replies |= {
         "create_policy": client_error("EntityAlreadyExists", "CreatePolicy"),
         "list_policies": {
-            "Policies": [
-                {"PolicyName": "SmolbenchResultsBucketRW", "Arn": existing}
-            ]
+            "Policies": [{"PolicyName": RESULTS_POLICY, "Arn": existing}]
         },
     }
     fake_aws.get_paginator = lambda op: SimpleNamespace(
         paginate=lambda **kwargs: [getattr(fake_aws, op)(**kwargs)]
     )
-    assert (
-        s3.ensure_policy(fake_aws, "any-bucket", "SmolbenchResultsBucketRW")
-        == existing
-    )
-    assert not fake_aws.sent(
-        "create_policy_version"
-    )  # IAM caps a policy at 5 versions
+    assert s3.ensure_policy(fake_aws, "any-bucket", RESULTS_POLICY) == existing
+    # IAM caps a policy at 5 versions.
+    assert not fake_aws.sent("create_policy_version")
 
 
 def test_main_returns_nonzero_and_explains_on_access_denied(fake_aws, capsys):
