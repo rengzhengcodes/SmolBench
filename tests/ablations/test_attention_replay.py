@@ -1426,60 +1426,47 @@ def test_write_manifest_refuses_a_value_json_cannot_encode() -> None:
 
 
 @pytest.mark.parametrize(
-    "box_kw, error, calls",
+    "kw, script",
     [
-        ({"attn_exc": KeyboardInterrupt()}, KeyboardInterrupt, 3),
-        ({"attn_exc": RuntimeError("box unreachable")}, RuntimeError, 3),
+        ({"attn_exc": KeyboardInterrupt()}, ()),
+        ({"attn_exc": RuntimeError("box unreachable")}, ()),
         # A spot request can land a box and then fail, so termination runs for
         # provisioning too.
-        (
-            {"provision_exc": RuntimeError("spot request failed after launch")},
-            RuntimeError,
-            2,
-        ),
+        ({"provision_exc": RuntimeError("failed after launch")}, ()),
+        # The capture error stays the raised one when the shutdown also fails.
+        ({"attn_exc": RuntimeError("box unreachable")}, _DENIED),
+        # Ctrl-C during the graceful shutdown escapes before the termination,
+        # which is tried again.
+        ({}, (KeyboardInterrupt(), None)),
+        ({}, (KeyboardInterrupt(), RuntimeError("terminate failed"))),
     ],
 )
-def test_box_is_shut_down_once_however_capture_ends_and_nothing_is_audited(
-    tmp_path, monkeypatch, box_kw, error, calls
+def test_the_box_is_shut_down_however_the_capture_ends_and_nothing_is_audited(
+    tmp_path, monkeypatch, caplog, kw, script
 ) -> None:
-    s3, box = _replay_fakes(tmp_path, **box_kw)
-    monkeypatch.setattr(
-        ar, "audit_captures", raiser(AssertionError("audited a failed capture"))
-    )
-    with pytest.raises(error) as caught:
-        replay(tmp_path, box, s3)
-    assert caught.value in box_kw.values()
-    assert (
-        box.calls[-1] == "shutdown"
-        and box.calls.count("shutdown") == 1
-        and len(box.calls) == calls
-    )
-    assert not any("manifest--" in key for key in s3.objects)
+    """The first error is raised as it is; a failed shutdown is logged.
 
-
-def test_an_interrupt_inside_shutdown_still_terminates_the_box(
-    tmp_path,
-) -> None:
-    """The termination is tried again after Ctrl-C in the graceful shutdown.
-
-    Ctrl-C during the graceful shutdown escapes before the termination. The
-    retry skips the termination waiter and ignores SIGINT, so a second Ctrl-C
-    cannot cut it short; the interrupt is raised afterwards.
+    The retry after an interrupt skips the termination waiter and ignores
+    SIGINT, so a second Ctrl-C cannot cut it short.
     """
-    s3, box = _replay_fakes(
-        tmp_path, shutdown_script=[KeyboardInterrupt(), None]
-    )
-    before = signal.getsignal(signal.SIGINT)
-    with pytest.raises(KeyboardInterrupt):
+    s3, box = _replay_fakes(tmp_path, shutdown_script=script, **kw)
+    audited = AssertionError("audited a failed capture")
+    monkeypatch.setattr(ar, "audit_captures", raiser(audited))
+    before, error = signal.getsignal(signal.SIGINT), [*kw.values(), *script][0]
+    with caplog.at_level(logging.ERROR), pytest.raises(type(error)) as caught:
         replay(tmp_path, box, s3)
-    assert box.shutdowns == [
-        {"wait": True, "sigint": before},
-        {"wait": False, "sigint": signal.SIG_IGN},
-    ]
+    assert caught.value is error
+    calls, shutdowns = _lifecycle(), [{"wait": True, "sigint": before}]
+    if "provision_exc" in kw:
+        del calls[1]
+    if not kw:  # interrupted: one retry
+        calls.append("shutdown")
+        shutdowns.append({"wait": False, "sigint": signal.SIG_IGN})
+    assert box.calls == calls and box.shutdowns == shutdowns
     assert signal.getsignal(signal.SIGINT) == before
-    assert not any(
-        "manifest--" in key for key in s3.objects
-    )  # an interrupt skips the audit
+    failures = [str(e) for e in script if isinstance(e, RuntimeError)]
+    assert all(failure in caplog.text for failure in failures)
+    assert not any("manifest--" in key for key in s3.objects)
 
 
 def test_box_is_shut_down_before_audit_reads_s3_and_before_manifests(
@@ -1490,9 +1477,8 @@ def test_box_is_shut_down_before_audit_reads_s3_and_before_manifests(
     The audit downloads every array.
     """
     s3, box = _replay_fakes(tmp_path)
-    s3.calls = events = box.calls = (
-        []
-    )  # one log: the box appends strings, S3 (operation, arguments)
+    # One log: the box appends strings, S3 (operation, arguments).
+    s3.calls = events = box.calls = []
     real = ar.audit_captures
     monkeypatch.setattr(
         ar,
@@ -1502,82 +1488,54 @@ def test_box_is_shut_down_before_audit_reads_s3_and_before_manifests(
     report = replay(tmp_path, box, s3)
     assert events.count("shutdown") == events.count("audit") == 1
     shut, audited = events.index("shutdown"), events.index("audit")
-    assert shut < audited and not [
-        e for e in events[shut:audited] if isinstance(e, tuple)
-    ]
+    assert shut < audited
+    assert not any(isinstance(e, tuple) for e in events[shut:audited])
     # Every array (3 jobs x 2 ranks) is read, and the manifests are written,
     # after the audit began.
-    reads = [
-        e[1]["Key"]
-        for e in events[audited:]
-        if e[0] == "get_object" and e[1]["Key"].endswith(".npz")
-    ]
-    assert len(reads) == 6 and len(report.verified) == 3
+    reads = [e[1]["Key"] for e in events[audited:] if e[0] == "get_object"]
     puts = [
         i
         for i, e in enumerate(events)
         if e[0] == "put_object" and "manifest--" in e[1]["Key"]
     ]
+    assert sum(key.endswith(".npz") for key in reads) == 6
+    assert len(report.verified) == 3
     assert len(puts) == 2 and min(puts) > audited
 
 
-def test_a_shutdown_failure_is_raised_after_the_audit_with_the_whole_report(
-    tmp_path,
+@pytest.mark.parametrize(
+    "script, written", [(_DENIED, 2), ((), 1), (_DENIED, 0)]
+)
+def test_a_failed_shutdown_or_manifest_keeps_the_report_and_the_manifests(
+    tmp_path, monkeypatch, script, written
 ) -> None:
-    s3, box = _replay_fakes(tmp_path, shutdown_script=_DENIED)
-    with pytest.raises(
-        ar.ShutdownFailed, match="TerminateInstances denied"
-    ) as caught:
-        replay(tmp_path, box, s3)
-    report = caught.value.report
-    assert (
-        len(report.verified) == 3
-        and not report.failed
-        and not report.audit_failures
-    )
-    assert len(report.manifests) == 2 and all(
-        key in s3.objects for key in report.manifests
-    )
-    assert (
-        report.manifest_error is None and report.instance_type == "p5.48xlarge"
-    )
-    assert (
-        isinstance(caught.value.__cause__, RuntimeError)
-        and box.calls.count("shutdown") == 1
-    )
+    """The shutdown fails or not; ``written`` manifest puts of 2 succeed.
 
-
-def test_a_manifest_failure_keeps_the_report_and_the_manifests_written(
-    tmp_path, monkeypatch
-) -> None:
-    s3, box = _replay_fakes(tmp_path)
-    # ``wraps`` answers a call whose side effect is DEFAULT.
-    flaky_write = Mock(
-        wraps=ar.write_manifest,
-        side_effect=chain([DEFAULT], repeat(OSError("manifest PUT denied"))),
-    )
-    monkeypatch.setattr(ar, "write_manifest", flaky_write)
-    report = replay(tmp_path, box, s3)
-    assert (
-        len(report.verified) == 3
-        and report.manifests == [k for k in s3.objects if "manifest--" in k]
-        and len(report.manifests) == 1
-        and box.calls[-1] == "shutdown"
-    )
-    assert (
-        report.manifest_error and "manifest PUT denied" in report.manifest_error
-    )
-
-
-def test_failed_retry_after_interrupt_is_logged_and_interrupt_propagates(
-    tmp_path, caplog
-) -> None:
-    script = [KeyboardInterrupt(), RuntimeError("terminate failed")]
+    A failed shutdown is raised after the audit, with the whole report.
+    """
     s3, box = _replay_fakes(tmp_path, shutdown_script=script)
-    with caplog.at_level(logging.ERROR), pytest.raises(KeyboardInterrupt):
-        replay(tmp_path, box, s3)
-    assert box.calls.count("shutdown") == 2
-    assert "terminate failed" in caplog.text
+    # ``wraps`` answers a call whose side effect is DEFAULT.
+    denied = repeat(OSError("manifest PUT denied"))
+    writes = chain([DEFAULT] * written, denied)
+    flaky_write = Mock(wraps=ar.write_manifest, side_effect=writes)
+    monkeypatch.setattr(ar, "write_manifest", flaky_write)
+    if script:
+        with pytest.raises(ar.ShutdownFailed, match=str(script[0])) as caught:
+            replay(tmp_path, box, s3)
+        assert caught.value.__cause__ is script[0]
+        report = caught.value.report
+    else:
+        report = replay(tmp_path, box, s3)
+    assert len(report.verified) == 3
+    assert not report.failed and not report.audit_failures
+    assert report.instance_type == "p5.48xlarge"
+    assert report.manifests == [k for k in s3.objects if "manifest--" in k]
+    assert len(report.manifests) == written
+    if written == 2:
+        assert report.manifest_error is None
+    else:
+        assert "manifest PUT denied" in report.manifest_error
+    assert box.calls == _lifecycle()
 
 
 def test_an_audit_failure_does_not_hide_a_failed_shutdown(
@@ -1593,52 +1551,19 @@ def test_an_audit_failure_does_not_hide_a_failed_shutdown(
     monkeypatch.setattr(ar, "audit_captures", broken_audit)
     with (
         caplog.at_level(logging.ERROR),
-        pytest.raises(ar.ShutdownFailed) as caught,
+        pytest.raises(ar.ShutdownFailed, match=str(_DENIED[0])) as caught,
     ):
         replay(tmp_path, box, s3)
-    assert (
-        "TerminateInstances denied" in str(caught.value)
-        and caught.value.report.model == GEMMA
-    )
+    assert caught.value.report.model == GEMMA
     # Both failures are logged: the shutdown at once, the audit when it raised.
-    assert (
-        "TerminateInstances denied" in caplog.text
-        and "audit read failed" in caplog.text
-    )
+    assert "TerminateInstances denied" in caplog.text
+    assert "audit read failed" in caplog.text
     assert box.calls.index("shutdown") < box.calls.index("audit")
+    # Raised as it is when the box is down.
     clean = CaptureBox(FakeAws())
-    with pytest.raises(
-        OSError, match="audit read failed"
-    ):  # raised as it is when the box is down
+    with pytest.raises(OSError, match="audit read failed"):
         replay(tmp_path, clean, clean.s3)
     assert clean.calls[-1] == "shutdown"
-
-
-def test_a_manifest_failure_does_not_hide_a_failed_shutdown(
-    tmp_path, monkeypatch
-) -> None:
-    s3, box = _replay_fakes(tmp_path, shutdown_script=_DENIED)
-    monkeypatch.setattr(ar, "write_manifest", raiser(OSError("PUT denied")))
-    with pytest.raises(ar.ShutdownFailed) as caught:
-        replay(tmp_path, box, s3)
-    report = caught.value.report
-    assert "PUT denied" in report.manifest_error and len(report.verified) == 3
-
-
-def test_a_capture_error_stays_the_raised_error_when_the_shutdown_also_fails(
-    tmp_path, caplog
-) -> None:
-    s3, box = _replay_fakes(
-        tmp_path,
-        attn_exc=RuntimeError("box unreachable"),
-        shutdown_script=_DENIED,
-    )
-    with (
-        caplog.at_level(logging.ERROR),
-        pytest.raises(RuntimeError, match="box unreachable"),
-    ):
-        replay(tmp_path, box, s3)
-    assert "TerminateInstances denied" in caplog.text
 
 
 def test_the_default_s3_client_signs_the_no_overwrite_condition(
