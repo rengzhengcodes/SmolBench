@@ -60,9 +60,8 @@ def test_render_user_data_fills_and_packs_deterministically():
 
     packed = pack_user_data(rendered)
     assert packed[:2] == b"\x1f\x8b", "cloud-init keys on the gzip magic"
-    assert packed == pack_user_data(
-        rendered
-    ), "pack_user_data must be byte-stable"
+    again = pack_user_data(rendered)
+    assert packed == again, "pack_user_data must be byte-stable"
     assert gzip.decompress(packed).decode() == rendered
 
     headroom = 16384 - len(packed)
@@ -79,10 +78,7 @@ def test_render_user_data_fills_and_packs_deterministically():
     "name,expected", [("STARTUP_GRACE_MIN", "180"), ("IDLE_TIMEOUT_MIN", "30")]
 )
 def test_watchdog_and_client_defaults_are_twins(name, expected):
-    """The watchdog's own fallback must match hosting/lifecycle.py.
-
-    The fallback applies if the user-data plumbing breaks.
-    """
+    """The watchdog falls back to them if the user-data plumbing breaks."""
     watchdog = [
         node.args[1].value
         for node in ast.walk(ast.parse(WATCHDOG_PY))
@@ -123,9 +119,6 @@ def test_watchdog_runs_once_unprivileged(tmp_path):
 
 
 def test_vllm_api_key_is_passed_as_one_token_not_two():
-    """A token_urlsafe key starting with '-' must not parse as a flag.
-
-    Hence the form ``--api-key=VALUE``.
-    """
+    """A token_urlsafe key starting with '-' must not parse as a flag."""
     assert '"--api-key=" + VLLM_API_KEY' in AGENT_PY
     assert '"--api-key", VLLM_API_KEY' not in AGENT_PY

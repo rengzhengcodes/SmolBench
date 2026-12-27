@@ -1,7 +1,4 @@
-"""The EC2 state file.
-
-It holds an API key and a control token, and names the box to terminate.
-"""
+"""The EC2 state file: an API key, a control token and the box to terminate."""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -37,9 +34,8 @@ def test_save_load_round_trip_and_mode_0600(state_file):
     ec2._save_state(STATE)
     assert _mode(state_file) == 0o600
     assert ec2._load_state() == ec2._require_state() == STATE
-    state_file.chmod(
-        0o666
-    )  # a file an older version left loose is re-tightened
+    # A file an older version left loose is re-tightened.
+    state_file.chmod(0o666)
     ec2._save_state(STATE)
     assert _mode(state_file) == 0o600
 
@@ -48,9 +44,8 @@ def test_the_state_mode_comes_from_creation_not_a_later_chmod(
     state_file, monkeypatch
 ):
     """The token and the API key are never world-readable, not even briefly."""
-    monkeypatch.setattr(
-        ec2.os, "fchmod", lambda fd, mode: None
-    )  # neutralize the re-assert
+    # Neutralize the re-assert.
+    monkeypatch.setattr(ec2.os, "fchmod", lambda fd, mode: None)
     umask = os.umask(0)  # the most permissive default a caller could have
     try:
         ec2._save_state(STATE)
@@ -84,23 +79,14 @@ def test_missing_or_corrupt_state_degrades_to_none(state_file):
     assert ec2._load_state() is None
 
 
+@pytest.mark.usefixtures("state_file")
 @pytest.mark.parametrize(
-    "saved_id,clear_arg,survives",
-    [
-        ("i-newbox", "i-oldbox", True),
-        ("i-mine", "i-mine", False),
-        ("i-mine", None, False),
-    ],
+    "clear_arg,survives", [("i-oldbox", True), ("i-mine", False), (None, False)]
 )
-def test_clear_state_is_ownership_scoped(
-    state_file, saved_id, clear_arg, survives
-):
-    # Unused: requested so that EC2_STATE_FILE names a temporary file.
-    del state_file
-    ec2._save_state({"instance_id": saved_id})
-    assert ec2._require_state() == {"instance_id": saved_id}
+def test_clear_state_is_ownership_scoped(clear_arg, survives):
+    saved = {"instance_id": "i-mine"}
+    ec2._save_state(saved)
+    assert ec2._require_state() == saved
     ec2._clear_state(clear_arg)
-    assert ec2._load_state() == (
-        {"instance_id": saved_id} if survives else None
-    )
+    assert ec2._load_state() == (saved if survives else None)
     ec2._clear_state()  # no-op when already cleared

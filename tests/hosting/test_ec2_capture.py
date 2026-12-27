@@ -3,6 +3,7 @@
 import ast
 import copy
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -22,6 +23,7 @@ _STATE = {
     "control_token": "ct-stub",
 }
 _ATTN = {"running": True, "total": 4, "done": 1}
+_TIMEOUT = "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"
 _ENV = {
     "PYTHONPATH": "/root/.cache/huggingface/attn_plugin",
     "VLLM_PLUGINS": "smolbench_attn",
@@ -29,7 +31,7 @@ _ENV = {
     "SMOLBENCH_ATTN_MODEL": MODEL,
     # Always set: one prefill of a long cell can outlast vLLM's own 300 s bound
     # on a model step.
-    "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "3600",
+    _TIMEOUT: "3600",
 }
 _GOOD_SETTINGS = {
     "execute_model_timeout_s": 7200,
@@ -360,11 +362,8 @@ def test_a_capture_serve_carries_the_optional_settings_when_given(calls):
     spec_before = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
     _serve(capture=_GOOD_SETTINGS)
     (payload,) = _served(calls)
-    assert payload["env"] == _ENV | {
-        "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "7200",
-        "SMOLBENCH_ATTN_GATE_TOL": "0.05",
-        "SMOLBENCH_ATTN_FILL": "1",
-    }
+    added = {"SMOLBENCH_ATTN_GATE_TOL": "0.05", "SMOLBENCH_ATTN_FILL": "1"}
+    assert payload["env"] == _ENV | {_TIMEOUT: "7200"} | added
     # Replaced in the payload copy, never appended a second time; the global
     # spec is untouched.
     args = payload["vllm_args"]
@@ -375,9 +374,7 @@ def test_a_capture_serve_carries_the_optional_settings_when_given(calls):
 
 def test_the_lowest_execute_timeout_accepted_is_300(calls):
     _serve(capture={"execute_model_timeout_s": 300})
-    assert _served(calls)[0]["env"] == _ENV | {
-        "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "300"
-    }
+    assert _served(calls)[0]["env"] == _ENV | {_TIMEOUT: "300"}
 
 
 def test_attn_full_status_returns_the_whole_reply_of_the_box_it_is_given(
@@ -390,13 +387,11 @@ def test_attn_full_status_returns_the_whole_reply_of_the_box_it_is_given(
         "serve_log_tail": "",
         "attn": {"running": False},
     }
-    asked = []
-    monkeypatch.setattr(
-        ec2, "_agent", lambda *args, **_kw: asked.append(args) or dict(reply)
-    )
+    agent = Mock(return_value=dict(reply))
+    monkeypatch.setattr(ec2, "_agent", agent)
     # Re-reading the state file could retarget a replacement box.
-    monkeypatch.setattr(
-        ec2, "_require_state", raiser(AssertionError("state file re-read"))
-    )
+    reread = raiser(AssertionError("state file re-read"))
+    monkeypatch.setattr(ec2, "_require_state", reread)
     assert ec2.attn_full_status(_STATE) == reply
-    assert asked == [(_STATE, "GET", "/status")]
+    (asked,) = agent.call_args_list
+    assert asked.args == (_STATE, "GET", "/status")
