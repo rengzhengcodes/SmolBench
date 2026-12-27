@@ -1371,22 +1371,12 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
     ]
 
 
-def test_the_dry_run_plan_renders_induction_and_shutdown(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert fleet.main(["--dry-run", *_argv(tmp_path, lanes=["glm-4.7"])]) == 0
-    out = capsys.readouterr().out
-    assert "DRY RUN" in out and "glm-4.7 (tier D" in out
-    assert "EC2_EXPERIMENT_TAG=scaling-glm-4.7" in out
-    assert "[induction] command:" in out
-    assert "[shutdown] command (after a successful induction exit):" in out
-    assert "WIRING preview only" in out
-
-
-def test_the_dry_run_plan_names_the_credentials_and_hides_their_values(
+@pytest.mark.parametrize("lanes", [["glm-4.7"], ["glm-4.7", "gemma-4-e2b"]])
+def test_the_dry_run_plan_shows_each_lane_and_hides_the_credentials(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    lanes: list[str],
 ) -> None:
     names = (
         "AWS_ACCESS_KEY_ID",
@@ -1396,21 +1386,23 @@ def test_the_dry_run_plan_names_the_credentials_and_hides_their_values(
     )
     for name in names:
         monkeypatch.setenv(name, f"marker-{name.lower()}")
-    assert (
-        fleet.main(
-            ["--dry-run", *_argv(tmp_path, lanes=["glm-4.7", "gemma-4-e2b"])]
-        )
-        == 0
-    )
+    assert fleet.main(["--dry-run", *_argv(tmp_path, lanes=lanes)]) == 0
     out = capsys.readouterr().out
+    for shown in (
+        "DRY RUN",
+        "WIRING preview only",
+        "glm-4.7 (tier D",
+        "EC2_EXPERIMENT_TAG=scaling-glm-4.7",
+        "[induction] command:",
+        "[shutdown] command (after a successful induction exit):",
+    ):
+        assert shown in out
     assert "marker-" not in out
+    lane_env = laneenv.lane_job(laneenv.LANES["glm-4.7"]).env
     for name in names:
-        assert out.count(f" {name}=<set, not shown>\n") == 2
+        assert out.count(f" {name}=<set, not shown>\n") == len(lanes)
         # The lane itself still gets the value.
-        assert (
-            laneenv.lane_job(laneenv.LANES["glm-4.7"]).env[name]
-            == f"marker-{name.lower()}"
-        )
+        assert lane_env[name] == f"marker-{name.lower()}"
 
 
 def test_a_resumed_supervisor_continues_with_the_persisted_counters(
