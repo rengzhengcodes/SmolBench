@@ -1,6 +1,4 @@
-"""Induction generators: recomputed answers and lengths, and refusals.
-
-The refusals are of malformed configurations.
+"""Induction generators: answers and lengths, and malformed configurations.
 
 Answers are recomputed from the rendered question, so wrong but self-consistent
 generation fails.
@@ -35,6 +33,8 @@ RANGE_FREE_TMPL = string.Template(
     "$positive_info\nHow many positions include '$label'?"
 )
 FOUR_LABELS = ["a", "bb", "ccc", "dddd"]
+SIX_LABELS = [*FOUR_LABELS, "eeeee", "ffffff"]
+ZERO_ONLY = {"zero": CONDITIONS["zero"]}
 #: The study's nine harmonics plus divisors of their lcm, 2520, which keep the
 # sequence length.
 DIVISORS = (*range(1, 10), 2520, 1260, 840, 630, 504)
@@ -44,11 +44,7 @@ DIVISORS = (*range(1, 10), 2520, 1260, 840, 630, 504)
     "n, labels, trues",
     [
         # 12 positions x 3 rules: 13 true and 23 false pairs, both capped at 10
-        (
-            4,
-            FOUR_LABELS,
-            10,
-        ),
+        (4, FOUR_LABELS, 10),
         (3, 3, 5),  # 6 positions x 2 rules: 5 true and 7 false pairs
         (2, 2, 1),
         (1, 1, 0),  # the period-1 rule holds everywhere, so it is never asked
@@ -78,44 +74,22 @@ def test_true_false_answers_match_the_divisibility_rule(n, labels, trues):
 @pytest.mark.parametrize(
     "n, labels, periods, expect_seq_len, seq_len",
     [
-        (
-            4,
-            FOUR_LABELS,
-            None,
-            None,
-            12,
-        ),  # default periods 1..n: their lcm, not their product
-        (
-            6,
-            [*FOUR_LABELS, "eeeee", "ffffff"],
-            (1, 2, 3, 7, 11, 13),
-            None,
-            prod((2, 3, 7, 11, 13)),
-        ),
+        # default periods 1..n: their lcm, not their product
+        (4, FOUR_LABELS, None, None, 12),
+        (6, SIX_LABELS, (1, 2, 3, 7, 11, 13), None, prod((2, 3, 7, 11, 13))),
         (14, 14, DIVISORS, 2520, 2520),
     ],
 )
 def test_numeric_answers_count_the_positions_a_label_occupies(
     n, labels, periods, expect_seq_len, seq_len
 ):
-    cfg = PeriodicConfig(
-        n=n,
-        labels=labels,
-        seed=11,
-        periods=periods,
-        expect_seq_len=expect_seq_len,
-    )
+    given = {"periods": periods, "expect_seq_len": expect_seq_len}
+    cfg = PeriodicConfig(n=n, labels=labels, seed=11, **given)
     period_to_label, pos_to_compound = cfg.generate_sequence()
     assert list(period_to_label) == sorted(periods or range(1, n + 1))
-    assert (
-        max(pos_to_compound)
-        == len(pos_to_compound)
-        == seq_len
-        == lcm(*period_to_label)
-    )
-    label_to_period = {
-        label: period for period, label in period_to_label.items()
-    }
+    assert max(pos_to_compound) == len(pos_to_compound) == seq_len
+    assert seq_len == lcm(*period_to_label)
+    label_to_period = {name: k for k, name in period_to_label.items()}
     quiz = build_quizzes(cfg, StubTokenizer())["intens"]
     assert len(quiz) == n
     for q in quiz:
@@ -126,87 +100,64 @@ def test_numeric_answers_count_the_positions_a_label_occupies(
         assert q.answer == sum(
             pos % label_to_period[label] == 0 for pos in range(1, seq_len + 1)
         )
-        assert q.answer == sum(
-            label in compound.split("|")
-            for compound in pos_to_compound.values()
-        )
+        listed = [names.split("|") for names in pos_to_compound.values()]
+        assert q.answer == sum(label in names for names in listed)
 
 
 def test_labels_follow_ascending_periods_whatever_order_the_caller_wrote():
     ordered, shuffled = (
-        PeriodicConfig(
-            n=4, labels=FOUR_LABELS, seed=13, periods=p
-        ).generate_sequence()
+        PeriodicConfig(n=4, labels=FOUR_LABELS, seed=13, periods=p)
         for p in ((1, 2, 7, 11), (11, 1, 7, 2))
     )
-    assert ordered == shuffled
+    assert ordered.generate_sequence() == shuffled.generate_sequence()
 
 
 def test_labels_beyond_the_int64_sample_space_are_refused():
-    assert {
-        len(x)
-        for x in random_labels(2, 0, string.ascii_lowercase, min_length=13)
-    } == {13}
-    with pytest.raises(
-        ValueError, match=r"26\*\*14 exceeds the int64 sample space"
-    ):
-        random_labels(2, 0, string.ascii_lowercase, min_length=14)
+    charset, message = string.ascii_lowercase, r"26\*\*14 exceeds the int64"
+    longest = random_labels(2, 0, charset, min_length=13)
+    assert {len(label) for label in longest} == {13}
+    with pytest.raises(ValueError, match=message + " sample space"):
+        random_labels(2, 0, charset, min_length=14)
 
 
 @pytest.mark.parametrize(
-    "kwargs, match",
+    "n, periods, expect_seq_len, match",
     [
         # gcd(2, 4) = 2 would silently shrink the sequence to lcm 20, not the
         # product 40.
-        ({"n": 4, "labels": 4, "periods": (1, 2, 4, 5)}, "pairwise coprime"),
-        ({"n": 4, "labels": 4, "periods": (1, 2, 3)}, "must equal n"),
-        ({"n": 3, "labels": ("dup", "dup", "zzz")}, "Labels must be distinct"),
-        ({"n": 4, "labels": 4, "periods": (1, 3, 3, 5)}, "distinct"),
-        # A digit in a label would collide with _verify_no_range_leak's scan for
-        # the sequence length.
-        ({"n": 4, "labels": ("a", "b", "x12", "d")}, "contains a digit"),
-        (
-            {
-                "n": 10,
-                "labels": 10,
-                "periods": (*range(1, 10), 11),
-                "expect_seq_len": 2520,
-            },
-            r"lcm\(periods\) is 27720",
-        ),
-        (
-            {"n": 3, "labels": 3, "periods": (1, 2, 4), "expect_seq_len": 2520},
-            "not the declared expect_seq_len",
-        ),
-        (
-            {"n": 4, "labels": 4, "expect_seq_len": 60},
-            "only means something alongside",
+        (4, (1, 2, 4, 5), None, "pairwise coprime"),
+        (4, (1, 2, 3), None, "must equal n"),
+        (4, (1, 3, 3, 5), None, "distinct"),
+        (10, (*range(1, 10), 11), 2520, r"lcm\(periods\) is 27720"),
+        (3, (1, 2, 4), 2520, "not the declared expect_seq_len"),
+        (4, None, 60, "only means something alongside"),
+        *(
+            (2, p, None, re.escape(f"Periods must be integers, got {p}."))
+            for p in [(2.9, 5.2), (2, 5.0), (np.array(2.9), 5)]
         ),
     ],
 )
-def test_period_validation(kwargs, match):
+def test_period_validation(n, periods, expect_seq_len, match):
+    given = {"periods": periods, "expect_seq_len": expect_seq_len}
     with pytest.raises(ValueError, match=match):
-        PeriodicConfig(seed=3, **kwargs)
+        PeriodicConfig(n=n, labels=n, seed=3, **given)
 
 
-@pytest.mark.parametrize("periods", [(2.9, 5.2), (2, 5.0), (np.array(2.9), 5)])
-def test_periods_that_are_not_integers_are_refused(periods):
-    with pytest.raises(
-        ValueError, match=re.escape(f"Periods must be integers, got {periods}.")
-    ):
-        PeriodicConfig(n=2, labels=2, seed=3, periods=periods)
+def test_label_validation():
+    with pytest.raises(ValueError, match="Labels must be distinct"):
+        PeriodicConfig(n=3, labels=("dup", "dup", "zzz"), seed=3)
+    # It would collide with _verify_no_range_leak's scan for the length.
+    with pytest.raises(ValueError, match="contains a digit"):
+        PeriodicConfig(n=4, labels=("a", "b", "x12", "d"), seed=3)
 
 
 def _render(
-    range_free_template=RANGE_FREE_TMPL,
+    range_free=RANGE_FREE_TMPL,
     cfg=PeriodicConfig(n=4, labels=4, seed=3),
+    query_gen=numeric_count_query_gen,
     **kwargs,
 ):
-    prompter = Prompter(
-        NUM_TMPL,
-        numeric_count_query_gen,
-        range_free_template=range_free_template,
-    )
+    prompter = Prompter(NUM_TMPL, query_gen, range_free)
     return list(
         get_periodic_prompts(cfg, prompter, tokenizer=StubTokenizer(), **kwargs)
     )
@@ -217,18 +168,14 @@ def test_every_arm_is_rendered_in_mapping_order_with_its_token_count():
     assert len(rendered) == 4
     for q in rendered:
         assert list(q.prompts) == list(q.token_counts) == list(CONDITIONS)
-        assert dict(q.token_counts) == {
-            arm: StubTokenizer().count(prompt)
-            for arm, prompt in q.prompts.items()
-        }
+        counts = map(StubTokenizer().count, q.prompts.values())
+        assert list(q.token_counts.values()) == list(counts)
         assert q.token_counts["noise_intens"] == q.token_counts["extens"]
     quizzes = quizzes_from_prompts(rendered, Numeric, CONDITIONS)
     assert list(quizzes) == ["intens", "extens", "noise_intens", "zero"]
     assert {len(quiz) for quiz in quizzes.values()} == {4}
     # ``conditions`` alone decides which arms are rendered.
-    only = _render(
-        range_free_template=None, conditions={"intens": CONDITIONS["intens"]}
-    )
+    only = _render(None, conditions={"intens": CONDITIONS["intens"]})
     assert [list(q.prompts) for q in only] == [["intens"]] * 4
 
 
@@ -236,87 +183,58 @@ def test_the_zero_arm_states_no_range_and_leaks_no_answer():
     cfg = PeriodicConfig(n=6, labels=6, seed=5)
     rendered = _render(cfg=cfg)
     seq_len = max(cfg.generate_sequence()[1])
-    assert seq_len in [
-        q.answer for q in rendered
-    ], "the range must be an answer for the leak check to mean anything"
+    # The range must be an answer for the leak check to mean anything.
+    assert seq_len in [q.answer for q in rendered]
     for q in rendered:
-        assert not {seq_len, q.answer} & {
-            int(x) for x in re.findall(r"\d+", q.prompts["zero"])
-        }
+        stated = set(map(int, re.findall(r"\d+", q.prompts["zero"])))
+        assert not {seq_len, q.answer} & stated
 
 
 def test_a_single_digit_range_does_not_refuse_a_range_free_template():
-    """Numbering prose that shares a digit with a tiny range is not a leak.
-
-    The numbering prose is ordinary.
-    """
+    """Ordinary numbering prose may share a digit with a tiny range."""
     counting = string.Template(
         "$positive_info\nPositions are counted starting from 1. "
         "How many positions include '$label'?"
     )
-    [q] = _render(
-        counting,
-        cfg=PeriodicConfig(n=1, labels=1, seed=3),
-        conditions={"zero": CONDITIONS["zero"]},
-    )
+    cfg = PeriodicConfig(n=1, labels=1, seed=3)
+    [q] = _render(counting, cfg, conditions=ZERO_ONLY)
     assert "counted starting from 1" in q.prompts["zero"]
 
 
-@pytest.mark.parametrize(
-    "template, match",
-    ((NUM_TMPL, "seq_len"), (None, "range_free_template is None")),
-)
-def test_a_range_free_template_that_is_missing_or_states_the_range_is_refused(
-    template, match
-):
-    with pytest.raises(ValueError, match=match):
-        _render(range_free_template=template)
+def _how_many(text):
+    return {"range_free": string.Template("$positive_info\nHow many " + text)}
 
 
-def test_a_query_without_the_range_is_refused_under_the_zero_arm():
-    prompter = Prompter(
-        NUM_TMPL,
-        lambda *_: [({"label": "ab"}, 1)],
-        range_free_template=RANGE_FREE_TMPL,
-    )
-    with pytest.raises(KeyError, match="seq_len"):
-        list(
-            get_periodic_prompts(
-                PeriodicConfig(n=4, labels=4, seed=3),
-                prompter,
-                tokenizer=StubTokenizer(),
-                conditions={"zero": CONDITIONS["zero"]},
-            )
-        )
+def _no_range_query(*_):
+    return [({"label": "ab"}, 1)]
+
+
+def _padded_to(target):
+    context = CONDITIONS["noise_intens"].context
+    padded = Condition(context=context, match_tokens_to=target)
+    return {"conditions": dict(CONDITIONS, noise_intens=padded)}
 
 
 @pytest.mark.parametrize(
-    "question, error, match",
+    "kwargs, error, match",
     [
-        ("How many include '$lable'?", KeyError, "lable"),
-        # A literal dollar is written $$.
+        # A range-free template that states the range, or is missing.
+        ({"range_free": NUM_TMPL}, ValueError, "seq_len"),
+        ({"range_free": None}, ValueError, "range_free_template is None"),
+        # A query without the range, under the zero arm.
         (
-            "How many $5 labels include '$label'?",
-            ValueError,
-            "Invalid placeholder",
+            {"query_gen": _no_range_query, "conditions": ZERO_ONLY},
+            KeyError,
+            "seq_len",
         ),
+        # A placeholder that the query cannot fill; a literal dollar is $$.
+        (_how_many("include '$lable'?"), KeyError, "lable"),
+        (_how_many("$5 labels include '$label'?"), ValueError, "Invalid place"),
+        # A token target absent from the mapping, or itself padded.
+        (_padded_to("nope"), ValueError, "nope"),
+        (_padded_to("noise_intens"), ValueError, "noise_intens"),
     ],
 )
-def test_a_placeholder_that_the_query_cannot_fill_is_refused(
-    question, error, match
-):
+def test_a_prompt_that_cannot_be_rendered_is_refused(kwargs, error, match):
     with pytest.raises(error, match=match):
-        _render(
-            range_free_template=string.Template("$positive_info\n" + question)
-        )
-
-
-@pytest.mark.parametrize(
-    "target", ("nope", "noise_intens")
-)  # absent from the mapping, or itself padded
-def test_a_bad_token_target_is_refused(target):
-    padded = Condition(
-        context=CONDITIONS["noise_intens"].context, match_tokens_to=target
-    )
-    with pytest.raises(ValueError, match=target):
-        _render(conditions=dict(CONDITIONS, noise_intens=padded))
+        _render(**kwargs)
