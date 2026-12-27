@@ -1,4 +1,7 @@
-"""Synthetic results trees and script handles shared by the analysis tests."""
+"""Synthetic results trees and script handles shared by the analysis tests.
+
+Not a ``conftest.py``, which would shadow ``tests/conftest.py``.
+"""
 
 import hashlib
 import sys

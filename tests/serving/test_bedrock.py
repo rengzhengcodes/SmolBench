@@ -87,7 +87,10 @@ def test_the_provider_client_names_the_missing_key(stub_server, monkeypatch):
 def test_a_bound_mantle_client_ignores_the_provider_overrides(
     stub_server, monkeypatch
 ):
-    """A leftover override must not redirect or re-key the Horn runs."""
+    """A leftover override must not redirect or re-key the Horn runs.
+
+    They name their own endpoint.
+    """
     monkeypatch.setattr(
         bedrock,
         "MANTLE_URL",
