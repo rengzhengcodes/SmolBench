@@ -8,10 +8,9 @@ from tests.analysis._trees import power_analysis, study_design
 
 
 def test_results_dir_is_the_store_mirror() -> None:
+    mirror = NOTEBOOKS / "induction" / "results"
     for module in (study_design, power_analysis):
-        assert (
-            module.RESULTS_DIR == NOTEBOOKS / "induction" / "results"
-        ), module.__name__
+        assert module.RESULTS_DIR == mirror, module.__name__
 
 
 @pytest.mark.parametrize(
@@ -28,13 +27,10 @@ def test_signflip_exact_p_matches_hand_enumeration(
     diffs: list[int], expected: float
 ) -> None:
     p = study_design.signflip_exact_p(diffs)
-    assert p == pytest.approx(expected)
-    assert p == pytest.approx(
-        study_design.signflip_exact_p([-d for d in diffs])
-    )  # sign-symmetric
-    assert 0 < p <= 1
-    if diffs:  # the observed assignment and its global negation always qualify
-        assert p >= 2 / 2 ** len(diffs)
+    mirrored = study_design.signflip_exact_p([-d for d in diffs])
+    assert p == pytest.approx(expected) and p == pytest.approx(mirrored)
+    # The observed assignment and its global negation always qualify.
+    assert 2 / 2 ** len(diffs) <= p <= 1
 
 
 def test_signflip_exact_p_refuses_an_empty_family() -> None:
@@ -55,10 +51,8 @@ def test_signflip_equals_mcnemar_for_every_singleton_split(
         study_design.seed_diffs(a, b, np.arange(a.size))
     )
     assert p == pytest.approx(study_design.mcnemar_exact_p(nb, nc))
-    if (nb, nc) == (
-        3,
-        1,
-    ):  # hand anchor: concordants cancel; |T| >= 2 for 1+4+4+1 = 10 of 16
+    # Hand anchor: concordants cancel; |T| >= 2 for 1+4+4+1 = 10 of 16.
+    if (nb, nc) == (3, 1):
         assert p == pytest.approx(0.625)
 
 
