@@ -4819,10 +4819,8 @@ def _horn_stem(entry: Mapping[str, Any], run_dir: Path) -> str:
         ValueError: When the id lacks the folder's ``horn.<rung>.<arm>.``
             prefix.
     """
-    job_id, prefix = (
-        str(entry["job_id"]),
-        f"horn.{run_dir.parent.name}.{run_dir.name}.",
-    )
+    job_id = str(entry["job_id"])
+    prefix = f"horn.{run_dir.parent.name}.{run_dir.name}."
     if not job_id.startswith(prefix):
         raise ValueError(
             f"job id {job_id!r} does not start with {prefix!r}, the prefix of "
@@ -4909,27 +4907,23 @@ def pull_captures(
                 f"model name {model!r} must be a non-empty name without '/'"
             )
     client = (s3_client_factory or _default_s3_factory)()
-    study_dirs = _STUDY_FILES[study].dirs
-    study_root = "/".join(part for part in (prefix, *study_dirs) if part) + "/"
+    files = _STUDY_FILES[study]
+    study_root = "/".join(part for part in (prefix, *files.dirs) if part) + "/"
 
     def dest_of(key: str) -> Optional[Path]:
         below_root = key[len(study_root) :]
         model, _, rest = below_root.partition("/")
-        if model in ("", ".", "..") or not _STUDY_FILES[study].pulled_key.match(
-            rest
-        ):
+        if model in ("", ".", "..") or not files.pulled_key.match(rest):
             return None
         # Every component is regex-limited or checked above, so none can climb
         # out of `root`.
-        return root.joinpath(*study_dirs, *below_root.split("/"))
+        return root.joinpath(*files.dirs, *below_root.split("/"))
 
     # With explicit models, one listing per model prefix; otherwise one
     # listing of the whole study folder, grouped by the model folder in the key.
-    listings = (
-        [study_root + model + "/" for model in models]
-        if models is not None
-        else [study_root]
-    )
+    listings = [study_root]
+    if models is not None:
+        listings = [f"{study_root}{model}/" for model in models]
     return sum(
         objects.mirror_objects(client, bucket, listing, dest_of)[0]
         for listing in listings
@@ -4966,10 +4960,10 @@ def _pool(total: np.ndarray, count: np.ndarray, select: Any) -> np.ndarray:
     keep = np.zeros(count.shape, dtype=bool)
     keep[select] = True
     keep &= count > 0
-    if not keep.any():
-        # [()] makes the 0-d array a scalar, as the sum below gives.
-        return np.full(total.shape[1:], np.nan)[()]
-    return total[keep].sum(axis=0) / count[keep].sum()
+    # [()] makes a 0-d array a scalar.
+    return attention_analysis.safe_divide(
+        total[keep].sum(axis=0), count[keep].sum()
+    )[()]
 
 
 def _nanmean_columns(rows: Sequence[np.ndarray]) -> np.ndarray:
@@ -5224,15 +5218,9 @@ def entropy_ci(
             f"n_boot={n_boot}, level={level}: "
             "need n_boot >= 1 and 0 < level < 1"
         )
-    values = np.asarray(
-        stats[
-            f"{stat}_per_job" if layers == "all" else f"{stat}_global_per_job"
-        ],
-        dtype=np.float64,
-    )
-    seeds = np.asarray(
-        [job_seed(label) for label in stats["job_labels"]], dtype=np.int64
-    )
+    column = stat if layers == "all" else f"{stat}_global"
+    values = np.asarray(stats[f"{column}_per_job"], dtype=np.float64)
+    seeds = np.asarray([*map(job_seed, stats["job_labels"])], dtype=np.int64)
     keep = ~np.isnan(values)
     values, seeds = values[keep], seeds[keep]
     if values.size == 0:
@@ -5249,13 +5237,8 @@ def entropy_ci(
     means = sums[draws].sum(axis=1) / counts[draws].sum(axis=1)
     tail = (1.0 - level) / 2.0
     lower, upper = np.quantile(means, [tail, 1.0 - tail])
-    return (
-        float(values.mean()),
-        float(lower),
-        float(upper),
-        int(values.size),
-        int(sums.size),
-    )
+    mean = float(values.mean())
+    return mean, float(lower), float(upper), values.size, sums.size
 
 
 def _earliest_run_dirs(base: Path, arm: str) -> Iterator[Path]:
@@ -5311,16 +5294,13 @@ def _read_folder(
             earlier jobs.
     """
     files = _STUDY_FILES[study]
-    ranks: dict[tuple[int, ...], tuple[str, set]] = (
-        {}
-    )  # the numbers of a stem -> (stem, its ranks)
+    # The numbers of a stem -> (stem, its ranks).
+    ranks: dict[tuple[int, ...], tuple[str, set]] = {}
     for path in run_dir.iterdir():
-        match = files.capture_file.match(path.name)
-        if match:
-            stem, *stem_numbers, rank = match.groups()
-            ranks.setdefault(tuple(map(int, stem_numbers)), (stem, set()))[
-                1
-            ].add(int(rank))
+        if match := files.capture_file.match(path.name):
+            stem, *order, rank = match.groups()
+            unit = ranks.setdefault(tuple(map(int, order)), (stem, set()))
+            unit[1].add(int(rank))
     verified: set = set()
     if require_verified:
         for path in sorted(run_dir.glob("manifest--*.json")):
@@ -5335,7 +5315,7 @@ def _read_folder(
                 raise ValueError(
                     f"{path}: unreadable manifest: {exc!r}"
                 ) from exc
-    units = [ranks[stem_numbers] for stem_numbers in sorted(ranks)]
+    units = [ranks[order] for order in sorted(ranks)]
     unverified = [
         stem for stem, _ in units if require_verified and stem not in verified
     ]
@@ -5360,11 +5340,8 @@ def _read_folder(
         job = attention_analysis.load_capture(
             lambda key: (mirror_root / key).read_bytes(), rel, stem, tp
         )
-        heads_read = (
-            np.shape(job["sum_entropy"])[1]
-            if job["kind"] == "summary"
-            else job["mass"].shape[2]
-        )
+        name, axis = ("mass", 2) if "mass" in job else ("sum_entropy", 1)
+        heads_read = job[name].shape[axis]
         if heads_read != expected_heads:
             raise ValueError(
                 f"{run_dir}/{stem}: the {tp} rank(s) hold {heads_read} heads "
@@ -5522,13 +5499,9 @@ def read_captures(
         }
     else:
         if rung is None:
-            rungs = (
-                sorted(
-                    (d.name for d in base.iterdir() if d.is_dir()),
-                    key=_natural_key,
-                )
-                if base.is_dir()
-                else []
+            folders = base.iterdir() if base.is_dir() else ()
+            rungs = sorted(
+                (d.name for d in folders if d.is_dir()), key=_natural_key
             )
             if len(rungs) > 1:
                 raise ValueError(
