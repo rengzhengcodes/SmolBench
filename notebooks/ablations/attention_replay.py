@@ -1914,7 +1914,9 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
 #: "nothing", so fill mode can never take it for "no filter" and re-send
 #: everything. A string or bytes object is refused too.
 _JOB_IDS = pydantic.TypeAdapter(
-    Annotated[frozenset[pydantic.StrictStr], pydantic.Field(min_length=1)],
+    Annotated[
+        frozenset[pydantic.InstanceOf[str]], pydantic.Field(min_length=1)
+    ],
     config=pydantic.ConfigDict(title="job_ids"),
 )
 
