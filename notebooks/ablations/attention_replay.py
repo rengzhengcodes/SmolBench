@@ -2205,9 +2205,7 @@ def _induction_items(
 
     for run in runs:
         id_stamp = _UNSAFE_ID_CHAR.sub("-", run.stamp)  # a stamp holds ":"
-        for idx, mark in enumerate(
-            marks_from_yaml(run.path.read_text(encoding="utf-8")).marks
-        ):
+        for idx, mark in enumerate(marks_of(run)):
             yield _Item(
                 f"{run.path}#q{idx}",
                 run,
