@@ -13,23 +13,21 @@ the model roster and the chat client know, which this layer must not import.
 
 import base64
 import contextlib
-import dataclasses
 import functools
 import gzip
 import json
 import logging
-import numbers
 import os
 import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, NamedTuple, NoReturn, Optional, TypeVar
+from typing import Any, NamedTuple, NoReturn, Optional, TypeVar
 
 import requests
 import tenacity
-from pydantic import Field, InstanceOf, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from smolbench.hosting import aws as _aws
 from smolbench.hosting import payloads
@@ -1543,154 +1541,52 @@ DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S: int = 3600
 MIN_CAPTURE_EXECUTE_TIMEOUT_S: int = 300
 
 
-#: A finite number in (0, 1); the bounds also refuse a bool, NaN and infinity.
-_SHARE_RULE = TypeAdapter(
-    Optional[Annotated[InstanceOf[numbers.Real], Field(gt=0, lt=1)]]
-)
-#: What each ``CaptureSettings`` field accepts, in the order of the checks.
-#: ``InstanceOf`` converts nothing. Built once: a build takes about 0.5 ms.
-_CAPTURE_RULES: dict[str, TypeAdapter[Any]] = {
-    "execute_model_timeout_s": TypeAdapter(
-        Optional[
-            Annotated[InstanceOf[int], Field(ge=MIN_CAPTURE_EXECUTE_TIMEOUT_S)]
-        ]
-    ),
-    "fill": TypeAdapter(InstanceOf[bool]),
-    "gate_tol": _SHARE_RULE,
-    "gpu_memory_utilization": _SHARE_RULE,
-}
-
-
-@dataclasses.dataclass(frozen=True)
-class CaptureSettings:
+class CaptureSettings(BaseModel):
     """Optional settings of one capture serve.
 
-    Every default leaves the serve's own value.
-
-    Raises:
-        ValueError: A field has an invalid type or value (a ``bool`` is never a
-            number here).
+    Every default leaves the serve's own value. An unknown name, or a value of
+    an invalid type or range (a ``bool`` is never a number here), raises
+    pydantic's ``ValidationError``, a ``ValueError``.
     """
 
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
     #: ``VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS``, the seconds vLLM allows one model
-    #: step: an int >= ``MIN_CAPTURE_EXECUTE_TIMEOUT_S``. None means
-    #: ``DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S``.
-    execute_model_timeout_s: Optional[int] = None
-    #: ``SMOLBENCH_ATTN_GATE_TOL``, in (0, 1). None leaves the plugin's own
-    #: default.
-    gate_tol: Optional[float] = None
+    #: step. None means ``DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S``.
+    execute_model_timeout_s: Optional[int] = Field(
+        None, ge=MIN_CAPTURE_EXECUTE_TIMEOUT_S
+    )
+    #: ``SMOLBENCH_ATTN_GATE_TOL``. None leaves the plugin's own default.
+    gate_tol: Optional[float] = Field(None, gt=0, lt=1)
     #: ``SMOLBENCH_ATTN_FILL=1``: the plugin completes partially stored
     #: captures.
     fill: bool = False
-    #: Replaces the spec's ``--gpu-memory-utilization``, in (0, 1).
-    gpu_memory_utilization: Optional[float] = None
+    #: Replaces the spec's ``--gpu-memory-utilization``.
+    gpu_memory_utilization: Optional[float] = Field(None, gt=0, lt=1)
 
-    def __post_init__(self) -> None:
-        for name, rule in _CAPTURE_RULES.items():
-            value = getattr(self, name)
-            try:
-                rule.validate_python(value)
-            except ValidationError as err:
-                raise ValueError(
-                    f"{name} must be valid, got {value!r}: "
-                    f"{err.errors()[0]["msg"]}"
-                ) from None
-
-    def apply(
-        self, payload: dict[str, Any], context_overridden: bool = False
-    ) -> None:
+    def apply(self, payload: dict[str, Any]) -> None:
         """Turn a generation ``/serve`` payload into a capture one, in place.
 
         The study's own args stay identical to the generation serve, so the two
         differ only by the batched-token ceiling, the GPU share, ``env`` (the
         plugin's variables and vLLM's step bound) and ``files`` (the plugin
-        package). ``_spec`` already refuses the flags checked here, but a spec
-        added to ``EC2_DEPLOY_SPECS`` as a plain dict, or changed after import,
-        never went through it, and a wrong flag corrupts the capture without an
-        error.
+        package). ``_spec`` refuses, when the model list is built, every flag
+        that would break a capture; they are not checked again here.
 
         ``--enforce-eager`` (every study spec has it through
         ``DETERMINISM_ARGS``) is needed because the plugin wraps
         ``Attention.forward`` with tensor math and file IO, which cannot live
-        inside vLLM's fullgraph compile. ``--max-num-batched-tokens`` (the
-        context length when added here) must cover the full context because one
-        un-chunked prefill is what puts a whole sequence's queries and keys into
-        a single ``Attention.forward``; chunked prefill would split them and no
-        complete softmax row would exist.
-
-        Args:
-            context_overridden: Whether the payload's ``max_model_len`` replaces
-                the spec's; a spec's own batched-token ceiling must then equal
-                it.
-
-        Raises:
-            ValueError: The args carry ``--kv-sharing-fast-prefill``,
-                ``--enable-prefix-caching`` or ``--no-enforce-eager``, lack
-                ``--no-enable-prefix-caching``, or carry a
-                ``--max-num-batched-tokens`` that does not fit the context. The
-                payload is then unchanged.
+        inside vLLM's fullgraph compile. ``--max-num-batched-tokens`` is the
+        context length because one un-chunked prefill is what puts a whole
+        sequence's queries and keys into a single ``Attention.forward``; chunked
+        prefill would split them and no complete softmax row would exist.
         """
-        model, max_len = payload["served_model_name"], payload["max_model_len"]
-        # A copy, stored in the payload only once every check has passed.
+        model = payload["served_model_name"]
         vllm_args = list(payload["vllm_args"])
         flags = parse_vllm_flags(vllm_args)
-        if "--kv-sharing-fast-prefill" in flags:
-            raise ValueError(
-                f"{model!r}: --kv-sharing-fast-prefill cannot be combined with "
-                "attention capture: KV-shared layers would skip the query "
-                "positions the plugin captures."
-            )
-        # Prefix caching would split Nemotron-H's single prefill into two
-        # forwards, which the capture hook would record as two sequences. The
-        # enabling flag is refused wherever it stands: a later one would win.
-        disabled = flags.get("--no-enable-prefix-caching")
-        if (
-            disabled is None
-            or disabled.value is not None
-            or "--enable-prefix-caching" in flags
-        ):
-            raise ValueError(
-                f"{model!r}: attention capture requires "
-                "--no-enable-prefix-caching, "
-                "with no value and no --enable-prefix-caching beside it: "
-                "a prefix-cache hit splits one prefill into two forwards, "
-                "recorded as two sequences."
-            )
-        if "--no-enforce-eager" in flags:
-            raise ValueError(
-                f"{model!r}: --no-enforce-eager cannot be combined with "
-                "attention capture: the plugin's hook cannot run inside a "
-                "compiled graph."
-            )
-        # Each flag is added only when absent: a repeated one is at best noise
-        # to vLLM's argument parser.
         if "--enforce-eager" not in flags:
             vllm_args.append("--enforce-eager")
-        if "--max-num-batched-tokens" in flags:
-            value = flags["--max-num-batched-tokens"].value
-            try:
-                present = int(value or "")
-            except ValueError:
-                raise ValueError(
-                    f"{model!r}: --max-num-batched-tokens must be a plain "
-                    f"integer, got {value!r}"
-                ) from None
-            if context_overridden and present != max_len:
-                # The spec's flag is not rewritten, so a mismatch is the
-                # caller's to resolve.
-                raise ValueError(
-                    f"{model!r}: --max-num-batched-tokens {present} differs "
-                    f"from the overridden max_model_len {max_len}; the ceiling "
-                    "must equal it."
-                )
-            if present < max_len:
-                raise ValueError(
-                    f"{model!r}: --max-num-batched-tokens {present} is below "
-                    f"max_model_len {max_len}; attention capture needs one "
-                    "un-chunked prefill."
-                )
-        else:
-            vllm_args += ["--max-num-batched-tokens", str(max_len)]
+        vllm_args += ["--max-num-batched-tokens", str(payload["max_model_len"])]
         if self.gpu_memory_utilization is not None:
             # Replace the spec's own value, never repeat the flag. The appends
             # above left its span where it was.
@@ -1787,8 +1683,7 @@ def serve_model(
             attention capture; ``CaptureSettings.apply`` says what that changes.
         max_model_len: Context length for this serve only, replacing the spec's
             (the ``EC2_DEPLOY_SPECS`` entry is not modified). None changes
-            nothing. Must be an ``int`` (not ``bool``) with
-            ``0 < max_model_len <= spec max_model_len``.
+            nothing. The caller checks it against the spec's.
         force: Whether to replace a healthy serving process for ``model``.
 
     Yields:
@@ -1798,11 +1693,9 @@ def serve_model(
         KeyError: ``model`` has no ``EC2_DEPLOY_SPECS`` entry.
         FileNotFoundError: The plugin asset of a capture serve is missing;
             raised before ``/serve`` is posted.
-        ValueError: ``max_model_len`` or a capture setting is invalid; raised
-            before any state or agent access. Or the spec's args do not fit a
-            capture (see ``CaptureSettings.apply``); raised before ``/serve``
-            is posted.
-        TypeError: ``capture`` is not a mapping of ``CaptureSettings`` fields.
+        ValueError: A capture setting is unknown or invalid; raised before any
+            state or agent access.
+        TypeError: ``capture`` is not a mapping.
         RuntimeError: The instance became healthy serving something else.
     """
     if spec is None:
@@ -1811,19 +1704,8 @@ def serve_model(
             "add one with hf_model_id / tp / max_model_len."
         )
     spec_max_model_len = spec.get("max_model_len", EC2_CONTEXT_LENGTH)
-    # Validated before any state or agent access, so a bad override costs
+    # Validated before any state or agent access, so a bad setting costs
     # nothing.
-    if max_model_len is not None:
-        if (
-            isinstance(max_model_len, bool)
-            or not isinstance(max_model_len, int)
-            or not 0 < max_model_len <= spec_max_model_len
-        ):
-            raise ValueError(
-                f"{model!r}: max_model_len must be an int with "
-                f"0 < max_model_len <= {spec_max_model_len}, "
-                f"got {max_model_len!r}"
-            )
     settings = None
     if capture is not None:
         try:
@@ -1847,9 +1729,7 @@ def serve_model(
         "vllm_args": list(spec.get("vllm_args", [])),
     }
     if settings is not None:
-        settings.apply(
-            serve_payload, context_overridden=max_model_len is not None
-        )
+        settings.apply(serve_payload)
     if not force:
         # Decide BEFORE yielding: the yield must sit outside this try, or an
         # exception raised by the with-body would be swallowed here and the

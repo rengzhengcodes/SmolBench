@@ -23,7 +23,6 @@ import the backend module (``smolbench.serving.bedrock`` or
 """
 
 import importlib
-import inspect
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -119,9 +118,6 @@ def serve_model(
     See ``lifecycle.serve_model``.
     """
     ec2 = _ec2()
-    if capture is not None:  # Names are checked and values fixed at the call.
-        settings = inspect.signature(ec2.lifecycle.CaptureSettings)
-        capture = settings.bind(**capture).arguments
     return ec2.lifecycle.serve_model(
         model,
         vllm.EC2_DEPLOY_SPECS.get(model),
@@ -178,12 +174,12 @@ def attn_full_status(state: dict[str, Any]) -> dict[str, Any]:
     return _ec2().lifecycle.attn_full_status(state)
 
 
-def check_capture_settings(*args: Any, **kwargs: Any) -> None:
+def check_capture_settings(**settings: Any) -> None:
     """Raise ``ValueError`` for a setting a capture serve would refuse.
 
     See ``lifecycle.CaptureSettings``.
     """
-    _ec2().lifecycle.CaptureSettings(*args, **kwargs)
+    _ec2().lifecycle.CaptureSettings(**settings)
 
 
 def default_capture_execute_timeout_s() -> int:

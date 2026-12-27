@@ -40,11 +40,11 @@ _GOOD_SETTINGS = {
     "gpu_memory_utilization": 0.95,
 }
 _BAD_SETTINGS = {
-    "max_model_len": (0, -1, 10**7),
     "execute_model_timeout_s": (299, 0, True, 600.5, "3600"),
     "gpu_memory_utilization": (0, 1, 1.2, -0.1, True, float("nan")),
     "gate_tol": (0, -0.01, 1.0, float("nan"), float("inf"), True),
     "fill": (1, "yes"),
+    "fil": (True,),
 }
 
 
@@ -180,11 +180,8 @@ def test_attn_helpers_post_and_poll_the_agent(calls, monkeypatch):
     [(n, bad) for n, values in _BAD_SETTINGS.items() for bad in values],
 )
 def test_a_bad_capture_serve_is_refused_before_serving(calls, name, bad):
-    given = {"capture": {name: bad}}
-    if name == "max_model_len":
-        given = {"capture": {}, name: bad}
-    with pytest.raises(ValueError, match=f"^'{MODEL}': {name} must be"):
-        _serve(**given)
+    with pytest.raises(ValueError, match=f"(?s)^'{MODEL}': .*\\n{name}\\n"):
+        _serve(capture={name: bad})
     assert calls == []
 
 
@@ -211,103 +208,27 @@ def test_a_bare_capture_switch_is_refused_before_serving(calls, switch):
     assert calls == []
 
 
-_KV_SHARING = "--kv-sharing-fast-prefill cannot be combined"
-_CACHING = "requires --no-enable-prefix-caching"
-_OVERRIDE = "131072 differs from the overridden max_model_len 49152"
-
-
-def _unfit(error, *added, removed=(), **serve_kwargs):
-    """The row (args removed, args added, serve kwargs, error) of one case."""
-    return removed, added, serve_kwargs, error
-
-
-#: Changes a hand-written spec can carry past ``_spec``.
-_UNFIT_SPECS = {
-    "kv-sharing": _unfit(_KV_SHARING, "--kv-sharing-fast-prefill"),
-    "prefix-caching": _unfit(_CACHING, removed=("--no-enable-prefix-caching",)),
-    "chunked": _unfit(
-        "8192 is below max_model_len 131072; "
-        "attention capture needs one un-chunked prefill",
-        "--max-num-batched-tokens",
-        "8192",
-    ),
-    "override": _unfit(
-        _OVERRIDE, "--max-num-batched-tokens", "131072", max_model_len=49152
-    ),
-    "kv-sharing=": _unfit(_KV_SHARING, "--kv-sharing-fast-prefill=true"),
-    "kv_sharing": _unfit(_KV_SHARING, "--kv_sharing_fast_prefill"),
-    "chunked=": _unfit(
-        "8192 is below max_model_len 131072", "--max-num-batched-tokens=8192"
-    ),
-    "chunked-last-wins": _unfit(
-        "8192 is below max_model_len 131072",
-        "--max-num-batched-tokens",
-        "131072",
-        "--max-num-batched-tokens=8192",
-    ),
-    "override=": _unfit(
-        _OVERRIDE, "--max-num-batched-tokens=131072", max_model_len=49152
-    ),
-    "ceiling-without-value": _unfit(
-        "must be a plain integer, got None", "--max-num-batched-tokens"
-    ),
-    "ceiling-suffix": _unfit(
-        "must be a plain integer, got '128k'", "--max-num-batched-tokens=128k"
-    ),
-    "re-enabled": _unfit(_CACHING, "--enable-prefix-caching"),
-    "re-enabled=": _unfit(_CACHING, "--enable-prefix-caching=true"),
-    "re_enabled": _unfit(_CACHING, "--enable_prefix_caching"),
-    "not-disabled": _unfit(
-        _CACHING,
-        "--no-enable-prefix-caching=false",
-        removed=("--no-enable-prefix-caching",),
-    ),
-    "graph-mode": _unfit(
-        "--no-enforce-eager cannot be combined", "--no-enforce-eager"
-    ),
-}
-
-
-@pytest.mark.parametrize("case", _UNFIT_SPECS)
-@pytest.mark.parametrize(
-    "settings", [{}, _GOOD_SETTINGS], ids=["defaults", "settings"]
-)
-def test_a_capture_serve_refuses_a_spec_that_would_corrupt_the_capture(
-    calls, spec_args, case, settings
-):
-    removed, added, kwargs, error = _UNFIT_SPECS[case]
-    spec_args[:] = [a for a in spec_args if a not in removed] + [*added]
-    with pytest.raises(ValueError, match=error):
-        _serve(capture=settings, **kwargs)
-    assert calls == []
-
-
-@pytest.mark.parametrize("case", [*_UNFIT_SPECS, "missing-asset"])
 @pytest.mark.parametrize("share", [None, 0.9])
-def test_a_refused_apply_leaves_the_payload_unchanged(monkeypatch, case, share):
+def test_a_missing_plugin_asset_leaves_the_payload_unchanged(
+    monkeypatch, share
+):
     """A new GPU share, then without ``--enforce-eager``, has edits to leak.
 
     Without one, the args are the spec's own, as in a default capture serve.
     """
-    refusal = ValueError
-    if case == "missing-asset":
-        refusal = FileNotFoundError
-        missing = raiser(refusal("plugin"))
-        monkeypatch.setattr(payloads, "attention_capture_plugin_py", missing)
-    removed, added, kwargs, _ = _UNFIT_SPECS.get(case, _unfit(""))
-    if share is not None:
-        removed = {*removed, "--enforce-eager"}
-    args = [a for a in EC2_DEPLOY_SPECS[MODEL]["vllm_args"] if a not in removed]
+    missing = raiser(FileNotFoundError("plugin"))
+    monkeypatch.setattr(payloads, "attention_capture_plugin_py", missing)
+    removed = {"--enforce-eager"} if share is not None else set()
     payload = {
         "served_model_name": MODEL,
         "max_model_len": 131072,
-        "vllm_args": [*args, *added],
-    } | kwargs
+        "vllm_args": [
+            a for a in EC2_DEPLOY_SPECS[MODEL]["vllm_args"] if a not in removed
+        ],
+    }
     before = copy.deepcopy(payload)
-    with pytest.raises(refusal):
-        ec2.CaptureSettings(gpu_memory_utilization=share).apply(
-            payload, context_overridden=bool(kwargs)
-        )
+    with pytest.raises(FileNotFoundError):
+        ec2.CaptureSettings(gpu_memory_utilization=share).apply(payload)
     assert payload == before
 
 
@@ -316,16 +237,17 @@ def test_a_capture_serve_reads_the_equals_spelling_and_repeats_no_flag(
 ):
     at = spec_args.index("--gpu-memory-utilization")
     spec_args[at : at + 2] = ["--gpu-memory-utilization=0.92"]
-    spec_args.append("--max-num-batched-tokens=131072")
+    ceiling = ["--max-num-batched-tokens", "131072"]
     _serve(capture={})
     _serve(capture={"gpu_memory_utilization": 0.9})
     kept, replaced = (payload["vllm_args"] for payload in _served(calls))
-    assert kept == spec_args
+    assert kept == [*spec_args, *ceiling]
     assert replaced == [
         *spec_args[:at],
         "--gpu-memory-utilization",
         "0.9",
         *spec_args[at + 1 :],
+        *ceiling,
     ]
 
 
@@ -334,12 +256,14 @@ def test_a_capture_serve_adds_only_the_flags_a_spec_lacks(calls, spec_args):
     del spec_args[at : at + 2]
     spec_args.remove("--enforce-eager")
     _serve(capture={"gpu_memory_utilization": 0.9})
-    # Now nothing is left to add.
-    spec_args += ["--enforce-eager", "--max-num-batched-tokens", "131072"]
+    # Now only the ceiling is left to add.
+    ceiling = ["--max-num-batched-tokens", "131072"]
+    spec_args.append("--enforce-eager")
     _serve(capture={})
     first, second = (payload["vllm_args"] for payload in _served(calls))
-    assert first == [*spec_args, "--gpu-memory-utilization", "0.9"]
-    assert second == spec_args
+    share = ["--gpu-memory-utilization", "0.9"]
+    assert first == [*spec_args, *ceiling, *share]
+    assert second == [*spec_args, *ceiling]
 
 
 def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(
