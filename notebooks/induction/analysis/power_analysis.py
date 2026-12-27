@@ -680,19 +680,13 @@ def render_equivalence_checks(
         f"{SIZING_PCT} power):\n{eq_header}\n{"-" * len(eq_header)}"
     )
     for name, key_a, key_b in near_ties:
-        cells = [
-            equivalence_replicates(
-                rates[key_a],
-                rates[key_b],
-                delta,
-                np.random.default_rng(SEED),
-                alpha=alpha_eq,
-            )
-            for delta in EQUIVALENCE_DELTAS
-        ]
-        print(
-            f"{name:{label_w}s} " + " ".join(f"{fmt_r(c):>10s}" for c in cells)
-        )
+        row = f"{name:{label_w}s}"
+        a, b = rates[key_a], rates[key_b]
+        for delta in EQUIVALENCE_DELTAS:
+            rng = np.random.default_rng(SEED)
+            r = equivalence_replicates(a, b, delta, rng, alpha=alpha_eq)
+            row += f" {fmt_r(r):>10s}"
+        print(row)
 
 
 def render_interaction_diagnostic(rates: CellVectors, r_star: int) -> None:
