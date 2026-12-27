@@ -15,7 +15,6 @@ import requests
 from conftest import chat_completion
 
 from smolbench.common import Numeric, ToF
-from smolbench.serving import client as openai_compat
 from smolbench.serving import ec2, provider
 from smolbench.serving.client import ChatClient, collect_stream, metadata_get
 from smolbench.serving.vllm import MINISTRAL_THINK_SYSTEM
@@ -28,6 +27,7 @@ CAP = {"prompt_tokens": 5, "completion_tokens": 32768, "total_tokens": 50}
 # finish reason.
 BARE = (0, 0, 0, None, MODEL, None)
 CUT = (5, 32768, 0, 50, MODEL, "length")
+QUIZ = (Numeric(prompt="q", answer=42),)
 SERVED = {
     "prompt_tokens": 12,
     "completion_tokens": 3,
@@ -206,53 +206,59 @@ def test_provider_dispatch_grades_and_orders(ec2_env, monkeypatch):
     assert (marks.correct, marks.incorrect, marks.invalid) == (2, 1, 1)
 
 
-def test_on_unreachable_scope(stub_server):
-    """The hook fires at max_retries exhaustion on connection failures only.
-
-    It never fires on HTTP 5xx.
-    """
-    stub_server.reply = lambda _body: (
-        500 if len(stub_server.requests) <= 2 else 200,
-        chat_completion("42"),
-    )
+@pytest.fixture(name="closed_url")
+def fixture_closed_url():
+    """A base URL whose port has no listener."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        closed_url = (
-            f"http://127.0.0.1:{sock.getsockname()[1]}/v1/chat/completions"
-        )
-    diagnosed: list = []
-    stub_url = f"{stub_server.base_url}/chat/completions"
-    for url, error in (
-        (closed_url, requests.exceptions.ConnectionError),
-        (stub_url, requests.exceptions.HTTPError),
-    ):
-        client = ChatClient(
-            name="flaky-test",
-            env_prefix="FLAKY_TEST",
-            retry_backoff_s=0,
-            context_length=lambda m: 100,
-            connection=lambda m, url=url: (url, "stub-key"),
-            max_connection_failures=10,
-            on_unreachable=diagnosed.append,
-        )
-        with pytest.raises(error):
-            client.complete("p", "m", seed=1, max_retries=2)
-        assert len(diagnosed) == 1  # an HTTP 5xx never reaches the hook
+        return f"http://127.0.0.1:{sock.getsockname()[1]}/v1"
+
+
+def _client(url, **kwargs):
+    return ChatClient(
+        name="flaky-test",
+        env_prefix="FLAKY_TEST",
+        retry_backoff_s=0,
+        context_length=lambda m: 100,
+        connection=lambda m: (url, "stub-key"),
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "error, cap, calls",
+    [
+        (requests.exceptions.ConnectionError, 10, 1),
+        # The server answered: a slow or a failing one is not unreachable.
+        # A RuntimeError would mean the box is gone.
+        (requests.exceptions.HTTPError, 10, 0),
+        (requests.exceptions.ReadTimeout, 2, 0),
+    ],
+)
+def test_the_unreachable_hook_fires_once_and_on_connection_failures_only(
+    stub_server, closed_url, monkeypatch, error, cap, calls
+):
+    stub_server.reply = lambda _body: (500, {})
+    url, diagnosed = stub_server.base_url, []
+    if error is requests.exceptions.ConnectionError:
+        url = closed_url
+    elif error is requests.exceptions.ReadTimeout:
+        monkeypatch.setattr(requests, "post", raiser(error("slow")))
+    client = _client(
+        f"{url}/chat/completions",
+        max_connection_failures=cap,
+        on_unreachable=diagnosed.append,
+    )
+    with pytest.raises(error):
+        client.complete("p", "m", seed=1, max_retries=3)
+    assert len(diagnosed) == calls
 
 
 def test_an_unreachable_instance_is_diagnosed_from_its_state(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, closed_url
 ):
-    """The client hands the failure to the lifecycle.
-
-    The lifecycle knows the instance and how to recover.
-    """
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        monkeypatch.setenv(
-            "EC2_INFERENCE_BASE_URL",
-            f"http://127.0.0.1:{sock.getsockname()[1]}/v1",
-        )
+    """The client hands the failure to the lifecycle, which can recover."""
+    monkeypatch.setenv("EC2_INFERENCE_BASE_URL", closed_url)
     monkeypatch.setenv("EC2_VLLM_API_KEY", "k")
     monkeypatch.setenv("EC2_STATE_FILE", str(tmp_path / "none.json"))
     with pytest.raises(
@@ -266,17 +272,6 @@ def test_an_unreachable_instance_is_diagnosed_from_its_state(
     assert (
         ec2._CLIENT.max_connection_failures
         == ec2.lifecycle.EC2_MAX_CONNECTION_FAILURES
-    )
-
-
-def _client(url, **kwargs):
-    return ChatClient(
-        name="flaky-test",
-        env_prefix="FLAKY_TEST",
-        retry_backoff_s=0,
-        context_length=lambda m: 100,
-        connection=lambda m: (url, "stub-key"),
-        **kwargs,
     )
 
 
@@ -332,35 +327,30 @@ def test_a_malformed_url_raises_at_the_first_attempt(url, error):
     assert attempts == ["m"]
 
 
-def test_a_zero_request_timeout_is_refused(stub_server):
-    """An explicit 0 is not read as "use the default"."""
+@pytest.mark.parametrize(
+    "method, first, setting, value, message",
+    [
+        # An explicit 0 is not read as "use the default".
+        ("complete", "p", "request_timeout", 0, r"Invalid timeout \(10\.0, 0"),
+        *(
+            (
+                "evaluate",
+                QUIZ,
+                "max_parallel",
+                n,
+                f"must be at least 1, got {n}",
+            )
+            for n in (0, -1)
+        ),
+    ],
+)
+def test_a_bad_call_setting_is_refused(
+    stub_server, method, first, setting, value, message
+):
     client = _client(f"{stub_server.base_url}/chat/completions")
-    with pytest.raises(ValueError, match=r"Invalid timeout \(10\.0, 0\)"):
-        client.complete("p", "m", request_timeout=0, **CALL)
+    with pytest.raises(ValueError, match=message):
+        getattr(client, method)(first, "m", seed=1, **{setting: value})
     assert not stub_server.requests
-
-
-def test_a_read_timeout_is_not_an_unreachable_endpoint(monkeypatch):
-    """A slow server never trips the connection cap.
-
-    The server answered and then generated slowly.
-    """
-    monkeypatch.setattr(
-        openai_compat.requests,
-        "post",
-        raiser(requests.exceptions.ReadTimeout("slow")),
-    )
-    diagnosed: list = []
-    client = _client(
-        "http://127.0.0.1:1",
-        max_connection_failures=2,
-        on_unreachable=diagnosed.append,
-    )
-    with pytest.raises(
-        requests.exceptions.ReadTimeout
-    ):  # a RuntimeError would mean the box is gone
-        client.complete("p", "m", seed=1, max_retries=3)
-    assert not diagnosed
 
 
 ORDER_N = 6  # quiz size and thread fan-out, so the reversal is total
@@ -398,22 +388,6 @@ def test_evaluate_restores_quiz_order_under_parallel_fan_out(stub_server):
         == prompts
     )
     assert marks.correct == ORDER_N
-
-
-@pytest.mark.parametrize("max_parallel", [0, -1])
-def test_evaluate_refuses_a_fan_out_below_one(stub_server, max_parallel):
-    client = _client(f"{stub_server.base_url}/chat/completions")
-    with pytest.raises(
-        ValueError, match=f"max_parallel must be at least 1, got {max_parallel}"
-    ):
-        client.evaluate(
-            (Numeric(prompt="q", answer=42),),
-            "m",
-            seed=1,
-            max_parallel=max_parallel,
-            show_progress=False,
-        )
-    assert not stub_server.requests
 
 
 def test_metadata_get_auth_and_check_status(stub_server):
