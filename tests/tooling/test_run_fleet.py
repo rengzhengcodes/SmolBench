@@ -32,8 +32,9 @@ from smolbench.hosting.fleet import (
     teardown,
 )
 from smolbench.hosting.fleet import supervisor as sup
-from smolbench.serving import vllm as specs
+from smolbench.serving import provider, vllm as specs
 from smolbench.storage import s3
+from smolbench.common.paths import repo_root
 from smolbench.common.study_config import (
     load_study_config,
     roster_keys,
@@ -1281,12 +1282,20 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
     ]
 
 
-@pytest.mark.parametrize("lanes", [["glm-4.7"], ["glm-4.7", "gemma-4-e2b"]])
+@pytest.mark.parametrize(
+    "lanes, given",
+    [
+        (["glm-4.7"], True),
+        (["glm-4.7", "gemma-4-e2b"], True),
+        (["glm-4.7"], False),  # a dry run needs no credentials
+    ],
+)
 def test_the_dry_run_plan_shows_each_lane_and_hides_the_credentials(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     lanes: list[str],
+    given: bool,
 ) -> None:
     names = (
         "AWS_ACCESS_KEY_ID",
@@ -1295,7 +1304,9 @@ def test_the_dry_run_plan_shows_each_lane_and_hides_the_credentials(
         "HF_TOKEN",
     )
     for name in names:
-        monkeypatch.setenv(name, f"marker-{name.lower()}")
+        monkeypatch.delenv(name, raising=False)
+        if given:
+            monkeypatch.setenv(name, f"marker-{name.lower()}")
     assert fleet.main(["--dry-run", *_argv(tmp_path, lanes=lanes)]) == 0
     out = capsys.readouterr().out
     for shown in (
@@ -1310,9 +1321,11 @@ def test_the_dry_run_plan_shows_each_lane_and_hides_the_credentials(
     assert "marker-" not in out
     lane_env = laneenv.lane_job(laneenv.LANES["glm-4.7"]).env
     for name in names:
-        assert out.count(f" {name}=<set, not shown>\n") == len(lanes)
+        shown = out.count(f" {name}=<set, not shown>\n")
+        assert shown == (len(lanes) if given else 0)
         # The lane itself still gets the value.
-        assert lane_env[name] == f"marker-{name.lower()}"
+        value = f"marker-{name.lower()}" if given else None
+        assert lane_env.get(name) == value
 
 
 def test_a_resumed_supervisor_continues_with_the_persisted_counters(
@@ -1631,12 +1644,23 @@ def test_the_lane_shutdown_snippet_runs_and_names_the_lanes_state_file(
         "shutdown_instance",
         lambda: seen.append(os.environ["EC2_STATE_FILE"]),
     )
-    job = laneenv.lane_job(laneenv.LANES["glm-4.7"])
+    # Loaded on its own, not by run_fleet; the driver it loads stays private.
+    driver = "induction_run_study"
+    monkeypatch.setitem(sys.modules, driver, sys.modules[driver])
+    alone = load_by_path(
+        SCRIPTS / "fleet/lane_env.py",
+        "_shutdown_lane_env",
+        snapshot_env=True,
+        on_path=True,
+    )
+    job = alone.lane_job(alone.LANES["glm-4.7"])
     monkeypatch.setenv("INDUCTION_STATE_FILE", job.env["INDUCTION_STATE_FILE"])
     monkeypatch.setenv("EC2_STATE_FILE", "overwritten by the snippet")
     python, flag, snippet = job.shutdown_command
-    assert (python, flag) == (str(jobs.VENV_PYTHON), "-c")
+    assert python == str(jobs.VENV_PYTHON) == str(provider.VENV_PYTHON)
+    assert flag == "-c"
     script = tmp_path / "snippet.py"
     script.write_text(snippet, encoding="utf-8")
     runpy.run_path(str(script), run_name="__main__")
-    assert seen == [str(REPO_ROOT / ".ec2_state_scaling_glm-4.7.json")]
+    state = ".ec2_state_scaling_glm-4.7.json"
+    assert seen == [str(REPO_ROOT / state)] == [str(repo_root() / state)]

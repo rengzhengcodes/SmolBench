@@ -303,6 +303,10 @@ def _install_stub_vllm(monkeypatch, with_mla):
     if with_mla:
         members = {"MLAAttention": StubMLAAttention}
         modules[f"{layers}.attention.mla_attention"] = members
+    else:  # absent also where the real one was imported
+        monkeypatch.delitem(
+            sys.modules, f"{layers}.attention.mla_attention", raising=False
+        )
     _install(monkeypatch, modules)
 
 
@@ -364,20 +368,18 @@ class Box:
         os.utime(path, ns=(self.job_mtime_ns, self.job_mtime_ns))
 
     def arm_reduced(self, job_id, mode, classes, positions=None, **fields):
-        """Arm a mass or summary job over well-formed ``classes``.
+        """Arm a job of one token per class of the well-formed ``classes``.
 
         The prompt is the tokens of the classes below 3, and the gate is at the
-        last token unless ``positions`` says otherwise.
+        last token unless ``positions`` says otherwise. As from the agent, a
+        rows job carries neither its mode nor the classes.
         """
         t = len(classes)
+        if mode != "rows":
+            start = sum(c < 3 for c in classes)
+            fields |= {"mode": mode, "query_start": start, "classes": classes}
         self.arm(
-            job_id,
-            t,
-            [t - 1] if positions is None else positions,
-            mode=mode,
-            query_start=sum(c < 3 for c in classes),
-            classes=classes,
-            **fields,
+            job_id, t, [t - 1] if positions is None else positions, **fields
         )
 
     def done(self, job_id, rank=0):
@@ -896,7 +898,8 @@ def test_mla_rows_equal_the_reference_softmax(box, qk_nope, v_head_dim) -> None:
     _assert_rows_match(npz, layers, refs, positions)
     assert list(npz["layers"]) == [0, 1, 2]
     assert list(npz["kv_shared_from"]) == [-1, -1, -1]
-    assert not npz["sliding_window"].any() and not npz["has_sink"].any()
+    assert list(npz["sliding_window"]) == [0, 0, 0]
+    assert not npz["has_sink"].any()
     # Per-head shapes, not the latent cache's traps (1 kv head, head size
     # L + R).
     want = {"num_heads_local": 2, "num_kv_heads_local": 2}
@@ -1097,6 +1100,11 @@ _RESET = ConnectionError("reset")
 _LANDED, _EXISTS = "PUT_LANDED_EARLIER", "PUT_EXISTS"
 
 
+def _status(box, status):
+    """An HTTP code, or the value of the plugin's constant of that name."""
+    return getattr(box.plugin, status) if isinstance(status, str) else status
+
+
 def _script_puts(box, monkeypatch, fill, script):
     """Script the answers to the PUTs, and set the fill variable if given."""
     if fill is not None:
@@ -1128,7 +1136,7 @@ def test_put_never_overwrites_and_reads_412_by_history_and_fill_mode(
 ) -> None:
     _script_puts(box, monkeypatch, fill, script)
     got = box.plugin._put("put://x", b"blob", "application/octet-stream")
-    assert got == getattr(box.plugin, str(status), status)
+    assert got == _status(box, status)
     assert box.plugin._landed(got) is (status != 412)
     assert len(box.sent) == attempts
     for _, _, headers in box.sent:
@@ -1160,8 +1168,7 @@ def test_done_file_and_meta_record_how_each_object_was_stored(
     # The meta PUT is attempted only after the npz is stored.
     stored = len(statuses) == 2
     assert done["ok"] is stored and done["uploaded"] is stored, done
-    want = [getattr(box.plugin, str(s), s) for s in statuses]
-    assert done["http_status"] == want
+    assert done["http_status"] == [_status(box, s) for s in statuses]
     assert len(box.sent) == attempts
     assert stored or "upload failed" in done["error"]
     metas = [json.loads(body) for url, body, _ in box.sent if "json" in url]

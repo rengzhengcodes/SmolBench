@@ -8,6 +8,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -307,17 +310,15 @@ def test_the_agent_asset_stays_stdlib_only_and_heredoc_safe() -> None:
 
 
 def test_fingerprint_computes_the_weights_digest_from_a_synthetic_cache(
-    tmp_path, monkeypatch, capfd
+    tmp_path,
 ) -> None:
-    """Only the required variables and the cache are set; nothing is faked."""
+    """A fresh interpreter runs the asset; nothing is faked."""
     env = {
         "CONTROL_TOKEN": "tok",
         "VLLM_API_KEY": "key",
         "VLLM_IMAGE": "vllm/vllm-openai@sha256:deadbeef",
         "SMOLBENCH_CACHE_HUB": str(tmp_path / "hub"),
     }
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
     snapshots = tmp_path / "hub" / "models--acme--demo-7b" / "snapshots"
     snapshot = snapshots / "deadbeefcafe"
     snapshot.mkdir(parents=True)
@@ -329,15 +330,26 @@ def test_fingerprint_computes_the_weights_digest_from_a_synthetic_cache(
     ]
     for name, size in sizes:
         (snapshot / name).write_bytes(b"a" * size)
-    agent = _load(tmp_path)
-    agent.LAST_HF_ID = "acme/demo-7b"
-    fp = json.loads(json.dumps(agent.fingerprint()))
+    (tmp_path / "agent.py").write_text(AGENT_PY)
+    script = (
+        "import json, runpy\n"
+        "fingerprint = runpy.run_path('agent.py')['fingerprint']\n"
+        "fingerprint.__globals__['LAST_HF_ID'] = 'acme/demo-7b'\n"
+        "print(json.dumps(fingerprint()))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=os.environ | env,
+        stdout=subprocess.PIPE,
+        timeout=60,
+        check=True,
+    )
+    fp = json.loads(proc.stdout)  # so the agent itself prints nothing
     assert fp["hf_snapshots"] == ["deadbeefcafe"]
     # Digest spec: index bytes + repr of sorted (filename, size) pairs.
     digest = hashlib.sha256(index + repr(sizes).encode()).hexdigest()
     assert fp["weights_digest"] == digest
-    # The docker and nvidia-smi probes degrade to None, never raise, and print
-    # nothing.
+    # The docker and nvidia-smi probes degrade to None and never raise.
     assert isinstance(fp["image_repo_digests"], list | None)
     assert isinstance(fp["nvidia_smi"], str | None)
-    assert capfd.readouterr().out == ""
