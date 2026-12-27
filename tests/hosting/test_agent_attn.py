@@ -49,6 +49,11 @@ SERVE = {
 }
 
 
+def _load(tmp_path: Path) -> ModuleType:
+    (tmp_path / "agent.py").write_text(AGENT_PY)
+    return load_by_path(tmp_path / "agent.py", "agent_under_test")
+
+
 @pytest.fixture(name="agent")
 def fixture_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -65,11 +70,9 @@ def fixture_agent(
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    (tmp_path / "agent.py").write_text(AGENT_PY)
-    mod = load_by_path(tmp_path / "agent.py", "agent_under_test")
+    mod = _load(tmp_path)
     cache = tmp_path / "hf-cache"
     mod.HF_CACHE, mod.ATTN_DIR = str(cache), str(cache / "attn")
-    mod.real_docker = mod.docker
     mod.docker = lambda *args, **kw: SimpleNamespace(
         stdout="", stderr="", returncode=int(args[0] == "inspect")
     )
@@ -304,9 +307,18 @@ def test_the_agent_asset_stays_stdlib_only_and_heredoc_safe() -> None:
 
 
 def test_fingerprint_computes_the_weights_digest_from_a_synthetic_cache(
-    agent,
+    tmp_path, monkeypatch, capfd
 ) -> None:
-    snapshots = Path(agent.CACHE_HUB, "models--acme--demo-7b", "snapshots")
+    """Only the required variables and the cache are set; nothing is faked."""
+    env = {
+        "CONTROL_TOKEN": "tok",
+        "VLLM_API_KEY": "key",
+        "VLLM_IMAGE": "vllm/vllm-openai@sha256:deadbeef",
+        "SMOLBENCH_CACHE_HUB": str(tmp_path / "hub"),
+    }
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    snapshots = tmp_path / "hub" / "models--acme--demo-7b" / "snapshots"
     snapshot = snapshots / "deadbeefcafe"
     snapshot.mkdir(parents=True)
     index = b'{"weight_map": {}}'
@@ -317,12 +329,15 @@ def test_fingerprint_computes_the_weights_digest_from_a_synthetic_cache(
     ]
     for name, size in sizes:
         (snapshot / name).write_bytes(b"a" * size)
-    agent.docker, agent.LAST_HF_ID = agent.real_docker, "acme/demo-7b"
-    fp = agent.fingerprint()
+    agent = _load(tmp_path)
+    agent.LAST_HF_ID = "acme/demo-7b"
+    fp = json.loads(json.dumps(agent.fingerprint()))
     assert fp["hf_snapshots"] == ["deadbeefcafe"]
     # Digest spec: index bytes + repr of sorted (filename, size) pairs.
     digest = hashlib.sha256(index + repr(sizes).encode()).hexdigest()
     assert fp["weights_digest"] == digest
-    # The docker and nvidia-smi probes degrade to None, never raise.
+    # The docker and nvidia-smi probes degrade to None, never raise, and print
+    # nothing.
     assert isinstance(fp["image_repo_digests"], list | None)
     assert isinstance(fp["nvidia_smi"], str | None)
+    assert capfd.readouterr().out == ""
