@@ -587,7 +587,8 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
     assert filters["tag:smolbench:experiment"] == ["scaling-*"]
     assert filters["instance-state-name"] == ["pending", "running"]
     text = status.format_fleet_table([_ROW])
-    assert "glm-4.7" in text and "i-ours" in text and "p5e.48xlarge" in text
+    # The lane itself leads its line, not the tag that ends in its name.
+    assert "\nglm-4.7 " in text and "i-ours" in text and "p5e.48xlarge" in text
     assert status.format_fleet_table([]).strip() != ""
 
 
