@@ -35,6 +35,7 @@ the ICLR 2027 submission, and ``scoring: default`` uses the default extractor.
 from __future__ import annotations
 
 import collections
+import itertools
 import json
 import random
 import re
@@ -397,16 +398,8 @@ def diagnostics_markdown(diag: dict[str, dict[str, dict]]) -> str:
 
 
 def flags(s: dict) -> str:
-    f = ""
-    if s["incomplete"]:
-        f += "a"
-    if s["forced"]:
-        f += "b"
-    if s["below_floor"]:
-        f += "c"
-    if s.get("imputed"):
-        f += "d"
-    return f
+    on = s["incomplete"], s["forced"], s["below_floor"], s.get("imputed")
+    return "".join(itertools.compress("abcd", on))
 
 
 def paper_table(summary: dict[str, dict]) -> str:
