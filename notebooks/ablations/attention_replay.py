@@ -1,20 +1,12 @@
 """Replay stored ablation transcripts through an open-weights attention capture.
 
-The Bedrock ablation collected the induction arms (``intens``, ``noise_intens``,
-``extens``, ``related_intens``) and the deduction (Horn) arms from three hosted
-models and stored only text: the query, reasoning, and response. Because those
-hosted models expose no attention, this module rebuilds each transcript's token
-sequence, sends it to a spot GPU box running the vLLM attention-capture plugin
+The Bedrock ablation collected its induction and deduction (Horn) arms from
+hosted models that expose no attention, and stored only text: the query,
+reasoning and response. This module rebuilds each transcript's token sequence,
+sends it to a spot GPU box running the vLLM attention-capture plugin
 (``smolbench.experiments.attention`` is the store-agnostic client half), and
-stores the attention arrays in a private S3 bucket. The offline reader
-(``read_captures``) computes the pad-mass ratio for the noise arm and the
-attention entropies; ``read_entropy_table`` returns both studies' entropies in
-one table.
-
-Two studies share this driver via the ``study`` keyword of the entry points:
-``"induction"`` (default; stored YAML runs) and ``"horn"`` (deduction rows
-files; see "The deduction (Horn) replay" below). Everything that spends money or
-touches the bucket shares one implementation.
+stores the attention arrays in a private S3 bucket. ``README.md`` beside this
+file describes the measures and the results.
 
 Pipeline:
     1. ``plan_replay``: Read stored runs, rebuild each mark's prompt and
@@ -26,30 +18,32 @@ Pipeline:
     3. ``audit_existing``: Audit and manifest captures already in the bucket
        (for example, when an audit outlived the AWS session); S3 only, no box.
     4. ``read_captures``: Read a local mirror of the S3 tree (made by
-       ``pull_captures``) offline; ``read_entropy_table`` returns both studies'
-       entropies in one table.
+       ``pull_captures``) offline: pad-mass ratio of the noise arm and attention
+       entropies. ``read_entropy_table`` returns both studies' entropies.
+
+Studies (the ``study`` keyword of the entry points):
+    ``"induction"`` (default) reads stored YAML runs. ``"horn"`` (deduction)
+    reads the model's JSONL rows file (``horn_rows=``, default
+    ``bt.horn_rows_path(model)``) and the rendered cells
+    ``<rungs_dir>/<rung>/s<seed:04d>/<arm>/{prompt,system}.md`` (default
+    ``bt.RUNGS_DIR``), and ignores ``results_root``.
 
 Capture modes:
     ``mass`` stores per-row arrays, ``summary`` their sums over the response
     rows (``ReplaySelection.mode``); ``ACCEPTED_VERSIONS`` explains the format
-    versions. The reader accepts both kinds, even mixed within one arm, and
-    computes the same statistics from either.
-
-Approximations in the rebuilt sequence:
-    Stored marks hold text, not token ids, and capture runs a different copy of
-    the model than the one that generated the text. ``APPROXIMATIONS`` lists the
-    differences, and every plan and manifest carries it.
+    versions. The reader accepts both, even mixed within one arm, and computes
+    the same statistics from either.
 
 S3 layout, append-only rule, and approval gate:
     Objects live under
     ``s3://smolbench-rebuttals-<account>/bedrock-trio/attention-v2``::
 
-        <prefix>/induction/<model>/seed=<s>/<arm>--<stamp>/q<idx>.r<rank>.npz
-        <prefix>/induction/<model>/seed=<s>/<arm>--<stamp>/q<idx>.r<rank>.json
-        <prefix>/induction/<model>/seed=<s>/<arm>--<stamp>/manifest--<utc>.json
+      <prefix>/induction/<model>/seed=<s>/<arm>--<stamp>/q<idx>.r<rank>.npz
+      <prefix>/deduction/horn/<model>/<rung>/<arm>/s<seed>.rep<rep>.r<rank>.npz
 
-    The directory name repeats the stored result file's ``<arm>--<stamp>``.
-    ``rank`` runs over the tensor-parallel ranks.
+    each with its meta ``.json`` beside it and a ``manifest--<utc>.json`` per
+    folder. ``<arm>--<stamp>`` is the stem of the stored result file; ``rank``
+    runs over the tensor-parallel ranks.
 
     The bucket is append-only: nothing here deletes or overwrites an object.
     ``replay_model`` states the rules for skipping stored jobs, completing
@@ -57,25 +51,9 @@ S3 layout, append-only rule, and approval gate:
     stay active: idle watchdog, lifetime backstop, and termination in a
     ``finally`` block.
 
-The deduction (Horn) replay:
-    ``study="horn"`` reads the model's JSONL rows file (``horn_rows=``, default
-    ``bt.horn_rows_path(model)``) and rendered rungs
-    (``<rungs_dir>/<rung>/s<seed:04d>/<arm>/prompt.md`` and ``system.md``,
-    default ``bt.RUNGS_DIR``). ``results_root`` is ignored. Each row holds
-    ``content``, ``reasoning``, token counts, and ``ts``.
-
-    ``_horn_select`` picks one generation row per cell, and
-    ``_horn_cell_inputs`` checks that row against its rendered cell.
-
-    Layout and keys::
-
-      <prefix>/deduction/horn/<model>/<rung>/<arm>/s<seed>.rep<rep>.r<rank>.npz
-      <prefix>/deduction/horn/<model>/<rung>/<arm>/s<seed>.rep<rep>.r<rank>.json
-      <prefix>/deduction/horn/<model>/<rung>/<arm>/manifest--<utc>.json
-
-    A manifest entry also records the seed, the replicate, ``prompt_sha256`` and
-    ``row_index``. The listing prefix ``s<seed>.rep<rep>.`` never collides with
-    other cells or induction keys.
+The capture runs another copy of the model on re-encoded text, so it differs
+from the hosted generation; every plan and manifest carries the list,
+``APPROXIMATIONS``.
 """
 
 from __future__ import annotations
@@ -193,28 +171,22 @@ def resolve_capture_max_model_len(
 ) -> int:
     """Return the context length capture serves `model` with and plans against.
 
-    Args:
-        spec: Deploy spec; must carry ``max_model_len`` (the override ceiling)
-            unless `model` is in ``CAPTURE_MAX_MODEL_LEN`` and no override is
-            given.
-        override: ``ReplaySelection.capture_max_model_len``, or ``None``.
+    That is `override` when given, else the ``CAPTURE_MAX_MODEL_LEN`` entry,
+    else ``spec["max_model_len"]``.
 
-    Returns:
-        `override` when given, else the ``CAPTURE_MAX_MODEL_LEN`` entry when
-        listed, else ``spec["max_model_len"]``.
+    Args:
+        spec: Deploy spec; its ``max_model_len`` is the ceiling of `override`.
+        override: ``ReplaySelection.capture_max_model_len``, or ``None``.
 
     Raises:
         ValueError: When `override` is not an integer (bools are refused)
-            satisfying ``0 < value <= spec["max_model_len"]``. The message names
-            ``capture_max_model_len``.
+            satisfying ``0 < value <= spec["max_model_len"]``.
 
     Examples:
         >>> resolve_capture_max_model_len(
         ...     "deepseek-v3.1", {"max_model_len": 131072}
         ... )
         49152
-        >>> resolve_capture_max_model_len("other", {"max_model_len": 8192})
-        8192
     """
     if override is None:
         return int(CAPTURE_MAX_MODEL_LEN.get(model) or spec["max_model_len"])
@@ -399,29 +371,12 @@ def _check_study(study: str) -> str:
 def _resolve_mode(mode: Optional[str], study: str = "induction") -> str:
     """Return `mode`, or the study's default when `mode` is ``None``.
 
-    ``None`` is the default so callers passing nothing keep pre-summary behavior
-    while validation lives here. Deduction defaults to ``"summary"`` because its
-    responses reach 131072 tokens; induction keeps ``"mass"``.
-
-    Args:
-        mode: ``None`` or one of ``MODES``.
-        study: ``"induction"`` or ``"horn"``; only selects the default for
-            ``None``.
-
-    Returns:
-        An element of ``MODES``.
+    Deduction defaults to ``"summary"`` because its responses reach 131072
+    tokens; induction keeps ``"mass"``.
 
     Raises:
         ValueError: When `mode` is neither ``None`` nor in ``MODES`` (``"rows"``
             included, as this replay needs key classes).
-
-    Examples:
-        >>> (
-        ...     _resolve_mode(None),
-        ...     _resolve_mode(None, "horn"),
-        ...     _resolve_mode("mass", "horn"),
-        ... )
-        ('mass', 'summary', 'mass')
     """
     if mode is None:
         return "summary" if study == "horn" else "mass"
@@ -438,19 +393,15 @@ class ApprovalRequired(PermissionError):
 
 
 class ServeUnverified(RuntimeError):
-    """Raised when serving on the pinned image is unverified.
-
-    It is raised only when the caller does not override.
-    """
+    """Serving is unverified and the caller did not override the refusal."""
 
 
 class ShutdownFailed(RuntimeError):
     """Raised when the box cannot be terminated after a capture returns.
 
-    ``replay_model`` raises this only after the content audit and manifests
-    finish, so capture results are preserved on ``report``. A box may still be
-    billing, so treat this as an incident. The original error is attached as
-    ``__cause__``.
+    A box may still be billing, so treat this as an incident. ``replay_model``
+    raises it only after the content audit and the manifests; the original error
+    is its ``__cause__``.
 
     Attributes:
         report: Finished report holding verified, failed, and audit-failed jobs
@@ -473,10 +424,7 @@ class TemplateMismatch(ValueError):
 
 
 class ReasoningFormatError(ValueError):
-    """A model's thinking delimiters fail validation.
-
-    The validation is against its tokenizer or template.
-    """
+    """A model's thinking delimiters do not fit its tokenizer or template."""
 
 
 # ------------------------------------------------------------- reasoning format
@@ -484,7 +432,7 @@ class ReasoningFormatError(ValueError):
 
 @dataclass(frozen=True)
 class ReasoningFormat:
-    """The hand-written part of the rebuild: how a model delimits its thinking.
+    """How a model delimits its thinking, written by hand.
 
     Everything else of the prompt comes from the real chat template. These
     strings are needed because the stored reasoning and response are separate
@@ -530,10 +478,7 @@ REASONING_FORMATS: dict[str, ReasoningFormat] = {
 
 
 def _reasoning_format(model: str) -> ReasoningFormat:
-    """Return the model's ``REASONING_FORMATS`` entry.
-
-    Raise ``ReasoningFormatError`` when the model has no entry.
-    """
+    """Return `model`'s format, or raise ``ReasoningFormatError``."""
     if model not in REASONING_FORMATS:
         raise ReasoningFormatError(f"{model}: no entry in REASONING_FORMATS")
     return REASONING_FORMATS[model]
@@ -544,11 +489,9 @@ def check_reasoning_format(
 ) -> None:
     """Validate a model's thinking delimiters.
 
-    The delimiters are validated against the model's tokenizer and a rendered
-    prompt. Checks that: (a) the leading ``<...>`` token of every delimiter is a
-    single vocabulary entry (``tokenizer.token_to_id`` is not ``None``), so
-    ``"<|channel>thought\\n"`` checks ``"<|channel>"`` and a plain-text
-    delimiter is skipped; and (b) every string in ``prompt_markers`` appears in
+    The leading ``<...>`` token of every delimiter must be a single vocabulary
+    entry (``"<|channel>thought\\n"`` checks ``"<|channel>"``; a plain-text
+    delimiter is skipped), and every string of ``prompt_markers`` must appear in
     `prompt_text`.
 
     Args:
@@ -558,9 +501,8 @@ def check_reasoning_format(
             template kwargs.
 
     Raises:
-        ReasoningFormatError: When the model has no format, a special-token
-            delimiter is not a single vocabulary entry, or a marker is absent
-            from `prompt_text`. Lists all failures.
+        ReasoningFormatError: When the model has no format or a check fails;
+            lists all failures.
     """
     fmt = _reasoning_format(model)
     failures: list[str] = []
@@ -590,11 +532,9 @@ def check_reasoning_format(
 class ChatTemplate:
     """Chat template compiled in a re-implemented HF rendering environment.
 
-    Rebuilds Hugging Face's immutable sandboxed Jinja environment
-    (``trim_blocks``, ``lstrip_blocks``, loop-control extension,
-    ``raise_exception``, ``strftime_now``, and ``tojson`` preserving non-ASCII
-    text) because ``transformers`` is not installed here (approximation item 2).
-    Anything outside this environment fails on compile or render.
+    Rebuilds Hugging Face's immutable sandboxed Jinja environment because
+    ``transformers`` is not installed here (approximation item 2). Anything
+    outside this environment fails on compile or render.
 
     Args:
         source: Jinja source of the template.
@@ -606,9 +546,7 @@ class ChatTemplate:
 
     Examples:
         >>> t = ChatTemplate(
-        ...     "{{ bos_token }}{% for m in messages %}"
-        ...     "[{{ m['content'] }}]{% endfor %}",
-        ...     bos_token="<s>",
+        ...     "{{ bos_token }}[{{ messages[0]['content'] }}]", "<s>"
         ... )
         >>> t.render(messages=[{"role": "user", "content": "hi"}])
         '<s>[hi]'
@@ -659,7 +597,7 @@ class ChatTemplate:
         add_generation_prompt: bool = True,
         **template_kwargs: Any,
     ) -> str:
-        """Render `messages` to the prompt text.
+        """Render `messages` to the prompt text, as the template emits it.
 
         Args:
             messages: Chat turns, each with ``role`` and ``content``.
@@ -667,10 +605,6 @@ class ChatTemplate:
                 opener.
             **template_kwargs: Extra template variables (for example,
                 ``enable_thinking``).
-
-        Returns:
-            Rendered text, unmodified (no strip, no BOS added beyond what the
-            template emits).
 
         Raises:
             jinja2.exceptions.TemplateError: When the template calls
@@ -715,10 +649,7 @@ def _spec_repo_revision(model: str) -> tuple[dict[str, Any], str, str]:
 
 @contextlib.contextmanager
 def _or_unavailable(what: str) -> Iterator[None]:
-    """Turn any failure of the body into ``TemplateUnavailable``.
-
-    The hub raises a wide family.
-    """
+    """Turn any failure of the body into ``TemplateUnavailable``."""
     try:
         yield
     except Exception as exc:
@@ -771,28 +702,23 @@ def load_chat_template(
 ) -> ChatTemplate:
     """Load the pinned chat template of `model`'s checkpoint.
 
-    Reads the repository and revision from the deploy spec (the revision the box
-    serves). Uses ``chat_template.jinja`` when present, else the
-    ``chat_template`` entry of ``tokenizer_config.json`` (a string, or a list of
-    ``{"name", "template"}`` entries of which ``"default"`` is taken), with
-    ``bos_token`` and ``eos_token`` from the same config. Never falls back to a
-    hand-written template.
+    The repository and revision are those of the deploy spec, which the box
+    serves. Uses ``chat_template.jinja`` when present, else the
+    ``chat_template`` entry of ``tokenizer_config.json`` (a string, or the
+    ``"default"`` one of a list of ``{"name", "template"}`` entries). Never
+    falls back to a hand-written template.
 
     Args:
         model: Roster key with an ``EC2_DEPLOY_SPECS`` entry.
         local_files_only: Use only the local Hugging Face cache (no network).
 
-    Returns:
-        The compiled template with the config's special tokens.
-
     Raises:
         KeyError: When `model` has no deploy spec.
         TemplateUnavailable: When the deploy spec pins no revision, when no
-            template can be read, when the config has no text for ``bos_token``
-            or ``eos_token``, or when fetching ``chat_template.jinja`` fails
-            without a confirmed "not in the repository" answer (including, with
-            `local_files_only`, a file that is simply not cached rather than
-            marked ``_CACHED_NO_EXIST``).
+            template or no text for ``bos_token`` or ``eos_token`` can be read,
+            or when fetching ``chat_template.jinja`` fails without a confirmed
+            "not in the repository" answer (a file that is only not cached
+            included).
     """
     # Late: as in ``_hub_text``.
     # pylint: disable-next=import-outside-toplevel
@@ -853,12 +779,9 @@ def load_chat_template(
 def load_model_config(model: str) -> tuple[dict[str, Any], str]:
     """Return ``(config.json dict, source description)`` for `model`.
 
-    Uses the vendored entry in ``scripts/arch/arch_configs_raw.json`` first when
-    its ``revision`` matches the deploy spec's pinned revision; otherwise
-    downloads ``config.json``.
-
-    Args:
-        model: Roster key with an ``EC2_DEPLOY_SPECS`` entry.
+    Uses the vendored entry in ``scripts/arch/arch_configs_raw.json`` when its
+    ``revision`` matches the deploy spec's pinned revision; otherwise downloads
+    ``config.json``.
 
     Raises:
         KeyError: When `model` has no deploy spec.
@@ -887,18 +810,11 @@ def load_model_config(model: str) -> tuple[dict[str, Any], str]:
 
 
 def attention_shape(config: Mapping[str, Any]) -> tuple[int, int]:
-    """Return ``(n_attention_layers, n_heads)`` for a model config.
+    """Return ``(n_attention_layers, n_heads)`` for a parsed ``config.json``.
 
-    Reads ``text_config`` when present (multimodal configs), else `config`
-    itself. Heads come from ``num_attention_heads``. Layers are the count of
-    ``"*"`` in ``hybrid_override_pattern`` when present and truthy (state-space
+    Reads ``text_config`` when present (multimodal configs). Layers are the
+    count of ``"*"`` in ``hybrid_override_pattern`` when present (state-space
     blocks do not call the capture plugin), else ``num_hidden_layers``.
-
-    Args:
-        config: Parsed ``config.json``.
-
-    Returns:
-        Attention layer count and attention head count.
 
     Raises:
         ValueError: When the head or layer count cannot be read or the layer
@@ -911,18 +827,8 @@ def attention_shape(config: Mapping[str, Any]) -> tuple[int, int]:
         (61, 128)
         >>> attention_shape(
         ...     {
-        ...         "text_config": {
-        ...             "num_hidden_layers": 60,
-        ...             "num_attention_heads": 32,
-        ...         }
-        ...     }
-        ... )
-        (60, 32)
-        >>> attention_shape(
-        ...     {
         ...         "hybrid_override_pattern": "M-M*M-*",
         ...         "num_attention_heads": 32,
-        ...         "num_hidden_layers": 7,
         ...     }
         ... )
         (2, 32)
@@ -981,15 +887,12 @@ def _pad_tokens(
     byte-level tokenizers give overlapping ones across a split character.
 
     Args:
-        offsets: ``(start, end)`` prompt-text character offsets for every prompt
-            token.
+        offsets: ``(start, end)`` prompt-text character offsets of every token.
         pieces: Text of each prompt token; empty outside the query.
         spans: Validated pad ranges in `query` coordinates; they may touch.
-        query: Stored query text.
         located: Query as found in the prompt (`query`, or its stripped form).
         q_start: Offset of `located` in the prompt text.
-        tiled: Refuse tokens that do not tile the one non-empty range of
-            `spans`.
+        tiled: Refuse tokens that do not tile the one non-empty range.
 
     Returns:
         The indices of the tokens with a non-empty piece inside the union of the
@@ -1058,35 +961,20 @@ def rebuild_sequence(
     pad_query_spans: Optional[Sequence[tuple[int, int]]] = None,
     label_answer: bool = False,
 ) -> Rebuilt:
-    """Rebuild one mark's prompt ids, completion ids and key classes.
+    """Rebuild one mark's prompt ids, completion ids and key classes from text.
 
-    Rebuilds them from stored text. Renders the generation prompt for a single
-    user turn (preceded by a system turn when `system` is given) with thinking
-    on, locates the query, builds the completion text without extra whitespace
-    around delimiters (omitting `fmt.think_open` when the prompt already ends
-    with it), and encodes prompt and completion separately. Prompt tokens
-    overlapping the query keep their text as their piece; other prompt tokens
-    get an empty piece (class 2). Completion tokens are class 3 unless
-    `label_answer` marks the answer as class 4.
+    Renders the generation prompt for a single user turn (preceded by a system
+    turn when `system` is given) with thinking on, locates the query, builds the
+    completion text without extra whitespace around delimiters (omitting
+    `fmt.think_open` when the prompt already ends with it), and encodes prompt
+    and completion separately.
 
-    The query must occur once in the rendered prompt. `pad_query_span` is mapped
-    to piece coordinates and passed as ``pad_span``. An empty span
-    (``start == end``) marks no class-1 token, skips piece-coordinate mapping
-    (avoiding tiling failures on overlapping byte-split offsets), and records
-    ``"no pad class (deduction)"``.
-
-    With `pad_query_spans`, a prompt token is class 1 when its piece is
-    non-empty and its range lies inside the union of the ranges
-    (``_pad_spans_in_pieces``). The classes returned by ``token_classes`` are
-    verified against that member set.
-
-    With `label_answer`, completion tokens starting at or after `response`
-    (including `fmt.end_of_turn`) are class 4 (``attention.ANSWER_CLASS``);
-    tokens straddling the boundary stay class 3, and marks without stored
-    reasoning have all completion tokens as class 4.
-
-    With `system`, checks only that `system` or its stripped form appears in the
-    rendered prompt (templates may trim or move it); system tokens stay class 2.
+    Prompt tokens outside the query, system tokens included, are class 2; those
+    that overlap it are labelled by their text and the pad
+    (``attention.token_classes``). Completion tokens are class 3. With
+    `label_answer`, those starting at or after `response` (`fmt.end_of_turn`
+    included) are class 4 (``attention.ANSWER_CLASS``); a token straddling the
+    boundary stays class 3, and without stored reasoning all are class 4.
 
     Args:
         query: Stored user message; must contain a non-whitespace character.
@@ -1096,27 +984,21 @@ def rebuild_sequence(
         tokenizer: ``HFTokenizer``-like object with ``encode``.
         template: ``ChatTemplate``-like object with ``render``.
         fmt: Model thinking delimiters and template kwargs.
-        pad_query_span: Half-open ``[start, end)`` pad range inside `query`.
-            ``None`` selects the longest whitespace run by rule. Shifted if the
-            template stripped `query`.
-        system: Optional system message rendered before the user turn.
-        pad_query_spans: Half-open pad ranges inside `query`; may touch.
-            Mutually exclusive with `pad_query_span`.
+        pad_query_span: Half-open ``[start, end)`` pad range inside `query`; its
+            tokens must tile the query. An empty one marks no class-1 token.
+            ``None`` selects the longest whitespace run by rule.
+        system: Optional system message rendered before the user turn; the
+            template may trim or move it.
+        pad_query_spans: Half-open pad ranges inside `query`, in place of
+            `pad_query_span`; they may touch, and tokens may overlap.
         label_answer: Whether to label answer tokens class 4.
-
-    Returns:
-        The rebuilt sequence, with
-        ``len(classes) == len(prompt_ids) + len(completion_ids)``.
 
     Raises:
         TemplateMismatch: When `query` is empty/whitespace-only or does not
             occur exactly once in the rendered prompt, or when `system` (and
             its stripped form) is absent from it.
         ValueError: When `pad_query_span` and `pad_query_spans` are both given,
-            any range is out of bounds or reaches into whitespace that the
-            template stripped, non-empty pieces fail tiling for
-            `pad_query_span`, or returned class-1
-            tokens differ from the union members for `pad_query_spans`.
+            a range is out of bounds, or ``_pad_tokens`` refuses it.
     """
     notes: list[str] = []
     name, spans = "pad_query_spans element", pad_query_spans
@@ -1262,10 +1144,9 @@ def rebuild_sequence(
 class Run:
     """The stored transcripts one manifest covers.
 
-    Frozen, so planned jobs can be grouped by it.
-
     Induction: one result file, ``<arm>--<stamp>.yaml`` of one seed. Deduction:
-    one ``<rung>/<arm>`` folder of one model's rows.
+    one ``<rung>/<arm>`` folder of one model's rows. Frozen, so planned jobs can
+    be grouped by it.
     """
 
     arm: str
@@ -1286,17 +1167,12 @@ class Run:
 def find_runs(results_root: Path, model: str) -> list[Run]:
     """Return the run that counts for every seed and arm of `model`.
 
-    Under ``<results_root>/induction/<model>/seed=<s>/``, chooses the
-    earliest-stamped file (lexicographic minimum) per arm of ``ARMS`` because
-    the results store is append-only and released results count the first
-    collection. Files with a ``.superseded`` marker are skipped. Same rule as
-    ``smolbench.induction.repro.select_runs``, but only `model`'s folder is
-    read, so a stray folder of another model cannot stop this one's replay.
-
-    Args:
-        results_root: Folder holding
-            ``induction/<model>/seed=<s>/<arm>--<stamp>.yaml``.
-        model: Roster key.
+    Under ``<results_root>/induction/<model>/seed=<s>/`` that is the
+    earliest-stamped ``<arm>--<stamp>.yaml`` without a ``.superseded`` marker,
+    since the results store is append-only and released results count the first
+    collection. Same rule as ``smolbench.induction.repro.select_runs``, but only
+    `model`'s folder is read, so a stray folder of another model cannot stop
+    this one's replay.
 
     Returns:
         Runs sorted by seed, then ``ARMS`` order; empty when the model has no
@@ -1323,18 +1199,13 @@ def find_runs(results_root: Path, model: str) -> list[Run]:
 def _int_set(
     values: Optional[Sequence[int]], name: str
 ) -> Optional[frozenset[int]]:
-    """Return `values` as a frozen set, or ``None`` when `values` is ``None``.
+    """Return `values` as a frozen set; ``None`` (select all) stays ``None``.
 
-    ``None`` selects all. Preserves empty sequences as an empty set (select
-    nothing). Rejects strings and bools so ``seeds="01"`` or ``reps=[True]``
-    cannot silently mis-filter.
-
-    Args:
-        values: Filter values, or ``None``.
-        name: Filter name (``"seeds"`` or ``"reps"``) used in error messages.
+    Refuses strings and bools so ``seeds="01"`` or ``reps=[True]`` cannot
+    silently mis-filter.
 
     Raises:
-        ValueError: When an entry is not an integer (or is a bool).
+        ValueError: When an entry is not an integer; names the filter `name`.
     """
     if values is None:
         return None
@@ -1352,12 +1223,6 @@ def run_prefix(s3_prefix: str, run: Run) -> str:
     Args:
         s3_prefix: Key prefix above ``induction/`` or ``deduction/`` (no
             bucket); may be empty.
-        run: Stored induction run or deduction ``<rung>/<arm>`` folder.
-
-    Returns:
-        ``<s3_prefix>/induction/<model>/seed=<seed>/<arm>--<stamp>/`` for
-        induction, or ``<s3_prefix>/deduction/horn/<model>/<rung>/<arm>/`` for
-        deduction.
 
     Examples:
         >>> run_prefix(
@@ -1398,31 +1263,14 @@ class PlannedJob:
 def looks_misdecoded(text: Optional[str]) -> bool:
     """Return whether `text` looks like UTF-8 text decoded as ISO-8859-1.
 
-    Round-trips `text` through Latin-1 encode and UTF-8 decode. Mis-decoded text
-    succeeds and changes; valid non-ASCII Unicode or invalid UTF-8 byte
-    sequences raise ``UnicodeError``, and pure ASCII comes back unchanged.
-    Genuine Latin-1 characters that happen to form valid UTF-8 also return
-    ``True``.
-
-    Args:
-        text: Stored query, reasoning or response.
-
-    Returns:
-        ``False`` for ``None``, empty strings, pure ASCII, or when the round
-        trip raises; ``True`` otherwise when the round-tripped text differs from
-        `text`.
+    Such text survives a Latin-1 encode and UTF-8 decode, and changes. Genuine
+    Latin-1 characters that happen to form valid UTF-8 also return ``True``.
 
     Examples:
         >>> looks_misdecoded("a \\u00e2\\u0086\\u0092 b")
         True
-        >>> looks_misdecoded("a \\u2192 b")
-        False
-        >>> (
-        ...     looks_misdecoded("plain ascii"),
-        ...     looks_misdecoded(""),
-        ...     looks_misdecoded(None),
-        ... )
-        (False, False, False)
+        >>> looks_misdecoded("a \\u2192 b"), looks_misdecoded(None)
+        (False, False)
     """
     if not text or text.isascii():
         return False
@@ -1557,13 +1405,9 @@ def _horn_arm_order(
 ) -> list[str]:
     """Return the arms of a deduction plan, in plan order.
 
-    With an ``arms`` filter: its order, every arm present (also with no rows).
-    Without: every arm of ``bt.HORN_ARMS`` in that order, then the other arms
-    found in the rows, sorted.
-
-    Design: all of ``bt.HORN_ARMS`` is listed even for an arm with no rows, as
-    the induction plan lists every one of ``ARMS``, so two plans of one model
-    read the same way.
+    With an ``arms`` filter: its order. Without: every arm of ``bt.HORN_ARMS``,
+    then the other arms found in the rows, sorted. An arm with no rows is listed
+    too, as the induction plan lists every one of ``ARMS``.
     """
     if wanted is not None:
         return list(wanted)
@@ -1574,10 +1418,8 @@ def _horn_cell_key(row: Any) -> tuple[str, str, int, int]:
     """Return ``(rung, arm, seed, rep)`` of a parsed rows-file line.
 
     Raises:
-        ValueError: When `row` is not a dict, lacks ``rung``, ``arm``, ``seed``,
-            ``rep``, or ``verdict``, a name fails ``_horn_name_ok``, ``seed`` or
-            ``rep`` is not a non-negative int (bools refused), ``verdict`` is
-            not a string, or a non-exception row has no string ``ts``.
+        ValueError: When `row` is not a dict, lacks a field or holds one of the
+            wrong type or spelling; only an exception row may lack ``ts``.
     """
     if not isinstance(row, dict):
         raise ValueError(
@@ -1607,18 +1449,16 @@ def _horn_cell_key(row: Any) -> tuple[str, str, int, int]:
 def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     """Read a deduction rows file and select one generation row per cell.
 
-    Single reader for building, planning, replaying, and auditing. Reads the
-    file once as bytes and splits on ``\\n`` only (like ``stats.row_lines``;
-    ``str.splitlines`` also splits on U+2028). Blank lines are skipped, and line
-    indices remain physical 0-based positions. A malformed unterminated last
-    line becomes a plan error with its 1-based line number, reported as torn
-    when it does not parse. A missing or unreadable file yields one plan error.
+    The one reader for planning, replaying and auditing. Splits on ``\\n`` only
+    (like ``stats.row_lines``; ``str.splitlines`` also splits on U+2028); blank
+    lines are skipped, and line indices remain physical 0-based positions. A
+    malformed last line without its newline, or a file that cannot be read, is a
+    plan error.
 
     Filters in `sel` apply before grouping. Rows with ``verdict == "exception"``
-    are counted per arm and never selected. Among remaining rows in a cell,
-    keeps the earliest by ``(ts, line index)`` (ISO UTC strings sort as text).
-    Only the best row per cell is retained during scanning to avoid holding all
-    reasoning text in memory.
+    are counted per arm and never selected; of the others in a cell the earliest
+    by ``(ts, line index)`` counts (ISO UTC strings sort as text). Only the best
+    row per cell is held while scanning, for memory.
 
     Returns:
         Selected cells in plan order, their folders, file/line errors, exception
@@ -1734,12 +1574,9 @@ class ReplaySelection:
     filters are frozen sets, `mode` is resolved, and paths are ``Path`` objects.
 
     Raises:
-        ValueError: When `study` or `mode` is unknown; `label_added_lines` or
-            `label_answer_tokens` is not a ``bool``; a deduction-only field
-            (`horn_rows`, `rungs_dir`, `arms`, `reps`) is set for induction;
-            `arms` is a string or holds a non-string; `seeds` or `reps` holds a
-            non-integer; or `job_ids` is empty, a string/bytes, or not a
-            sequence/set of strings.
+        ValueError: When a field has a value of the wrong kind, `job_ids` is
+            empty, or a deduction-only field (`horn_rows`, `rungs_dir`, `arms`,
+            `reps`) is set for induction.
     """
 
     #: ``"induction"`` (default) or ``"horn"``.
@@ -1868,10 +1705,7 @@ class ReplaySelection:
         return path
 
     def tokenizer(self, model: str) -> Any:
-        """Return the tokenizer of `model`.
-
-        A load failure is ``TemplateUnavailable``.
-        """
+        """Return the tokenizer; a failure is ``TemplateUnavailable``."""
         if self.tokenizer_for:
             return self.tokenizer_for(model)
         try:
@@ -1891,8 +1725,7 @@ class ReplaySelection:
         """Return the config the content audit needs.
 
         Raises:
-            RuntimeError: When the config cannot be loaded or has no attention
-                shape.
+            RuntimeError: When it cannot be loaded or has no attention shape.
         """
         try:
             config = self.config(model)[0]
