@@ -226,11 +226,18 @@ def attn_job(name, tp, job):
     ATTN_SEQ += 1
     os.makedirs(ATTN_DIR, exist_ok=True)
     ids = list(job["prompt_token_ids"]) + list(job["completion_token_ids"])
+    n, classes = len(ids), job["classes"]
+    # Refused before the prefill: the plugin cannot report a job it cannot read,
+    # and would capture some of these wrongly.
+    if not (job["mode"] in ("mass", "summary") and job["query_start"] in range(n)
+            and len(classes) == n and {*classes} <= {*range(5)}
+            and {*job["positions"]} <= {*range(n)}):
+        raise ValueError("bad mode, query_start, classes or positions")
     cur = os.path.join(ATTN_DIR, "current.json")
-    doc = {"job_id": job_id, "seq": ATTN_SEQ, "n_tokens": len(ids),
+    doc = {"job_id": job_id, "seq": ATTN_SEQ, "n_tokens": n,
            "positions": job["positions"], "put_urls": job["put_urls"],
            "meta_put_urls": job["meta_put_urls"], "mode": job["mode"],
-           "query_start": job["query_start"], "classes": job["classes"]}
+           "query_start": job["query_start"], "classes": classes}
     with open(cur + ".tmp", "w") as fh:
         json.dump(doc, fh)
     os.replace(cur + ".tmp", cur)
@@ -337,6 +344,7 @@ class Handler(BaseHTTPRequestHandler):
             name = str(payload["served_model_name"])
             tp = int(payload["tp"])
             jobs = payload["jobs"]
+            total = len([job["job_id"] for job in jobs])
         except (KeyError, TypeError, ValueError) as exc:
             self._reply(400, {"error": "bad payload: %s" % (exc,)})
             return
@@ -344,9 +352,9 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(409, {"error": "attn already running"})
             return
         # Reset and reply first: a short batch could finish before the client reads 202.
-        ATTN.update({"running": True, "total": len(jobs), "done": 0, "current": None,
+        ATTN.update({"running": True, "total": total, "done": 0, "current": None,
                      "results": {}, "error": None})
-        self._reply(202, {"ok": True, "jobs": len(jobs)})
+        self._reply(202, {"ok": True, "jobs": total})
         ATTN_THREAD = threading.Thread(target=attn_run, args=(name, tp, jobs), daemon=True)
         ATTN_THREAD.start()
 

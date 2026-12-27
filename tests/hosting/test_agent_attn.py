@@ -286,6 +286,12 @@ def _without(payload, key):
         ("_attn", _without(ATTN, "served_model_name")),
         ("_attn", _without(ATTN, "tp")),
         ("_attn", ATTN | {"tp": "two"}),
+        ("_attn", _without(ATTN, "jobs")),
+        # One malformed entry would end the thread before the jobs after it.
+        *(
+            ("_attn", ATTN | {"jobs": jobs})
+            for jobs in (None, 1, {"q0": {}}, [{}, JOBS[1]], ["q0", JOBS[1]])
+        ),
         ("_serve", _without(SERVE, "hf_model_id")),
         ("_serve", SERVE | {"tp": "two"}),
     ],
@@ -300,13 +306,41 @@ def test_bad_payloads_are_refused_without_starting_anything(
     assert agent.launched == []
 
 
-@pytest.mark.parametrize("key", ["put_urls", "mode"])
-def test_a_job_without_a_key_is_recorded_and_the_loop_continues(
-    agent, vllm, key
+#: Field of the 5-token job q0 -> values the plugin cannot read (no done file,
+#: so a wait of 1800 s) or would capture wrongly.
+_BAD_FIELDS = {
+    "mode": ("rows", None, "MASS"),
+    "query_start": (5, 6, -1, None, "3", 2.5),
+    "classes": (
+        *([bad, 0, 0, 3, 3] for bad in (-1, -5, 5, None, "0", 0.5)),
+        [0, 0, 0, 3],
+        [0, 0, 0, 3, 3, 3],
+        None,
+    ),
+    "positions": ([5], [-1], ["4"], None),
+}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        *(_without(JOBS[0], key) for key in ("put_urls", *_BAD_FIELDS)),
+        *(
+            JOBS[0] | {key: value}
+            for key, values in _BAD_FIELDS.items()
+            for value in values
+        ),
+    ],
+    ids=lambda bad: str({k: v for k, v in bad.items() if JOBS[0][k] != v}),
+)
+def test_a_malformed_job_is_recorded_at_once_and_the_loop_continues(
+    agent, vllm, bad
 ) -> None:
-    """At once: a job the plugin ignores would wait 1800 s on a billed box."""
-    post_attn(agent, _without(JOBS[0], key), JOBS[1])
-    assert agent.ATTN["results"] == {"q0": {"error": f"'{key}'"}, "q1": RANKS}
+    """Nothing is armed or prefilled for it, so nothing waits for its ranks."""
+    vllm.ranks = {"0": {"ok": True}, "1": {"ok": True}}
+    post_attn(agent, bad, JOBS[1])
+    assert list(agent.ATTN["results"].pop("q0")) == ["error"]
+    assert agent.ATTN["results"] == {"q1": vllm.ranks}
     assert [armed["job_id"] for _, _, armed in vllm.seen] == ["q1"]
 
 

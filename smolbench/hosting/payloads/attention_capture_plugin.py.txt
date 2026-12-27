@@ -133,8 +133,8 @@ def _log(msg):
 def _read_job():
     """Return the armed job (re-read when current.json changed), else None.
 
-    Its classes, query start and positions are trusted: the client's ``mass_job``
-    checked them before the serve.
+    Its mode, classes, query start and positions are trusted: the agent checked
+    them before it wrote the file. A job refused here gets no done file.
     """
     path = os.path.join(_attn_dir(), "current.json")
     try:

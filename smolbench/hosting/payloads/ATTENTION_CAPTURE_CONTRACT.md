@@ -65,9 +65,12 @@ an identity check for "this forward is that job".
 ```
 `positions` index into prompt + completion ids. `seq` is a monotonically
 increasing counter so a re-written file with the same job id is a new job.
-`mode` is `"mass"` or `"summary"` (the sections below). A job without `mode`,
-`query_start` or `classes` is an error: the agent records it for that job and
-sends no request.
+`mode` is `"mass"` or `"summary"` (the sections below). The agent refuses a job
+with another or no `mode`, a `classes` that is absent, has a value outside 0..4
+or not exactly `n_tokens` entries, or a `query_start` or a gate position outside
+`0 .. n_tokens - 1`: it records the error for that job at once and sends no
+request. The plugin does not check them again. It cannot report a job file that
+it cannot read, and the agent would wait 1,800 s for that report.
 
 ## What each rank captures and uploads
 
@@ -267,8 +270,8 @@ analysis needs from them: sums over the rows, per layer and local head.
 Job fields: the same as mass mode (`mode: "summary"`, `query_start`, `classes`,
 `positions`); the agent forwards them unchanged, so no agent change is needed.
 `classes` must have `n_tokens` entries and `0 <= query_start < n_tokens`, as in
-mass mode; the client's `mass_job` checks this and the plugin does not. The gate
-runs exactly as in mass mode, at `positions`.
+mass mode; the client's `mass_job` and the agent check this. The gate runs
+exactly as in mass mode, at `positions`.
 
 npz layout (stacked over layers in layer order; `P = n_tokens - query_start`):
 * float64 `[L, H_local]`: `sum_entropy`, `sum_prompt_entropy`, `sum_sink`,
@@ -378,8 +381,8 @@ chunk, H_local]` values with a `[rows in chunk]` mask.
 A job may label completion tokens class 4: the answer, i.e. the tokens of the
 stored response after the reasoning block and its closing delimiter (the
 client's `token_classes(answer_start=...)`; completion classes are a run of 3s
-followed by a run of 4s). The client's `mass_job` refuses a class value outside
-0..4; the plugin does not check it. Class
+followed by a run of 4s). The client's `mass_job` and the agent refuse a class
+value outside 0..4. Class
 4 is a label of rows, not a key class: every statistic counts it as class 3, so
 `mass` keeps 4 columns, `n_classes` stays 4, and a capture with class-4 labels
 holds exactly the arrays of one without them, except the stored `classes` and

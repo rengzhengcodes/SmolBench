@@ -364,8 +364,9 @@ def mass_job(
 ) -> Job:
     """Build a validated mass- or summary-mode `Job` from token classes.
 
-    The plugin does not repeat these checks, so malformed jobs must fail here,
-    on the client, before a serve starts.
+    Malformed jobs fail here, on the client, before a serve starts. The agent
+    checks the same fields again, because the plugin cannot report a job file
+    that it cannot read and would capture some bad jobs wrongly.
 
     Args:
         job_id: Unique id in the characters of `_JOB_ID_RE`.
