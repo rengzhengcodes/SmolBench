@@ -3309,8 +3309,8 @@ def _summary_checks(
     # prompt keys, query_start on a global layer and min(query_start, w - 1 - i)
     # on a window w layer (defined rows are i < w - 1, and there w - 1 - i >=
     # 1).
-    for layer in range(n_layers):
-        n = int(expected_pe[layer])
+    prompt_ceiling = np.full(n_layers, np.inf)  # inf: no defined row
+    for layer, n in enumerate(expected_pe.tolist()):
         if n == 0:
             continue
         if window[layer] > 0:
@@ -3320,24 +3320,19 @@ def _summary_checks(
             log_sum = float(np.log(counts.astype(np.float64)).sum())
         else:
             log_sum = n * float(np.log(query_start))
-        layer_ceiling = log_sum / n + _ENTROPY_CEIL_TOL
-        mean_prompt = values["sum_prompt_entropy"][layer] / n
-        yield (
-            mean_prompt > layer_ceiling,
-            lambda head, layer=layer, n=n, mean_prompt=(
-                mean_prompt
-            ), layer_ceiling=layer_ceiling: (
-                "sum_prompt_entropy "
-                f"{float(values["sum_prompt_entropy"][layer][head]):.6g} at "
-                f"{_cell_text((layer, *head))} gives a mean "
-                f"{float(mean_prompt[head]):.4g} over its {n} "
-                "defined rows above the mean ceiling "
-                "ln(attendable prompt keys) + "
-                f"{_ENTROPY_CEIL_TOL} = {layer_ceiling:.4g} "
-                f"(window {int(window[layer])}, "
-                f"query_start {query_start})"
-            ),
-        )
+        prompt_ceiling[layer] = log_sum / n + _ENTROPY_CEIL_TOL
+    mean_prompt = (
+        values["sum_prompt_entropy"] / np.maximum(expected_pe, 1)[:, None]
+    )
+    yield mean_prompt > prompt_ceiling[:, None], lambda cell: (
+        "sum_prompt_entropy "
+        f"{float(values["sum_prompt_entropy"][cell]):.6g} at "
+        f"{_cell_text(cell)} gives a mean {float(mean_prompt[cell]):.4g} over "
+        f"its {int(expected_pe[cell[0]])} defined rows above the mean ceiling "
+        f"ln(attendable prompt keys) + {_ENTROPY_CEIL_TOL} = "
+        f"{float(prompt_ceiling[cell[0]]):.4g} (window "
+        f"{int(window[cell[0]])}, query_start {query_start})"
+    )
 
     # Phase 8: chain rule. The mass audit requires, per row where the prompt
     # entropy Hp is finite, H - G - r ln(i + 1) - tol_i <= m * Hp <= H - G +
