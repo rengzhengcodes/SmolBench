@@ -81,19 +81,6 @@ def load_protocol() -> dict:
     return json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
 
 
-def parse_seeds(spec: str) -> list[int]:
-    """Return seeds listed like ``"0-29"`` or ``"0-2,7"``, in the order given.
-
-    Args:
-        spec: Comma-separated seeds and inclusive ``a-b`` ranges.
-    """
-    seeds: list[int] = []
-    for part in spec.split(","):
-        lo, _, hi = part.strip().partition("-")
-        seeds += range(int(lo), int(hi or lo) + 1)
-    return seeds
-
-
 def select_runs(
     data: Path, arms: tuple[str, ...]
 ) -> dict[tuple[str, int, str], Path]:

@@ -12,7 +12,7 @@ from botocore.exceptions import ParamValidationError
 
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from smolbench.io.result_files import yaml_dumps, yaml_loads
-from smolbench.experiments.run_config import load_run
+from smolbench.experiments.run_config import load_run, parse_seeds
 from smolbench.induction import repro
 from smolbench.induction.periodic import ABLATION_CONDITIONS
 from smolbench.io.tables import fmt_delta
@@ -68,10 +68,9 @@ def fixture_data(tmp_path):
 
 def test_protocol_record_is_complete():
     proto = repro.load_protocol()
-    assert proto["arms"] == list(ARMS) and repro.parse_seeds(
-        proto["seeds"]
-    ) == list(range(30))
-    assert repro.parse_seeds("0-2,7") == [0, 1, 2, 7]
+    assert proto["arms"] == list(ARMS)
+    assert parse_seeds(proto["seeds"]) == list(range(30))
+    assert parse_seeds("0-2,7") == [0, 1, 2, 7]
     assert len(proto["models"]) == 16 and list(proto["seed_digests"]) == list(
         proto["models"]
     )
