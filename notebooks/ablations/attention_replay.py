@@ -1192,14 +1192,12 @@ def rebuild_sequence(
     # whatever separated reasoning from answer at collection time is unknown.
     if not reasoning:
         notes.append("no reasoning stored")
-    body = reasoning or ""
+    thinking = (reasoning or "") + fmt.think_close
     if prompt_text.rstrip().endswith(fmt.think_open.strip()):
         notes.append("thinking opened by the template")
-        completion_text = body + fmt.think_close + response + fmt.end_of_turn
     else:
-        completion_text = (
-            fmt.think_open + body + fmt.think_close + response + fmt.end_of_turn
-        )
+        thinking = fmt.think_open + thinking
+    completion_text = thinking + response + fmt.end_of_turn
 
     # Phase 3: encode the two halves separately. Generation never merges a token
     # across the prompt/completion boundary (the prompt was fixed before the
@@ -1209,39 +1207,26 @@ def rebuild_sequence(
     completion = tokenizer.encode(completion_text)
     prompt_ids, completion_ids = tuple(prompt.ids), tuple(completion.ids)
 
-    # Phase 3b: the first answer token, with `label_answer`. The response starts
-    # right after the closer (nothing is inserted), so its offset in the
-    # completion text is known exactly.
+    # Phase 3b: the first answer token, with `label_answer`: the response starts
+    # right after the closer, since nothing is inserted.
     answer_start: Optional[int] = None
-    if label_answer:
-        if not reasoning:
-            answer_start = (
-                0  # no stored reasoning: the whole completion is the answer
-            )
-            notes.append(
-                f"answer tokens: all {len(completion_ids)} completion tokens "
-                "class 4 (no reasoning)"
-            )
-        else:
-            boundary = (
-                len(completion_text) - len(fmt.end_of_turn) - len(response)
-            )
-            c_offsets = completion.offsets
-            answer_start = next(
-                (
-                    i
-                    for i, (start, _) in enumerate(c_offsets)
-                    if start >= boundary
-                ),
-                len(c_offsets),
-            )
-            straddle = sum(
-                1 for start, end in c_offsets if start < boundary < end
-            )
-            notes.append(
-                f"answer tokens: {len(completion_ids) - answer_start} class 4, "
-                f"{straddle} straddle the reasoning/answer boundary"
-            )
+    if label_answer and not reasoning:
+        answer_start = 0  # the whole completion is the answer
+        notes.append(
+            f"answer tokens: all {len(completion_ids)} completion tokens "
+            "class 4 (no reasoning)"
+        )
+    elif label_answer:
+        c_offsets, edge = completion.offsets, len(thinking)
+        answer_start = next(
+            (i for i, (start, _) in enumerate(c_offsets) if start >= edge),
+            len(c_offsets),
+        )
+        straddle = sum(start < edge < end for start, end in c_offsets)
+        notes.append(
+            f"answer tokens: {len(completion_ids) - answer_start} class 4, "
+            f"{straddle} straddle the reasoning/answer boundary"
+        )
 
     # Phase 4: key classes from character offsets. Offsets, not per-token
     # decode, on purpose: decoding one byte-level BPE token can split a UTF-8
