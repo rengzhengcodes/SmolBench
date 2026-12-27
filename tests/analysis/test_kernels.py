@@ -8,6 +8,7 @@ from itertools import product
 import numpy as np
 import pytest
 from scipy.stats import binomtest, chi2
+from statsmodels.duration.survfunc import survdiff
 from statsmodels.stats.contingency_tables import StratifiedTable
 from statsmodels.stats.multitest import multipletests
 
@@ -50,25 +51,8 @@ def test_cmh_unpaired_p_refuses_an_empty_comparison() -> None:
         study_design.cmh_unpaired_p(marks, marks, np.array([], dtype=int))
 
 
-def _landis_gcmh(counts: np.ndarray) -> float:
-    """Landis, Heyman & Koch (1978) general-association statistic.
-
-    It is the statistic of a (row, column, stratum) table.
-    """
-    n_i, n_j, _ = counts.shape
-    t_vec = np.zeros((n_i - 1) * (n_j - 1))
-    cov = np.zeros((t_vec.size, t_vec.size))
-    for table in np.moveaxis(counts, 2, 0):
-        total = table.sum()
-        p, q = table.sum(axis=1) / total, table.sum(axis=0) / total
-        t_vec += (table - total * np.outer(p, q))[:-1, :-1].ravel()
-        v_rows = (np.diag(p) - np.outer(p, p))[:-1, :-1]
-        v_cols = (np.diag(q) - np.outer(q, q))[:-1, :-1]
-        cov += total**2 / (total - 1) * np.kron(v_rows, v_cols)
-    return float(t_vec @ np.linalg.solve(cov, t_vec))
-
-
-def test_gcmh_stat_matches_landis_form() -> None:
+def test_gcmh_stat_matches_the_stratified_log_rank_test() -> None:
+    """With one event time, the stratified log-rank test is generalized CMH."""
     rng = np.random.default_rng(303)
     for _ in range(10):
         n, k = int(rng.integers(5, 40)), int(rng.integers(2, 20))
@@ -76,9 +60,16 @@ def test_gcmh_stat_matches_landis_form() -> None:
         succ = rng.binomial(
             n, rng.uniform(0.2, 0.9, size=shape), size=shape[:2] + (k,)
         )
-        counts = np.stack([succ[0], n - succ[0]], axis=1)
+        marks = np.arange(n) < succ[0][:, :, None]
+        rung, stratum, _ = np.indices(marks.shape)
+        reference = survdiff(
+            np.ones(marks.size),
+            marks.ravel().astype(int),
+            rung.ravel(),
+            strata=stratum.ravel(),
+        )[0]
         ours = study_design.gcmh_stat(succ, n)[0]
-        assert np.isclose(ours, _landis_gcmh(counts), atol=1e-8), (ours, counts)
+        assert np.isclose(ours, reference, atol=1e-8), (ours, reference, succ)
 
 
 def test_gcmh_stat_is_calibrated_under_the_null() -> None:
