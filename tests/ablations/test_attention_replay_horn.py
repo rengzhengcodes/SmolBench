@@ -100,28 +100,25 @@ def _pull_and_read(s3: FakeAws, mirror: Path) -> tuple[int, dict]:
     return written, ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)
 
 
-def test_the_induction_rebuild_is_unchanged_without_a_system_message() -> None:
-    r = ar.rebuild_sequence(
-        "ab",
-        "r",
-        "1",
-        tokenizer=CharTokenizer(),
-        template=chat_template(),
-        fmt=ar.REASONING_FORMATS[GEMMA],
+def _rebuild(
+    query, reasoning="r", response="1", *, model=GEMMA, tok=None, **kw
+):
+    """Rebuild a transcript of ``model``, by default with the stubs."""
+    return ar.rebuild_sequence(
+        query,
+        reasoning,
+        response,
+        tokenizer=tok or CharTokenizer(),
+        fmt=ar.REASONING_FORMATS[model],
+        **{"template": chat_template(model), **kw},
     )
-    assert "<|turn>system\n<|think|>\n<turn|>" in r.prompt_text
-    no_system = ar.ChatTemplate("{{ messages[-1]['content'] }}")
+
+
+def test_the_induction_rebuild_is_unchanged_without_a_system_message() -> None:
+    assert "<|turn>system\n<|think|>\n<turn|>" in _rebuild("ab").prompt_text
+    template = ar.ChatTemplate("{{ messages[-1]['content'] }}")
     with pytest.raises(ar.TemplateMismatch, match="system"):
-        ar.rebuild_sequence(
-            "ab",
-            "r",
-            "1",
-            tokenizer=CharTokenizer(),
-            template=no_system,
-            fmt=ar.REASONING_FORMATS[GEMMA],
-            system="S",
-            pad_query_span=(0, 0),
-        )
+        _rebuild("ab", template=template, system="S", pad_query_span=(0, 0))
 
 
 def test_the_plan_filters_overrides_the_context_and_reports_unreadable_rows(
@@ -245,33 +242,6 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
     )
     text = " ".join(ar.APPROXIMATIONS).lower()
     assert "system.md" in text and "deduction" in text
-
-
-@pytest.mark.parametrize("model", [DSV31, NEMO, GEMMA])
-def test_the_real_templates_render_the_system_turn(model, monkeypatch) -> None:
-    tok, template = cached_checkpoint(model, monkeypatch)
-    if template is None:
-        pytest.skip(f"{model} chat template not cached")
-    # Some byte-level tokenizers split U+2227 into tokens whose offsets
-    # overlap: no obstacle here.
-    query = HORN_PROMPTS["pad"] + "Rule: c(x) from a(x) \u2227 b(x).\n"
-    fmt = ar.REASONING_FORMATS[model]
-    r = ar.rebuild_sequence(
-        query,
-        "Step by step.",
-        "derive b(x) from a(x)",
-        tokenizer=tok,
-        template=template,
-        fmt=fmt,
-        system=horn_render.SYSTEM,
-        pad_query_span=(0, 0),
-    )
-    ar.check_reasoning_format(model, tok, r.prompt_text)
-    assert r.prompt_text.index(horn_render.SYSTEM) < r.prompt_text.index(
-        query.strip()
-    )
-    assert 1 not in r.classes and r.classes.index(3) == len(r.prompt_ids)
-    assert r.completion_ids[-1] == tok.token_to_id(fmt.end_of_turn)
 
 
 def test_one_job_per_cell_with_the_earliest_generation(tmp_path) -> None:
@@ -830,21 +800,6 @@ def _cell(
     return query, (folder / "system.md").read_text(encoding="utf-8"), spans
 
 
-def _rebuild(
-    query: str, system: str, tok, template=None, model: str = GEMMA, **pad
-):
-    return ar.rebuild_sequence(
-        query,
-        "r",
-        "derive x",
-        tokenizer=tok,
-        template=template or chat_template(),
-        fmt=ar.REASONING_FORMATS[model],
-        system=system,
-        **pad,
-    )
-
-
 def _check_classes(tok, query: str, spans, labelled, default) -> int:
     """Check class 1 against a character mask of the added lines.
 
@@ -988,16 +943,11 @@ def test_one_span_in_pad_spans_equals_pad_span_and_bad_spans_are_refused() -> (
 
 
 def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_refused():
-    kw = {"template": chat_template(DSV31), "fmt": ar.REASONING_FORMATS[DSV31]}
-    tok = CharTokenizer(
-        DS_SPECIALS + ("cd",)
-    )  # "cd" is one token, half inside the span
-    r = ar.rebuild_sequence(
-        "abcdef", "r", "1", tokenizer=tok, pad_query_spans=[(1, 3)], **kw
-    )
-    assert r.classes.count(1) == 1 and any(
-        "1 straddle" in note for note in r.notes
-    ), r.notes
+    # "cd" is one token, half inside the span.
+    tok = CharTokenizer(DS_SPECIALS + ("cd",))
+    r = _rebuild("abcdef", tok=tok, model=DSV31, pad_query_spans=[(1, 3)])
+    assert r.classes.count(1) == 1
+    assert any("1 straddle" in note for note in r.notes), r.notes
     # Overlapping offsets: the single-span mapping needs the query's
     # tokens to tile it, the other does not.
     query = "Facts\nlem(x) ∧ a(x)\nadd(x) ∧ b(x)\nlem2(x)\nadd2 ∧ c\nGoal\n"
@@ -1006,11 +956,11 @@ def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_refused():
         for line in ("add(x) ∧ b(x)\n", "add2 ∧ c\n")
     ]
     tok = SplitConjunctionTokenizer(GEMMA_SPECIALS)
+    kw = {"response": "derive x", "tok": tok, "system": "S"}
     with pytest.raises(ValueError, match="not adjacent"):
-        _rebuild(query, "S", tok, pad_query_span=spans[0])
-    default, r = (
-        _rebuild(query, "S", tok, pad_query_spans=s) for s in ([], spans)
-    )
+        _rebuild(query, pad_query_span=spans[0], **kw)
+    default = _rebuild(query, pad_query_spans=[], **kw)
+    r = _rebuild(query, pad_query_spans=spans, **kw)
     assert _check_classes(tok, query, spans, r, default) == sum(
         hi - lo for lo, hi in spans
     )
@@ -1078,6 +1028,16 @@ def test_the_added_lines_are_the_tree_slots_and_the_same_in_every_padded_arm(
     )
 
 
+def _count_class_1(tok, cell, **kw) -> tuple[int, str]:
+    """Check the labels of one cell; its class-1 tokens and the last note."""
+    query, system, spans = cell
+    kw |= {"response": "derive x", "tok": tok, "system": system}
+    default = _rebuild(query, pad_query_span=(0, 0), **kw)
+    labelled = _rebuild(query, pad_query_spans=spans, **kw)
+    count = _check_classes(tok, query, spans, labelled, default)
+    return count, labelled.notes[-1]
+
+
 @pytest.mark.parametrize(
     "rung, seed, make_tokenizer",
     [
@@ -1089,43 +1049,49 @@ def test_the_real_prompts_label_exactly_the_added_lines(
     rungs, rung, seed, make_tokenizer
 ) -> None:
     for arm in ARMS:
-        query, system, spans = _cell(rungs, rung, seed, arm)
-        tok = make_tokenizer()
-        labelled = _rebuild(query, system, tok, pad_query_spans=spans)
-        n = _check_classes(
-            tok,
-            query,
-            spans,
-            labelled,
-            _rebuild(query, system, tok, pad_query_span=(0, 0)),
-        )
-        straddling = int(re.search(r"(\d+) straddle", labelled.notes[-1])[1])
-        if (
-            make_tokenizer is CharTokenizer
-        ):  # every added character, spaces and newlines included
-            assert straddling == 0 and n == sum(hi - lo for lo, hi in spans)
+        cell = _cell(rungs, rung, seed, arm)
+        n, note = _count_class_1(make_tokenizer(), cell)
+        straddling = int(re.search(r"(\d+) straddle", note)[1])
+        if make_tokenizer is CharTokenizer:
+            # Every added character, spaces and newlines included.
+            assert straddling == 0 and n == sum(hi - lo for lo, hi in cell[2])
         else:
             # "\n<word>" tokens cross from a lemma line into an added one and
-            # back
+            # back.
             assert (straddling > 0) == (arm != "lem")
         assert (n == 0) == (arm == "lem")
 
 
 @pytest.mark.parametrize("model", [NEMO, DSV31, GEMMA])
-def test_the_real_tokenizers_label_exactly_the_added_lines(
+def test_the_real_checkpoints_render_the_system_turn_and_label_the_added_lines(
     rungs, model, monkeypatch
 ) -> None:
     tok, template = cached_checkpoint(model, monkeypatch)
     if template is None:
         pytest.skip(f"{model} chat template not cached")
-    counts = {}
-    for arm in ARMS:
-        query, system, spans = _cell(rungs, "m64", 100, arm)
-        default, labelled = (
-            _rebuild(query, system, tok, template, model, **pad)
-            for pad in ({"pad_query_span": (0, 0)}, {"pad_query_spans": spans})
-        )
-        counts[arm] = _check_classes(tok, query, spans, labelled, default)
+    kw = {"template": template, "model": model}
+    # Some byte-level tokenizers split U+2227 into tokens whose offsets
+    # overlap: no obstacle here.
+    query = HORN_PROMPTS["pad"] + "Rule: c(x) from a(x) \u2227 b(x).\n"
+    r = _rebuild(
+        query,
+        "Step by step.",
+        "derive b(x) from a(x)",
+        tok=tok,
+        system=horn_render.SYSTEM,
+        pad_query_span=(0, 0),
+        **kw,
+    )
+    text, end = r.prompt_text, ar.REASONING_FORMATS[model].end_of_turn
+    ar.check_reasoning_format(model, tok, text)
+    assert text.index(horn_render.SYSTEM) < text.index(query.strip())
+    assert 1 not in r.classes and r.classes.index(3) == len(r.prompt_ids)
+    assert r.completion_ids[-1] == tok.token_to_id(end)
+
+    counts = {
+        arm: _count_class_1(tok, _cell(rungs, "m64", 100, arm), **kw)[0]
+        for arm in ARMS
+    }
     assert counts["lem"] == 0 and min(counts[arm] for arm in ARMS[1:]) > 0
     # The renamed tree rules are token-matched to the real ones, so the two
     # counts are close.
