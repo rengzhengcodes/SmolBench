@@ -96,26 +96,6 @@ _S3_ARGUMENTS = {
 }
 
 
-def _check_s3_arguments(operation: str, kwargs: dict) -> None:
-    """Refuse a call boto3 would refuse.
-
-    Such a call has a missing, empty or misspelled argument.
-    """
-    required, optional = _S3_ARGUMENTS[operation]
-    missing, unknown = {
-        n for n in required if not kwargs.get(n) and n != "Body"
-    }, set(kwargs) - required - optional
-    if (
-        missing
-        or unknown
-        or ("Body" in required and not isinstance(kwargs.get("Body"), bytes))
-    ):
-        raise TypeError(
-            f"{operation}: missing {sorted(missing)}, "
-            f"unknown {sorted(unknown)}, got {sorted(kwargs)}"
-        )
-
-
 def set_fake_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Set a key that lets boto3 build a client without a lookup.
 
@@ -157,11 +137,8 @@ class FakeAws:
     ) -> None:
         self.objects = {} if objects is None else objects
         self.bucket: str | None = None
-        self.append_only, self.replies, self.default = (
-            append_only,
-            dict(replies or {}),
-            default,
-        )
+        self.append_only, self.default = append_only, default
+        self.replies = dict(replies or {})
         self.etags: dict[str, str] = {}
         self.page_size: int | None = None  # keys per ``list_objects_v2`` page
         self.calls: list[tuple[str, dict]] = []
@@ -199,7 +176,19 @@ class FakeAws:
         return call
 
     def _check(self, operation: str, kwargs: dict) -> None:
-        _check_s3_arguments(operation, kwargs)
+        """Refuse a call boto3 would refuse, and one on another bucket.
+
+        Boto3 refuses a missing, empty or misspelled argument.
+        """
+        required, optional = _S3_ARGUMENTS[operation]
+        missing = {n for n in required - {"Body"} if not kwargs.get(n)}
+        unknown = set(kwargs) - required - optional
+        body = kwargs.get("Body") if "Body" in required else b""
+        if missing or unknown or not isinstance(body, bytes):
+            raise TypeError(
+                f"{operation}: missing {sorted(missing)}, "
+                f"unknown {sorted(unknown)}, got {sorted(kwargs)}"
+            )
         self.bucket = self.bucket or kwargs["Bucket"]
         named = {kwargs["Bucket"], kwargs.get("CopySource", kwargs)["Bucket"]}
         assert named == {
@@ -250,14 +239,8 @@ class FakeAws:
         # The token is the index of the next page's first key, as an opaque
         # string.
         start = int(kwargs.get("ContinuationToken", 0))
-        stop = min(
-            [len(keys)]
-            + [
-                start + n
-                for n in (self.page_size, kwargs.get("MaxKeys"))
-                if n is not None
-            ]
-        )
+        limits = (self.page_size, kwargs.get("MaxKeys"))
+        stop = min([len(keys), *(start + n for n in limits if n is not None)])
         entries = [
             {
                 "Key": k,
@@ -358,6 +341,8 @@ def graded_marks(
 
 #: A global layer without and one with a sink: the layers of ``CONFIG``.
 TWO_LAYERS = ((0, False), (0, True))
+#: The per-row arrays of a mass capture.
+_ROW_ARRAYS = ("mass", "entropy", "sink", "prompt_entropy")
 
 
 def summarize_rows(
@@ -408,14 +393,6 @@ def summarize_rows(
     out = {
         "rows": p,
         "rows_answer": int(answer[0, :, 0].sum()) if entropy.size else 0,
-        "sum_entropy": total(entropy, every),
-        "sum_entropy_answer": total(entropy, answer),
-        "sum_prompt_entropy": total(pe, defined),
-        "sum_prompt_entropy_answer": total(pe, defined & answer),
-        "n_prompt_entropy": defined.sum(1).astype(np.int64),
-        "n_prompt_entropy_answer": (defined & answer).sum(1).astype(np.int64),
-        "sum_mass": total(mass, every),
-        "sum_mass_answer": total(mass, answer),
         "sum_sink": total(sink, every),
         "sum_pad_ratio": total(
             mass[..., 1] / np.where(baseline > 0, baseline, 1.0), baseline > 0
@@ -428,12 +405,19 @@ def summarize_rows(
             defined,
         ),
     }
-    if prompt_entropy_by_class is not None:
-        by_class = np.asarray(prompt_entropy_by_class, np.float64)
-        out["sum_prompt_entropy_by_class"] = total(by_class, defined)
-        out["sum_prompt_entropy_by_class_answer"] = total(
-            by_class, defined & answer
-        )
+    for suffix, where in (("", every), ("_answer", answer)):
+        counted = defined & where
+        out |= {
+            f"sum_entropy{suffix}": total(entropy, where),
+            f"sum_mass{suffix}": total(mass, where),
+            f"sum_prompt_entropy{suffix}": total(pe, counted),
+            f"n_prompt_entropy{suffix}": counted.sum(1).astype(np.int64),
+        }
+        if prompt_entropy_by_class is not None:
+            by_class = np.asarray(prompt_entropy_by_class, np.float64)
+            out[f"sum_prompt_entropy_by_class{suffix}"] = total(
+                by_class, counted
+            )
     return out
 
 
@@ -493,12 +477,7 @@ def synthetic_capture(
                     )[:3]
     f16 = {
         name: arr.astype(np.float16)
-        for name, arr in (
-            ("mass", mass),
-            ("entropy", ent),
-            ("sink", sink),
-            ("prompt_entropy", pe),
-        )
+        for name, arr in zip(_ROW_ARRAYS, (mass, ent, sink, pe))
     }
     return {
         "classes": classes,
@@ -542,13 +521,7 @@ def capture_npz(
         "kv_shared_from": np.full(n_layers, -1, np.int32),
     }
     if kind == "mass":
-        return npz_bytes(
-            arrays
-            | {
-                n: cap[n][:, :, local]
-                for n in ("mass", "entropy", "sink", "prompt_entropy")
-            }
-        )
+        return npz_bytes(arrays | {n: cap[n][:, :, local] for n in _ROW_ARRAYS})
     for name, value in cap[summary].items():
         if version >= 4 or not name.endswith(("_answer", "_by_class")):
             arrays[name] = (
@@ -619,13 +592,10 @@ def capture_meta(
     blob: bytes,
     rank: int,
     tp: int,
-    *,
     job_id: str,
     mode: str,
-    model: str = GEMMA,
     version: int | None = None,
-    gate_max_rel: float = 0.001,
-    gate_tol: float = 0.03,
+    **changes: Any,
 ) -> dict:
     """The meta json the plugin writes beside one rank's npz."""
     layers, p, heads = cap["entropy"].shape
@@ -633,7 +603,7 @@ def capture_meta(
         "job_id": job_id,
         "rank": rank,
         "tp": tp,
-        "model": model,
+        "model": GEMMA,
         "n_tokens": cap["n_tokens"],
         "bytes": len(blob),
         "mode": mode,
@@ -642,9 +612,9 @@ def capture_meta(
         "layers": list(range(layers)),
         "num_heads_local": heads // tp,
         "rows_shape": [layers, p, heads // tp, 4],
-        "gate_max_rel": gate_max_rel,
-        "gate_tol": gate_tol,
-    }
+        "gate_max_rel": 0.001,
+        "gate_tol": 0.03,
+    } | changes
 
 
 def store_capture(
@@ -672,15 +642,7 @@ def store_capture(
         npz_key, meta_key = attention.rank_keys(job.key, rank)
         s3.objects[npz_key] = blob
         s3.objects[meta_key] = json.dumps(
-            capture_meta(
-                cap,
-                blob,
-                rank,
-                2,
-                job_id=job.job_id,
-                mode=job.mode,
-                version=version,
-            )
+            capture_meta(cap, blob, rank, 2, job.job_id, job.mode, version)
             | meta
         ).encode()
 
@@ -830,6 +792,11 @@ class CaptureBox:
         self.calls.append(f"serve:{model}:capture={capture is not None}")
         yield model
 
+    @property
+    def _served(self) -> dict:
+        """The last serve's settings; without a serve only ``fill`` is set."""
+        return [{"fill": self.fill}, *self.serve_kwargs][-1]
+
     def _put(self, url: str, body: bytes) -> int | str:
         """The status of the plugin's ``_put``.
 
@@ -844,12 +811,7 @@ class CaptureBox:
         except ClientError as err:
             if err.response["Error"]["Code"] != "PreconditionFailed":
                 raise
-            fill = (
-                self.serve_kwargs[-1].get("fill")
-                if self.serve_kwargs
-                else self.fill
-            )
-            return "412-exists" if fill else 412
+            return "412-exists" if self._served.get("fill") else 412
         return 200
 
     def _capture(self, seed: int, line: dict, payload: dict) -> dict:
@@ -860,28 +822,22 @@ class CaptureBox:
             classes=line["classes"],
             layers=TWO_LAYERS,
         )
-        tol = (
-            self.serve_kwargs[-1].get("gate_tol") if self.serve_kwargs else None
-        ) or 0.03
+        tol = self._served.get("gate_tol") or 0.03
         ranks = {}
         for rank in set(range(tp)) - set(self.lost.get(jid, ())):
             blob = capture_npz(cap, rank, tp, mode)
             if jid in self.bad_shape:
-                blob = edit_npz(
-                    blob,
-                    **dict.fromkeys(
-                        ("mass", "entropy", "sink"), lambda a: a[:, :-1]
-                    ),
-                )
+                cut = dict.fromkeys(_ROW_ARRAYS[:3], lambda a: a[:, :-1])
+                blob = edit_npz(blob, **cut)
             meta = capture_meta(
                 cap,
                 blob,
                 rank,
                 tp,
-                job_id=jid,
-                mode=mode,
+                jid,
+                mode,
+                self.meta_version,
                 model=payload["served_model_name"],
-                version=self.meta_version,
                 gate_max_rel=self.gate_max_rel,
                 gate_tol=tol,
             )
@@ -889,16 +845,10 @@ class CaptureBox:
             if statuses[0] == "412-exists":
                 meta.update(npz_put="existing", bytes=len(blob) + 7)
             if statuses[0] != 412:
-                statuses.append(
-                    self._put(
-                        line["meta_put_urls"][rank], json.dumps(meta).encode()
-                    )
-                )
-            gate = (
-                0.4
-                if rank == 0 and jid in self.gate_failures
-                else self.gate_max_rel
-            )
+                meta_url = line["meta_put_urls"][rank]
+                statuses.append(self._put(meta_url, json.dumps(meta).encode()))
+            failing = rank == 0 and jid in self.gate_failures
+            gate = 0.4 if failing else self.gate_max_rel
             error = (
                 f"gate {gate} > {tol}"
                 if gate > tol
@@ -1077,15 +1027,11 @@ def cached_checkpoint(model: str, monkeypatch: Any) -> tuple[Any, Any]:
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     spec = EC2_DEPLOY_SPECS[model]
-    revision = pinned_revision(spec)
-    if not isinstance(
-        try_to_load_from_cache(
-            spec["hf_model_id"], "tokenizer.json", revision=revision
-        ),
-        str,
-    ):
+    repo, revision = spec["hf_model_id"], pinned_revision(spec)
+    cached = try_to_load_from_cache(repo, "tokenizer.json", revision=revision)
+    if not isinstance(cached, str):
         pytest.skip(f"{model} tokenizer.json not in the local HF cache")
-    tokenizer = HFTokenizer.from_repo(spec["hf_model_id"], revision)
+    tokenizer = HFTokenizer.from_repo(repo, revision)
     try:
         return tokenizer, attention_replay().load_chat_template(
             model, local_files_only=True
