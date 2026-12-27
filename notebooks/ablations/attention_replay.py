@@ -4226,23 +4226,15 @@ def audit_captures(
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
         # Which jobs get their arrays checked depends only on the job order (the
-        # first of each run prefix, or all), and the outcomes are consumed in
-        # that order.
-        seen: set = set()
-        futures = []
-        for job in jobs:
-            prefix = job.key.rsplit("/", 1)[0]
-            futures.append(
-                (
-                    job,
-                    pool.submit(
-                        audit_one, job, arrays == "all" or prefix not in seen
-                    ),
-                )
-            )
-            seen.add(prefix)
-        for job, future in futures:
-            reason = future.result()
+        # first of each run prefix, or all), and map gives the outcomes in that
+        # order.
+        first: dict[str, int] = {}
+        sampled = [
+            arrays == "all"
+            or first.setdefault(job.key.rsplit("/", 1)[0], index) == index
+            for index, job in enumerate(jobs)
+        ]
+        for job, reason in zip(jobs, pool.map(audit_one, jobs, sampled)):
             if reason:
                 logging.warning(
                     "attention_replay: audit failed for %s: %s",
