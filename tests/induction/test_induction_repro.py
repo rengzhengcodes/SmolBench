@@ -181,6 +181,11 @@ def test_an_unknown_spread_or_a_missing_cell_is_refused(mod):
         del summary["glm-4.7"][part][key]
         with pytest.raises(KeyError, match=key):
             mod.markdown_table(summary)
+    for empty in ({}, None):
+        summary = mod.summarise(cells)
+        summary["glm-4.7"]["arms"]["extens"] = empty
+        with pytest.raises(KeyError, match="extens"):
+            mod.markdown_table(summary)
     del cells["glm-4.7", "noise_intens"]
     missing = re.escape("('glm-4.7', 'noise_intens')")
     with pytest.raises(KeyError, match=missing):

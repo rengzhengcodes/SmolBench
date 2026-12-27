@@ -174,9 +174,11 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
     )
     lines = [head, "|---|---:|---:|---:|---:|---:|---:|"]
     for s in summary.values():
-        arms = [s["arms"][arm] for arm in ARMS]
         cells = [s["name"], str(s["n"])]
-        cells += [f"{a["mean"]:.3f} ± {a[spread]:.3f}" for a in arms]
+        for arm in ARMS:
+            if not (a := s["arms"].get(arm)):
+                raise KeyError(arm)
+            cells.append(f"{a["mean"]:.3f} ± {a[spread]:.3f}")
         cells += [f"{s["deltas"][f"{a}-{b}"]:+.1f}" for a, b in DELTAS]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"

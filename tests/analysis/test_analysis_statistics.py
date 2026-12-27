@@ -160,6 +160,21 @@ def test_sizing_answers_are_pinned() -> None:
     assert power_analysis.omnibus_power(rates, family, 3, rng()) == 0.834
 
 
+def test_an_equivalence_row_pads_the_name_and_every_size(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Also with no margin, which leaves the name and its separator."""
+    ties = [("tie", "a", "b", {power_analysis.SIZING_TARGET: None}, None)]
+    monkeypatch.setattr(
+        power_analysis, "equivalence_replicates", lambda *args: None
+    )
+    size = f"{power_analysis.fmt_r(None):>10s}"
+    for deltas, row in (((), "tie "), ((0.1, 0.2), f"tie {size} {size}")):
+        monkeypatch.setattr(power_analysis, "EQUIVALENCE_DELTAS", deltas)
+        power_analysis.render_equivalence_checks(ties, {"a": 0, "b": 0}, 3)
+        assert capsys.readouterr().out.splitlines()[-1] == row
+
+
 def test_replicates_needed_uses_common_random_numbers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
