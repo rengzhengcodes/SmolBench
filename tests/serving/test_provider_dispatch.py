@@ -14,7 +14,7 @@ from tests._paths import REPO_ROOT
 
 MODEL = "glm-4.7-flash"
 SPEC, HEADS = vllm.EC2_DEPLOY_SPECS[MODEL], vllm.MODEL_ATTENTION_HEADS[MODEL]
-STATE, JOBS = {"instance_id": "i-1"}, {"jobs": []}
+STATE, JOBS = {"state": {"instance_id": "i-1"}}, {"payload": {"jobs": []}}
 LAUNCH = {"instance_types": ("p5.48xlarge",)}
 CAPTURE = {
     "execute_model_timeout_s": 300,
@@ -23,6 +23,8 @@ CAPTURE = {
     "gpu_memory_utilization": 0.5,
 }
 SERVE = {"capture": CAPTURE, "max_model_len": 2, "force": True}
+SERVED = {"spec": SPEC, "heads": HEADS, "list_models": ec2.list_models}
+CONFIG = {"max_parallel": ec2.default_max_parallel, "stream": ec2.streams}
 
 
 @pytest.mark.parametrize(
@@ -87,44 +89,24 @@ def test_importing_the_provider_freezes_no_ec2_setting():
         (
             "serve_model",
             {"model": MODEL, **SERVE},
-            {
-                "model": MODEL,
-                "spec": SPEC,
-                "heads": HEADS,
-                "list_models": ec2.list_models,
-                **SERVE,
-            },
+            {"model": MODEL, **SERVED, **SERVE},
         ),
         (
             "server_config",
             {"model": MODEL},
-            {
-                "model": MODEL,
-                "spec": SPEC,
-                "max_parallel": ec2.default_max_parallel,
-                "stream": ec2.streams,
-            },
+            {"model": MODEL, "spec": SPEC, **CONFIG},
         ),
         (
             "server_config",
             {"model": "unknown"},
-            {
-                "model": "unknown",
-                "spec": {},
-                "max_parallel": ec2.default_max_parallel,
-                "stream": ec2.streams,
-            },
+            {"model": "unknown", "spec": {}, **CONFIG},
         ),
         ("shutdown_instance", {"wait": False}, {"wait": False}),
         ("shutdown_instance", {}, {"wait": True}),
         ("agent_status", {}, {}),
-        (
-            "attn_start",
-            {"state": STATE, "payload": JOBS},
-            {"state": STATE, "payload": JOBS},
-        ),
-        ("attn_status", {"state": STATE}, {"state": STATE}),
-        ("attn_full_status", {"state": STATE}, {"state": STATE}),
+        ("attn_start", STATE | JOBS, STATE | JOBS),
+        ("attn_status", STATE, STATE),
+        ("attn_full_status", STATE, STATE),
         ("experiment_tag", {}, {}),
         ("state_path", {}, {}),
     ],
