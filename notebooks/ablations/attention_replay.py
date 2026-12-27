@@ -3711,6 +3711,7 @@ def audit_captures(
             return f"audit raised {type(exc).__name__}: {exc}"
 
     results: dict[str, Optional[str]] = {}
+    jobs = list(jobs)  # read three times below
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
         # Which jobs get their arrays checked depends only on the job order (the

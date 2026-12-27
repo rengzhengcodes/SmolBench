@@ -1293,7 +1293,8 @@ def test_a_threaded_audit_gives_the_sequential_result_on_a_client_per_thread(
         clients: list[FakeAws] = []
         factory = functools.partial(new_client, clients)
         kw = {"arrays": arrays, "factory": factory, "workers": workers}
-        verdicts = list(audit(s3, jobs, **kw).items())
+        # An iterator, which is read only once, is audited in full too.
+        verdicts = list(audit(s3, iter(jobs), **kw).items())
         assert 1 <= len(clients) <= workers and all(c.calls for c in clients)
         read = (c["Key"] for x in clients for c in x.sent("get_object"))
         runs.append((verdicts, sorted(read)))
