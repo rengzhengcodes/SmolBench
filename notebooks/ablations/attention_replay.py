@@ -3418,7 +3418,6 @@ def _audit_job(
     bucket: str,
     job: attention.Job,
     tp: int,
-    sampled: bool,
     model: str,
     n_layers: int,
     n_heads: int,
@@ -3548,44 +3547,43 @@ def _audit_job(
         # ``bytes`` is the size of the blob THAT run built, which can differ
         # from the stored npz of the earlier run. Only this size comparison is
         # skipped: the object must still exist (``head_object`` fails on a
-        # missing one), and every other meta check and, when sampled, the array
-        # content checks still apply.
+        # missing one), and every other meta check and the array content checks
+        # still apply.
         if meta.get("npz_put") != "existing" and size != int(meta["bytes"]):
             return f"rank {rank}: npz size {size} != meta bytes {meta["bytes"]}"
-        if sampled:
-            body = client.get_object(Bucket=bucket, Key=npz_key)["Body"].read()
-            loaded = np.load(io.BytesIO(body))
-            checks_of, mass_name = (
-                (_summary_checks, "sum_mass")
-                if job_mode == "summary"
-                else (_mass_checks, "mass")
-            )
-            version = int(meta.get("capture_version", 1))
-            failure = _first_failure(
-                checks_of(loaded, job, n_layers, heads_local, version)
-            )
-            if failure:
-                # Deferred, not returned: every rank's arrays are examined, so a
-                # defect that sits in one rank only is not hidden behind the
-                # first rank that fails. The first failure by rank order is the
-                # reason.
-                array_failure = array_failure or f"rank {rank}: {failure}"
-            else:
-                # Each rank holds a different slice of the heads, so
-                # byte-identical mass means a duplicated or swapped upload.
-                # All-zero mass is skipped: it is identical across ranks
-                # legitimately, and must not trip the check.
-                mass = np.asarray(loaded[mass_name])
-                if mass.any():
-                    # Flat, because joblib hashes the strides too: equal arrays
-                    # hash equal however they are stored.
-                    digest = joblib.hash((mass.shape, mass.ravel()))
-                    first = digests.setdefault(digest, rank)
-                    if first != rank and duplicate is None:
-                        duplicate = (
-                            f"rank {rank} duplicates rank {first}: identical "
-                            f"{mass_name} arrays"
-                        )
+        body = client.get_object(Bucket=bucket, Key=npz_key)["Body"].read()
+        loaded = np.load(io.BytesIO(body))
+        checks_of, mass_name = (
+            (_summary_checks, "sum_mass")
+            if job_mode == "summary"
+            else (_mass_checks, "mass")
+        )
+        version = int(meta.get("capture_version", 1))
+        failure = _first_failure(
+            checks_of(loaded, job, n_layers, heads_local, version)
+        )
+        if failure:
+            # Deferred, not returned: every rank's arrays are examined, so a
+            # defect that sits in one rank only is not hidden behind the
+            # first rank that fails. The first failure by rank order is the
+            # reason.
+            array_failure = array_failure or f"rank {rank}: {failure}"
+        else:
+            # Each rank holds a different slice of the heads, so
+            # byte-identical mass means a duplicated or swapped upload.
+            # All-zero mass is skipped: it is identical across ranks
+            # legitimately, and must not trip the check.
+            mass = np.asarray(loaded[mass_name])
+            if mass.any():
+                # Flat, because joblib hashes the strides too: equal arrays
+                # hash equal however they are stored.
+                digest = joblib.hash((mass.shape, mass.ravel()))
+                first = digests.setdefault(digest, rank)
+                if first != rank and duplicate is None:
+                    duplicate = (
+                        f"rank {rank} duplicates rank {first}: identical "
+                        f"{mass_name} arrays"
+                    )
     return array_failure or duplicate
 
 
@@ -3597,7 +3595,6 @@ def audit_captures(
     *,
     model: str,
     config: Mapping[str, Any],
-    arrays: str = "sample",
     mode: Optional[str] = None,
     capture_version: Optional[int] = None,
     workers: int = 1,
@@ -3612,8 +3609,8 @@ def audit_captures(
     count, ``num_heads_local``, ``rows_shape``, the self-consistency gate,
     ``gate_tol`` against ``MAX_GATE_TOL``, npz size.
 
-    For the jobs `arrays` selects it then downloads the rank's npz (up to a few
-    GB and float32 copies per worker, so peak memory scales with `workers`).
+    It then downloads the rank's npz (up to a few GB and float32 copies per
+    worker, so peak memory scales with `workers`).
     ``_mass_checks`` (per-row arrays, version 1 or 2) or ``_summary_checks``
     (row sums, version 3 or 4) checks it. The first array failure by rank order
     is reported. No two ranks of a job may hold byte-identical ``mass`` (or
@@ -3628,13 +3625,12 @@ def audit_captures(
         model: Served model name every rank's meta must carry.
         config: Parsed ``config.json`` giving ``L`` and ``H`` via
             ``attention_shape``.
-        arrays: ``"sample"`` (first job per run prefix) or ``"all"``.
         mode: Required meta mode (``"mass"`` or ``"summary"``), or ``None`` to
             accept either per rank's meta.
         capture_version: Required meta capture version, or ``None`` to accept
             any version.
-        workers: Jobs audited concurrently; output order and sampling depend
-            only on `jobs`.
+        workers: Jobs audited concurrently; output order depends only on
+            `jobs`.
 
     Returns:
         Mapping of job id to failure reason (or ``None`` if passed), in the
@@ -3642,14 +3638,12 @@ def audit_captures(
         (``audit raised <type>: ...``), never raised.
 
     Raises:
-        ValueError: When `arrays`, `mode`, or `workers` is invalid, or `config`
-            has no readable attention shape.
+        ValueError: When `mode` or `workers` is invalid, or `config` has no
+            readable attention shape.
         Exception: Whatever `client_factory` raises, or S3 access/credential
             failures (``objects.is_access_failure``), cancelling unstarted jobs
             and letting running ones finish.
     """
-    if arrays not in ("sample", "all"):
-        raise ValueError(f"arrays must be 'sample' or 'all', got {arrays!r}")
     if mode is not None:
         # Refuse an unknown mode here, not as one failure per job.
         _resolve_mode(mode)
@@ -3662,13 +3656,13 @@ def audit_captures(
     # threads share one.
     local = threading.local()
 
-    def audit_one(job: attention.Job, sampled: bool) -> Optional[str]:
+    def audit_one(job: attention.Job) -> Optional[str]:
         if not hasattr(local, "client"):
             # Outside the try: a failing factory must not be
             # recorded as a verdict on this job (manifests are append-only).
             local.client = client_factory()
         try:
-            return _audit_job(local.client, bucket, job, tp, sampled, *declared)
+            return _audit_job(local.client, bucket, job, tp, *declared)
         # Recorded as this job's verdict, none hidden; the other jobs go on.
         except Exception as exc:  # pylint: disable=broad-exception-caught
             if objects.is_access_failure(exc):
@@ -3680,19 +3674,11 @@ def audit_captures(
             return f"audit raised {type(exc).__name__}: {exc}"
 
     results: dict[str, Optional[str]] = {}
-    jobs = list(jobs)  # read three times below
+    jobs = list(jobs)  # read twice below
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
-        # Which jobs get their arrays checked depends only on the job order (the
-        # first of each run prefix, or all), and map gives the outcomes in that
-        # order.
-        first: dict[str, int] = {}
-        sampled = [
-            arrays == "all"
-            or first.setdefault(job.key.rsplit("/", 1)[0], index) == index
-            for index, job in enumerate(jobs)
-        ]
-        for job, reason in zip(jobs, pool.map(audit_one, jobs, sampled)):
+        # map gives the outcomes in job order.
+        for job, reason in zip(jobs, pool.map(audit_one, jobs)):
             if reason:
                 logging.warning(
                     "attention_replay: audit failed for %s: %s",
@@ -3892,7 +3878,6 @@ def replay_model(
     poll_s: int = attention.DEFAULT_POLL_S,
     batch_timeout_s: int = attention.DEFAULT_BATCH_TIMEOUT_S,
     url_ttl_s: int = attention.DEFAULT_URL_TTL_S,
-    audit_arrays: str = "all",
     audit_workers: int = 8,
     run_label: Optional[str] = None,
     ec2: Any = None,
@@ -3942,7 +3927,6 @@ def replay_model(
             and `batch_timeout_s`.
         url_ttl_s: Presigned PUT lifetime in seconds; must exceed
             `batch_timeout_s`.
-        audit_arrays: ``"all"`` or ``"sample"`` (see ``audit_captures``).
         audit_workers: Jobs audited concurrently after shutdown (at least 1;
             peak memory scales with it), each with its own S3 client.
         run_label: Distinguishes concurrent runs of one model in the tag and
@@ -4056,10 +4040,6 @@ def replay_model(
         raise ValueError(
             f"url_ttl_s={url_ttl_s} must exceed "
             f"batch_timeout_s={batch_timeout_s}"
-        )
-    if audit_arrays not in ("sample", "all"):
-        raise ValueError(
-            f"audit_arrays must be 'sample' or 'all', got {audit_arrays!r}"
         )
     # Checked here, not at the audit: a bad value must not be found after the
     # box is billed.
@@ -4284,7 +4264,6 @@ def replay_model(
             tp,
             model=model_key,
             config=config,
-            arrays=audit_arrays,
             mode=sel.mode,
             # Compared, not looked up: a 0-d array of a mode name has no hash.
             capture_version=attention.CAPTURE_VERSIONS[
@@ -4574,7 +4553,6 @@ def audit_existing(
     results_root: Path = DEFAULT_RESULTS_ROOT,
     s3_uri: str = DEFAULT_S3_URI,
     *,
-    arrays: str = "all",
     workers: int = 8,
     s3_client_factory: Optional[Callable[[], Any]] = None,
     **select: Any,
@@ -4598,7 +4576,6 @@ def audit_existing(
         model_key: Roster key; needs a deploy spec.
         results_root: Induction root folder; ignored for ``study="horn"``.
         s3_uri: ``s3://bucket/prefix`` holding the captures.
-        arrays: ``"all"`` or ``"sample"`` (see ``audit_captures``).
         workers: Jobs audited concurrently (at least 1).
         s3_client_factory: Returns a new S3 client per call (used per listing,
             folder audit, and manifest write so rotated credentials are picked
@@ -4613,7 +4590,7 @@ def audit_existing(
         shared ``"mode"`` or ``"mixed"``.
 
     Raises:
-        ValueError: When `arrays`, `workers`, `s3_uri`, selection fields,
+        ValueError: When `workers`, `s3_uri`, selection fields,
             `capture_max_model_len`, or `job_ids` are invalid, a line of the
             rows file is malformed, or an existing manifest is unreadable
             (before any audit starts).
@@ -4622,8 +4599,6 @@ def audit_existing(
         RuntimeError: When planning fails or ``config.json`` lacks an attention
             shape.
     """
-    if arrays not in ("sample", "all"):
-        raise ValueError(f"arrays must be 'sample' or 'all', got {arrays!r}")
     _check_workers(workers, "workers")
 
     # Phase 1: offline plan and config, exactly as replay_model builds them.
@@ -4721,7 +4696,6 @@ def audit_existing(
                     tp,
                     model=model_key,
                     config=config,
-                    arrays=arrays,
                     mode=group_mode,
                     capture_version=version,
                     workers=workers,

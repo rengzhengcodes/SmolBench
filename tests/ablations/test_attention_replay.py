@@ -477,7 +477,6 @@ TRUTHY = (1, "yes", "True")
         # run_capture_batches relies on these two refusals.
         (GEMMA, {"batch_size": 0}, ValueError, "batch_size"),
         (GEMMA, {"url_ttl_s": 10}, ValueError, "must exceed"),
-        (GEMMA, {"audit_arrays": "every"}, ValueError, "audit_arrays"),
         *(
             (GEMMA, {"audit_workers": bad}, ValueError, "audit_workers")
             for bad in (0, -2, True)
@@ -647,18 +646,15 @@ def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(
     assert box.calls == _lifecycle()
 
 
-_SAMPLED = {"audit_workers": 1, "audit_arrays": "sample", "mode": "summary"}
+_SUMMARY = {"audit_workers": 1, "mode": "summary"}
 
 
 @pytest.mark.parametrize(
-    "kw, workers, arrays, mode, version",
-    [
-        ({}, 8, "all", "mass", 2),  # every job's arrays, unless told to sample
-        (_SAMPLED, 1, "sample", "summary", 4),
-    ],
+    "kw, workers, mode, version",
+    [({}, 8, "mass", 2), (_SUMMARY, 1, "summary", 4)],
 )
 def test_replay_audits_with_its_own_settings_and_sends_the_mode(
-    tmp_path, monkeypatch, kw, workers, arrays, mode, version
+    tmp_path, monkeypatch, kw, workers, mode, version
 ) -> None:
     s3, box = _replay_fakes(tmp_path)
     audits = Mock(wraps=ar.audit_captures)
@@ -666,7 +662,7 @@ def test_replay_audits_with_its_own_settings_and_sends_the_mode(
     report = replay(tmp_path, box, s3, **kw)
     assert len(report.verified) == 3 and report.plan.mode == mode
     seen = audits.call_args.kwargs
-    assert (seen["workers"], seen["arrays"]) == (workers, arrays)
+    assert seen["workers"] == workers
     assert (seen["mode"], seen["capture_version"]) == (mode, version)
     manifests = [json.loads(s3.objects[key]) for key in report.manifests]
     assert {line["mode"] for line in box.sent.values()} == {mode}
@@ -1145,22 +1141,20 @@ def test_the_audit_checks_every_meta_against_the_job_and_the_config(
     tmp_path, rank, changes, word
 ) -> None:
     s3, jobs = _stored(tmp_path)
-    # Never downloaded by the array sample, so the meta checks must still cover
-    # it.
     victim = jobs[1]
     assert victim.n_tokens - int(victim.query_start) == 13
     set_meta(s3, victim, rank, **changes)
-    result = audit(s3, jobs, arrays="sample")
+    result = audit(s3, jobs)
     reason = result.pop(victim.job_id)
     assert reason and word in reason.lower(), reason
     assert result == {jobs[0].job_id: None, jobs[2].job_id: None}
 
 
-def test_arrays_all_checks_every_job_and_rejects_identical_rank_mass(
+def test_the_audit_checks_every_job_and_rejects_identical_rank_mass(
     tmp_path,
 ) -> None:
     s3, jobs = _stored(tmp_path)
-    victim = jobs[1]  # second job of the intens run: outside the default sample
+    victim = jobs[1]  # second job of the intens run
     (npz0, _), (npz1, _) = (attention.rank_keys(victim.key, r) for r in (0, 1))
 
     def read_npz() -> set[str]:
@@ -1168,10 +1162,6 @@ def test_arrays_all_checks_every_job_and_rejects_identical_rank_mass(
         return {key for key in keys if key.endswith(".npz")}
 
     store_edited(s3, victim, entropy=_with_cell((0, -1, 0), 40.0))
-    # The sample never looked at its arrays.
-    assert audit(s3, jobs, arrays="sample")[victim.job_id] is None
-    assert npz0 not in read_npz()
-    s3.calls.clear()
     reason = audit(s3, jobs)[victim.job_id]
     assert reason and "entropy" in reason.lower()
     assert read_npz() == {
@@ -1185,8 +1175,6 @@ def test_arrays_all_checks_every_job_and_rejects_identical_rank_mass(
     assert result == {jobs[0].job_id: None, jobs[2].job_id: None}
     store_edited(s3, victim, classes=lambda a: a[::-1])
     assert "classes differ" in audit(s3, jobs)[victim.job_id]
-    with pytest.raises(ValueError, match="arrays must be"):
-        audit(s3, jobs, arrays="some")
 
 
 # A window of 2: row i = w - 2 = 0 still sees key query_start - 1, later rows
@@ -1270,7 +1258,7 @@ def test_the_mass_audit_accepts_the_extremes_and_an_old_version(
 def _mixed_store(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
     """Six stored jobs over two seeds, two of them bad.
 
-    One has a bad meta, one has a bad array outside the sample.
+    One has a bad meta, one has a bad array.
     """
     s3, jobs = _stored(tmp_path, _two_seeds)
     # Written here: ``rank`` is also the name of a parameter of ``set_meta``.
@@ -1281,9 +1269,8 @@ def _mixed_store(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
     return s3, jobs
 
 
-@pytest.mark.parametrize("arrays, bad", [("all", [1, 5]), ("sample", [1])])
 def test_a_threaded_audit_gives_the_sequential_result_on_a_client_per_thread(
-    tmp_path, arrays, bad
+    tmp_path,
 ) -> None:
     s3, jobs = _mixed_store(tmp_path)
     runs = []
@@ -1296,7 +1283,7 @@ def test_a_threaded_audit_gives_the_sequential_result_on_a_client_per_thread(
     for workers in (1, 4):
         clients: list[FakeAws] = []
         factory = functools.partial(new_client, clients)
-        kw = {"arrays": arrays, "factory": factory, "workers": workers}
+        kw = {"factory": factory, "workers": workers}
         # An iterator, which is read only once, is audited in full too.
         verdicts = list(audit(s3, iter(jobs), **kw).items())
         assert 1 <= len(clients) <= workers and all(c.calls for c in clients)
@@ -1305,7 +1292,7 @@ def test_a_threaded_audit_gives_the_sequential_result_on_a_client_per_thread(
     assert runs[0] == runs[1], "the same verdicts, order and downloads"
     verdicts = runs[0][0]
     assert [job_id for job_id, _ in verdicts] == [job.job_id for job in jobs]
-    assert [i for i, (_, reason) in enumerate(verdicts) if reason] == bad
+    assert [i for i, (_, reason) in enumerate(verdicts) if reason] == [1, 5]
 
 
 def test_an_audit_refuses_a_bad_thread_count_and_raises_what_the_factory_does(
@@ -1937,7 +1924,6 @@ def test_audit_existing_refuses_bad_arguments_and_an_unreadable_manifest(
 ) -> None:
     s3, jobs = _stored(tmp_path)
     for kw, error, word in (
-        ({"arrays": "every"}, ValueError, "arrays"),
         ({"workers": 0}, ValueError, "workers"),
         # A stored capture is audited in its own mode.
         ({"mode": "mass"}, TypeError, "keyword argument"),

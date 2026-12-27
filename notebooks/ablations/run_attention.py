@@ -212,8 +212,6 @@ class AttentionRun(RunModel):
     #: Share of GPU memory vLLM may use, overriding the driver's default.
     gpu_memory_utilization: Optional[float] = None
 
-    #: Download every array for the audit, or one job per run.
-    audit_arrays: Literal["all", "sample"] = "all"
     #: Jobs audited at once; each holds one array (up to a few GB) in memory.
     audit_workers: PositiveInt = 8
 
@@ -390,7 +388,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.model,
                 results_root,
                 s3_uri,
-                arrays=args.audit_arrays,
                 workers=args.audit_workers,
                 **select,
             )
@@ -428,7 +425,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "instance_types",
                     "batch_timeout_s",
                     "url_ttl_s",
-                    "audit_arrays",
                     "audit_workers",
                     "run_label",
                     "mode",

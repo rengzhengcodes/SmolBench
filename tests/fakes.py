@@ -1086,7 +1086,6 @@ def audit(
     jobs: Sequence[attention.Job],
     *,
     layers: int = 2,
-    arrays: str = "all",
     factory: Callable[[], FakeAws] | None = None,
     **kw: Any,
 ) -> dict:
@@ -1097,7 +1096,6 @@ def audit(
         jobs,
         2,
         model=GEMMA,
-        arrays=arrays,
         config=CONFIG | {"num_hidden_layers": layers},
         **kw,
     )

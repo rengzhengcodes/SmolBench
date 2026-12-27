@@ -205,7 +205,6 @@ AUDIT = {"audit_only": True}
     "key, value, others",
     [
         *(("audit_workers", count, {}) for count in (0, -1, "x", 1.5)),
-        ("audit_arrays", "none", {}),
         ("seeds", "5-2", {}),
         ("reps", "a", {"study": "horn"}),
         ("arms", [], {"study": "horn"}),
@@ -221,8 +220,10 @@ AUDIT = {"audit_only": True}
         ("gpu_memory_utilization", "high", {}),
         # The launch decision is a word of the command line, never a key.
         ("approved", True, {}),
-        # A key that no longer exists: every model needs only --approved.
+        # Keys that no longer exist: every model needs only --approved, and an
+        # audit opens every array.
         ("allow_unverified_serve", True, {"model": DSV31}),
+        ("audit_arrays", "sample", {}),
         # Valid values in the wrong place: deduction keys in the induction
         # study, serve keys in an audit.
         ("horn_rows", "x.jsonl", {}),
@@ -325,7 +326,6 @@ DEFAULTS = {
     "instance_types": None,
     "batch_timeout_s": 2400,
     "url_ttl_s": 3600,
-    "audit_arrays": "all",
     "audit_workers": 8,
     "run_label": None,
     "mode": None,
@@ -367,7 +367,6 @@ def test_an_approved_run_passes_every_key_and_names_its_report(
         "gpu_memory_utilization": 0.95,
         "instance_types": ["p5.48xlarge"],
         "audit_workers": 2,
-        "audit_arrays": "sample",
         "batch_timeout_s": 5,
         "url_ttl_s": 6,
         "label_added_lines": True,
@@ -518,10 +517,10 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
         "0 already stored, 0 partial, 2 manifests" in out
     )
     assert jobs[1].job_id in out
-    # Defaults: every array, 8 workers, every seed, the notebook's destination.
+    # Defaults: 8 workers, every seed, the notebook's destination.
     args, kw = seen.call_args
     assert args == (GEMMA, root, s3_uri)
-    assert (kw["arrays"], kw["workers"], kw["seeds"]) == ("all", 8, None)
+    assert (kw["workers"], kw["seeds"]) == (8, None)
     (path,) = _saved(tmp_path, "audit")
     assert path.name.startswith(f"attention_audit--{GEMMA}--")
     assert not _saved(tmp_path)
@@ -535,11 +534,10 @@ def test_audit_only_passes_its_options_through_for_both_studies(
 ) -> None:
     seen = _record(monkeypatch, "audit_existing")
     root = tmp_path / "results" / "induction"
-    options = AUDIT | {"audit_arrays": "sample", "audit_workers": 3}
+    options = AUDIT | {"audit_workers": 3}
     keys = options | {"results_root": root, "smoke": True, "seeds": "0"}
     main(**keys, report_dir=tmp_path / "out")
     want = {
-        "arrays": "sample",
         "workers": 3,
         "job_ids": None,
         "capture_max_model_len": None,
