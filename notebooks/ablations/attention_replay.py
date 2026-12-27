@@ -80,7 +80,9 @@ The deduction (Horn) replay:
 
 from __future__ import annotations
 
+import fnmatch
 import functools
+import glob
 import hashlib
 import io
 import itertools
@@ -5328,12 +5330,9 @@ def audit_existing(
         audited = _audited_job_ids(
             client,
             bucket,
-            [
-                key
-                for key in keys
-                if key.startswith(run_keys_prefix + "manifest--")
-                and key.endswith(".json")
-            ],
+            fnmatch.filter(
+                keys, glob.escape(run_keys_prefix) + "manifest--*.json"
+            ),
         )
         candidates: list[PlannedJob] = []
         outcome: dict[str, Optional[str]] = {}
