@@ -215,9 +215,8 @@ def nan_sums(
     that of its float64 copy can differ in the last bit, so adding or dropping a
     cast in a caller can change results.
     """
-    defined = ~np.isnan(values)
-    total = np.where(defined, values, 0.0).sum(axis=axis, dtype=np.float64)
-    return total, defined.sum(axis=axis, dtype=np.int64)
+    total = np.nansum(values, axis=axis, dtype=np.float64)
+    return total, np.count_nonzero(~np.isnan(values), axis=axis)
 
 
 def entropy_by_layer(job: Mapping[str, Any]) -> dict[str, np.ndarray]:
