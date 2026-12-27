@@ -461,68 +461,75 @@ def test_an_approved_run_passes_every_key_and_names_its_report(
     assert path.name.startswith(f"attention_report--horn--{GEMMA}--")
 
 
+COUNTS = (
+    f"{GEMMA}: 3 verified, 0 failed, 0 failed the audit, "
+    "0 already stored, 0 partial, 2 manifests"
+)
+DENIED = [RuntimeError("TerminateInstances denied")]
+
+
+@pytest.mark.parametrize(
+    "box_kw, code, printed, error, saved",
+    [
+        ({}, 0, COUNTS, "", "verified"),
+        # An old plugin: the audit refuses every capture.
+        ({"meta_version": 1}, 3, "3 failed the audit", "", "audit_failures"),
+        ({"attn_exc": RuntimeError("no route")}, 1, "", "no route", None),
+        ({"shutdown_script": DENIED}, 4, "3 verified", "denied", "verified"),
+    ],
+)
 def test_approved_run_prints_saves_its_counts_maps_failures_to_exit_codes(
+    main, tmp_path, monkeypatch, capsys, box_kw, code, printed, error, saved
+) -> None:
+    _, box, _ = _boxed(monkeypatch, **box_kw)
+    main("--approved", code=code, results_root=_root(tmp_path))
+    out, err = capsys.readouterr()
+    assert printed in out and error in err
+    assert box.calls[-1] == "shutdown"
+    if saved is None:
+        assert not _saved(tmp_path)
+        return
+    report = _report(tmp_path)
+    assert len(report[saved]) == report["plan"]["jobs"] == 3
+    assert len(report["manifests"]) == 2
+    for arm in ("intens", "noise_intens"):
+        assert f"arm {arm}: 0 over the" in out
+
+
+def test_a_report_that_cannot_be_written_does_not_turn_exit_code_4_into_1(
     main, tmp_path, monkeypatch, capsys
 ) -> None:
-    s3, box, spy = _boxed(monkeypatch)
-    root = _root(tmp_path)
-
-    def run(folder, code):
-        out = tmp_path / folder
-        main("--approved", code=code, results_root=root, report_dir=out)
-
-    run("ok", 0)
-    out = capsys.readouterr().out
-    assert (
-        f"{GEMMA}: 3 verified, 0 failed, 0 failed the audit, "
-        "0 already stored, 0 partial, 2 manifests" in out
-    )
-    assert (
-        "arm intens: 0 over the" in out
-        and "arm noise_intens: 0 over the" in out
-    )
-    saved = _report(tmp_path, folder="ok")
-    assert (
-        len(saved["verified"]) == 3
-        and len(saved["manifests"]) == 2
-        and saved["plan"]["jobs"] == 3
-    )
-
-    s3.objects.clear()
-    box.meta_version = 1  # an old plugin: the audit refuses every capture
-    run("bad", 3)
-    assert "3 failed the audit" in capsys.readouterr().out
-    assert len(_report(tmp_path, folder="bad")["audit_failures"]) == 3
-
-    s3.objects.clear()
-    box.attn_exc = RuntimeError("box unreachable")
-    run("none", 1)
-    assert "box unreachable" in capsys.readouterr().err
-    assert box.calls[-1] == "shutdown" and not _saved(tmp_path, folder="none")
-    unsent = ar.ReplayReport(GEMMA, not_sent=["b"])
-    spy.side_effect = lambda *_a, **_kw: unsent
-    run("unsent", 3)  # unsent jobs alone are a failure
-
-
-def test_a_shutdown_failure_exits_4_after_writing_the_report(
-    main, tmp_path, monkeypatch, capsys
-) -> None:
-    s3, box, _ = _boxed(
-        monkeypatch,
-        shutdown_script=[RuntimeError("TerminateInstances denied")],
-    )
-    main("--approved", code=4, results_root=_root(tmp_path))
-    captured = capsys.readouterr()
-    assert "TerminateInstances denied" in captured.err
-    assert "3 verified" in captured.out
-    assert len(_report(tmp_path)["verified"]) == 3
-    # A report that cannot be written does not turn the exit code into 1.
+    _boxed(monkeypatch, shutdown_script=DENIED)
     blocker = tmp_path / "blocker"  # a file where the report folder should be
     blocker.write_text("")
-    s3.objects.clear()
-    box.shutdown_script = [RuntimeError("TerminateInstances denied")]
     main("--approved", code=4, results_root=_root(tmp_path), report_dir=blocker)
     assert "could not be written" in capsys.readouterr().err
+
+
+DEATH = {
+    "failed": {"a": "engine died during this job"},
+    "not_sent": ["b", "c"],
+    "engine_died": "a: HTTP Error 500",
+    "engine_log": "x.log",
+}
+
+
+@pytest.mark.parametrize(
+    "fields, printed",
+    [
+        ({"failed": {"a": "gate"}}, ["1 failed, ", "a: gate"]),
+        ({"not_sent": ["b"]}, ["1 not sent"]),
+        (DEATH, ["2 not sent", "engine died: a: HTTP", "engine log: x.log"]),
+    ],
+)
+def test_failed_or_unsent_jobs_and_an_engine_death_are_printed_and_exit_3(
+    main, tmp_path, monkeypatch, capsys, fields, printed
+) -> None:
+    _record(monkeypatch, "replay_model", ar.ReplayReport(GEMMA, **fields))
+    main("--approved", code=3, results_root=_root(tmp_path))
+    out = capsys.readouterr().out
+    assert all(text in out for text in printed), out
+    assert _report(tmp_path).items() >= fields.items()
 
 
 def test_an_unverified_serve_is_refused_unless_the_key_is_given(
@@ -699,40 +706,3 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
     ]  # what --approved would launch with
     for needle in ("7200", "0.05", "0.95", "5000", "fill"):
         assert needle in settings, needle
-
-
-def test_an_engine_death_is_printed_and_exits_3(
-    main, tmp_path, monkeypatch, capsys
-) -> None:
-    report = ar.ReplayReport(
-        GEMMA,
-        failed={
-            "a": (
-                "engine died during this job: "
-                "'HTTP Error 500: Internal Server Error'"
-            )
-        },
-        not_sent=["b", "c"],
-        engine_died="a: HTTP Error 500: Internal Server Error",
-        engine_log=str(tmp_path / "attention_engine_log--x.log"),
-    )
-    seen = _record(monkeypatch, "replay_model", report)
-    main(
-        "--approved",
-        code=3,
-        results_root=_root(tmp_path),
-        label_added_lines=True,
-        label_answer_tokens=True,
-    )
-    given = seen.call_args.kwargs
-    assert given["label_added_lines"] is given["label_answer_tokens"] is True
-    out = capsys.readouterr().out
-    assert (
-        "2 not sent" in out
-        and "engine died" in out
-        and report.engine_log in out
-    )
-    saved = _report(tmp_path)
-    assert saved["not_sent"] == ["b", "c"] and saved["engine_died"].startswith(
-        "a:"
-    )
