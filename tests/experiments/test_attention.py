@@ -5,7 +5,6 @@ It runs against the fakes of ``tests/fakes.py``.
 
 from __future__ import annotations
 
-import functools
 import json
 from typing import Any
 
@@ -17,7 +16,6 @@ from smolbench.hosting import payloads
 from tests.fakes import (
     CaptureBox,
     FakeAws,
-    edit_npz,
     npz_bytes,
     raiser,
     set_meta,
@@ -404,121 +402,106 @@ def test_bad_arguments_raise_before_the_box_or_the_bucket_is_touched() -> None:
     assert not box.batches
 
 
-def verify(s3: FakeAws, j: attention.Job, mode: str | None = None) -> bool:
-    """Whether ``j`` alone verifies; the answer must name it either way."""
-    ok, bad = attention.verify_capture_uploads(
-        s3, "b", [j], 2, mode=mode or j.mode
+def verify(s3: FakeAws, jobs, mode: str | None = None):
+    """The verified and the failed ids, every array of rank 0 checked."""
+    return attention.verify_capture_uploads(
+        s3, "b", jobs, 2, sample=len(jobs), mode=mode or jobs[0].mode
     )
-    assert ok + bad == [j.job_id]
-    return bool(ok)
 
 
 def _one_more_head(a: np.ndarray) -> np.ndarray:
     return np.concatenate([a, a[:, :1]], axis=1)
 
 
-def test_verify_capture_uploads_needs_every_rank_and_the_right_row_count() -> (
-    None
-):
-    s3, jobs = FakeAws(), [job("q0", 5, 3), job("q1", 6, 2)]
-    check = functools.partial(
-        attention.verify_capture_uploads,
-        s3,
-        "b",
-        jobs,
-        2,
-        sample=2,
-        mode="mass",
-    )
-    for j in jobs:
-        store_capture(s3, j)
-    assert check() == (["q0", "q1"], [])
-    del s3.objects["p/run/q1.r1.npz"]  # rank 0 alone is perfect
-    assert check() == (["q0"], ["q1"])
-    store_edited(s3, jobs[0], mass=lambda a: a[:, :-1])
-    assert check() == ([], ["q0", "q1"])
+BY_CLASS = attention.SUMMARY_BY_CLASS_ARRAY
 
 
-def test_verify_capture_uploads_checks_a_rows_capture() -> None:
-    s3 = FakeAws()
-    j = attention.Job("q0", (1, 2, 3), (4, 5), (3, 4), "p/run/q0.npz")
-    for rows, positions, good in (
+@pytest.mark.parametrize(
+    "mode, version, edits, good",
+    [
+        ("mass", None, {}, True),
+        ("mass", None, {"mass": lambda a: a[:, :-1]}, False),
+        ("mass", None, {"entropy": lambda a: a[:, :-1]}, False),
+        # A version-3 upload has no class split; version 4 also requires the
+        # split and the answer sums.
+        ("summary", 3, {}, True),
+        ("summary", 3, {"rows": lambda a: a + 1}, False),
+        ("summary", 3, {"sum_mass": _one_more_head}, False),
+        ("summary", 3, {"classes": lambda a: a[:-1]}, False),
+        ("summary", 3, {"capture_version": None}, False),
+        ("summary", 4, {}, True),
+        ("summary", 4, {BY_CLASS: None}, False),
+        ("summary", 4, {"sum_mass_answer": None}, False),
+        ("summary", 4, {"rows_answer": None}, False),
+        ("summary", 4, {BY_CLASS: _one_more_head}, False),
+        ("summary", 4, {"rows_answer": np.asarray(4, np.int64)}, False),
+    ],
+)
+def test_verification_fails_only_the_job_with_a_bad_array(
+    caplog, mode, version, edits, good
+) -> None:
+    s3, jobs = FakeAws(), [job("a", 5, 3, mode), job("b", 6, 2, mode)]
+    store_edited(s3, jobs[0], version=version, **edits)
+    store_capture(s3, jobs[1])
+    assert verify(s3, jobs) == ((["a", "b"], []) if good else (["b"], ["a"]))
+    if "capture_version" in edits:
+        assert "KeyError" in caplog.text and "capture_version" in caplog.text
+    del s3.objects["p/run/b.r1.npz"]  # rank 0 alone is perfect
+    assert verify(s3, jobs)[1] == (["b"] if good else ["a", "b"])
+
+
+@pytest.mark.parametrize(
+    "stored, wrong", [("summary", ["mass"]), ("mass", ["summary", "rows"])]
+)
+def test_a_capture_verifies_only_in_its_own_mode(stored, wrong) -> None:
+    s3, j = FakeAws(), job("q0", 5, 3, stored)
+    store_capture(s3, j)
+    assert verify(s3, [j]) == (["q0"], [])
+    for mode in wrong:
+        assert verify(s3, [j], mode) == ([], ["q0"]), mode
+
+
+@pytest.mark.parametrize(
+    "rows, positions, good",
+    [
         ((2, 2, 4, 5), (3, 4), True),
         ((2, 2, 4, 6), (3, 4), False),
         ((2, 4, 5), (3, 4), False),
         ((2, 2, 4, 5), (2, 4), False),
-    ):
-        blob = npz_bytes(
-            {
-                "rows": np.zeros(rows, np.float16),
-                "positions": np.asarray(positions),
-            }
-        )
-        for rank in range(2):
-            npz, meta = attention.rank_keys(j.key, rank)
-            s3.objects[npz], s3.objects[meta] = (
-                blob,
-                json.dumps({"n_tokens": 5, "bytes": len(blob)}).encode(),
-            )
-        assert verify(s3, j) is good, (rows, positions)
+    ],
+)
+def test_verification_checks_a_rows_capture(rows, positions, good) -> None:
+    j = attention.Job("q0", (1, 2, 3), (4, 5), (3, 4), "p/run/q0.npz")
+    arrays = {"rows": np.zeros(rows, np.float16), "positions": positions}
+    blob, s3 = npz_bytes(arrays), FakeAws()
+    for rank in range(2):
+        npz, meta = attention.rank_keys(j.key, rank)
+        s3.objects[npz] = blob
+        s3.objects[meta] = b'{"n_tokens": 5, "bytes": %d}' % len(blob)
+    assert verify(s3, [j]) == ((["q0"], []) if good else ([], ["q0"]))
 
 
-def test_verify_capture_uploads_checks_summary_arrays_and_never_crosses_modes():
-    s3 = FakeAws()
-    jobs = [job("a", 5, 3, "summary"), job("b", 6, 2, "summary")]
-    for j in jobs:
-        store_capture(s3, j)
-    assert attention.verify_capture_uploads(
-        s3, "b", jobs, 2, sample=2, mode="summary"
-    ) == (["a", "b"], [])
-    m = job("m", 5, 3)
-    store_capture(s3, m)
-    j = jobs[0]
-    assert (
-        verify(s3, j)
-        and not verify(s3, j, "mass")
-        and not verify(s3, m, "summary")
-    )
-    assert not verify(s3, m, "rows")
-    # A version-3 upload has no class split; version 4 also requires the split
-    # and the answer sums.
-    for version, edits in (
-        (
-            3,
-            (
-                {"rows": lambda a: a + 1},
-                {"sum_mass": _one_more_head},
-                {"classes": lambda a: a[:-1]},
-            ),
-        ),
-        (
-            4,
-            (
-                {attention.SUMMARY_BY_CLASS_ARRAY: None},
-                {"sum_mass_answer": None},
-                {"rows_answer": None},
-                {attention.SUMMARY_BY_CLASS_ARRAY: _one_more_head},
-                {"rows_answer": np.asarray(4, np.int64)},
-            ),
-        ),
-    ):
-        for edit in edits:
-            store_edited(s3, j, version=version, **edit)
-            assert not verify(s3, j), edit
-    store_capture(s3, j, version=3)
-    assert verify(s3, j)
-
-
-def test_a_summary_upload_without_a_capture_version_fails_that_job_only(
-    caplog,
+@pytest.mark.parametrize(
+    "meta, edits, good",
+    [
+        ({}, {}, False),  # a size mismatch fails the job ...
+        ({"npz_put": "existing"}, {}, True),  # ... unless the npz is earlier
+        ({"npz_put": "new"}, {}, False),
+        # Every other check still applies to that rank.
+        ({"npz_put": "existing", "n_tokens": 9}, {}, False),
+        ({"npz_put": "existing"}, {"mass": lambda a: a[:, :-1]}, False),
+        ({"npz_put": "existing"}, None, False),  # no npz at all
+    ],
+)
+def test_only_the_size_check_is_skipped_for_an_existing_npz(
+    meta, edits, good
 ) -> None:
-    s3, jobs = FakeAws(), [job("a", 5, 3, "summary"), job("b", 6, 2, "summary")]
-    store_edited(s3, jobs[0], version=3, capture_version=None)
-    store_capture(s3, jobs[1])
-    assert attention.verify_capture_uploads(
-        s3, "b", jobs, 2, sample=2, mode="summary"
-    ) == (["b"], ["a"])
-    assert "KeyError" in caplog.text and "capture_version" in caplog.text
+    s3, j = FakeAws(), job("q0", 5, 3)
+    store_edited(s3, j, edited=[0], **edits or {})
+    set_meta(s3, j, 0, bytes=1, **meta)
+    if edits is None:
+        del s3.objects[attention.rank_keys(j.key, 0)[0]]
+    assert verify(s3, [j]) == ((["q0"], []) if good else ([], ["q0"]))
 
 
 # ----------------------------------------------------------------- engine death
@@ -745,29 +728,3 @@ def test_fill_never_completes_a_version_3_summary_with_version_4_objects(
         assert reason is None
     else:
         assert "capture_version" in reason and "this run writes 4" in reason
-
-
-def test_verification_skips_only_the_size_check_for_an_existing_npz() -> None:
-    s3 = FakeAws()
-    j = job("q0", 5, 3)
-    store_capture(s3, j)
-    npz0, meta0 = attention.rank_keys(j.key, 0)
-    set_meta(s3, j, 0, bytes=json.loads(s3.objects[meta0])["bytes"] + 17)
-    assert not verify(s3, j)  # a size mismatch fails the job ...
-    set_meta(s3, j, 0, npz_put="existing")
-    assert verify(s3, j)  # ... unless the stored npz is an earlier run's
-    # Every other check still applies to that rank.
-    set_meta(s3, j, 0, n_tokens=j.n_tokens + 1)
-    assert not verify(s3, j)
-    set_meta(s3, j, 0, n_tokens=j.n_tokens)
-    good = s3.objects[npz0]
-    s3.objects[npz0] = edit_npz(good, mass=lambda a: a[:, :-1])
-    assert not verify(s3, j)
-    del s3.objects[npz0]
-    assert not verify(s3, j)
-    s3.objects[npz0] = good
-    assert verify(s3, j)
-    set_meta(
-        s3, j, 0, npz_put="new"
-    )  # a different marker value is not the exemption
-    assert not verify(s3, j)
