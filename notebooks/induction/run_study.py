@@ -251,13 +251,16 @@ def _zero_template(base: string.Template) -> string.Template:
 
     Raises:
         ValueError: If `base` lacks ``RANGE_CLAUSE``, since ``replace`` would
-            silently retain the range.
+            silently retain the range, or names the range elsewhere too.
     """
     if RANGE_CLAUSE not in base.template:
         raise ValueError(
             f"RANGE_CLAUSE {RANGE_CLAUSE!r} not found in template."
         )
-    return string.Template(base.template.replace(RANGE_CLAUSE, ""))
+    zero = string.Template(base.template.replace(RANGE_CLAUSE, ""))
+    if "seq_len" in zero.get_identifiers():
+        raise ValueError("the zero template still names $seq_len")
+    return zero
 
 
 # Derived from the roster so omissions cannot reach a billing box.

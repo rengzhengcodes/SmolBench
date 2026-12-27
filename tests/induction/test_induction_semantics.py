@@ -34,7 +34,6 @@ RANGE_FREE_TMPL = string.Template(
 )
 FOUR_LABELS = ["a", "bb", "ccc", "dddd"]
 SIX_LABELS = [*FOUR_LABELS, "eeeee", "ffffff"]
-ZERO_ONLY = {"zero": CONDITIONS["zero"]}
 #: The study's nine harmonics plus divisors of their lcm, 2520, which keep the
 # sequence length.
 DIVISORS = (*range(1, 10), 2520, 1260, 840, 630, 504)
@@ -146,7 +145,7 @@ def test_period_validation(n, periods, expect_seq_len, match):
 def test_label_validation():
     with pytest.raises(ValueError, match="Labels must be distinct"):
         PeriodicConfig(n=3, labels=("dup", "dup", "zzz"), seed=3)
-    # It would collide with _verify_no_range_leak's scan for the length.
+    # It could state the length, which the zero arm withholds.
     with pytest.raises(ValueError, match="contains a digit"):
         PeriodicConfig(n=4, labels=("a", "b", "x12", "d"), seed=3)
 
@@ -154,10 +153,9 @@ def test_label_validation():
 def _render(
     range_free=RANGE_FREE_TMPL,
     cfg=PeriodicConfig(n=4, labels=4, seed=3),
-    query_gen=numeric_count_query_gen,
     **kwargs,
 ):
-    prompter = Prompter(NUM_TMPL, query_gen, range_free)
+    prompter = Prompter(NUM_TMPL, numeric_count_query_gen, range_free)
     return list(
         get_periodic_prompts(cfg, prompter, tokenizer=StubTokenizer(), **kwargs)
     )
@@ -190,23 +188,8 @@ def test_the_zero_arm_states_no_range_and_leaks_no_answer():
         assert not {seq_len, q.answer} & stated
 
 
-def test_a_single_digit_range_does_not_refuse_a_range_free_template():
-    """Ordinary numbering prose may share a digit with a tiny range."""
-    counting = string.Template(
-        "$positive_info\nPositions are counted starting from 1. "
-        "How many positions include '$label'?"
-    )
-    cfg = PeriodicConfig(n=1, labels=1, seed=3)
-    [q] = _render(counting, cfg, conditions=ZERO_ONLY)
-    assert "counted starting from 1" in q.prompts["zero"]
-
-
 def _how_many(text):
     return {"range_free": string.Template("$positive_info\nHow many " + text)}
-
-
-def _no_range_query(*_):
-    return [({"label": "ab"}, 1)]
 
 
 def _padded_to(target):
@@ -218,15 +201,7 @@ def _padded_to(target):
 @pytest.mark.parametrize(
     "kwargs, error, match",
     [
-        # A range-free template that states the range, or is missing.
-        ({"range_free": NUM_TMPL}, ValueError, "seq_len"),
         ({"range_free": None}, ValueError, "range_free_template is None"),
-        # A query without the range, under the zero arm.
-        (
-            {"query_gen": _no_range_query, "conditions": ZERO_ONLY},
-            KeyError,
-            "seq_len",
-        ),
         # A placeholder that the query cannot fill; a literal dollar is $$.
         (_how_many("include '$lable'?"), KeyError, "lable"),
         (

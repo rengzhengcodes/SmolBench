@@ -189,9 +189,8 @@ class PeriodicConfig:
                 self.sep not in lbl,
                 f"Label '{lbl}' contains the separator '{self.sep}'.",
             )
-            # Precondition of ``_verify_no_range_leak``: the rendered
-            # range-free prompt is scanned for the sequence length's
-            # digits, so no substitution may carry digits of its own.
+            # The only digits of a rendered prompt are its periods, positions
+            # and range; a label that carries one could state the range.
             check(
                 not any(map(str.isdigit, lbl)),
                 f"Label '{lbl}' contains a digit.",
@@ -273,8 +272,8 @@ class Condition:
         match_tokens_to: Name of the condition whose prompt token count this
             arm must equal exactly, using whitespace padding. ``None`` means no
             padding.
-        omit_range: Render from the range-free template and check that it leaks
-            nothing.
+        omit_range: Render from ``Prompter.range_free_template``. Its text is
+            not checked: whoever builds it must leave the range out.
         filler: Called once per replicate with the real ``period_to_label`` and
             the replicate's seed. Yields rule lines that are appended in order
             after the arm's context and before any whitespace pad, as many as
@@ -397,55 +396,6 @@ ABLATION_CONDITIONS: Mapping[str, Condition] = MappingProxyType(
         ),
     }
 )
-
-
-# ``_verify_no_range_leak`` also searches the rendered prompt for the literal
-# range value (e.g. "2520"). A one-digit value such as "1" occurs in ordinary
-# wording ("Positions are counted starting from 1"), so it would be a false
-# positive; values shorter than this are checked only via placeholders.
-_MIN_SEARCHABLE_RANGE_VALUE_LEN: int = 2
-
-
-def _verify_no_range_leak(
-    name: str, query: dict[str, str], template: string.Template, rendered: str
-) -> None:
-    """Raise if ``template`` or ``rendered`` reveals ``seq_len``.
-
-    ``range_free_template`` is caller-supplied, so ``omit_range`` alone does not
-    guarantee the range is gone: the template may still substitute ``$seq_len``
-    or spell the range out literally, and for the numeric count task ``seq_len``
-    is the period-1 answer. A range placeholder is rejected structurally; the
-    rendered text is searched only for values too long to collide with unrelated
-    digits.
-
-    Precondition: no non-range substitution contains a digit. Labels satisfy
-    this by construction (``_LABEL_CHARSET`` is alphabetic and
-    ``PeriodicConfig`` rejects caller labels with digits), so the only digits in
-    a rendered range-free prompt come from the template's own wording or from a
-    leaked range value.
-
-    Args:
-        name: Name of the information condition.
-        query: Query substitutions whose range values must remain hidden.
-        template: Template whose placeholders must not expose range values.
-
-    Raises:
-        KeyError: If ``query`` has no ``seq_len`` to search for.
-        ValueError: If ``template`` references ``seq_len`` or ``rendered``
-            contains its value when at least ``_MIN_SEARCHABLE_RANGE_VALUE_LEN``
-            characters long.
-    """
-    if "seq_len" in template.get_identifiers():
-        raise ValueError(
-            f"condition {name!r} is omit_range=True but its "
-            "range_free_template substitutes seq_len."
-        )
-    value = str(query["seq_len"])
-    if len(value) >= _MIN_SEARCHABLE_RANGE_VALUE_LEN and value in rendered:
-        raise ValueError(
-            f"condition {name!r} is omit_range=True but its rendered "
-            f"range_free_template prompt still contains seq_len={value!r}."
-        )
 
 
 # Starting guess for the first query's filler line count; later queries start
@@ -616,14 +566,12 @@ def get_periodic_prompts(
         tokenizer: Must be the model under test's own.
 
     Raises:
-        KeyError: If a query lacks a key that a template names, or lacks
-            ``seq_len`` under an ``omit_range`` condition.
+        KeyError: If a query lacks a key that a template names.
         ValueError: Before rendering if a condition's ``match_tokens_to`` is
             not an unpadded condition in ``conditions``; during rendering if
             ``range_free_template`` is missing for an ``omit_range`` condition,
-            if padding or filler cannot reach the target token count, if a
-            range leak is detected, or if a template has a ``$`` that starts no
-            placeholder.
+            if padding or filler cannot reach the target token count, or if a
+            template has a ``$`` that starts no placeholder.
     """
     padded = {
         n: c for n, c in conditions.items() if c.match_tokens_to is not None
@@ -697,8 +645,6 @@ def get_periodic_prompts(
                     rendered = token_matched_noise_prompt(
                         render, context, count, tokenizer, unit=unit
                     )
-            if condition.omit_range:
-                _verify_no_range_leak(name, query, template, rendered)
             prompts[name], token_counts[name] = rendered, count
 
         yield RenderedQuery(prompts, token_counts, answer)

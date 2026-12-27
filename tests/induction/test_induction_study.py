@@ -134,6 +134,10 @@ def test_the_zero_arm_template_is_the_study_template_without_its_range_clause(
     assert zero.endswith("How many of the positions include '$label'?")
     with pytest.raises(ValueError, match="RANGE_CLAUSE"):
         run_study._zero_template(string.Template("How many include '$label'?"))
+    for rest in ("$seq_len", "${seq_len}"):
+        twice = string.Template(f"of 1 through $seq_len, up to {rest}?")
+        with pytest.raises(ValueError, match="still names"):
+            run_study._zero_template(twice)
 
 
 def test_selected_models(run_study, monkeypatch):
