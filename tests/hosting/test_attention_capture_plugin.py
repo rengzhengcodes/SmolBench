@@ -867,44 +867,26 @@ def test_class_4_labels_leave_every_existing_array_identical(
 
 
 # ---------------------------------------------------------- MLA (DeepSeek-V3.1)
-@pytest.mark.parametrize(
-    "qk_nope, v_head_dim", [(4, 3), (3, 3)]
-)  # (3, 3): a k/v swap keeps the shapes
+# (3, 3): a k/v swap keeps the shapes.
+@pytest.mark.parametrize("qk_nope, v_head_dim", [(4, 3), (3, 3)])
 def test_mla_rows_equal_the_reference_softmax(box, qk_nope, v_head_dim) -> None:
     t, positions = 24, [5, 17, 23]
     layers = [_mla(i, qk_nope=qk_nope, v_head_dim=v_head_dim) for i in range(3)]
     box.arm("mla1", t, positions)
     refs = _run(layers, t, seed=11)
-
     assert box.ok("mla1")["gate_max_rel"] < 3e-2
-    npz, meta = box.npz("mla1"), box.meta("mla1")
+    npz = box.npz("mla1")
+    _assert_rows_match(npz, layers, refs, positions)
     assert list(npz["layers"]) == [0, 1, 2]
-    assert npz["rows"].shape == (3, len(positions), 2, t)
     assert list(npz["kv_shared_from"]) == [-1, -1, -1]
-    assert (
-        list(npz["sliding_window"]) == [0, 0, 0] and not npz["has_sink"].any()
-    )
-    for li, (layer, ref) in enumerate(zip(layers, refs)):
-        got = _tensor(npz["rows"][li])
-        assert torch.allclose(
-            got, ref(positions)[0], atol=2e-3
-        ), layer.layer_name
-        for pi, p in enumerate(positions):
-            if p + 1 < t:
-                assert float(got[pi, :, p + 1 :].abs().max()) == 0.0
+    assert not npz["sliding_window"].any() and not npz["has_sink"].any()
     # Per-head shapes, not the latent cache's traps (1 kv head, head size
     # L + R).
-    assert meta["num_heads_local"] == 2
-    assert meta["num_kv_heads_local"] == meta["num_heads_local"]
-    assert meta["head_size"] == qk_nope + 2
-    assert meta["attention"] == "mla"
-    assert (
-        meta["qk_head_dim"] == qk_nope + 2
-        and meta["v_head_dim"] == 3
-        and meta["kv_lora_rank"] == 5
-    )
+    want = {"num_heads_local": 2, "num_kv_heads_local": 2}
+    want |= {"head_size": qk_nope + 2, "qk_head_dim": qk_nope + 2}
+    want |= {"v_head_dim": 3, "kv_lora_rank": 5}
+    meta = box.meta("mla1", attention="mla", capture_version=2, **want)
     assert isinstance(meta["head_order"], str) and meta["head_order"]
-    assert meta["capture_version"] == 2
 
 
 @pytest.mark.parametrize(
@@ -921,145 +903,91 @@ def test_mla_gate_fails_a_kernel_with_another_scale_or_permuted_value_heads(
     assert box.failed("g", "gate failed")["gate_max_rel"] > 3e-2
 
 
-def test_mla_two_rank_split_concatenates_to_the_full_model(
-    monkeypatch, tmp_path
-) -> None:
+@pytest.mark.parametrize("kind", ["mla", "mha"])
+def test_two_ranks_concatenate_to_the_full_model(monkeypatch, tmp_path, kind):
     """Local head j of rank r is global head 2r + j."""
-    t, positions = 18, [9, 17]
     gen = torch.Generator().manual_seed(21)
-    weight = (torch.randn(4 * (4 + 3), 5, generator=gen) * 5**-0.5).to(
-        torch.bfloat16
-    )
-    q, kv_c, k_pe = _bf16(gen, t, 4, 6), _bf16(gen, t, 5), _bf16(gen, t, 1, 2)
-    full = _mla(0, heads=4, weight=weight)
-    ref, _ = _mla_reference_rows(full, q, kv_c, k_pe, positions)  # [P, 4, T]
-
-    per_rank = []
-    for rank, box in _rank_boxes(monkeypatch, tmp_path):
-        layer = _mla(
-            0, weight=weight[rank * 14 : (rank + 1) * 14]
-        )  # ColumnParallel shard
-        box.arm("tp2", t, positions, tp=2)
-        _call_mla(layer, q[:, 2 * rank : 2 * rank + 2].contiguous(), kv_c, k_pe)
-        assert box.ok("tp2", rank)["rank"] == rank
-        meta = box.meta("tp2", rank)
-        assert (
-            meta["rank"] == rank
-            and meta["tp"] == 2
-            and meta["num_heads_local"] == 2
-        )
-        per_rank.append(box.npz("tp2", rank)["rows"][0])
-    assert torch.allclose(
-        _tensor(np.concatenate(per_rank, axis=1)), ref, atol=2e-3
-    )
-
-
-def test_summary_class_split_of_two_ranks_concatenates_to_the_full_model(
-    monkeypatch, tmp_path
-) -> None:
-    t, d = 26, 8
-    gen = torch.Generator().manual_seed(31)
-    q, k, v = (_bf16(gen, t, 4 * d) for _ in range(3))
     classes = [0] * 6 + [1] * 7 + [2] * 2 + [3] * 11
-    ref = functools.partial(_reference_rows, _attn(0, d=d), q, k)
-    per_rank = []
+    positions, per_rank = [9, 17, 25], []
+    if kind == "mla":
+        # The ColumnParallel weight, one shard per rank.
+        weight = (torch.randn(4 * 7, 5, generator=gen) * 5**-0.5).bfloat16()
+        full = _mla(0, heads=4, weight=weight)
+        q, *latent = (_bf16(gen, 26, *s) for s in ((4, 6), (5,), (1, 2)))
+        ref = functools.partial(_mla_reference_rows, full, q, *latent)
+    else:
+        q, k, _ = qkv = [_bf16(gen, 26, 4 * 8) for _ in range(3)]
+        ref = functools.partial(_reference_rows, _attn(0), q, k)
     for rank, box in _rank_boxes(monkeypatch, tmp_path):
-        layer = _attn(0, 2, 2, d)
-        box.arm_reduced("tp2s", "summary", classes, tp=2)
-        cols = slice(rank * 2 * d, (rank + 1) * 2 * d)
-        layer.forward(
-            q[:, cols].contiguous(),
-            k[:, cols].contiguous(),
-            v[:, cols].contiguous(),
-        )
-        box.ok("tp2s", rank)
-        per_rank.append(box.npz("tp2s", rank)["sum_prompt_entropy_by_class"][0])
-    *_, split = _eager_rows([ref], classes)
+        for seq, mode in enumerate(("rows", "summary"), 1):
+            box.arm_reduced(mode, mode, classes, positions, seq=seq, tp=2)
+            if kind == "mla":
+                layer = _mla(0, weight=weight.chunk(2)[rank])
+                _call_mla(layer, q.chunk(2, dim=1)[rank].contiguous(), *latent)
+            else:
+                halves = [x.chunk(2, dim=1)[rank].contiguous() for x in qkv]
+                _attn(0, 2, 2).forward(*halves)
+            assert box.ok(mode, rank)["rank"] == rank
+            box.meta(mode, rank, rank=rank, tp=2, num_heads_local=2)
+        rows = box.npz("rows", rank)["rows"][0]
+        split = box.npz("summary", rank)["sum_prompt_entropy_by_class"][0]
+        per_rank.append((rows, split))
+    rows, split = zip(*per_rank)
+    got = _tensor(np.concatenate(rows, axis=1))
+    assert torch.allclose(got, ref(positions)[0], atol=2e-3)
+    *_, want = _eager_rows([ref], classes)
     np.testing.assert_allclose(
-        np.concatenate(per_rank, axis=0),
-        split[0].sum(0),
-        rtol=1e-4,
-        atol=1e-4,
+        np.concatenate(split), want[0].sum(0), rtol=1e-4, atol=1e-4
     )
 
 
-def _meta(layer):
-    return StubMLAAttention.metadata[layer.layer_name]
-
-
-#: case -> (mutation of the first MLA layer, substrings of the job's error).
+#: case -> (attribute of the first MLA layer, bad value, failed guard and
+#: detail). ``meta`` is the layer's forward metadata.
 _GUARD_CASES = {
-    "decode-tokens": (
-        lambda a: setattr(_meta(a), "num_decode_tokens", 3),
-        "MLA guard prefill-only",
-    ),
-    "no-prefill": (
-        lambda a: setattr(_meta(a), "prefill", None),
-        "MLA guard prefill-only",
-    ),
-    "no-metadata": (
-        lambda a: StubMLAAttention.metadata.pop(a.layer_name),
-        "MLA guard prefill-only",
-    ),
+    "decode-tokens": ("meta.num_decode_tokens", 3, "prefill-only"),
+    "no-prefill": ("meta.prefill", None, "prefill-only"),
+    "no-metadata": (None, None, "prefill-only"),
     "chunked-context": (
-        lambda a: setattr(_meta(a).prefill, "chunked_context", object()),
-        "MLA guard chunked-context",
+        "meta.prefill.chunked_context",
+        object(),
+        "chunked-context",
     ),
-    "fp8-kv-cache": (
-        lambda a: setattr(a, "kv_cache_dtype", "fp8"),
-        "MLA guard fp8-prefill",
-    ),
+    "fp8-kv-cache": ("kv_cache_dtype", "fp8", "fp8-prefill"),
     "fp8-query": (
-        lambda a: setattr(_meta(a).prefill, "q_data_type", torch.float8_e4m3fn),
-        "MLA guard fp8-prefill",
+        "meta.prefill.q_data_type",
+        torch.float8_e4m3fn,
+        "fp8-prefill",
     ),
-    "dcp-q-replicate": (
-        lambda a: setattr(a, "dcp_q_replicate", True),
-        "MLA guard dcp",
-    ),
-    "dcp-world-size": (
-        lambda a: setattr(a.impl, "dcp_world_size", 2),
-        "MLA guard dcp",
-    ),
-    "pcp": (lambda a: setattr(a, "use_pcp", True), "MLA guard pcp"),
-    "sparse": (lambda a: setattr(a, "use_sparse", True), "MLA guard sparse"),
-    "sliding-window": (
-        lambda a: setattr(a, "sliding_window", 3),
-        "MLA guard sliding-window",
-    ),
-    "output-dtype": (
-        lambda a: setattr(a, "out_dtype", torch.float16),
-        "MLA guard output-dtype",
-    ),
-    "scale-disagrees": (
-        lambda a: setattr(a.impl, "scale", 0.5),
-        "MLA guard scale",
-    ),
+    "dcp-q-replicate": ("dcp_q_replicate", True, "dcp"),
+    "dcp-world-size": ("impl.dcp_world_size", 2, "dcp"),
+    "pcp": ("use_pcp", True, "pcp"),
+    "sparse": ("use_sparse", True, "sparse"),
+    "sliding-window": ("sliding_window", 3, "sliding-window"),
+    "output-dtype": ("out_dtype", torch.float16, "output-dtype"),
+    "scale-disagrees": ("impl.scale", 0.5, "scale"),
 } | {
-    f"scale-{value!r}": (
-        lambda a, value=value: setattr(a.impl, "scale", value),
-        "MLA guard scale failed",
-        detail,
-    )
+    f"scale-{value!r}": ("impl.scale", value, "scale failed", detail)
     for detail, values in (
-        (
-            "not a finite positive number",
-            (float("nan"), float("inf"), 0.0, -0.37),
-        ),
+        ("not a finite positive number", (math.nan, math.inf, 0.0, -0.37)),
         ("is not a number", ("abc", None, [0.37])),
     )
     for value in values
 }
 
 
-@pytest.mark.parametrize("case", sorted(_GUARD_CASES))
+@pytest.mark.parametrize("case", _GUARD_CASES)
 def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
-    mutate, *reasons = _GUARD_CASES[case]
+    path, value, guard, *detail = _GUARD_CASES[case]
     layers = [_mla(0), _mla(1)]
-    mutate(layers[0])
+    if path is None:
+        del StubMLAAttention.metadata[layers[0].layer_name]
+    else:
+        *parents, name = path.split(".")
+        setattr(functools.reduce(getattr, parents, layers[0]), name, value)
     box.arm("g", 16, [15])
-    assert _run(layers, 16, seed=6)  # the forward pass itself completed
-    box.failed("g", *reasons)
+    # The forward pass itself completed.
+    assert _run(layers, 16, seed=6)
+    box.failed("g", f"MLA guard {guard}", *detail)
 
 
 def test_mla_keys_keep_their_dtype_when_k_pe_has_another(box) -> None:
@@ -1083,24 +1011,21 @@ _SHAPE_CASES = {
 }
 
 
-@pytest.mark.parametrize("case", sorted(_SHAPE_CASES))
+@pytest.mark.parametrize("case", _SHAPE_CASES)
 def test_every_mla_shape_guard_fails_the_job_loudly(box, case) -> None:
     sizes, detail = _SHAPE_CASES[case]
-    layer = _mla(0)
-    layer.forced_output_numel = sizes.get("numel", 16 * 2 * 3)
-    gen = torch.Generator().manual_seed(3)
     shapes = {"q": (16, 2, 6), "kv_c": (16, 5), "k_pe": (16, 1, 2)}
-    q, kv_c, k_pe = (
-        _bf16(gen, *sizes.get(name, shape)) for name, shape in shapes.items()
-    )
+    shapes |= {"numel": 16 * 2 * 3} | sizes
+    layer = _mla(0)
+    layer.forced_output_numel = shapes.pop("numel")
+    gen = torch.Generator().manual_seed(3)
     box.arm("sh", 16, [15])
-    _call_mla(layer, q, kv_c, k_pe)
-    if (
-        detail is None
-    ):  # every guard passes; only the gate fails, on the stub's zero output
-        assert "MLA guard" not in box.failed("sh", "gate failed")["error"]
-    else:
+    _call_mla(layer, *(_bf16(gen, *shape) for shape in shapes.values()))
+    if detail:
         box.failed("sh", "MLA guard shape failed", detail)
+    else:
+        # Every guard passes; only the gate fails, on the stub's zero output.
+        assert "MLA guard" not in box.failed("sh", "gate failed")["error"]
 
 
 def test_a_model_mixing_both_layer_classes_finalizes_once_after_all_of_them(
@@ -1113,9 +1038,7 @@ def test_a_model_mixing_both_layer_classes_finalizes_once_after_all_of_them(
     assert not box.uploads  # two of three layers seen
     _run([plain2], 16, seed=3)
     box.ok("mix")
-    meta = box.meta("mix")
-    assert meta["layers"] == [0, 1, 2]
-    assert meta["attention"] == "mixed"
+    box.meta("mix", layers=[0, 1, 2], attention="mixed")
 
 
 # ------------------------------------------------------------------- register()
