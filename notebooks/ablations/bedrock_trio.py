@@ -108,8 +108,9 @@ RESULTS_S3 = "s3://smolbench-rebuttals-414266451290/bedrock-trio"
 #: (``DEFAULT_REGION``).
 RESULTS_S3_REGION = "us-west-2"
 # Sub-prefix (and local mirror folder) of smoke runs. ``smoke/`` holds the first
-# smoke, whose non-ASCII text was stored mis-decoded; the bucket is append-only,
-# so that run stays there and is not read (see the README).
+# smoke of 2026-11-13, whose non-ASCII text was stored mis-decoded (UTF-8 read
+# as ISO-8859-1); the bucket is append-only, so that run stays there and is not
+# read (see the README).
 SMOKE_PREFIX = "smoke-2"
 #: Opening of the listing in a released ``extens`` prompt (positions are listed
 #: from 1).
@@ -370,8 +371,8 @@ def check_bucket(s3_uri: str) -> None:
     """Fail before any billed request if the results bucket cannot be listed.
 
     Raises:
-        RuntimeError: If one listing under the URI's prefix fails (no
-            credentials, no access, wrong region, or no network).
+        RuntimeError: If one listing (``MaxKeys=1``) under the URI's prefix
+            fails (no credentials, no access, wrong region, or no network).
         ValueError: If ``s3_uri`` is malformed.
     """
     bucket, base = parse_s3_uri(s3_uri)
@@ -496,8 +497,9 @@ def load_run_study() -> ModuleType:
 def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
     """Return one replicate's quiz for every arm in ``INDUCTION_ARMS``.
 
-    ``run_study.CONDITIONS`` is read at call time. The tokenizer of ``model``
-    pads ``noise_intens`` and ``related_intens``.
+    The arms are ``run_study.CONDITIONS``, read at call time, and the ablation
+    arm of ``periodic.ABLATION_CONDITIONS``. The tokenizer of ``model`` pads
+    ``noise_intens`` and ``related_intens``.
     """
     # Late: importing this module must not import ``periodic`` (see
     # ``INDUCTION_ARMS``).
@@ -530,6 +532,10 @@ def induction_harness(
             ``<prefix>/induction/<model>/seed=<seed>/<arm>--<stamp>.yaml`` and
             nothing is written locally; ``pull_induction`` mirrors them
             afterwards.
+
+    Returns:
+        The harness, on an ``S3ResultsStore`` with ``s3_uri`` and on a
+        ``ReproLayoutStore`` without.
     """
     # Late: loads ``serving.provider`` and ``hosting.fleet``, which importing
     # this module must not load.
@@ -785,12 +791,14 @@ def check_related_prompts(
       than a real one and neither equals, contains nor is contained in one;
     - no ``(period, label)`` pair repeats;
     - label lengths do not decrease, and a longer label appears only after every
-      permitted pair of each shorter length is used.
+      permitted pair of each shorter length is used (counted over the
+      ``26**length`` labels, and only when a longer label appears).
 
     Then, across the questions, every block of added lines is a prefix of the
     longest one (the stream is shared). Then, per question, the token count is
     that of ``extens`` and the pad is at most ``_MAX_PAD_LINES`` lines' worth of
-    tokens.
+    tokens, because the generator drops back at most 3 lines when the pad cannot
+    hit the target.
 
     Args:
         intens: Questions with a ``.prompt``, in question order.
@@ -982,8 +990,9 @@ def render_horn_rung(
     Writes ``<rung>/s<seed:04d>/<arm>/prompt.md`` for every requested arm and
     for the four paper arms (which the digest check always reads). Existing arms
     are kept; missing arms are rendered into the existing seed folder. The
-    theory is rebuilt from the protocol's parameters, so the paper arms stay
-    byte-identical to the ICLR rung.
+    theory is rebuilt from the protocol's parameters (``cli.write_seed``), so
+    the paper arms stay byte-identical to the ICLR rung. ``m`` is the chain
+    length.
 
     Returns:
         The rung folder, ``<rungs_dir>/m<m>``.
@@ -1107,9 +1116,10 @@ def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
     """Upload one model's local rows missing from the bucket as one new part.
 
     Writes ``<prefix>/deduction/horn/<key>/rows--<stamp>.jsonl``, advancing the
-    stamp (now) one second at a time on collision so nothing is overwritten.
-    Downloads every existing part to deduplicate. Drops an unterminated trailing
-    line (a crash mid-write) because the bucket is append-only.
+    stamp (``format_run_ts(utcnow())``) one second at a time on collision so
+    nothing is overwritten. Downloads every existing part to deduplicate. Drops
+    an unterminated trailing line (a crash mid-write) because the bucket is
+    append-only.
 
     Returns:
         The key written, or ``None`` (with no upload) when no new whole lines
@@ -1150,7 +1160,7 @@ def count_horn_duplicates(key: str, s3_uri: str, rows: Sequence[dict]) -> int:
         key: Roster key of the model.
         s3_uri: ``s3://bucket[/prefix]`` of the results store.
         rows: Already-pushed rows as ``run_horn`` returns them, with the
-            ``provider`` field.
+            ``provider`` field. Rows absent from the bucket are not counted.
     """
     by_cell: dict[tuple, list[str]] = collections.defaultdict(list)
     for line in _remote_horn_lines(*_open_horn_prefix(s3_uri, key)):
@@ -1178,8 +1188,9 @@ class _Ramp:
 
     ``acquire`` is called by a pool thread that is about to start a cell. It
     waits until fewer than ``limit()`` cells are in flight, or until the stop
-    flag is set or the deadline has passed. The first ``interval_s`` seconds run
-    at most ``start`` cells.
+    flag is set or the deadline has passed. ``limit()`` is ``start * 2 ** n``
+    (at most ``ceiling``) after ``n`` whole intervals since construction, so the
+    first ``interval_s`` seconds run at most ``start`` cells.
 
     Design: a condition variable, not polling. A waiter sleeps until a cell
     finishes (``release``), the next doubling, the deadline or ``wake`` (the
@@ -1589,7 +1600,8 @@ def horn_reference(
 
     Cells in ``path`` ran via the Converse API in us-east-2 with
     ``HORN_MAX_TOKENS``, cut to fit ``HORN_CONTEXT_LENGTH``. Models absent from
-    ``path`` (Gemma 4 ran on vLLM) are omitted.
+    ``path`` (Gemma 4 ran on vLLM) are omitted. The CSV needs the columns
+    ``model``, ``m``, ``arm``, ``verdict`` and ``completion_tokens``.
 
     Returns:
         Mapping of ``(model, arm)`` to ``cells``, ``m``, ``pass`` (percent),

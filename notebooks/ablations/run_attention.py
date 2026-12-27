@@ -95,8 +95,10 @@ _LIST_LIMIT: int = 10
 def default_locations(smoke: bool) -> tuple[Path, str]:
     """Return the default (results root, S3 destination), as the notebook does.
 
-    ``smoke`` selects the smoke folder and prefix, so a smoke run stays out of
-    the append-only protocol prefix.
+    They are ``bt.RESULTS_DIR[/<smoke prefix>] / "induction"`` and
+    ``<bt.RESULTS_S3>[/<smoke prefix>]/attention-v2``. ``smoke`` selects the
+    smoke folder and prefix, so a smoke run stays out of the append-only
+    protocol prefix.
     """
     s3_root, results_dir = ar.bt.results_location(smoke)
     return results_dir / "induction", f"{s3_root}/{ar.CAPTURE_FOLDER}"

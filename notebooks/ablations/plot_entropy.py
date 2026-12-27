@@ -67,7 +67,9 @@ class PlotRun(RunModel):
 def recompute(models: tuple[tuple[str, str, str], ...] = MODELS) -> None:
     """Bootstrap intervals from the capture mirror into one JSON file per model.
 
-    Requires the cached model configuration.
+    Reads ``results/attention-v2`` and writes
+    ``results/attention_ci--<model>.json``. Requires the cached model
+    configuration.
     """
     # Late on purpose: plotting from the stored intervals must not load the
     # replay driver, which brings in the Bedrock and GPU-serving modules.

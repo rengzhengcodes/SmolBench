@@ -203,7 +203,9 @@ def _prepare(
 ) -> tuple[bt.BedrockModel, dict]:
     """Authenticate and probe reasoning arguments (notebook cells 3 and 5).
 
-    Checks the bucket when ``s3_uri`` is set and runs one small billed probe.
+    Checks the bucket when ``s3_uri`` is set, drops an inherited
+    ``AWS_BEARER_TOKEN_BEDROCK`` before it mints a token for this process, and
+    runs one small billed probe.
 
     Returns:
         ``(model, reasoning_args)``.

@@ -61,8 +61,8 @@ class ProbeRun(RunModel):
 def run_probe(a: ProbeRun) -> list[dict]:
     """Run outstanding probe cells and return every row of the label's file.
 
-    Replaces ``AWS_BEARER_TOKEN_BEDROCK`` by a fresh token for the probe's
-    region.
+    The file is ``results/cap_probe/<label>.jsonl``. Replaces
+    ``AWS_BEARER_TOKEN_BEDROCK`` by a fresh token for the probe's region.
     """
     # The digest check needs the four paper arms, so they are rendered with the
     # probe's arm.
