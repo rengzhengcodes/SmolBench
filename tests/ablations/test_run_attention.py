@@ -280,9 +280,8 @@ def test_a_bad_value_is_an_error_naming_the_key(
         SystemExit, match=rf"config\.yaml:\n  runs\.one\b.*\b{key}\b"
     ) as caught:
         main("--approved", **others, **{key: value})
-    assert isinstance(
-        caught.value.code, str
-    ), "a message, so the process exits with 1"
+    # A message, so the process exits with 1.
+    assert isinstance(caught.value.code, str)
 
 
 def test_the_committed_file_holds_the_documented_replays(cli) -> None:
@@ -333,15 +332,11 @@ def test_without_approved_the_plan_is_printed_and_nothing_is_built(
     labels = {"label_added_lines": True, "label_answer_tokens": True}
     main(**keys, **labels, seeds="0-1")
     out = capsys.readouterr().out
-    assert (
-        f"{GEMMA}: 2 runs, 3 marks -> 3 jobs" in out
-        and "plan only" in out
-        and "selected jobs" not in out
-    )
-    assert (
-        "label_added_lines: the extens listing is class 1" in out
-        and "class-4 tokens" in out
-    )
+    assert f"{GEMMA}: 2 runs, 3 marks -> 3 jobs" in out
+    assert "plan only" in out
+    assert "selected jobs" not in out
+    assert "label_added_lines: the extens listing is class 1" in out
+    assert "class-4 tokens" in out
     settings = out[
         out.index("serve settings") :
     ]  # the defaults --approved would launch with
@@ -556,10 +551,8 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
     keys = AUDIT | {"results_root": root}
     # Nothing captured is no failure.
     main(*switches, **keys, report_dir=tmp_path / "empty")
-    assert (
-        "3 planned job(s) have no capture" in capsys.readouterr().out
-        and not s3.puts
-    )
+    assert "3 planned job(s) have no capture" in capsys.readouterr().out
+    assert not s3.puts
     assert _report(tmp_path, "audit", "empty")["not_captured"] == 3
 
     # Three captures under the default destination with no manifest: the audit
@@ -582,14 +575,11 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
     assert args == (GEMMA, root, s3_uri)
     assert (kw["arrays"], kw["workers"], kw["seeds"]) == ("all", 8, None)
     (path,) = _saved(tmp_path, "audit")
-    assert path.name.startswith(f"attention_audit--{GEMMA}--") and not _saved(
-        tmp_path
-    )
+    assert path.name.startswith(f"attention_audit--{GEMMA}--")
+    assert not _saved(tmp_path)
     saved = json.loads(path.read_text())
-    assert (
-        list(saved["audit_failures"]) == [jobs[1].job_id]
-        and saved["instance_type"] is None
-    )
+    assert list(saved["audit_failures"]) == [jobs[1].job_id]
+    assert saved["instance_type"] is None
 
 
 def test_audit_only_passes_its_options_through_for_both_studies(
@@ -637,9 +627,8 @@ def test_audit_only_passes_its_options_through_for_both_studies(
         ar, "audit_existing", raiser(RuntimeError("S3 unreachable"))
     )
     main(code=1, **keys)
-    assert "S3 unreachable" in capsys.readouterr().err and not _saved(
-        tmp_path, "audit"
-    )
+    assert "S3 unreachable" in capsys.readouterr().err
+    assert not _saved(tmp_path, "audit")
 
 
 def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
@@ -658,20 +647,16 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
     given = seen.call_args.kwargs
     assert {name: given[name] for name in want} == want
     out = capsys.readouterr().out
-    assert (
-        "arm lem: 1 jobs" in out
-        and "arm pad: 1 jobs" in out
-        and "capture mode: mass" in out
-    )
+    assert "arm lem: 1 jobs" in out
+    assert "arm pad: 1 jobs" in out
+    assert "capture mode: mass" in out
     assert "class-1 tokens" not in out
     main(**keys, label_added_lines=True, label_answer_tokens=True)
     given = seen.call_args.kwargs
     assert given["label_added_lines"] is given["label_answer_tokens"] is True
     out = capsys.readouterr().out
-    assert (
-        "label_added_lines: the added lines of every padded arm" in out
-        and "class-1 tokens 0 total" in out
-    )
+    assert "label_added_lines: the added lines of every padded arm" in out
+    assert "class-1 tokens 0 total" in out
     picked = [HORN_IDS[7], HORN_IDS[0]]
     main(
         **keys,
@@ -684,10 +669,8 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
     )
     out = capsys.readouterr().out
     given = seen.call_args.kwargs
-    assert (
-        sorted(given["job_ids"]) == sorted(picked)
-        and given["horn_rows"].parent.name == "horn"
-    )
+    assert sorted(given["job_ids"]) == sorted(picked)
+    assert given["horn_rows"].parent.name == "horn"
     for job_id in HORN_IDS:
         assert (job_id in out) == (job_id in picked), job_id
     assert "selected jobs (2)" in out and "plan only" in out

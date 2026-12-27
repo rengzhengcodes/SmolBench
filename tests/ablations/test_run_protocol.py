@@ -165,9 +165,8 @@ def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
     run(**SMOKE_HORN, arms=["lem"], seeds="100", reps=2)
     rows = tmp_path / f"results/{bt.SMOKE_PREFIX}/horn/{NEMO.key}.jsonl"
     assert len(_lines(rows)) == 2
-    assert not (
-        tmp_path / "results" / "horn"
-    ).exists(), "a smoke run stays out of the protocol folder"
+    # A smoke run stays out of the protocol folder.
+    assert not (tmp_path / "results" / "horn").exists()
     assert calls == {
         "mint": ["us-east-1"],
         "probe": 1,
@@ -177,20 +176,14 @@ def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
     assert len(posts) == 2 and {
         r["headers"]["Authorization"] for r in posts
     } == {"Bearer for us-east-1"}, "not the stale token"
-    assert (
-        posts[0]["body"]["reasoning_effort"] == "high"
-        and posts[0]["body"]["model"] == NEMO.bedrock_id
-    )
+    assert posts[0]["body"]["reasoning_effort"] == "high"
+    assert posts[0]["body"]["model"] == NEMO.bedrock_id
     printed = capsys.readouterr().out
-    assert (
-        "2 rows written by this call" in printed
-        and "lem" in printed
-        and "verdict:success" in printed
-    )
-    assert (
-        f"{NEMO.key} horn: seeds 100 x 2 reps, arms lem" in printed
-        and "deadline none" in printed
-    )
+    assert "2 rows written by this call" in printed
+    assert "lem" in printed
+    assert "verdict:success" in printed
+    assert f"{NEMO.key} horn: seeds 100 x 2 reps, arms lem" in printed
+    assert "deadline none" in printed
 
 
 def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
@@ -226,10 +219,8 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     assert run_horn.call_args == call(
         *args, **want, s3_uri=smoke_uri, out=smoke_out
     )
-    assert (
-        calls["bucket"] == [smoke_uri]
-        and "ramp none" in capsys.readouterr().out
-    )
+    assert calls["bucket"] == [smoke_uri]
+    assert "ramp none" in capsys.readouterr().out
     # Without smoke: the protocol prefix and folder. A label, a filter and a
     # ramp reach the run too.
     more = {"rep_indices": [0, 2], "ramp_start": 2, "ramp_minutes": 0.5}
@@ -377,12 +368,10 @@ def test_bad_values_are_errors_before_any_billed_call(run, calls, mantle, bad):
         run(**SMOKE_HORN | {"concurrency": 8} | horn_only | bad)
     # A message as the code exits with 1, not 2, which here means "stopped after
     # failures: run again".
-    assert (
-        isinstance(err.value.code, str)
-        and not calls["mint"]
-        and calls["probe"] == 0
-        and not _posts(mantle)
-    )
+    assert isinstance(err.value.code, str)
+    assert not calls["mint"]
+    assert calls["probe"] == 0
+    assert not _posts(mantle)
 
 
 def test_labelled_run_writes_own_file_summary_says_how_to_refresh_main_one(
@@ -404,21 +393,16 @@ def test_labelled_run_writes_own_file_summary_says_how_to_refresh_main_one(
     smoke_dir = tmp_path / "results" / bt.SMOKE_PREFIX
     folder = smoke_dir / "horn"
     written = sorted(f.name for f in folder.iterdir())
-    assert written == [
-        f"{NEMO.key}--east-2.jsonl"
-    ], "the main file is not written"
+    # The main file is not written.
+    assert written == [f"{NEMO.key}--east-2.jsonl"]
     assert len(_posts(mantle)) == 1
     printed = capsys.readouterr().out
-    assert (
-        "1 rows written by this call" in printed
-        and "is a working copy" in printed
-    )
+    assert "1 rows written by this call" in printed
+    assert "is a working copy" in printed
     assert ", ramp 2 doubling every 0.5 min to " in printed
-    assert (
-        f"{NEMO.key}.jsonl" in printed
-        and "pull_horn_rows" in printed
-        and bt.RESULTS_S3 in printed
-    )
+    assert f"{NEMO.key}.jsonl" in printed
+    assert "pull_horn_rows" in printed
+    assert bt.RESULTS_S3 in printed
     assert "lem: " in printed, "the counts come from the labelled file"
     # The printed command does what it says: it fills the main file with every
     # row of the bucket.

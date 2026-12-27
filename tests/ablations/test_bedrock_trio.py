@@ -98,10 +98,8 @@ def test_a_probe_is_routed_per_model_and_leaves_no_environment_behind(
     result = bt.probe(model, "us-east-1", HIGH, seed=5)
     assert result["ok"] and result["reasoned"], result
     request = mantle.requests[-1]
-    assert (
-        request["path"] == path
-        and request["headers"]["Authorization"] == "Bearer tok"
-    )
+    assert request["path"] == path
+    assert request["headers"]["Authorization"] == "Bearer tok"
     sent = {
         "model": model.bedrock_id,
         "seed": 5,
@@ -163,10 +161,8 @@ def test_resolve_ids_warns_about_an_id_missing_from_the_listing(caplog):
         bt.resolve_ids(listing[1:])["gemma-4-31b"].bedrock_id
         == "google.gemma-4-31b"
     )
-    assert (
-        "google.gemma-4-31b" in caplog.text
-        and "deepseek.v3.1" not in caplog.text
-    )
+    assert "google.gemma-4-31b" in caplog.text
+    assert "deepseek.v3.1" not in caplog.text
 
 
 def test_arm_names():
@@ -263,14 +259,11 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     assert "noise_intens-extens" in text and "related_intens" not in text
 
     harness = _harness(local, s3_uri=URI)
-    assert (
-        isinstance(harness.store, S3ResultsStore)
-        and harness.store.describe() == URI + "/induction"
-    )
+    assert isinstance(harness.store, S3ResultsStore)
+    assert harness.store.describe() == URI + "/induction"
     _induce(harness)
-    assert (
-        len(mantle.requests) == 36
-    ), "only the ablation arm's 9 questions are sent"
+    # Only the ablation arm's 9 questions are sent.
+    assert len(mantle.requests) == 36
     sent = [r["body"]["messages"][-1]["content"] for r in mantle.requests[27:]]
     assert all(re.search(r"write [a-z]+\.\n\s*\nQuestion:", p) for p in sent)
     key = (
@@ -281,9 +274,8 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     assert (
         len(new) == 1 and re.fullmatch(key, new[0])[1] == "related_intens"
     ), new
-    assert all(
-        fake_s3.objects[k] == v for k, v in before.items()
-    ), "paper-arm objects untouched"
+    # Paper-arm objects untouched.
+    assert all(fake_s3.objects[k] == v for k, v in before.items())
     matches = [re.fullmatch(key, k) for k in fake_s3.objects]
     assert sorted(m[1] for m in matches if m) == sorted(bt.INDUCTION_ARMS)
     assert (
@@ -293,9 +285,8 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
         (c["service"], c["region"]) for c in fake_s3.sent("fresh_client")
     } == {("s3", "us-west-2")}
     _induce(harness)
-    assert (
-        len(mantle.requests) == 36
-    ), "a finished replicate must not be re-billed"
+    # A finished replicate must not be re-billed.
+    assert len(mantle.requests) == 36
     assert len(fake_s3.objects) == 4
 
     # A tree with the ablation arm.
@@ -344,23 +335,18 @@ def test_push_and_pull_horn_rows_are_append_only_and_exact(
     out.write_text('{"n": 1}\n{"n": 2}\n{"n": 2}\n')
     first = bt.push_horn_rows(key, URI, out=out)
     assert first == f"{NEMO_HORN}rows--20260810T193000.000000Z.jsonl"
-    assert (
-        fake_s3.objects[first] == b'{"n": 1}\n{"n": 2}\n'
-    ), "each missing line once"
-    assert (
-        bt.push_horn_rows(key, URI, out=out) is None
-        and len(fake_s3.objects) == 1
-    )
+    # Each missing line once.
+    assert fake_s3.objects[first] == b'{"n": 1}\n{"n": 2}\n'
+    assert bt.push_horn_rows(key, URI, out=out) is None
+    assert len(fake_s3.objects) == 1
     # Same instant, new line: the next free stamp, one second later; the first
     # part stays.
     with out.open("a") as fh:
         fh.write('{"n": 3}\n')
     second = bt.push_horn_rows(key, URI, out=out)
     assert second == f"{NEMO_HORN}rows--20260810T193001.000000Z.jsonl"
-    assert (
-        fake_s3.objects[second] == b'{"n": 3}\n'
-        and fake_s3.objects[first] == b'{"n": 1}\n{"n": 2}\n'
-    )
+    assert fake_s3.objects[second] == b'{"n": 3}\n'
+    assert fake_s3.objects[first] == b'{"n": 1}\n{"n": 2}\n'
 
     # Pull appends only what the file lacks, parts in key order, behind a torn
     # last line.
@@ -405,9 +391,8 @@ def test_a_torn_last_line_is_neither_pushed_nor_counted(fake_s3, out):
             'ey": "k", "arm": "pad", "verdict": "wrong", "reasoning": ""}\n'
         )
     second = fake_s3.objects[bt.push_horn_rows(NEMO.key, URI, out=out)]
-    assert (
-        json.loads(second)["arm"] == "pad"
-    ), "the completed line goes up whole"
+    # The completed line goes up whole.
+    assert json.loads(second)["arm"] == "pad"
     out.write_text(out.read_text() + '{"torn')
     assert sum(c["rows"] for c in bt.horn_breakdown([out]).values()) == 2
 
@@ -531,11 +516,9 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
     mantle, tmp_path, monkeypatch
 ):
     paper_arms = bt.HORN_PAPER_ARMS
-    assert (
-        bt.HORN_ARMS == tuple(ALL_ARMS)
-        and bt.HORN_ARMS[:4] == paper_arms
-        and len(bt.HORN_ARMS) == 8
-    )
+    assert bt.HORN_ARMS == tuple(ALL_ARMS)
+    assert bt.HORN_ARMS[:4] == paper_arms
+    assert len(bt.HORN_ARMS) == 8
     rungs = tmp_path / "rungs"
     # A rung rendered with the paper arms only (an earlier version of this
     # module) gains the rest.
@@ -569,12 +552,10 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
     assert _proof_response(mantle, tmp_path, reasoning="plan") == rung
     monkeypatch.setenv("HORN_STREAM_COMPLETIONS", "before")
     rows = _horn_run(rung, tmp_path / "rows.jsonl")
-    assert sorted(r["arm"] for r in rows) == sorted(ALL_ARMS) and {
-        r["verdict"] for r in rows
-    } == {"success"}
-    assert (
-        os.environ["HORN_STREAM_COMPLETIONS"] == "before"
-    ), "the run restores the caller's setting"
+    assert sorted(r["arm"] for r in rows) == sorted(ALL_ARMS)
+    assert {r["verdict"] for r in rows} == {"success"}
+    # The run restores the caller's setting.
+    assert os.environ["HORN_STREAM_COMPLETIONS"] == "before"
     only = _horn_run(rung, tmp_path / "paper.jsonl", arms=paper_arms)
     assert sorted(r["arm"] for r in only) == sorted(paper_arms)
 
@@ -619,9 +600,8 @@ def test_horn_cells_send_the_iclr_sampling_and_their_rows_load_and_resume(
         == (131072, 131072)
     )
     sent = {r["max_tokens_sent"] for r in rows}
-    assert body["max_tokens"] in sent and all(
-        100_000 < s < bt.HORN_MAX_TOKENS for s in sent
-    )
+    assert body["max_tokens"] in sent
+    assert all(100_000 < s < bt.HORN_MAX_TOKENS for s in sent)
     assert (
         {r["scoring"] for r in rows} == {iclr["scoring"]} == {bt.HORN_SCORING}
     )
@@ -635,11 +615,9 @@ def test_horn_cells_send_the_iclr_sampling_and_their_rows_load_and_resume(
         _horn_run(rung, out) == [] and len(mantle.requests) == before
     ), "every row counts as done"
     cells, dropped = stats.load_rows([out])
-    assert (
-        not dropped
-        and set(cells) == {(NEMO.key, "m2")}
-        and len(cells[(NEMO.key, "m2")]) == 8
-    )
+    assert not dropped
+    assert set(cells) == {(NEMO.key, "m2")}
+    assert len(cells[(NEMO.key, "m2")]) == 8
     assert bt.horn_breakdown([out])[(NEMO.key, "lem")]["unreasoned"] == 0
 
 
@@ -662,23 +640,18 @@ def test_horn_s3_uploads_parts_and_a_fresh_machine_resumes_with_no_requests(
         )
         for p in parts
     )
-    assert (
-        _bucket_lines(fake_s3) == sorted(_lines(first))
-        and len(set(_lines(first))) == 8
-    )
+    assert _bucket_lines(fake_s3) == sorted(_lines(first))
+    assert len(set(_lines(first))) == 8
     assert {
         (c["service"], c["region"]) for c in fake_s3.sent("fresh_client")
     } == {("s3", "us-west-2")}
 
     stored, second = dict(fake_s3.objects), tmp_path / "b" / "rows.jsonl"
     assert _horn_run(rung, second, s3_uri=URI) == []
-    assert (
-        len(mantle.requests) == 8
-    ), "rows collected elsewhere must not be re-billed"
-    assert (
-        sorted(_lines(second)) == sorted(_lines(first))
-        and fake_s3.objects == stored
-    )
+    # Rows collected elsewhere must not be re-billed.
+    assert len(mantle.requests) == 8
+    assert sorted(_lines(second)) == sorted(_lines(first))
+    assert fake_s3.objects == stored
 
 
 def test_push_file_refuses_an_existing_key_and_check_bucket_reports_failures(
@@ -687,10 +660,8 @@ def test_push_file_refuses_an_existing_key_and_check_bucket_reports_failures(
     probe = tmp_path / "probes.json"
     probe.write_text("{}\n")
     key = bt.push_file(probe, URI, "probes/probes--1.json")
-    assert (
-        key == f"{PREFIX}/probes/probes--1.json"
-        and fake_s3.objects[key] == b"{}\n"
-    )
+    assert key == f"{PREFIX}/probes/probes--1.json"
+    assert fake_s3.objects[key] == b"{}\n"
     probe.write_text("changed")
     with pytest.raises(FileExistsError, match="append-only"):
         bt.push_file(probe, URI, "probes/probes--1.json")
@@ -789,19 +760,15 @@ def test_check_induction_prompts_names_the_arm_and_index_of_a_mismatch(prompts):
                 _edited(mine, arm, i, edit), released, tok
             )
     # The unedited prompts pass, although the two definitions of extens differ.
-    assert (
-        mine["extens"][0].prompt != released["extens"][0]
-        and mine["intens"][0].prompt == released["intens"][0]
-    )
+    assert mine["extens"][0].prompt != released["extens"][0]
+    assert mine["intens"][0].prompt == released["intens"][0]
     report = bt.check_induction_prompts(mine, released, tok)
     assert report == bt.check_related_prompts(
         mine["intens"], mine["extens"], mine["related_intens"], tok
     )
-    assert (
-        [r["added_lines"] for r in report] == counts
-        and min(counts) > 100
-        and len(report) == 9
-    )
+    assert [r["added_lines"] for r in report] == counts
+    assert min(counts) > 100
+    assert len(report) == 9
     assert all(r["pad_tokens"] >= 0 for r in report)
     with pytest.raises(
         AssertionError, match="extens: the released file has no prompts"
@@ -942,10 +909,8 @@ def test_horn_periodic_push_failure_is_survived_and_the_final_one_is_raised(
     out = tmp_path / "a.jsonl"
     assert len(_horn_run(rung, out, s3_uri=URI, push_every=3)) == 8
     in_bucket = _bucket_lines(fake_s3)
-    assert (
-        in_bucket == sorted(out.read_text().splitlines())
-        and len(in_bucket) == 8
-    )
+    assert in_bucket == sorted(out.read_text().splitlines())
+    assert len(in_bucket) == 8
 
     # A failing final push raises, with every row already on disk for the next
     # run to push.
@@ -957,10 +922,8 @@ def test_horn_periodic_push_failure_is_survived_and_the_final_one_is_raised(
         _horn_run(rung, other, s3_uri=URI, reps=2, push_every=99)
     assert len(other.read_text().splitlines()) == 16 and not fake_s3.objects
     flaky_put.side_effect = None
-    assert (
-        bt.push_horn_rows(NEMO.key, URI, out=other)
-        and len(mantle.requests) == 16
-    )
+    assert bt.push_horn_rows(NEMO.key, URI, out=other)
+    assert len(mantle.requests) == 16
 
 
 def test_horn_survives_a_failed_duplicate_count(
@@ -1006,9 +969,8 @@ def test_horn_rep_indices_run_only_those_replicates_later_call_sends_rest(
     mantle, tmp_path, capsys, rung, out
 ):
     rows = _horn_run(rung, out, reps=3, rep_indices=[1])
-    assert len(rows) == 8 == len(mantle.requests) and {
-        r["rep"] for r in rows
-    } == {1}
+    assert len(rows) == 8 == len(mantle.requests)
+    assert {r["rep"] for r in rows} == {1}
     # The decoding seed is the replicate index, also when a filter picks the
     # replicate.
     assert {r["body"]["seed"] for r in mantle.requests} == {1}
@@ -1023,10 +985,8 @@ def test_horn_rep_indices_run_only_those_replicates_later_call_sends_rest(
     ), "an empty filter runs nothing"
     assert len(mantle.requests) == 24
     printed = capsys.readouterr().out
-    assert (
-        "8 of 24 cells of this call are already done" in printed
-        and "24 of 24 cells of this call" in printed
-    )
+    assert "8 of 24 cells of this call are already done" in printed
+    assert "24 of 24 cells of this call" in printed
 
 
 # ------------------------------------------------- two processes of one model
@@ -1060,9 +1020,8 @@ def test_two_processes_of_one_model_fill_store_once_every_file_after_pull(
     out2, rows2 = _from_region(rung, tmp_path, "east-2", "us-east-2", [1])
     assert (len(rows1), len(rows2)) == (16, 8) and len(mantle.requests) == 24
     assert _times_stored(fake_s3) == [1] * 24
-    assert (
-        len(_parts(fake_s3)) == 2
-    ), "the same-instant pushes took distinct, free stamps"
+    # The same-instant pushes took distinct, free stamps.
+    assert len(_parts(fake_s3)) == 2
     regions = {
         (r["rep"] == 1, r["provider"])
         for r in map(json.loads, _bucket_lines(fake_s3))
@@ -1088,21 +1047,15 @@ def test_two_processes_of_one_model_fill_store_once_every_file_after_pull(
     # The reports read the main file, which no labelled run writes: a pull fills
     # it with every row.
     main = bt.horn_rows_path(NEMO.key, tmp_path)
-    assert (
-        not main.exists()
-        and bt.pull_horn_rows(NEMO.key, URI, results_dir=tmp_path) == 24
-    )
+    assert not main.exists()
+    assert bt.pull_horn_rows(NEMO.key, URI, results_dir=tmp_path) == 24
     cells, dropped = stats.load_rows([main])
     per_seed = cells[(NEMO.key, "m2")].values()
-    assert (
-        not dropped
-        and len(per_seed) == 8
-        and {len(reps) for c in per_seed for reps in c.values()} == {3}
-    )
-    assert (
-        _from_region(rung, tmp_path, "east-1", "us-east-1", [0, 2])[1] == []
-        and len(mantle.requests) == 24
-    )
+    assert not dropped
+    assert len(per_seed) == 8
+    assert {len(reps) for c in per_seed for reps in c.values()} == {3}
+    assert _from_region(rung, tmp_path, "east-1", "us-east-1", [0, 2])[1] == []
+    assert len(mantle.requests) == 24
 
 
 def test_second_process_started_while_first_pushes_sees_rows_pushed_so_far(
@@ -1136,11 +1089,9 @@ def test_second_process_started_while_first_pushes_sees_rows_pushed_so_far(
         rung, tmp_path, "east-2", "us-east-2", [1], concurrency=2
     )
     thread.join(30)
-    assert (
-        len(result["rows"]) == 16
-        and len(rows2) == 8
-        and pushed <= set(_lines(out2))
-    )
+    assert len(result["rows"]) == 16
+    assert len(rows2) == 8
+    assert pushed <= set(_lines(out2))
     assert _times_stored(fake_s3) == [1] * 24 and len(mantle.requests) == 24
 
 
@@ -1189,9 +1140,8 @@ def test_an_exception_row_does_not_make_a_retry_a_duplicate(fake_s3, out):
     retried = cell | {"verdict": "success", "t": 1}
     out.write_text(bt._dump_row(failed) + "\n" + bt._dump_row(retried) + "\n")
     assert bt.push_horn_rows(NEMO.key, URI, out=out)
-    assert (
-        bt.count_horn_duplicates(NEMO.key, URI, [failed, retried]) == 1
-    ), "only the failed row is covered"
+    # Only the failed row is covered.
+    assert bt.count_horn_duplicates(NEMO.key, URI, [failed, retried]) == 1
     assert bt.count_horn_duplicates(NEMO.key, URI, [retried]) == 0
 
 

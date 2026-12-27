@@ -55,10 +55,8 @@ def fixture_argv(tmp_path):
 def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
     probe, argv, mantle, fake_s3, tmp_path, capsys
 ):
-    assert (
-        probe.main(argv("mantle", "us-east-1", render_only=True)) == 0
-        and mantle.requests == []
-    )
+    assert probe.main(argv("mantle", "us-east-1", render_only=True)) == 0
+    assert mantle.requests == []
     # The digest check reads the four paper arms, so they are rendered beside
     # the probe's.
     arms = {
@@ -66,10 +64,8 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
         for p in (tmp_path / "rungs" / "m2" / "s0100").iterdir()
         if p.is_dir()
     }
-    assert (
-        arms == {"tjunk", *bt.HORN_PAPER_ARMS}
-        and not (tmp_path / "cap_probe").exists()
-    )
+    assert arms == {"tjunk", *bt.HORN_PAPER_ARMS}
+    assert not (tmp_path / "cap_probe").exists()
 
     _proof_response(mantle, tmp_path, reasoning="plan")
     mantle.default_response["usage"] = {
@@ -82,9 +78,8 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
     body = request["body"]
     assert body["model"] == bt.TRIO[DSV31.key].bedrock_id
     assert body["max_tokens"] == 9000 and body["reasoning_effort"] == "high"
-    assert (
-        request["headers"]["Authorization"] == "Bearer for us-east-1"
-    ), "a token of the probe's own region"
+    # A token of the probe's own region.
+    assert request["headers"]["Authorization"] == "Bearer for us-east-1"
     label = f"mantle--us-east-1--{DSV31.key}--tjunk--cap9000"
     out = tmp_path / "cap_probe" / f"{label}.jsonl"
     (key,) = fake_s3.objects
@@ -99,9 +94,8 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
         in capsys.readouterr().out
     )
     assert probe.main(argv("mantle", "us-east-1")) == 0
-    assert (
-        len(mantle.requests) == 1 == len(_lines(out))
-    ), "a rerun skips the cell already there"
+    # A rerun skips the cell already there.
+    assert len(mantle.requests) == 1 == len(_lines(out))
 
 
 @pytest.fixture(name="converse")
