@@ -201,16 +201,7 @@ def test_the_provider_defaults_are_set_before_the_provider_is_imported(
         """ec2.EC2_MAX_LIFETIME_MIN]))
     """
     )
-    clean = {
-        k: v
-        for k, v in os.environ.items()
-        if k
-        not in (
-            "EC2_S3_MODEL_CACHE",
-            "EC2_S3_CACHE_REGION",
-            "EC2_MAX_LIFETIME_MIN",
-        )
-    }
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("EC2_")}
     done = subprocess.run(
         [sys.executable, "-I", "-c", script],
         env={**clean, **env},
