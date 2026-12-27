@@ -14,6 +14,7 @@ from conftest import StubTokenizer
 from test_bedrock_trio import (
     HIGH,
     NEMO,
+    _arms,
     _final,
     _lines,
     _proof_response,
@@ -25,7 +26,8 @@ from smolbench.experiments.run_config import load_run, parse_seeds
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import _argv, raiser
 
-SMOKE_HORN = {"study": "horn", "smoke": True, "s3": False, "model": NEMO.key}
+HORN = {"study": "horn", "model": NEMO.key}
+SMOKE_HORN = HORN | {"smoke": True, "s3": False}
 
 
 @pytest.fixture(name="rp")
@@ -40,11 +42,11 @@ def fixture_rp(monkeypatch):
     )
 
 
-@pytest.fixture(name="cli")
-def fixture_cli(rp, mantle, tmp_path, monkeypatch):
-    """The driver on the stub, with results under ``tmp_path``.
+@pytest.fixture(name="calls")
+def fixture_calls(mantle, tmp_path, monkeypatch):
+    """Fake authentication and the probe; count their calls.
 
-    Authentication and the probe are faked.
+    Results go under ``tmp_path``.
     """
     del mantle  # Unused: requested to point every mantle URL at the stub.
     calls = {"mint": 0, "probe": 0, "bucket": []}
@@ -75,7 +77,18 @@ def fixture_cli(rp, mantle, tmp_path, monkeypatch):
     monkeypatch.setenv(
         "AWS_BEARER_TOKEN_BEDROCK", "stale"
     )  # another session's token, which the driver drops
-    return rp, calls
+    return calls
+
+
+@pytest.fixture(name="run")
+def fixture_run(rp, calls, tmp_path):
+    """Run a run file whose one entry holds ``keys`` and check the exit code."""
+    del calls  # Unused: requested for its fakes.
+
+    def run(code=0, **keys):
+        assert rp.main(_argv(tmp_path, **keys)) == code
+
+    return run
 
 
 def _posts(mantle):
@@ -185,28 +198,12 @@ def test_the_committed_file_is_the_protocol_for_every_model_and_a_smoke_run(rp):
 
 
 def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
-    cli, mantle, tmp_path, capsys
+    run, calls, mantle, tmp_path, capsys
 ):
-    rp, calls = cli
     _proof_response(mantle, tmp_path, reasoning="plan")
-    assert (
-        rp.main(
-            _argv(tmp_path, **SMOKE_HORN, arms=["lem"], seeds="100", reps=2)
-        )
-        == 0
-    )
-    assert (
-        len(
-            _lines(
-                tmp_path
-                / "results"
-                / bt.SMOKE_PREFIX
-                / "horn"
-                / f"{NEMO.key}.jsonl"
-            )
-        )
-        == 2
-    )
+    run(**SMOKE_HORN, arms=["lem"], seeds="100", reps=2)
+    rows = tmp_path / f"results/{bt.SMOKE_PREFIX}/horn/{NEMO.key}.jsonl"
+    assert len(_lines(rows)) == 2
     assert not (
         tmp_path / "results" / "horn"
     ).exists(), "a smoke run stays out of the protocol folder"
@@ -236,32 +233,24 @@ def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
 
 
 def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
-    cli, tmp_path, monkeypatch, capsys
+    run, calls, tmp_path, monkeypatch, capsys
 ):
-    rp, calls = cli
     run_horn = create_autospec(bt.run_horn, return_value=[])
     monkeypatch.setattr(bt, "run_horn", run_horn)
     monkeypatch.setattr(
         bt, "render_horn_rung", lambda m, seeds, rungs_dir, arms: tmp_path
     )
-    keys = {
-        "study": "horn",
-        "model": NEMO.key,
+    passed = {
         "arms": ["lem", "pad"],
-        "seeds": "100-101",
-        "reps": 3,
         "concurrency": 8,
-        "deadline": "2099-01-01T00:00:00Z",
         "max_consecutive_failures": 3,
         "push_every": 7,
-        "region": "us-west-2",
     }
+    keys = HORN | passed
+    keys |= {"seeds": "100-101", "reps": 3, "region": "us-west-2"}
+    keys["deadline"] = "2099-01-01T00:00:00Z"
     args = (NEMO, "us-west-2", HIGH, tmp_path, [100, 101], 3)
-    want = {
-        "arms": ["lem", "pad"],
-        "concurrency": 8,
-        "max_consecutive_failures": 3,
-        "push_every": 7,
+    want = passed | {
         "deadline": datetime(2099, 1, 1, tzinfo=timezone.utc),
         "rep_indices": None,
         "ramp_start": None,
@@ -271,8 +260,8 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
         f"{bt.RESULTS_S3}/{bt.SMOKE_PREFIX}",
         tmp_path / "results",
     )
-    assert rp.main(_argv(tmp_path, **keys, smoke=True)) == 0
-    smoke_out = results / bt.SMOKE_PREFIX / "horn" / f"{NEMO.key}.jsonl"
+    run(**keys, smoke=True)
+    smoke_out = results / f"{bt.SMOKE_PREFIX}/horn/{NEMO.key}.jsonl"
     assert run_horn.call_args == call(
         *args, **want, s3_uri=smoke_uri, out=smoke_out
     )
@@ -282,25 +271,11 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     )
     # Without smoke: the protocol prefix and folder. A label, a filter and a
     # ramp reach the run too.
-    assert (
-        rp.main(
-            _argv(
-                tmp_path,
-                **keys,
-                rep_indices=[0, 2],
-                rows_label="east-1",
-                ramp_start=2,
-                ramp_minutes=0.5,
-            )
-        )
-        == 0
-    )
-    want |= {
+    more = {"rep_indices": [0, 2], "ramp_start": 2, "ramp_minutes": 0.5}
+    run(**keys, **more, rows_label="east-1")
+    want |= more | {
         "s3_uri": bt.RESULTS_S3,
-        "out": results / "horn" / f"{NEMO.key}--east-1.jsonl",
-        "rep_indices": [0, 2],
-        "ramp_start": 2,
-        "ramp_minutes": 0.5,
+        "out": results / f"horn/{NEMO.key}--east-1.jsonl",
     }
     assert run_horn.call_args == call(*args, **want)
     assert calls["bucket"][1:] == [bt.RESULTS_S3]
@@ -313,9 +288,8 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
 
 
 def test_a_model_that_does_not_reason_ends_the_run_before_any_study(
-    cli, tmp_path, monkeypatch, caplog
+    run, monkeypatch, caplog
 ):
-    rp, _ = cli
     monkeypatch.setattr(
         bt,
         "pick_reasoning_args",
@@ -326,7 +300,7 @@ def test_a_model_that_does_not_reason_ends_the_run_before_any_study(
         "run_horn",
         raiser(AssertionError("the study must not run unreasoned")),
     )
-    assert rp.main(_argv(tmp_path, **SMOKE_HORN)) == 1
+    run(1, **SMOKE_HORN)
     assert (
         "no reasoning candidate worked" in caplog.text
         and "must not run" not in caplog.text
@@ -364,29 +338,20 @@ def test_the_deadline_is_an_aware_instant_and_a_naive_one_is_refused(
 
 
 def test_a_past_deadline_exits_zero_without_authenticating_or_sending(
-    cli, mantle, tmp_path, capsys
+    run, calls, mantle, tmp_path, capsys
 ):
-    rp, calls = cli
     _proof_response(mantle, tmp_path, reasoning="plan")
-    code = rp.main(
-        _argv(
-            tmp_path,
-            **SMOKE_HORN,
-            arms=["lem"],
-            seeds="100",
-            deadline="2020-01-01T00:00:00Z",
-        )
-    )
-    assert code == 0 and mantle.requests == []
+    past = {"seeds": "100", "deadline": "2020-01-01T00:00:00Z"}
+    run(**SMOKE_HORN, **past, arms=["lem"])
+    assert mantle.requests == []
     assert calls["mint"] == calls["probe"] == 0
     assert "deadline has passed" in capsys.readouterr().out
     assert not (tmp_path / "results").exists()
 
 
 def test_horn_run_stopped_exits_with_2_and_other_errors_with_1(
-    cli, mantle, tmp_path, monkeypatch, caplog, capsys
+    run, calls, mantle, tmp_path, monkeypatch, caplog, capsys
 ):
-    rp, calls = cli
     monkeypatch.setattr(
         bt, "render_horn_rung", lambda m, seeds, rungs_dir, arms: tmp_path
     )
@@ -394,14 +359,14 @@ def test_horn_run_stopped_exits_with_2_and_other_errors_with_1(
         "8 consecutive cells failed; last error: HTTPError: 401"
     )
     monkeypatch.setattr(bt, "run_horn", raiser(stopped))
-    assert rp.main(_argv(tmp_path, **SMOKE_HORN)) == 2
+    run(2, **SMOKE_HORN)
     assert "8 consecutive cells failed" in caplog.text
     monkeypatch.setattr(
         bt, "run_horn", raiser(RuntimeError("another sweep holds the lock"))
     )
-    assert rp.main(_argv(tmp_path, **SMOKE_HORN)) == 1
+    run(1, **SMOKE_HORN)
     minted = calls["mint"]
-    assert rp.main(_argv(tmp_path, **SMOKE_HORN | {"model": "gpt-nope"})) == 1
+    run(1, **SMOKE_HORN | {"model": "gpt-nope"})
     err = capsys.readouterr().err
     assert "unknown model 'gpt-nope'" in err and all(
         key in err for key in bt.TRIO
@@ -412,9 +377,8 @@ def test_horn_run_stopped_exits_with_2_and_other_errors_with_1(
 
 
 def test_induction_checks_the_prompts_unless_told_to_skip(
-    cli, mantle, tmp_path, monkeypatch, capsys
+    run, mantle, tmp_path, monkeypatch, capsys
 ):
-    rp, _ = cli
     monkeypatch.setattr(
         bt.load_run_study(), "for_model", lambda _model: StubTokenizer()
     )
@@ -431,28 +395,16 @@ def test_induction_checks_the_prompts_unless_told_to_skip(
     )
     monkeypatch.setattr(bt, "check_induction_prompts", check_prompts)
     keys = SMOKE_HORN | {"study": "induction", "seeds": [0]}
-    assert (
-        rp.main(_argv(tmp_path, **keys, skip_prompt_check=True)) == 0
-        and not checked
-    )
+    run(**keys, skip_prompt_check=True)
+    assert not checked
     assert len(_posts(mantle)) == 36, "four arms x 9 questions"
-    seed_dir = (
-        tmp_path
-        / "results"
-        / bt.SMOKE_PREFIX
-        / "induction"
-        / "induction"
-        / NEMO.key
-        / "seed=0"
-    )
-    assert sorted(
-        p.name.split("--")[0] for p in seed_dir.glob("*.yaml")
-    ) == sorted(bt.INDUCTION_ARMS)
+    smoke_dir = tmp_path / "results" / bt.SMOKE_PREFIX
+    seed_dir = smoke_dir / f"induction/induction/{NEMO.key}/seed=0"
+    assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
     printed = capsys.readouterr().out
     assert "'unreasoned': 0" in printed and "extens" in printed
-    assert rp.main(_argv(tmp_path, **keys)) == 0 and checked == [
-        {"released": (NEMO.key, 0)}
-    ]
+    run(**keys)
+    assert checked == [{"released": (NEMO.key, 0)}]
 
 
 BAD_VALUES = {
@@ -478,18 +430,13 @@ BAD_VALUES = {
     [{key: value} for key, values in BAD_VALUES.items() for value in values]
     + [{"push_every": 200, "study": "induction"}],
 )
-def test_bad_values_are_errors_before_any_billed_call(
-    cli, mantle, tmp_path, bad
-):
-    rp, calls = cli
+def test_bad_values_are_errors_before_any_billed_call(run, calls, mantle, bad):
     horn_only = {} if "study" in bad else {"reps": 3}
     with pytest.raises(
         SystemExit,
         match=rf"config\.yaml:\n  runs\.one\b.*\b{next(iter(bad))}\b",
     ) as err:
-        rp.main(
-            _argv(tmp_path, **SMOKE_HORN | {"concurrency": 8} | horn_only | bad)
-        )
+        run(**SMOKE_HORN | {"concurrency": 8} | horn_only | bad)
     # A message as the code exits with 1, not 2, which here means "stopped after
     # failures: run again".
     assert (
@@ -501,15 +448,12 @@ def test_bad_values_are_errors_before_any_billed_call(
 
 
 def test_labelled_run_writes_own_file_summary_says_how_to_refresh_main_one(
-    cli, mantle, fake_s3, tmp_path, capsys
+    run, mantle, fake_s3, tmp_path, capsys
 ):
     del fake_s3  # Unused: requested to replace the S3 client by a fake.
-    rp, _ = cli
     _proof_response(mantle, tmp_path, reasoning="plan")
-    keys = {
-        "study": "horn",
+    keys = HORN | {
         "smoke": True,
-        "model": NEMO.key,
         "arms": ["lem"],
         "seeds": "100",
         "reps": 3,
@@ -518,7 +462,7 @@ def test_labelled_run_writes_own_file_summary_says_how_to_refresh_main_one(
         "ramp_start": 2,
         "ramp_minutes": 0.5,
     }
-    assert rp.main(_argv(tmp_path, **keys)) == 0
+    run(**keys)
     smoke_dir = tmp_path / "results" / bt.SMOKE_PREFIX
     folder = smoke_dir / "horn"
     written = sorted(f.name for f in folder.iterdir())
@@ -540,21 +484,10 @@ def test_labelled_run_writes_own_file_summary_says_how_to_refresh_main_one(
     assert "lem: " in printed, "the counts come from the labelled file"
     # The printed command does what it says: it fills the main file with every
     # row of the bucket.
-    assert (
-        bt.pull_horn_rows(
-            NEMO.key,
-            f"{bt.RESULTS_S3}/{bt.SMOKE_PREFIX}",
-            results_dir=smoke_dir,
-        )
-        == 1
-    )
+    smoke_uri = f"{bt.RESULTS_S3}/{bt.SMOKE_PREFIX}"
+    assert bt.pull_horn_rows(NEMO.key, smoke_uri, results_dir=smoke_dir) == 1
     assert len((folder / f"{NEMO.key}.jsonl").read_text().splitlines()) == 1
     # Without a bucket nothing links the working copy to the main file, and the
     # summary says that.
-    assert (
-        rp.main(
-            _argv(tmp_path, **keys | {"s3": False, "rows_label": "local-only"})
-        )
-        == 0
-    )
+    run(**keys | {"s3": False, "rows_label": "local-only"})
     assert "nothing links it to" in capsys.readouterr().out
