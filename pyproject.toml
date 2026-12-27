@@ -93,6 +93,9 @@ notebook = [
     "python-dotenv>=1.0.1",
     # The notebooks provision AWS infrastructure (EC2 spot).
     "smolbench[aws]",
+    # notebooks/ablations/attention_replay.py sums up each arm's captures with
+    # it; imported when captures are read, so taking them does not need it.
+    "pandas>=3.0",
     # The analysis scripts under notebooks/induction/analysis/ import
     # scipy.stats for reference distributions; power_analysis.py also imports
     # statsmodels for its optional omnibus interaction test and patsy for that
