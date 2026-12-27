@@ -341,6 +341,9 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
     assert load_run(*argv, bedrock_sweep.BedrockRun).extra_fields is None
 
 
+CALIBRATION = {"calib_root": "rungs", "model": "M", "spec_key": "K"}
+
+
 def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     tmp_path, monkeypatch
 ):
@@ -350,110 +353,55 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     def fake_run(cmd, check):
         del check  # Unused: calibrate_m passes it to subprocess.run by keyword.
         commands.append(cmd)
+        verdicts = ["success"] * 7 + ["invalid_step"] * 3
         rows = [
-            horn_row(
-                seed,
-                "lem",
-                model="M",
-                verdict="success" if seed < 7 else "invalid_step",
-            )
-            for seed in range(10)
+            horn_row(seed, "lem", model="M", verdict=verdict)
+            for seed, verdict in enumerate(verdicts)
         ]
-        write_rows(
-            tmp_path / "K_m12.jsonl", [*rows, horn_row(0, "lem", model="other")]
-        )
+        rows.append(horn_row(0, "lem", model="other"))
+        write_rows(tmp_path / "K_m12.jsonl", rows)
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(calibrate.subprocess, "run", fake_run)
-    keys = {
-        "calib_root": "rungs",
-        "out_dir": tmp_path,
-        "model": "M",
-        "spec_key": "K",
-        "timeout": 9,
-    }
+    keys = CALIBRATION | {"out_dir": tmp_path, "timeout": 9}
     assert calibrate.main(_argv(tmp_path, **keys)) == 0
     _, script, *argv = commands[0]  # the only one: see the count at the end
     run = load_run(*argv, bedrock_sweep.BedrockRun)
-    assert script.endswith("bedrock_sweep.py") and (
-        run.rung_dir,
-        run.spec_key,
-    ) == ("rungs/calib_m12", "K")
-    assert (run.timeout, run.max_tokens, run.replicates, run.arms) == (
-        9,
-        131072,
-        1,
-        ["lem"],
-    )
-    assert (run.concurrency, run.max_retries, run.seeds) == (
-        10,
-        6,
-        list(range(200, 210)),
-    )
+    assert script.endswith("bedrock_sweep.py")
+    passed_on = {"rung_dir": "rungs/calib_m12", "spec_key": "K", "timeout": 9}
+    defaults = {"max_tokens": 131072, "replicates": 1, "arms": ["lem"]}
+    defaults |= {"concurrency": 10, "max_retries": 6}
+    assert (passed_on | defaults).items() <= vars(run).items()
+    assert run.seeds == list(range(200, 210))
     result = json.loads((tmp_path / "K_calibration.json").read_text())
-    assert result["chosen_m"] == 12 and result["levels"] == {
-        "12": {"pass": 0.7, "n": 10, "length": 0}
-    }
-    openai = {
-        "backend": "openai",
-        "endpoint": "http://h/v1",
-        "thinking": "off",
-        "stream": False,
-    }
+    assert result["chosen_m"] == 12
+    assert result["levels"] == {"12": {"pass": 0.7, "n": 10, "length": 0}}
+    endpoint = {"endpoint": "http://h/v1"}
+    openai = {"backend": "openai", "thinking": "off", **endpoint}
+    argv = _argv(tmp_path, **keys | openai, stream=False)
     script, run = calibrate.sweep_run(
-        load_run(*_argv(tmp_path, **keys | openai), calibrate.CalibrationRun), 6
+        load_run(*argv, calibrate.CalibrationRun), 6
     )
-    assert script == "sweep.py" and (
-        run.endpoint,
-        run.thinking,
-        run.stream,
-    ) == ("http://h/v1", "off", False)
-    # a key the sweep would refuse stops the search before any level runs,
-    # though the level has rows
+    assert script == "sweep.py"
+    passed_on = {"thinking": "off", "stream": False, **endpoint}
+    assert passed_on.items() <= vars(run).items()
+    # A key the sweep would refuse stops the search before any level runs,
+    # though the level has rows. The last two are keys of the other backend.
     for bad, message in [
         ({"order": "sideways"}, r"runs\.one\.order: Input should be "),
         ({"thinking": "on"}, "thinking: Extra"),
         ({"backend": "openai"}, "endpoint: Field required"),
         ({"no_such_option": 1}, "no_such_option: "),
         ({"start": 5}, "start 5 is not on the ladder"),
+        (
+            openai | {"extra_fields": {"a": 1}},
+            r"runs\.one\.extra_fields: Extra inputs",
+        ),
+        (endpoint, r"runs\.one\.endpoint: Extra inputs"),
     ]:
         with pytest.raises(SystemExit, match=message):
             calibrate.main(_argv(tmp_path, **keys | bad))
     assert len(commands) == 1
-
-
-@pytest.mark.parametrize(
-    "keys,key",
-    [
-        (
-            {
-                "backend": "openai",
-                "endpoint": "http://h/v1",
-                "thinking": "off",
-                "extra_fields": {"a": 1},
-            },
-            "extra_fields",
-        ),
-        ({"endpoint": "http://h/v1"}, "endpoint"),
-    ],
-)
-def test_calibrate_refuses_a_key_of_the_other_backend(
-    tmp_path, monkeypatch, keys, key
-):
-    calibrate = _load("calibrate_m")
-    monkeypatch.setattr(
-        calibrate.subprocess, "run", raiser(AssertionError("a level ran"))
-    )
-    argv = _argv(
-        tmp_path,
-        calib_root="rungs",
-        out_dir=tmp_path,
-        model="M",
-        spec_key="K",
-        **keys,
-    )
-    with pytest.raises(SystemExit, match=rf"runs\.one\.{key}: Extra inputs"):
-        calibrate.main(argv)
 
 
 @pytest.mark.parametrize(
@@ -463,24 +411,16 @@ def test_calibrate_does_not_judge_older_rows_when_the_sweep_lacks_a_file(
     tmp_path, monkeypatch, missing
 ):
     calibrate = _load("calibrate_m")
-    monkeypatch.setattr(
-        calibrate.subprocess, "run", raiser(AssertionError("a level ran"))
-    )
+    refuse = raiser(AssertionError("a level ran"))
+    monkeypatch.setattr(calibrate.subprocess, "run", refuse)
     write_rung(tmp_path).joinpath("m20").rename(tmp_path / "calib_m12")
-    write_rows(tmp_path / "other.jsonl", [])
+    other = write_rows(tmp_path / "other.jsonl", [])
     write_rows(tmp_path / "K_m12.jsonl", [horn_row(100, "lem", model="M")])
     (tmp_path / missing).unlink()
-    argv = _argv(
-        tmp_path,
-        calib_root=tmp_path,
-        out_dir=tmp_path,
-        model="M",
-        spec_key="K",
-        seeds="100-101",
-        skip_from=[str(tmp_path / "other.jsonl")],
-    )
+    keys = CALIBRATION | {"calib_root": tmp_path, "out_dir": tmp_path}
+    keys |= {"seeds": "100-101", "skip_from": [str(other)]}
     with pytest.raises(FileNotFoundError, match=missing):
-        calibrate.main(argv)
+        calibrate.main(_argv(tmp_path, **keys))
     assert not (tmp_path / "K_calibration.json").exists()
 
 
@@ -519,57 +459,44 @@ def test_the_calibration_pick_reads_a_row_with_a_unicode_line_separator(
 
 def test_calibrate_next_level_walk():
     next_level = _load("calibrate_m").next_level
-    ladder = [3, 6, 12, 24, 48]
-    assert next_level(ladder, {12: 0.95}, 12, 0.6, 0.8) == 24
-    assert (
-        next_level(ladder, {12: 0.95, 24: 0.4}, 24, 0.6, 0.8) is None
-    )  # bracketed by 12
-    assert (
-        next_level(ladder, {12: 0.7}, 12, 0.6, 0.8) is None
-    )  # inside the band
-    assert next_level(ladder, {12: 0.3}, 12, 0.6, 0.8) == 6
-    assert next_level(ladder, {3: 0.2}, 3, 0.6, 0.8) is None  # end of ladder
-    assert next_level(ladder, {48: 0.9}, 48, 0.6, 0.8) is None
-    # fan_out runs neighbours first: one on the same side of the band is passed
-    # over, not a bracket
-    assert next_level(ladder, {6: 0.95, 12: 0.9, 24: 0.9}, 12, 0.6, 0.8) == 48
-    assert next_level(ladder, {12: 0.4, 6: 0.5, 24: 0.2}, 12, 0.6, 0.8) == 3
-    assert (
-        next_level(ladder, {12: 0.9, 24: 0.7}, 12, 0.6, 0.8) is None
-    )  # 24 is in the band
+    for seen, m, level in (
+        ({12: 0.95}, 12, 24),
+        ({12: 0.95, 24: 0.4}, 24, None),  # bracketed by 12
+        ({12: 0.7}, 12, None),  # inside the band
+        ({12: 0.3}, 12, 6),
+        ({3: 0.2}, 3, None),  # end of ladder
+        ({48: 0.9}, 48, None),
+        # fan_out runs neighbours first: one on the same side of the band is
+        # passed over, not a bracket
+        ({6: 0.95, 12: 0.9, 24: 0.9}, 12, 48),
+        ({12: 0.4, 6: 0.5, 24: 0.2}, 12, 3),
+        ({12: 0.9, 24: 0.7}, 12, None),  # 24 is in the band
+    ):
+        assert next_level([3, 6, 12, 24, 48], seen, m, 0.6, 0.8) == level, seen
 
 
 def test_reverse_order_and_skip_from(tmp_path):
-    cells = sweep.cells_in(
-        write_rung(tmp_path) / "m20", ["lem", "pad"], None, 2
-    )
+    rung = write_rung(tmp_path) / "m20"
+    cells = sweep.cells_in(rung, ["lem", "pad"], None, 2)
     cells.reverse()
     assert cells[0].key == ("m20", "pad", 101, 1)
     assert cells[-1].key == ("m20", "lem", 100, 0)
-    other = tmp_path / "other.jsonl"
     first = horn_row(101, "pad", 1, model="mm")
-    write_rows(other, [first])
+    other = write_rows(tmp_path / "other.jsonl", [first])
     skip = sweep.SkipSet([str(other)], min_interval_s=0)
     assert ("mm", "m20", "pad", 101, 1) in skip
     assert ("mm", "m20", "lem", 100, 0) not in skip
     # the file is re-read once its mtime changes
     write_rows(other, [first, horn_row(100, "lem", model="mm")])
     os.utime(other, (0, 0))
-    assert ("mm", "m20", "lem", 100, 0) in skip
-    assert (
-        "mm",
-        "calib_m20",
-        "lem",
-        100,
-        0,
-    ) in skip  # the skip key ignores the rung name
+    for rung_name in ("m20", "calib_m20"):  # the skip key ignores it
+        assert ("mm", rung_name, "lem", 100, 0) in skip
     assert len(skip) == 2
 
 
 def test_a_skip_file_must_exist_at_the_start_only(tmp_path):
-    other = write_rows(
-        tmp_path / "other.jsonl", [horn_row(101, "pad", model="mm")]
-    )
+    row = horn_row(101, "pad", model="mm")
+    other = write_rows(tmp_path / "other.jsonl", [row])
     skip = sweep.SkipSet([str(other)], min_interval_s=0)
     other.unlink()
     # an error here would end a sweep that holds paid replies
