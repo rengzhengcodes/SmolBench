@@ -128,15 +128,16 @@ class Theory:
         Raises:
             TypeError: If the JSON has another field than ``to_json`` writes,
                 such as those of files from before the setup was fixed.
-            ValueError: If a lemma's role or a rule's kind is one that
+            ValueError: If a lemma's role or a rule's kind is absent or one that
                 ``generate`` does not write.
         """
         d = json.loads(text)
-        roles = {lm["role"] for lm in d["library"]} - {"chain", "open"}
-        kinds = {r["kind"] for r in d["rules"]} - {"lemma", "axiom"}
+        roles = {lm.get("role") for lm in d["library"]} - {"chain", "open"}
+        kinds = {r.get("kind") for r in d["rules"]} - {"lemma", "axiom"}
         if roles or kinds:
             raise ValueError(
-                f"theory.json uses a retired setup: {sorted(roles | kinds)}"
+                "theory.json uses a retired setup: "
+                f"{sorted(map(str, roles | kinds))}"
             )
         d["library"] = [
             Lemma(**{**lm, "body": tuple(lm["body"])}) for lm in d["library"]

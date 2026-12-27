@@ -254,6 +254,12 @@ def test_from_json_round_trips_and_refuses_files_of_retired_setups():
     ):
         with pytest.raises(ValueError, match="blocked|sublemma"):
             Theory.from_json(json.dumps(d | change))
+    # A lemma without its role would read as a chain lemma.
+    del last_lemma["role"]
+    del last_rule["kind"]
+    lemmas[-1]["role"] = "blocked"
+    with pytest.raises(ValueError, match="'None', 'blocked'"):
+        Theory.from_json(json.dumps(d))
 
 
 def test_parse_tolerates_fences_numbering_and_prose():
