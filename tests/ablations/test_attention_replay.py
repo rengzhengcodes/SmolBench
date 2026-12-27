@@ -395,37 +395,44 @@ def test_deepseek_serves_shorter_context_longer_job_counted_per_arm_never_sent(
     assert excluded not in box.sent
 
 
+TRUTHY = (1, "yes", "True")
+
+
 @pytest.mark.parametrize(
-    "model, kw, error",
+    "model, kw, error, word",
     [
         *(
-            (GEMMA, {"approved": bad}, ar.ApprovalRequired)
-            for bad in (False, None, 1, "yes", "True")
+            (GEMMA, {"approved": bad}, ar.ApprovalRequired, "approved=True")
+            for bad in (False, None, *TRUTHY)
         ),
         # The approval gate comes first; then only the True singleton lifts the
         # serve refusal.
-        (DSV31, {"approved": False}, ar.ApprovalRequired),
-        (DSV31, {}, ar.ServeUnverified),
+        (DSV31, {"approved": False}, ar.ApprovalRequired, "approved=True"),
         *(
-            (DSV31, {"allow_unverified_serve": bad}, ar.ServeUnverified)
-            for bad in (1, "yes", "True")
+            (DSV31, kw, ar.ServeUnverified, "tokenizer")
+            for kw in ({}, *({"allow_unverified_serve": bad} for bad in TRUTHY))
+        ),
+        (GEMMA, {"mode": "rows"}, ValueError, "mode must be"),
+        (GEMMA, {"fill": True}, ValueError, "job_ids"),
+        (GEMMA, {"audit_arrays": "every"}, ValueError, "audit_arrays"),
+        *(
+            (GEMMA, {"audit_workers": bad}, ValueError, "audit_workers")
+            for bad in (0, -2, True)
         ),
     ],
 )
-def test_the_gates_refuse_before_any_client_and_say_what_would_launch(
-    tmp_path, capsys, model, kw, error
+def test_replay_refuses_before_any_client_and_the_gates_say_what_would_launch(
+    tmp_path, capsys, model, kw, error, word
 ) -> None:
     write_results(tmp_path, model)
     box = CaptureBox(FakeAws())
-    with pytest.raises(
-        error,
-        match="tokenizer" if error is ar.ServeUnverified else "approved=True",
-    ):
+    with pytest.raises(error, match=word):
         replay(tmp_path, box, None, model=model, s3_client_factory=no_s3, **kw)
     assert not box.calls
-    out = capsys.readouterr().out
-    assert ar.INSTANCE_TYPES[model][0] in out and "us-east-1" in out
-    assert ("serving: UNVERIFIED" in out) == (model == DSV31)
+    if error is not ValueError:
+        out = capsys.readouterr().out
+        assert ar.INSTANCE_TYPES[model][0] in out and "us-east-1" in out
+        assert ("serving: UNVERIFIED" in out) == (model == DSV31)
 
 
 def test_find_runs_reads_only_the_models_own_folder(tmp_path: Path) -> None:
@@ -557,24 +564,6 @@ def test_replay_resumes_and_never_writes_a_key_twice(tmp_path) -> None:
     again = replay(tmp_path, second_box, s3)
     assert not second_box.calls and s3.puts == puts_before
     assert len(again.skipped_existing) == 3
-
-
-@pytest.mark.parametrize(
-    "kw, word",
-    [
-        ({"mode": "rows"}, "mode must be"),
-        ({"fill": True}, "job_ids"),
-        ({"audit_arrays": "every"}, "audit_arrays"),
-        *(({"audit_workers": bad}, "audit_workers") for bad in (0, -2, True)),
-    ],
-)
-def test_replay_refuses_a_bad_call_before_the_box_is_provisioned(
-    tmp_path, kw, word
-) -> None:
-    _, box = _replay_fakes(tmp_path)
-    with pytest.raises(ValueError, match=word):
-        replay(tmp_path, box, None, s3_client_factory=no_s3, **kw)
-    assert not box.calls
 
 
 def test_replay_refuses_a_missing_weight_mirror(tmp_path) -> None:
