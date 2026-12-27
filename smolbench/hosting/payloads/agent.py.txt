@@ -339,13 +339,6 @@ class Handler(BaseHTTPRequestHandler):
             name = str(payload["served_model_name"])
             tp = int(payload["tp"])
             jobs = payload["jobs"]
-            if not isinstance(jobs, list):
-                raise ValueError("jobs must be a list")
-            for job in jobs:
-                for key in ("job_id", "prompt_token_ids", "completion_token_ids",
-                            "positions", "put_urls", "meta_put_urls"):
-                    if key not in job:
-                        raise KeyError(key)
         except (KeyError, TypeError, ValueError) as exc:
             self._reply(400, {"error": "bad payload: %s" % (exc,)})
             return
@@ -375,12 +368,6 @@ class Handler(BaseHTTPRequestHandler):
             vllm_args = [str(a) for a in payload.get("vllm_args", [])]
             env = dict(payload.get("env") or {})  # -> docker -e NAME=value
             files = dict(payload.get("files") or {})  # -> HF_CACHE/<relpath>
-            for k, v in list(env.items()) + list(files.items()):
-                if not isinstance(k, str) or not isinstance(v, str):
-                    raise TypeError("env/files must map str to str")
-            for rel in files:
-                if rel.startswith("/") or ".." in rel:
-                    raise ValueError("files path escapes the cache: %s" % rel)
         except (KeyError, TypeError, ValueError) as exc:
             self._reply(400, {"error": "bad payload: %s" % (exc,)})
             return

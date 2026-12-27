@@ -132,7 +132,11 @@ def _log(msg):
 
 # --------------------------------------------------------------------------- jobs
 def _read_job():
-    """Return the armed job (re-read when current.json changed), else None."""
+    """Return the armed job (re-read when current.json changed), else None.
+
+    Its classes, query start and positions are trusted: the client's ``mass_job``
+    checked them before the serve.
+    """
     path = os.path.join(_attn_dir(), "current.json")
     try:
         mtime = os.stat(path).st_mtime_ns
@@ -151,16 +155,6 @@ def _read_job():
             if job["mode"] in ("mass", "summary"):
                 job["query_start"] = int(job["query_start"])
                 job["classes"] = [int(c) for c in job["classes"]]
-                if len(job["classes"]) != job["n_tokens"]:
-                    raise ValueError("classes has %d entries for %d tokens"
-                                     % (len(job["classes"]), job["n_tokens"]))
-                # 0..3 are the key classes; 4 marks an answer token (a response token
-                # after the reasoning), counted as 3 by every key statistic.
-                bad = sorted({c for c in job["classes"] if not 0 <= c <= ANSWER_CLASS})
-                if bad:
-                    raise ValueError("classes %r outside 0..%d" % (bad, ANSWER_CLASS))
-                if not (0 <= job["query_start"] < job["n_tokens"]):
-                    raise ValueError("query_start %d outside sequence" % job["query_start"])
             elif job["mode"] != "rows":
                 raise ValueError("unknown mode %r" % job["mode"])
             _STATE["job"] = job
@@ -626,17 +620,12 @@ def _capture_prelude(classes, layer, n):
     -------
     (dict, dict) or None
         ``(job, session)``; None when nothing is armed, the length differs, the
-        positions are invalid (the job is then failed), the session already
-        failed, or this layer was already captured.
+        session already failed, or this layer was already captured.
     """
     job = _read_job()
     if job is None:
         return None
     if n != job["n_tokens"]:
-        return None
-    if not job["positions"] or max(job["positions"]) >= n or min(job["positions"]) < 0:
-        _write_done(job, False, error="positions %r outside sequence of %d tokens"
-                    % (job["positions"], n))
         return None
 
     session = _STATE["session"]

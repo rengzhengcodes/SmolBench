@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 
 from smolbench.experiments import attention as client
-from smolbench.hosting.payloads import attention_capture_plugin_py
+from smolbench.hosting.payloads import ATTENTION_CAPTURE_PLUGIN_PY
 from tests._paths import load_by_path
 from tests.fakes import summarize_rows
 
@@ -330,7 +330,7 @@ class Box:
         self.job_mtime_ns = time.time_ns()
         # Loaded from a .py copy: the asset's .txt name has no import loader.
         source = root / "smolbench_attn.py"
-        source.write_text(attention_capture_plugin_py(), encoding="utf-8")
+        source.write_text(ATTENTION_CAPTURE_PLUGIN_PY, encoding="utf-8")
         # load_by_path registers the module; monkeypatch takes the entry out at
         # teardown.
         monkeypatch.setitem(sys.modules, "smolbench_attn", None)
@@ -509,9 +509,10 @@ def test_only_the_armed_forward_is_captured_and_only_once_per_seq(box) -> None:
 
 
 def test_bad_positions_fail_without_touching_the_kernel_output(box) -> None:
+    """The client checks them; here they end in torch's own error."""
     box.arm("oob", 10, [10])
     _run([_attn(0)], 10)
-    box.failed("oob", "outside sequence")
+    box.failed("oob", "IndexError")
 
 
 def test_register_wraps_once_and_a_broken_job_file_never_breaks_serving(
@@ -528,22 +529,14 @@ def test_register_wraps_once_and_a_broken_job_file_never_breaks_serving(
     assert out and not box.uploads
 
 
-def test_a_malformed_class_vector_never_arms_the_job(box, capsys) -> None:
+def test_a_class_vector_of_another_length_fails_the_job(box) -> None:
     layer = _attn(0)
-    above_4 = [0] * 5 + [3, 3, 4, 4, 5]
-    bad = (
-        ([0] * 9, "classes has 9 entries for 10 tokens"),
-        (above_4, "classes [5] outside 0..4"),
-    )
-    cases = itertools.product(("mass", "summary"), bad)
-    for seq, (mode, (classes, reason)) in enumerate(cases, 1):
-        fields = {"mode": mode, "query_start": 5, "classes": classes}
+    for seq, mode in enumerate(("mass", "summary"), 1):
+        fields = {"mode": mode, "query_start": 5, "classes": [0] * 9}
         box.arm(f"bad{seq}", 10, [9], seq=seq, **fields)
         _run([layer], 10)
-        # This very job was read, and refused.
-        assert reason in capsys.readouterr().out
-    assert not box.uploads and not (box.root / "done").exists()
-    box.arm_reduced("c4", "summary", [0] * 5 + [3, 3, 4, 4, 4], seq=5)
+        box.failed(f"bad{seq}", "IndexError")
+    box.arm_reduced("c4", "summary", [0] * 5 + [3, 3, 4, 4, 4], seq=3)
     _run([layer], 10)
     box.ok("c4")
 

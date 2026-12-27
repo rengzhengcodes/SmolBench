@@ -1,14 +1,12 @@
-"""Capture serves, the ``/attn`` helpers and the lazy plugin asset, offline."""
+"""Capture serves and the ``/attn`` helpers, offline."""
 
-import ast
 import copy
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from smolbench.hosting import payloads
 from smolbench.hosting import lifecycle as ec2
+from smolbench.hosting.payloads import ATTENTION_CAPTURE_PLUGIN_PY
 from smolbench.serving import ec2 as client, provider
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from tests.fakes import raiser
@@ -70,11 +68,6 @@ def fixture_calls(monkeypatch):
     for name, stub in stubs.items():
         monkeypatch.setattr(ec2, name, stub)
     monkeypatch.setattr(client, "list_models", lambda: [MODEL])
-    # serve_model imports the reader when it serves, so the payloads module is
-    # the place to patch.
-    monkeypatch.setattr(
-        payloads, "attention_capture_plugin_py", lambda: "PLUGIN SOURCE\n"
-    )
     return made
 
 
@@ -108,7 +101,8 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
         "max_model_len": 131072,
         "vllm_args": spec_before["vllm_args"],
     }
-    dist = "attn_plugin/smolbench_attn-0.1.dist-info"
+    package = "attn_plugin/smolbench_attn"
+    dist = f"{package}-0.1.dist-info"
     assert capture == plain | {
         "vllm_args": [
             *spec_before["vllm_args"],
@@ -117,7 +111,7 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
         ],
         "env": _ENV,
         "files": {
-            "attn_plugin/smolbench_attn/__init__.py": "PLUGIN SOURCE\n",
+            f"{package}/__init__.py": ATTENTION_CAPTURE_PLUGIN_PY,
             f"{dist}/METADATA": (
                 "Metadata-Version: 2.1\nName: smolbench-attn\nVersion: 0.1\n"
             ),
@@ -129,30 +123,6 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
     }
     assert capture["vllm_args"].count("--enforce-eager") == 1
     assert EC2_DEPLOY_SPECS[MODEL] == spec_before
-
-
-def test_the_plugin_asset_is_read_lazily_not_at_import():
-    """Every eval imports ``payloads``, also when the asset is absent."""
-    assert "SMOLBENCH_ATTN_DIR" in payloads.attention_capture_plugin_py()
-
-    def reads(tree):
-        return [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and node.args
-            and getattr(node.func, "id", "") == "_asset"
-            and getattr(node.args[0], "value", "")
-            == "attention_capture_plugin.py.txt"
-        ]
-
-    tree = ast.parse(Path(payloads.__file__).read_text(encoding="utf-8"))
-    assert reads(tree)
-    assert not [
-        node
-        for node in tree.body
-        if not isinstance(node, ast.FunctionDef) and reads(node)
-    ]
 
 
 def test_a_capture_serve_is_not_satisfied_by_a_generation_serve(calls):
@@ -206,30 +176,6 @@ def test_a_bare_capture_switch_is_refused_before_serving(calls, switch):
     with pytest.raises(TypeError, match="must be a mapping, not bool"):
         _serve(capture=switch)
     assert calls == []
-
-
-@pytest.mark.parametrize("share", [None, 0.9])
-def test_a_missing_plugin_asset_leaves_the_payload_unchanged(
-    monkeypatch, share
-):
-    """A new GPU share, then without ``--enforce-eager``, has edits to leak.
-
-    Without one, the args are the spec's own, as in a default capture serve.
-    """
-    missing = raiser(FileNotFoundError("plugin"))
-    monkeypatch.setattr(payloads, "attention_capture_plugin_py", missing)
-    removed = {"--enforce-eager"} if share is not None else set()
-    payload = {
-        "served_model_name": MODEL,
-        "max_model_len": 131072,
-        "vllm_args": [
-            a for a in EC2_DEPLOY_SPECS[MODEL]["vllm_args"] if a not in removed
-        ],
-    }
-    before = copy.deepcopy(payload)
-    with pytest.raises(FileNotFoundError):
-        ec2.CaptureSettings(gpu_memory_utilization=share).apply(payload)
-    assert payload == before
 
 
 def test_a_capture_serve_reads_the_equals_spelling_and_repeats_no_flag(

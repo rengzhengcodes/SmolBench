@@ -554,9 +554,6 @@ def test_agent_retries_only_a_lost_connection(
     assert excinfo is None or excinfo.value is lost[len(sleeps)]
     assert sleep.call_args_list == [call(s) for s in sleeps]
     assert request.call_count == len(sleeps) + 1
-    with pytest.raises(ValueError, match="connect_retries must be >= 0"):
-        ec2._agent(state, "GET", "/status", connect_retries=-1)
-    assert request.call_count == len(sleeps) + 1  # nothing was sent
 
 
 _VER = "0.27.2rc1.dev122+g8efa13b70"

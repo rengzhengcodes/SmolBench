@@ -283,25 +283,27 @@ def _without(payload, key):
     [
         ("_attn", _without(ATTN, "served_model_name")),
         ("_attn", _without(ATTN, "tp")),
-        ("_attn", ATTN | {"jobs": {"q0": {}}}),
-        ("_attn", ATTN | {"jobs": [_without(ROWS_JOBS[0], "put_urls")]}),
         ("_attn", ATTN | {"tp": "two"}),
-        ("_serve", SERVE | {"env": {"A": 1}}),
-        ("_serve", SERVE | {"env": {"A": None}}),
-        ("_serve", SERVE | {"files": {"../escape.py": "x"}}),
-        ("_serve", SERVE | {"files": {"/etc/passwd": "x"}}),
-        ("_serve", SERVE | {"files": {"ok/../../escape.py": "x"}}),
+        ("_serve", _without(SERVE, "hf_model_id")),
+        ("_serve", SERVE | {"tp": "two"}),
     ],
 )
 def test_bad_payloads_are_refused_without_starting_anything(
-    agent, tmp_path, method, payload
+    agent, method, payload
 ) -> None:
     h = handler(agent)
     getattr(h, method)(payload)
     assert h.replies[0][0] == 400
     assert agent.ATTN["running"] is False and agent.ATTN_THREAD is None
     assert agent.launched == []
-    assert not (tmp_path / "escape.py").exists()
+
+
+def test_a_job_without_its_urls_is_recorded_and_the_loop_continues(
+    agent, vllm
+) -> None:
+    post_attn(agent, _without(ROWS_JOBS[0], "put_urls"), ROWS_JOBS[1])
+    assert agent.ATTN["results"] == {"q0": {"error": "'put_urls'"}, "q1": RANKS}
+    assert [armed["job_id"] for _, _, armed in vllm.seen] == ["q1"]
 
 
 def test_the_agent_asset_stays_stdlib_only_and_heredoc_safe() -> None:

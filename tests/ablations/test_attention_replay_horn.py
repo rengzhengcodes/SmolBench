@@ -335,7 +335,7 @@ def test_serve_settings_resolve_the_effective_values() -> None:
     # The driver records the default the plugin applies, so the two must agree.
     assert (
         'os.environ.get("SMOLBENCH_ATTN_GATE_TOL", "3e-2")'
-        in payloads.attention_capture_plugin_py()
+        in payloads.ATTENTION_CAPTURE_PLUGIN_PY
     )
     assert ar.PLUGIN_DEFAULT_GATE_TOL == 3e-2 and ar.MAX_GATE_TOL == 0.05
 

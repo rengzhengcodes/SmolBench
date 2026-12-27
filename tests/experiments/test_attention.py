@@ -126,7 +126,7 @@ def test_mass_job_refuses_malformed_jobs(bad, match) -> None:
 
 
 def test_versions_and_array_names_match_the_plugin() -> None:
-    source = payloads.attention_capture_plugin_py()
+    source = payloads.ATTENTION_CAPTURE_PLUGIN_PY
     assert "\nCAPTURE_VERSION = 2\n" in source
     assert "\nSUMMARY_CAPTURE_VERSION = 4\n" in source
     assert "\nANSWER_CLASS = 4\n" in source and attention.ANSWER_CLASS == 4

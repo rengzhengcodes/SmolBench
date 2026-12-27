@@ -14,8 +14,7 @@ gzip-compressed bootstrap from ``pack_user_data``; the raw render exceeds it.
 
 Assets are read once at import into plain ``str`` constants so tests can
 ``ast.parse()`` them directly and missing files surface at import, not
-mid-provision. The exception is ``attention_capture_plugin_py``, which re-reads
-its file on every call.
+mid-provision.
 """
 
 import gzip
@@ -56,6 +55,12 @@ WATCHDOG_PY: str = _asset("watchdog.py.txt")
 # byte-exact; the static systemd units stay in this template, each heredoc next
 # to its delimiter, which keeps render_user_data's truncation guard simple.
 USER_DATA_TEMPLATE: str = _asset("user_data.sh")
+
+# vLLM attention-capture plugin. A capture serve ships it inside the control
+# agent's /serve payload (``files``), written to
+# /opt/hf-cache/attn_plugin/smolbench_attn/__init__.py. It never rides in
+# cloud-init user-data, so the 16 KB cap does not bind and it may import torch.
+ATTENTION_CAPTURE_PLUGIN_PY: str = _asset("attention_capture_plugin.py.txt")
 
 
 def render_user_data(
@@ -148,31 +153,3 @@ def pack_user_data(rendered: str) -> bytes:
         len(packed) < 16384
     ), f"compressed user-data too large: {len(packed)} bytes"
     return packed
-
-
-def attention_capture_plugin_py() -> str:
-    """Read the vLLM attention-capture plugin source fresh per call.
-
-    Ships inside the control agent's ``/serve`` payload (``files``), written to
-    ``/opt/hf-cache/attn_plugin/smolbench_attn/`` (the container's
-    ``/root/.cache/huggingface/...``). Never rides in cloud-init user-data, so
-    it has no 16 KB cap or size ceiling and may import ``torch``.
-
-    Deliberately not hoisted into a module-level constant: it is revised
-    independently while ``smolbench.hosting.lifecycle`` (and every eval)
-    imports this package. Reading per call confines a missing or partial file
-    to a capture serve instead of breaking unrelated imports.
-
-    Returns:
-        Plugin source verbatim, LF-only (pinned by ``.gitattributes``); ships
-        as ``attn_plugin/smolbench_attn/__init__.py``.
-
-    Raises:
-        FileNotFoundError: The asset is missing. Surfaces while building the
-            ``/serve`` payload so no container launches with ``VLLM_PLUGINS``
-            set and no plugin to load.
-    """
-    # The filename stays an inline literal on a per-call read: a test walks
-    # this module's AST for `_asset("attention_capture_plugin.py.txt")` and
-    # fails if any such call sits at module level.
-    return _asset("attention_capture_plugin.py.txt")

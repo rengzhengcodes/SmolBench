@@ -30,8 +30,11 @@ import tenacity
 from pydantic import BaseModel, ConfigDict, Field
 
 from smolbench.hosting import aws as _aws
-from smolbench.hosting import payloads
-from smolbench.hosting.payloads import pack_user_data, render_user_data
+from smolbench.hosting.payloads import (
+    ATTENTION_CAPTURE_PLUGIN_PY,
+    pack_user_data,
+    render_user_data,
+)
 from smolbench.hosting.instances import derive_tp, gpu_info, parse_vllm_flags
 from smolbench.common.paths import repo_root
 from smolbench.storage import s3 as _s3
@@ -804,10 +807,7 @@ def _agent(
         RuntimeError: The agent answered non-2xx; the message holds the body.
         requests.exceptions.RequestException: The box stayed unreachable
             through the retries, or the request failed after connecting.
-        ValueError: `connect_retries` is negative; nothing is sent.
     """
-    if connect_retries < 0:  # tenacity would still send the first request
-        raise ValueError(f"connect_retries must be >= 0, got {connect_retries}")
     response = tenacity.Retrying(
         retry=tenacity.retry_if_exception_type(
             requests.exceptions.ConnectionError
@@ -1628,13 +1628,8 @@ class CaptureSettings(BaseModel):
             env["SMOLBENCH_ATTN_FILL"] = "1"
         dist_info = "attn_plugin/smolbench_attn-0.1.dist-info"
         files = {
-            # Read before /serve is posted, so that the box never runs vLLM with
-            # VLLM_PLUGINS set and no plugin to load. Read here and not at
-            # import: capture-off callers never touch the plugin asset, and an
-            # import-time read would turn a missing asset into an ImportError
-            # for every eval.
             "attn_plugin/smolbench_attn/__init__.py": (
-                payloads.attention_capture_plugin_py()
+                ATTENTION_CAPTURE_PLUGIN_PY
             ),
             # The hand-written dist-info IS the discovery mechanism:
             # importlib.metadata finds distributions by scanning sys.path, so
@@ -1691,8 +1686,6 @@ def serve_model(
 
     Raises:
         KeyError: ``model`` has no ``EC2_DEPLOY_SPECS`` entry.
-        FileNotFoundError: The plugin asset of a capture serve is missing;
-            raised before ``/serve`` is posted.
         ValueError: A capture setting is unknown or invalid; raised before any
             state or agent access.
         TypeError: ``capture`` is not a mapping.

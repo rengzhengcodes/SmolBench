@@ -434,8 +434,8 @@ def mass_job(
 ) -> Job:
     """Build a validated mass- or summary-mode `Job` from token classes.
 
-    Runs the same checks as the plugin's `_read_job` so malformed jobs fail on
-    the client before a serve starts.
+    The plugin does not repeat these checks, so malformed jobs must fail here,
+    on the client, before a serve starts.
 
     Args:
         job_id: Unique id in the characters of `_JOB_ID_RE`.
