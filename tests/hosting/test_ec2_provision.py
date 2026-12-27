@@ -1,7 +1,4 @@
-"""Offline tests for hosting/lifecycle.py.
-
-They cover its provisioning helpers, server_config and live probes.
-"""
+"""Provisioning, server_config and live probes of hosting/lifecycle.py."""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -440,9 +437,7 @@ _LIMIT = ec2._ABSENT_STREAK_LIMIT
     [(None, "absent"), ({}, "absent"), (_RUNNING, "running")],
 )
 def test_instance_state(monkeypatch, described, expected):
-    monkeypatch.setattr(
-        ec2, "_describe_instance", lambda region, iid: described
-    )
+    monkeypatch.setattr(ec2, "_describe_instance", lambda *_a: described)
     assert ec2._instance_state("eu-west-1", "i-abc") == expected
 
 
@@ -458,43 +453,33 @@ def test_instance_state(monkeypatch, described, expected):
 )
 def test_wait_public_ip(monkeypatch, polls, expected_ip, polls_used):
     monkeypatch.setattr(ec2._aws.time, "sleep", lambda s: None)
-    seen, remaining = [], iter(polls)
-    monkeypatch.setattr(
-        ec2,
-        "_describe_instance",
-        lambda region, iid: seen.append(iid) or next(remaining),
-    )
+    describe = Mock(side_effect=polls)
+    monkeypatch.setattr(ec2, "_describe_instance", describe)
     with nullcontext() if expected_ip else pytest.raises(RuntimeError):
         assert ec2._wait_public_ip("us-east-2", "i-abc") == expected_ip
-    assert len(seen) == polls_used
+    assert describe.call_count == polls_used
 
 
 @pytest.mark.parametrize(
     "wait,args,words",
     [
-        (ec2._wait_public_ip, ("us-east-2", "i-1"), "i-1 got no public IP in"),
-        (ec2._wait_agent, ({"public_ip": "1.2.3.4"},), "1.2.3.4:9000 not answ"),
-        (
-            ec2._wait_model_ready,
-            ({}, "m"),
-            r"min \(container=running\); .*\nLOG",
-        ),
+        ("_wait_public_ip", ("us-east-2", "i-1"), "i-1 got no public IP in"),
+        ("_wait_agent", ({"public_ip": "1.2.3.4"},), "1.2.3.4:9000 not answ"),
+        ("_wait_model_ready", ({}, "m"), r"min \(container=running\); .*\nLOG"),
     ],
 )
 def test_a_wait_that_runs_out_says_what_it_waited_for(
     monkeypatch, wait, args, words
 ):
-    clock = iter([0.0, 1e9])
-    monkeypatch.setattr(
-        ec2._aws, "time", SimpleNamespace(time=lambda: next(clock), sleep=None)
-    )
+    clock = SimpleNamespace(time=Mock(side_effect=[0.0, 1e9]), sleep=None)
+    monkeypatch.setattr(ec2._aws, "time", clock)
     monkeypatch.setattr(ec2, "_describe_instance", lambda *_a: {})
-    status = {"container": "running", "log_tail": "LOG"}
-    monkeypatch.setattr(ec2, "_probe_status", lambda *_a, **_k: status)
-    if wait is ec2._wait_agent:
-        monkeypatch.setattr(ec2, "_probe_status", raiser(RuntimeError("down")))
+    probe = Mock(return_value={"container": "running", "log_tail": "LOG"})
+    if wait == "_wait_agent":
+        probe = raiser(RuntimeError("down"))
+    monkeypatch.setattr(ec2, "_probe_status", probe)
     with pytest.raises(TimeoutError, match=words):
-        wait(*args)
+        getattr(ec2, wait)(*args)
 
 
 @pytest.mark.parametrize(
@@ -509,27 +494,20 @@ def test_a_wait_that_runs_out_says_what_it_waited_for(
 def test_agent_retries_only_a_lost_connection(
     monkeypatch, error, retries, failures, sleeps
 ):
-    raised, slept = [], []
-
-    def request(*_args, **_kwargs):
-        if len(raised) < failures:
-            raised.append(error("lost"))
-            raise raised[-1]
-        return SimpleNamespace(ok=True, json=lambda: {"healthy": True})
-
+    lost = [error("lost") for _ in range(failures)]
+    answer = SimpleNamespace(ok=True, json=lambda: {"healthy": True})
+    request, sleep = Mock(side_effect=[*lost, answer]), Mock()
     monkeypatch.setattr(ec2.requests, "request", request)
-    monkeypatch.setattr(ec2.time, "sleep", slept.append)
+    monkeypatch.setattr(ec2.time, "sleep", sleep)
     state = {"public_ip": "1.2.3.4", "control_token": "t"}
-
-    if failures <= retries:
+    with (
+        nullcontext() if failures <= retries else pytest.raises(error)
+    ) as excinfo:
         reply = ec2._agent(state, "GET", "/status", connect_retries=retries)
         assert reply == {"healthy": True}
-    else:
-        with pytest.raises(error) as excinfo:
-            ec2._agent(state, "GET", "/status", connect_retries=retries)
-        assert excinfo.value is raised[-1]
-    assert slept == sleeps
-    assert len(raised) == min(failures, len(sleeps) + 1)
+    assert excinfo is None or excinfo.value is lost[len(sleeps)]
+    assert sleep.call_args_list == [call(s) for s in sleeps]
+    assert request.call_count == len(sleeps) + 1
 
 
 _VER = "0.27.2rc1.dev122+g8efa13b70"
@@ -670,37 +648,30 @@ def test_a_live_probe_returns_its_payload_or_none_and_never_raises(
 def test_serve_model_records_the_launched_argv_in_last_serve(
     monkeypatch, tmp_path
 ):
-    model, posted = "ministral-3-14b", []
     monkeypatch.setenv("EC2_STATE_FILE", str(tmp_path / "state.json"))
     ec2._save_state(
         {k: v for k, v in _STATE.items() if k != "last_serve"}
         | {"instance_type": "g7.12xlarge"}
     )
-
-    def fake_agent(state, method, path, payload=None, **_kw):
-        del state, payload  # Unused: the signature mirrors lifecycle._agent.
-        posted.append((method, path))
-        return {"healthy": False}  # not already serving: take the real swap
-
-    for name, stub in {
-        "EC2_REQUIRE_GPU": "",
-        "_agent": fake_agent,
-        "_wait_model_ready": lambda *a, **k: None,
-    }.items():
-        monkeypatch.setattr(ec2, name, stub)
-    monkeypatch.setattr(client, "list_models", lambda: [model])
-    with provider.serve_model(model) as served:
-        assert served == model
+    # Not already serving: take the real swap.
+    agent = create_autospec(ec2._agent, return_value={"healthy": False})
+    monkeypatch.setattr(ec2, "EC2_REQUIRE_GPU", "")
+    monkeypatch.setattr(ec2, "_agent", agent)
+    monkeypatch.setattr(ec2, "_wait_model_ready", lambda *a, **k: None)
+    monkeypatch.setattr(client, "list_models", lambda: [_MODEL])
+    with provider.serve_model(_MODEL) as served:
+        assert served == _MODEL
+    posted = [asked.args[1:3] for asked in agent.call_args_list]
     assert posted == [("GET", "/status"), ("POST", "/serve")]
     state = ec2._load_state()
     last = state["last_serve"]
     datetime.fromisoformat(last.pop("served_at"))
     assert last == {
-        "model": model,
+        "model": _MODEL,
         "max_model_len": 131072,
         "image": ec2.EC2_VLLM_IMAGE,
         "hf_model_id": "mistralai/Ministral-3-14B-Reasoning-2512",
         "tp": 2,  # derived from g7.12xlarge's two GPUs, not the spec's static 4
-        "vllm_args": EC2_DEPLOY_SPECS[model]["vllm_args"],
+        "vllm_args": EC2_DEPLOY_SPECS[_MODEL]["vllm_args"],
     }
-    assert state["serving"]["served_model_name"] == model
+    assert state["serving"]["served_model_name"] == _MODEL
