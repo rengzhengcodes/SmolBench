@@ -49,9 +49,9 @@ def import_run_study(
 
 
 class _StubHandler(BaseHTTPRequestHandler):
-    """Replay scripted responses and record requests."""
+    """Record each request and send what ``server.reply`` answers."""
 
-    def _reply(self, obj: Any, code: int = 200) -> None:
+    def _reply(self, obj: Any, code: int) -> None:
         """Write a JSON response body."""
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -85,28 +85,24 @@ class _StubHandler(BaseHTTPRequestHandler):
             frame({"choices": [], "usage": obj["usage"]})
         self.wfile.write(b"data: [DONE]\n\n")
 
-    # http.server looks the handler up by this name.
+    # http.server looks the handlers up by these names.
     def do_POST(self) -> None:  # pylint: disable=invalid-name
-        """Handle a stub chat-completion POST request."""
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        payload = json.loads(self.rfile.read(length) or b"{}")
+        """Answer a chat completion (POST) or a metadata request (GET)."""
+        body = None
+        if self.command == "POST":
+            length = int(self.headers["Content-Length"])
+            body = json.loads(self.rfile.read(length))
         # Keep headers for authentication and routing checks.
         self.server.requests.append(
-            {"path": self.path, "body": payload, "headers": dict(self.headers)}
+            {"path": self.path, "body": body, "headers": dict(self.headers)}
         )
-        response = self.server.next_response()
-        if payload.get("stream"):
-            self._reply_sse(response)
+        code, obj = self.server.reply(body)
+        if code == 200 and body and body.get("stream"):
+            self._reply_sse(obj)
         else:
-            self._reply(response)
+            self._reply(obj, code)
 
-    # http.server looks the handler up by this name.
-    def do_GET(self) -> None:  # pylint: disable=invalid-name
-        """Handle a stub metadata GET request."""
-        self.server.requests.append(
-            {"path": self.path, "body": None, "headers": dict(self.headers)}
-        )
-        self._reply({"data": [{"id": "stub-model"}]})
+    do_GET = do_POST  # pylint: disable=invalid-name
 
     def log_message(self, *args: Any) -> None:
         """Suppress request logging in test servers."""
@@ -122,6 +118,12 @@ class StubServer(ThreadingHTTPServer):
         self.requests: list = []
         self._responses: list = []
         self.default_response = chat_completion("42")
+
+    def reply(self, body: Any) -> tuple[int, Any]:
+        """Status and answer to a body (None for a GET); tests replace this."""
+        if body is None:
+            return 200, {"data": [{"id": "stub-model"}]}
+        return 200, self.next_response()
 
     def queue_response(self, obj: Any) -> None:
         """Queue a response for the next request."""

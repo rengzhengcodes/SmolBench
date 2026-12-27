@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 import requests
-from conftest import _StubHandler, chat_completion
+from conftest import chat_completion
 
 from smolbench.common import Numeric, ToF
 from smolbench.serving import client as openai_compat
@@ -206,22 +206,15 @@ def test_provider_dispatch_grades_and_orders(ec2_env, monkeypatch):
     assert (marks.correct, marks.incorrect, marks.invalid) == (2, 1, 1)
 
 
-class _FailTwiceHandler(_StubHandler):
-    """Answer the first two requests with HTTP 500.
-
-    The shared stub cannot do that.
-    """
-
-    def _reply(self, obj, code=200):
-        super()._reply(obj, 500 if len(self.server.requests) <= 2 else code)
-
-
 def test_on_unreachable_scope(stub_server):
     """The hook fires at max_retries exhaustion on connection failures only.
 
     It never fires on HTTP 5xx.
     """
-    stub_server.RequestHandlerClass = _FailTwiceHandler
+    stub_server.reply = lambda _body: (
+        500 if len(stub_server.requests) <= 2 else 200,
+        chat_completion("42"),
+    )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         closed_url = (
@@ -276,19 +269,6 @@ def test_an_unreachable_instance_is_diagnosed_from_its_state(
     )
 
 
-class _ScriptedHandler(_StubHandler):
-    """Answer each request from the server's queue.
-
-    The answer is the queue's next ``(status, body)`` pair.
-    """
-
-    def _reply(self, obj, code=200):
-        code, obj = (
-            self.server.next_response() if self.command == "GET" else obj
-        )
-        super()._reply(obj, code)
-
-
 def _client(url, **kwargs):
     return ChatClient(
         name="flaky-test",
@@ -314,11 +294,13 @@ def test_retry_cap_and_error_surface(stub_server, script, status):
 
     A 4xx other than 429 raises at once.
     """
-    stub_server.RequestHandlerClass = _ScriptedHandler
-    for code, body in script:
-        stub_server.queue_response(
-            (code, body if code == 200 else {"error": {"message": body}})
-        )
+    replies = iter(script)
+
+    def reply(_body):
+        code, body = next(replies)
+        return code, body if code == 200 else {"error": {"message": body}}
+
+    stub_server.reply = reply
     client = _client(f"{stub_server.base_url}/chat/completions")
     if status is None:
         assert client.complete("p", "m", max_retries=2, **CALL).content == "7"
@@ -386,31 +368,22 @@ def test_a_read_timeout_is_not_an_unreachable_endpoint(monkeypatch):
 ORDER_N = 6  # quiz size and thread fan-out, so the reversal is total
 
 
-class _EchoHandler(_StubHandler):
-    """Echo each prompt as its own answer.
+def test_evaluate_restores_quiz_order_under_parallel_fan_out(stub_server):
+    prompts, answered = [str(i) for i in range(ORDER_N)], []
 
-    The echo is sent once every later prompt has been answered.
-    """
-
-    # http.server looks the method up by this name.
-    def do_POST(self):  # pylint: disable=invalid-name
-        payload = json.loads(
-            self.rfile.read(int(self.headers["Content-Length"]))
-        )
-        prompt = payload["messages"][-1]["content"]
+    def echo(body):
+        """Echo a prompt once every later prompt has been answered."""
+        prompt = body["messages"][-1]["content"]
         deadline = time.monotonic() + 10
         while (
-            len(self.server.requests) < ORDER_N - 1 - int(prompt)
+            len(answered) < ORDER_N - 1 - int(prompt)
             and time.monotonic() < deadline
         ):
             time.sleep(0.005)
-        self._reply(chat_completion(prompt))
-        self.server.requests.append(prompt)  # recorded on completion
+        answered.append(prompt)
+        return 200, chat_completion(prompt)
 
-
-def test_evaluate_restores_quiz_order_under_parallel_fan_out(stub_server):
-    stub_server.RequestHandlerClass = _EchoHandler
-    prompts = [str(i) for i in range(ORDER_N)]
+    stub_server.reply = echo
     marks = _client(f"{stub_server.base_url}/chat/completions").evaluate(
         tuple(Numeric(prompt=p, answer=int(p)) for p in prompts),
         "m",
@@ -419,8 +392,8 @@ def test_evaluate_restores_quiz_order_under_parallel_fan_out(stub_server):
         show_progress=False,
     )
     assert (
-        stub_server.requests[:-1] == prompts[:0:-1]
-    ), "premise: the wire order was reversed"
+        answered == prompts[::-1]
+    ), "premise: the answers were given in reverse"
     assert (
         [m.query for m in marks.marks]
         == [m.response for m in marks.marks]
@@ -459,10 +432,8 @@ def test_metadata_get_auth_and_check_status(stub_server):
         "/v1/models",
         "Bearer sekret-key",
     )
-    stub_server.RequestHandlerClass = _ScriptedHandler
     error = {"error": {"message": "denied"}}
-    for _ in range(2):
-        stub_server.queue_response((500, error))
+    stub_server.reply = lambda _body: (500, error)
     assert metadata_get(url, "k", check_status=False) == error
     with pytest.raises(requests.exceptions.HTTPError):
         metadata_get(url, "k", check_status=True)

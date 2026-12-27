@@ -121,15 +121,9 @@ def test_pick_reasoning_args_falls_through_then_refuses(mantle):
     ],
 )
 def test_a_failed_probe_is_raised_and_a_refused_one_tries_the_next_fields(
-    mantle, monkeypatch, status, error, sent
+    mantle, status, error, sent
 ):
-    def refuse(self):
-        mantle.requests.append(
-            json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        )
-        self._reply({"error": {"message": "the reason"}}, status)
-
-    monkeypatch.setattr(mantle.RequestHandlerClass, "do_POST", refuse)
+    mantle.reply = lambda _body: (status, {"error": {"message": "the reason"}})
     with pytest.raises(error, match=f"{status} .*the reason"):
         bt.pick_reasoning_args(GEMMA, "us-east-1")
     assert len(mantle.requests) == sent
@@ -498,19 +492,14 @@ def _reject(mantle, monkeypatch, rejects=lambda n: True):
     permanent to the client: the cell is an ``exception`` row at once, with no
     backoff.
     """
-    handler = mantle.RequestHandlerClass
-    answer = handler.do_POST
+    answer = mantle.reply
 
-    def post(self):
-        if not rejects(len(mantle.requests)):
-            return answer(self)
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        mantle.requests.append(
-            {"path": self.path, "body": body, "headers": dict(self.headers)}
-        )
-        return self._reply({"error": {"message": "ExpiredTokenException"}}, 400)
+    def reply(body):
+        if rejects(len(mantle.requests) - 1):
+            return 400, {"error": {"message": "ExpiredTokenException"}}
+        return answer(body)
 
-    monkeypatch.setattr(handler, "do_POST", post)
+    monkeypatch.setattr(mantle, "reply", reply)
 
 
 def _slow_cells(monkeypatch, seconds, before=lambda: None):
