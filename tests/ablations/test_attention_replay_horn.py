@@ -66,18 +66,13 @@ FOLDER = f"{S3_PREFIX}/deduction/horn/{GEMMA}/m20/"
 refuse_s3_client = raiser(AssertionError("an S3 client was built"))
 
 
-def _basic(tmp_path: Path, rows=None, torn: str = "") -> dict:
-    rows = (
-        rows
-        if rows is not None
-        else [horn_row(s, a) for s in (100, 101) for a in ("lem", "pad")]
-    )
+def _basic(tmp_path: Path, rows=None) -> dict:
+    if rows is None:
+        rows = [horn_row(s, a) for s in (100, 101) for a in ("lem", "pad")]
     return {
         "study": "horn",
         "rungs_dir": write_rung(tmp_path / "rungs"),
-        "horn_rows": write_rows(
-            tmp_path / "horn" / f"{GEMMA}.jsonl", rows, torn=torn
-        ),
+        "horn_rows": write_rows(tmp_path / "horn" / f"{GEMMA}.jsonl", rows),
     }
 
 
@@ -97,11 +92,15 @@ def _manifests(s3: FakeAws, report) -> list[dict]:
     return [json.loads(s3.objects[key]) for key in report.manifests]
 
 
+def _read(mirror: Path) -> dict:
+    return ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)
+
+
 def _pull_and_read(s3: FakeAws, mirror: Path) -> tuple[int, dict]:
     written = ar.pull_captures(
         S3_URI, mirror, [GEMMA], study="horn", s3_client_factory=lambda: s3
     )
-    return written, ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)
+    return written, _read(mirror)
 
 
 def _rebuild(
@@ -203,13 +202,9 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
     assert not errors and len(planned) == 4
     for item in planned:
         job, pieces = item.job, tok.decode_tokens(item.job.prompt_token_ids)
-        prompt, query = (
-            "".join(pieces),
-            HORN_PROMPTS[item.run.arm] + f"Seed {item.seed}.",
-        )
-        assert prompt.index(HORN_SYSTEM) < prompt.index(
-            query
-        ), "the system turn comes first"
+        prompt = "".join(pieces)
+        query = HORN_PROMPTS[item.run.arm] + f"Seed {item.seed}."
+        assert prompt.index(HORN_SYSTEM) < prompt.index(query)
         # System text is class 2, like the template; the query has no pad
         # class in this study.
         starts = np.cumsum([0] + [len(piece) for piece in pieces])
@@ -230,14 +225,11 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
         assert job.job_id == f"horn.m20.{item.run.arm}.s{item.seed}.rep0"
         assert job.mode == "summary"
         assert job.key == f"{FOLDER}{item.run.arm}/s{item.seed}.rep0.npz"
-    stem = f"{FOLDER}lem/s100.rep0.r3"
-    assert attention.rank_keys(planned[0].job.key, 3) == (
-        f"{stem}.npz",
-        f"{stem}.json",
-    )
-    assert not ar._STUDY_FILES["induction"].capture_file.match(
-        "s100.rep0.r3.npz"
-    )
+    npz = f"{FOLDER}lem/s100.rep0.r3.npz"
+    keys = attention.rank_keys(planned[0].job.key, 3)
+    assert keys == (npz, npz.replace(".npz", ".json"))
+    induction = ar._STUDY_FILES["induction"]
+    assert not induction.capture_file.match("s100.rep0.r3.npz")
     text = " ".join(ar.APPROXIMATIONS).lower()
     assert "system.md" in text and "deduction" in text
 
@@ -298,14 +290,11 @@ def test_the_plan_estimates_both_modes_and_selects_job_ids(horn) -> None:
         2 * (j.n_tokens - j.query_start) * 4 * 7 * 2 + tp * j.n_tokens
         for j in jobs
     )
-    assert (
-        sum(stats["est_capture_bytes"] for stats in summary.per_arm.values())
-        == summary.est_capture_bytes
-    )
+    per_arm = [arm["est_capture_bytes"] for arm in summary.per_arm.values()]
+    assert summary.est_capture_bytes == sum(per_arm)
     lem = summary.per_arm["lem"]
-    assert lem["prompt_tokens"] == sum(
-        j.query_start for j in jobs if ".lem." in j.job_id
-    )
+    starts = [j.query_start for j in jobs if ".lem." in j.job_id]
+    assert lem["prompt_tokens"] == sum(starts)
     assert (lem["bedrock_prompt_tokens"], lem["bedrock_completion_tokens"]) == (
         100,
         22,
@@ -323,20 +312,15 @@ def test_the_plan_estimates_both_modes_and_selects_job_ids(horn) -> None:
 
 def test_serve_settings_resolve_the_effective_values() -> None:
     spec = EC2_DEPLOY_SPECS[GEMMA]
-    share = float(
-        spec["vllm_args"][
-            spec["vllm_args"].index("--gpu-memory-utilization") + 1
-        ]
-    )
-    defaults = {
+    args = spec["vllm_args"]
+    share = float(args[args.index("--gpu-memory-utilization") + 1])
+    assert ar.serve_settings(spec=spec, capture_max_model_len=4096) == {
         "execute_model_timeout_s": 3600,
         "gate_tol": 0.03,
         "fill": False,
         "gpu_memory_utilization": share,
+        "max_model_len": 4096,
     }
-    assert ar.serve_settings(
-        spec=spec, capture_max_model_len=4096
-    ) == defaults | {"max_model_len": 4096}
     chosen = {
         "execute_model_timeout_s": 7200,
         "gate_tol": 0.05,
@@ -502,7 +486,7 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
     assert np.isfinite(lem["prompt_entropy_mean"])
     assert lem["prompt_entropy_jobs"] == 2
     # Mean per response, then over responses, from each job's stored sums.
-    folder, per_job = mirror / f"deduction/horn/{GEMMA}/m20/lem", []
+    per_job, folder = [], mirror / f"deduction/horn/{GEMMA}/m20/lem"
     for seed in (100, 101):
         ranks = [np.load(folder / f"s{seed}.rep0.r{r}.npz") for r in range(2)]
         total, count = (
@@ -515,25 +499,17 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
     )
     # An entry verifies the cell of its own folder only: one of another arm or
     # without the prefix is an error.
-    manifest = next(
-        (mirror / f"deduction/horn/{GEMMA}/m20/pad").glob("manifest--*.json")
-    )
+    manifest = next((folder.parent / "pad").glob("manifest--*.json"))
     entry = {"job_id": C.replace("s100", "s101"), "status": "verified"}
     for foreign in ("s100.rep0", B):
-        manifest.write_text(
-            json.dumps({"jobs": [entry, entry | {"job_id": foreign}]})
-        )
-        with pytest.raises(
-            ValueError,
-            match=f"{manifest.name}: .*job id '{foreign}' "
-            "does not start with 'horn.m20.pad.'",
-        ):
-            ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)
+        jobs = [entry, entry | {"job_id": foreign}]
+        manifest.write_text(json.dumps({"jobs": jobs}))
+        why = f"job id '{foreign}' does not start with 'horn.m20.pad.'"
+        with pytest.raises(ValueError, match=f"{manifest.name}: .*{why}"):
+            _read(mirror)
     manifest.write_text(json.dumps({"jobs": [entry]}))
-    pad = ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)["pad"]
-    assert [label.rsplit("/", 1)[1] for label in pad["job_labels"]] == [
-        "s101.rep0"
-    ]
+    (label,) = _read(mirror)["pad"]["job_labels"]
+    assert label.rsplit("/", 1)[1] == "s101.rep0"
     # The induction tree beside it: one mass capture of one arm.
     cap = synthetic_capture(600, layers=TWO_LAYERS)
     read_mirrored(mirror, [(cap, "mass", 4)])
@@ -549,7 +525,7 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
     assert table[("induction", "intens")]["jobs"] == 1
     (mirror / f"deduction/horn/{GEMMA}/m64/lem").mkdir(parents=True)
     with pytest.raises(ValueError, match="rung"):
-        ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)
+        _read(mirror)
 
 
 def test_unknown_job_ids_are_an_error_naming_them(horn) -> None:
@@ -590,9 +566,8 @@ def test_a_refused_replay_reaches_neither_s3_nor_a_box(
 def test_fill_completes_partial_jobs_under_its_settings_plain_run_leaves_them(
     horn, run
 ) -> None:
-    s3, jobs = FakeAws(), {
-        p.job.job_id: p.job for p in build_jobs(UNUSED, **horn)[0]
-    }
+    s3 = FakeAws()
+    jobs = {p.job.job_id: p.job for p in build_jobs(UNUSED, **horn)[0]}
     run(CaptureBox(s3))
     # B lost rank 1 entirely; C lost rank 0's meta (its npz landed).
     for key in (
@@ -1150,7 +1125,7 @@ def test_the_reader_reports_mass_by_class_and_per_job_ratios_for_horn_arms(
             (folder / f"manifest--{seed}.json").write_text(
                 json.dumps({"jobs": [entry]})
             )
-        return ar.read_captures(GEMMA, root, study="horn", config=CONFIG)
+        return _read(root)
 
     out = read(tmp_path / "a")
     pad, lem = out["pad"], out["lem"]

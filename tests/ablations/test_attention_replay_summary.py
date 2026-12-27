@@ -220,12 +220,8 @@ def test_plan_estimates_each_modes_storage_and_audit_existing_reads_the_mode(
     tmp_path,
 ) -> None:
     write_run(tmp_path, "intens", MARKS)
-    kw = stubs() | {
-        "config_for": lambda _model: {
-            "num_hidden_layers": 60,
-            "num_attention_heads": 32,
-        }
-    }
+    config = {"num_hidden_layers": 60, "num_attention_heads": 32}
+    kw = stubs() | {"config_for": lambda _model: config}
     plans = {
         mode: ar.plan_replay(tmp_path, [GEMMA], mode=mode, **kw)[GEMMA]
         for mode in ("mass", "summary", None)
@@ -416,12 +412,8 @@ def test_the_identity_tolerance_admits_float32_order_and_tf32_rounding(
 
 def test_load_capture_carries_version_4_arrays_refuses_ranks_that_disagree():
     cap = _cap(70)
-    s3 = FakeAws(
-        {
-            f"p/q0.r{rank}.npz": capture_npz(cap, rank, 2, "summary")
-            for rank in range(2)
-        }
-    )
+    ranks = [capture_npz(cap, rank, 2, "summary") for rank in range(2)]
+    s3 = FakeAws({f"p/q0.r{rank}.npz": npz for rank, npz in enumerate(ranks)})
     out = load_stored(s3)
     assert out["rows_answer"] == 4 and out[BY_CLASS].shape == (4, 4, 3)
     np.testing.assert_array_equal(out[BY_CLASS], cap["summary"][BY_CLASS])
@@ -435,14 +427,11 @@ def test_load_capture_carries_version_4_arrays_refuses_ranks_that_disagree():
     s3.objects["p/q0.r1.npz"] = capture_npz(cap, 1, 2, "summary", version=3)
     with pytest.raises(ValueError, match="rank 1"):
         load_stored(s3)
-    v3 = load_stored(
-        FakeAws({"p/q0.r0.npz": capture_npz(cap, 0, 1, "summary", version=3)}),
-        tp=1,
-    )
+    s3.objects["p/q0.r0.npz"] = capture_npz(cap, 0, 1, "summary", version=3)
+    v3 = load_stored(s3, tp=1)
     assert BY_CLASS not in v3 and "rows_answer" not in v3
-    assert "prompt_entropy_by_class" not in attention_analysis.entropy_by_layer(
-        v3
-    )
+    by_layer = attention_analysis.entropy_by_layer(v3)
+    assert "prompt_entropy_by_class" not in by_layer
 
 
 def test_a_mixed_arm_reads_the_split_from_its_version_4_jobs_only(
@@ -474,14 +463,8 @@ def test_a_version_3_arm_has_none_of_the_new_keys_and_the_same_values(
         read_mirrored(tmp_path / f"v{v}", [(cap, "summary", v) for cap in caps])
         for v in (3, 4)
     )
-    split = "prompt_entropy_by_class"
-    assert set(v4) - set(v3) == {
-        f"{split}_jobs",
-        f"{split}_per_job",
-        f"{split}_mean",
-        f"{split}_global_per_job",
-        f"{split}_global_mean",
-    }
+    parts = ("jobs", "per_job", "mean", "global_per_job", "global_mean")
+    assert set(v4) - set(v3) == {f"prompt_entropy_by_class_{p}" for p in parts}
     assert not any("by_class" in key or "answer" in key for key in v3)
     for key in set(v3) - {"job_labels"}:  # the folders differ by name only
         np.testing.assert_array_equal(v3[key], v4[key], err_msg=key)
@@ -504,17 +487,12 @@ def test_the_class_split_per_job_adds_up_to_the_jobs_prompt_entropy(
                 for s in (cap["summary"] for cap in caps)
             ]
         )
-        np.testing.assert_allclose(
-            out[f"prompt_entropy_by_class{name}_per_job"], split, rtol=1e-12
-        )
-        np.testing.assert_allclose(
-            split.sum(-1), out[f"prompt_entropy{name}_per_job"], rtol=1e-12
-        )
-        np.testing.assert_allclose(
-            out[f"prompt_entropy_by_class{name}_mean"],
-            split.mean(axis=0),
-            rtol=1e-12,
-        )
+        for key, want in (
+            (f"prompt_entropy_by_class{name}_per_job", split),
+            (f"prompt_entropy{name}_per_job", split.sum(-1)),
+            (f"prompt_entropy_by_class{name}_mean", split.mean(axis=0)),
+        ):
+            np.testing.assert_allclose(out[key], want, rtol=1e-12, err_msg=key)
         assert (split > 0).all()
 
 
@@ -583,9 +561,8 @@ def test_the_listing_span_is_what_extens_adds_after_the_rules() -> None:
     ):
         with pytest.raises(ValueError, match=word):
             ar._extens_listing_span(intens, bad)
-    with pytest.raises(
-        ValueError, match="the related_intens query does not start"
-    ):
+    why = "the related_intens query does not start"
+    with pytest.raises(ValueError, match=why):
         ar._related_pad_span(intens, "x" + extens)
 
 
@@ -618,17 +595,11 @@ def test_the_extens_listing_is_class_1_only_with_the_flag(
         if item.run.arm != "extens":
             assert item.job == before
             continue
-        labelled = [
-            i
-            for i, c in zip(item.job.prompt_token_ids, item.job.classes)
-            if c == 1
-        ]
+        ids, classes = item.job.prompt_token_ids, item.job.classes
+        labelled = [i for i, c in zip(ids, classes) if c == 1]
         assert "".join(tok.decode_tokens(labelled)) == LISTING
         assert 1 not in before.classes
-        assert all(
-            new in (1, old)
-            for old, new in zip(before.classes, item.job.classes)
-        )
+        assert all(n in (1, old) for old, n in zip(before.classes, classes))
         assert any("pad span by construction" in note for note in item.notes)
     for path in extens.parent.glob("intens--*"):
         path.unlink()
@@ -638,16 +609,15 @@ def test_the_extens_listing_is_class_1_only_with_the_flag(
 
 
 def test_the_response_after_the_reasoning_is_class_4(tmp_path: Path) -> None:
-    kw = dict(template=chat_template(DSV31), fmt=ar.REASONING_FORMATS[DSV31])
-
     def rebuild(reasoning, specials=DS_SPECIALS, **label):
         r = ar.rebuild_sequence(
             "Q?",
             reasoning,
             "42",
             tokenizer=CharTokenizer(specials),
+            template=chat_template(DSV31),
+            fmt=ar.REASONING_FORMATS[DSV31],
             **label,
-            **kw,
         )
         return r, list(r.classes[len(r.prompt_ids) :])
 
@@ -663,9 +633,8 @@ def test_the_response_after_the_reasoning_is_class_4(tmp_path: Path) -> None:
     # No reasoning: all of it, </think> included.
     assert rebuild(None, label_answer=True)[1] == [4] * 4
     # A token that straddles the boundary stays 3.
-    r, classes = rebuild(
-        "think", (*DS_SPECIALS, "</think>4"), label_answer=True
-    )
+    specials = (*DS_SPECIALS, "</think>4")
+    r, classes = rebuild("think", specials, label_answer=True)
     assert classes == [3] * 6 + [4] * 2
     assert any("1 straddle" in n for n in r.notes)
     with pytest.raises(ValueError, match="no completion token is class 4"):
@@ -673,19 +642,16 @@ def test_the_response_after_the_reasoning_is_class_4(tmp_path: Path) -> None:
     ar._check_answer_labelled(plain, False)
 
     write_run(tmp_path, "intens", ["ab", "abcd"], model=DSV31)
-    plans = [
-        ar.plan_replay(tmp_path, [DSV31], label_answer_tokens=on, **stubs())[
-            DSV31
-        ]
-        for on in (False, True)
-    ]
-    assert "class4_tokens" not in plans[0].per_arm["intens"]
-    assert "label_answer_tokens" not in plans[0].summary()
+    plan = ar.plan_replay(tmp_path, [DSV31], **stubs())[DSV31]
+    assert "class4_tokens" not in plan.per_arm["intens"]
+    assert "label_answer_tokens" not in plan.summary()
+    kw = stubs() | {"label_answer_tokens": True}
+    plan = ar.plan_replay(tmp_path, [DSV31], **kw)[DSV31]
     # "1" plus the end-of-turn token per mark.
-    stats = plans[1].per_arm["intens"]
+    stats = plan.per_arm["intens"]
     assert (stats["class4_tokens"], stats["class4_tokens_mean"]) == (4, 2.0)
-    assert plans[1].label_answer_tokens
-    assert "class-4 tokens 4 total, 2.0 per job" in plans[1].summary()
+    assert plan.label_answer_tokens
+    assert "class-4 tokens 4 total, 2.0 per job" in plan.summary()
 
 
 def test_an_extens_rebuild_without_a_class_1_token_is_a_plan_error(
