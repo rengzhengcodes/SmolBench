@@ -1,11 +1,9 @@
-"""Test the AWS primitives shared by the Bedrock client and the EC2 provider.
-
-The tests are offline.
-"""
+"""The AWS primitives shared by the Bedrock and EC2 providers, offline."""
 
 import inspect
 import json
-from types import SimpleNamespace
+from contextlib import nullcontext
+from unittest.mock import Mock, call
 
 import pytest
 import tenacity
@@ -14,28 +12,10 @@ from botocore.exceptions import ClientError
 from smolbench.hosting import aws as _aws
 from smolbench.serving import bedrock as aws, ec2
 from smolbench.storage import s3
-from tests.fakes import FakeAws, client_error, raiser
+from tests.fakes import FakeAws, client_error
 
 ROLE, BUCKET = "smolbench-role", "smolbench-model-cache-000000000000"
-MANAGED = "arn:aws:iam::aws:policy/"
-
-
-def _create_role(service):
-    # A pinned literal: the policy's key order is part of the contract.
-    trust = {
-        "Version": "2012-10-17",
-        "Statement": [
-            {
-                "Effect": "Allow",
-                "Principal": {"Service": service},
-                "Action": "sts:AssumeRole",
-            }
-        ],
-    }
-    return (
-        "create_role",
-        {"RoleName": ROLE, "AssumeRolePolicyDocument": json.dumps(trust)},
-    )
+SSM_CORE = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 
 
 def _fake_iam(monkeypatch, raises):
@@ -62,8 +42,22 @@ _CACHE_POLICY = {
         },
     ],
 }
+# A pinned literal: the policy's key order is part of the contract.
+_TRUST = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": {"Service": "ec2.amazonaws.com"},
+            "Action": "sts:AssumeRole",
+        }
+    ],
+}
 _PROFILE_CALLS = [
-    _create_role("ec2.amazonaws.com"),
+    (
+        "create_role",
+        {"RoleName": ROLE, "AssumeRolePolicyDocument": json.dumps(_TRUST)},
+    ),
     (
         "put_role_policy",
         {
@@ -72,13 +66,7 @@ _PROFILE_CALLS = [
             "PolicyDocument": json.dumps(_CACHE_POLICY),
         },
     ),
-    (
-        "attach_role_policy",
-        {
-            "RoleName": ROLE,
-            "PolicyArn": MANAGED + "AmazonSSMManagedInstanceCore",
-        },
-    ),
+    ("attach_role_policy", {"RoleName": ROLE, "PolicyArn": SSM_CORE}),
     ("create_instance_profile", {"InstanceProfileName": ROLE}),
     (
         "add_role_to_instance_profile",
@@ -122,96 +110,60 @@ def test_ensure_instance_profile_propagates_an_untolerated_error(monkeypatch):
 @pytest.mark.parametrize(
     "checks,clock,sleeps,expected",
     [
-        (["v"], [0.0], [], "v"),  # an immediate success never sleeps
-        (
-            [ValueError("boom")],
-            [0.0],
-            [],
-            ValueError,
-        ),  # the check's own error propagates
-        (
-            [None, "done"],
-            [0.0, 10.0],
-            [1.0],
-            "done",
-        ),  # exactly on the deadline is not past it
-        (
-            [None],
-            [0.0, 10.1],
-            [],
-            tenacity.RetryError,
-        ),  # past it: tenacity's exception, and no more sleep
+        # An immediate success never sleeps.
+        (["v"], [0.0], [], "v"),
+        # The check's own error propagates.
+        ([ValueError("boom")], [0.0], [], ValueError),
+        # Exactly on the deadline is not past it.
+        ([None, "done"], [0.0, 10.0], [1.0], "done"),
+        # Past it: tenacity's exception, and no more sleep.
+        ([None], [0.0, 10.1], [], tenacity.RetryError),
     ],
 )
 def test_poller(monkeypatch, checks, clock, sleeps, expected):
-    script, times, slept = iter(checks), iter(clock), []
-    monkeypatch.setattr(
-        _aws,
-        "time",
-        SimpleNamespace(time=lambda: next(times), sleep=slept.append),
-    )
-
-    def check():
-        value = next(script)
-        return raiser(value)() if isinstance(value, Exception) else value
-
-    def poll():
-        return _aws.poller(timeout_s=10.0, interval_s=1.0)(check)
-
-    if isinstance(expected, str):
-        assert poll() == expected
-    else:
-        with pytest.raises(expected):
-            poll()
-    assert slept == sleeps
+    fake = Mock(spec=["time", "sleep"])
+    fake.time.side_effect = clock
+    monkeypatch.setattr(_aws, "time", fake)
+    raises = not isinstance(expected, str)
+    with pytest.raises(expected) if raises else nullcontext():
+        poll = _aws.poller(timeout_s=10.0, interval_s=1.0)
+        assert poll(Mock(side_effect=checks)) == expected
+    assert fake.sleep.call_args_list == [call(s) for s in sleeps]
 
 
 def test_ec2_list_models_ignores_the_model_argument(stub_server, monkeypatch):
     monkeypatch.setenv("EC2_INFERENCE_BASE_URL", stub_server.base_url)
     monkeypatch.setenv("EC2_VLLM_API_KEY", "stub-key")
-    listed = [
-        ec2.list_models(),
-        ec2.list_models("ignored"),
-        ec2.list_models(model="ignored"),
-    ]
-    assert listed == [["stub-model"]] * 3
-    assert (
-        inspect.signature(aws.list_models).parameters["model"].default == ""
-    )  # parity with aws
+    for args, kwargs in (((), {}), (("x",), {}), ((), {"model": "x"})):
+        assert ec2.list_models(*args, **kwargs) == ["stub-model"]
+    # Parity with aws.
+    model = inspect.signature(aws.list_models).parameters["model"]
+    assert model.default == ""
 
 
-def test_aws_request_shape_and_token_precedence(stub_server, monkeypatch):
-    """An AWS request carries the bearer token and the seed.
-
-    A minted key beats the long-lived one.
-    """
-    monkeypatch.setenv("AWS_INFERENCE_BASE_URL", stub_server.base_url)
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stub-key")
-    for minted, token in ((None, "stub-key"), ("minted", "minted")):
-        if minted is None:
-            monkeypatch.delenv("AWS_INFERENCE_API_KEY", raising=False)
-        else:
-            monkeypatch.setenv("AWS_INFERENCE_API_KEY", minted)
-        aws.complete("p", "qwen.qwen3-32b", seed=1)
-        request = stub_server.requests[-1]
-        assert (
-            request["path"],
-            request["body"]["seed"],
-            request["headers"]["Authorization"],
-        ) == ("/v1/chat/completions", 1, f"Bearer {token}")
-
-
-def test_aws_sends_the_override_id_in_the_body_and_the_callers_id_without_one(
-    stub_server, monkeypatch
+@pytest.mark.parametrize(
+    "slash,env,token,model",
+    [
+        ("", {}, "stub-key", "qwen.qwen3-32b"),
+        ("/", {}, "stub-key", "qwen.qwen3-32b"),
+        # A minted key beats the long-lived one.
+        ("", {"API_KEY": "minted"}, "minted", "qwen.qwen3-32b"),
+        ("/", {"BODY_MODEL": "served-id"}, "stub-key", "served-id"),
+    ],
+    ids=["plain", "trailing-slash", "minted-key", "body-model"],
+)
+def test_an_aws_request_carries_the_seed_and_obeys_its_overrides(
+    stub_server, monkeypatch, slash, env, token, model
 ):
-    monkeypatch.setenv("AWS_INFERENCE_BASE_URL", stub_server.base_url + "/")
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stub-key")
-    monkeypatch.delenv("AWS_INFERENCE_BODY_MODEL", raising=False)
+    for name in ("API_KEY", "BODY_MODEL"):
+        monkeypatch.delenv(f"AWS_INFERENCE_{name}", raising=False)
+    env = env | {"BASE_URL": stub_server.base_url + slash}
+    for name, value in env.items():
+        monkeypatch.setenv(f"AWS_INFERENCE_{name}", value)
     aws.complete("p", "qwen.qwen3-32b", seed=1)
-    monkeypatch.setenv("AWS_INFERENCE_BODY_MODEL", "served-id")
-    aws.complete("p", "qwen.qwen3-32b", seed=1)
-    assert [r["body"]["model"] for r in stub_server.requests] == [
-        "qwen.qwen3-32b",
-        "served-id",
-    ]
+    (request,) = stub_server.requests
+    assert request["path"] == "/v1/chat/completions"
+    assert request["headers"]["Authorization"] == f"Bearer {token}"
+    assert (request["body"]["seed"], request["body"]["model"]) == (1, model)
     assert aws.list_models() == ["stub-model"]
