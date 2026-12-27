@@ -1964,14 +1964,14 @@ def _library_lines(text: str, where: Path) -> tuple[int, list[tuple[int, str]]]:
             time (`where` names the file in the message).
     """
     lines = text.split("\n")
-    if lines.count(horn_render.LIBRARY_HEADING) != 1:
+    heading = horn_render.LIBRARY_HEADING
+    if lines.count(heading) != 1:
         raise _HornRowError(
-            f"{where}: {lines.count(horn_render.LIBRARY_HEADING)} "
-            f"'{horn_render.LIBRARY_HEADING}' lines, expected exactly one; "
-            "the added lines cannot be located"
+            f"{where}: {lines.count(heading)} '{heading}' lines, expected "
+            "exactly one; the added lines cannot be located"
         )
     offsets = itertools.accumulate((len(line) + 1 for line in lines), initial=0)
-    return lines.index(horn_render.LIBRARY_HEADING), list(zip(offsets, lines))
+    return lines.index(heading), list(zip(offsets, lines))
 
 
 def _horn_added_line_spans(
@@ -2018,10 +2018,8 @@ def _horn_added_line_spans(
     seed_dir = rungs_dir / rung / f"s{seed:04d}"
     key = (rung, seed)
     if key not in cache:
-        theory_path, lem_path = (
-            seed_dir / "theory.json",
-            seed_dir / "lem" / "prompt.md",
-        )
+        theory_path = seed_dir / "theory.json"
+        lem_path = seed_dir / "lem" / "prompt.md"
         for path in (theory_path, lem_path):
             if not path.is_file():
                 raise _HornRowError(
@@ -2038,20 +2036,15 @@ def _horn_added_line_spans(
         lem_text = lem_path.read_text(encoding="utf-8")
         head, lines = _library_lines(lem_text, lem_path)
         n_lemmas = len(theory.lemmas())
-        if (
-            len(lines) <= head + 1 + n_lemmas
-            or lines[head + 1 + n_lemmas][1] != ""
-        ):
+        end = head + 1 + n_lemmas
+        if len(lines) <= end or lines[end][1] != "":
             raise _HornRowError(
                 f"{lem_path}: the theory has {n_lemmas} lemmas, but the "
                 "lem arm's library is not "
                 f"{n_lemmas} lines followed by a blank line; the prompt and "
                 "the theory disagree"
             )
-        cache[key] = (
-            theory,
-            [line for _, line in lines[head + 1 : head + 1 + n_lemmas]],
-        )
+        cache[key] = theory, [line for _, line in lines[head + 1 : end]]
     theory, lem_lines = cache[key]
     try:
         shown, _ = horn_render.arm_keys(theory, arm)
@@ -2061,7 +2054,7 @@ def _horn_added_line_spans(
 
     where = seed_dir / arm / "prompt.md"
     head, lines = _library_lines(query, where)
-    first, after = head + 1, head + 1 + len(shown)
+    after = head + 1 + len(shown)
     tail = [line for _, line in lines[after : after + 2]]
     if len(lines) < after + 2 or tail[0] != "" or not tail[1].startswith("## "):
         raise _HornRowError(
@@ -2071,12 +2064,9 @@ def _horn_added_line_spans(
             "next heading; the "
             "prompt and the theory disagree"
         )
+    keyed = list(zip(shown, lines[head + 1 : after]))
     tag = horn_render.LEMMA_TAG if arm == "marked-lemma" else ""
-    kept = [
-        line
-        for (_, line), k in zip(lines[first:after], shown)
-        if k in lemma_keys
-    ]
+    kept = [line for k, (_, line) in keyed if k in lemma_keys]
     wanted = [tag + line for line in lem_lines]
     if kept != wanted:
         mismatch = next(
@@ -2092,7 +2082,7 @@ def _horn_added_line_spans(
         )
     spans = [
         (offset, offset + len(line) + 1)
-        for (offset, line), k in zip(lines[first:after], shown)
+        for k, (offset, line) in keyed
         if k not in lemma_keys
     ]
     expected = 0 if arm == "lem" else len(theory.tree_keys())
