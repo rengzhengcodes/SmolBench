@@ -1827,7 +1827,7 @@ def _induction_items(
 
 
 def _check_answer_labelled(rebuilt: Rebuilt, label_answer_tokens: bool) -> None:
-    """Raise ``ValueError`` when class 4 was asked for and labels no token."""
+    """Raise ``ValueError`` when no completion token has the wanted class 4."""
     completion = rebuilt.classes[len(rebuilt.prompt_ids) :]
     if label_answer_tokens and attention.ANSWER_CLASS not in completion:
         raise ValueError(
@@ -2081,7 +2081,8 @@ def _rebuild(
     `built.runs` is non-empty, so a model with no stored results never touches
     the hub. Individual mark or cell failures (``ValueError`` or
     ``TemplateError``) are recorded in ``built.errors`` and
-    ``built.errors_by_arm`` without stopping other items.
+    ``built.errors_by_arm`` without stopping other items. With
+    ``sel.label_answer_tokens`` an item with no class-4 token fails planning.
 
     Raises:
         TemplateUnavailable: When the template or tokenizer cannot be loaded.
@@ -3026,6 +3027,8 @@ def _summary_checks(
 
     Args:
         arrays: Loaded npz (``np.load`` result or mapping of arrays).
+        job: Captured job; its ``classes`` and ``query_start`` are the
+            reference.
         n_layers: Attention layer count of the config.
         heads_local: Heads per tensor-parallel rank (``n_heads // tp``).
         capture_version: Rank's meta version (3 or 4). Versions >= 4 also
@@ -3557,7 +3560,10 @@ def audit_captures(
 
     Read-only. Every job fails when the head count is not divisible by `tp`.
     Otherwise ``_audit_job`` goes through a job rank by rank. The first failed
-    check of a meta JSON, the npz size included, ends the job's audit.
+    check of a meta JSON ends the job's audit, in this order: ``job_id``,
+    ``rank``, ``tp``, ``model``, ``n_tokens``, ``mode``, ``capture_version``,
+    ``query_start``, layer count, ``num_heads_local``, ``rows_shape``, the
+    self-consistency gate, ``gate_tol`` against ``MAX_GATE_TOL``, npz size.
 
     For the jobs `arrays` selects it then downloads the rank's npz (up to a few
     GB and float32 copies per worker, so peak memory scales with `workers`).
