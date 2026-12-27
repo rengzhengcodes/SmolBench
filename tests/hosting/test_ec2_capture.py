@@ -48,19 +48,14 @@ _BAD_SETTINGS = {
 
 @pytest.fixture(name="calls")
 def fixture_calls(monkeypatch):
-    """Stub the agent round-trip and return the list of calls.
-
-    Each call is (method, path, payload).
-    """
+    """Stub the agent; return its (method, path, payload) calls."""
     state, made = dict(_STATE), []
 
     def fake_agent(unused_state, method, path, payload=None, **_kw):
         made.append((method, path, payload))
-        return (
-            {"healthy": True, "attn": _ATTN}
-            if path == "/status"
-            else {"ok": True, "jobs": 2}
-        )
+        if path == "/status":
+            return {"healthy": True, "attn": _ATTN}
+        return {"ok": True, "jobs": 2}
 
     stubs = {
         "EC2_REQUIRE_GPU": "",
@@ -99,10 +94,7 @@ def fixture_spec_args(monkeypatch):
 
 
 def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
-    """Default settings ship the study's own args plus three additions.
-
-    The additions are the ceiling, the plugin's env and its package.
-    """
+    """The ceiling, the plugin's env and its package are the only additions."""
     spec_before = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
     _serve()
     _serve(capture={})
@@ -125,9 +117,7 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
         "files": {
             "attn_plugin/smolbench_attn/__init__.py": "PLUGIN SOURCE\n",
             f"{dist}/METADATA": (
-                "Metadata-Version: 2.1\n"
-                "Name: smolbench-attn\n"
-                "Version: 0.1\n"
+                "Metadata-Version: 2.1\nName: smolbench-attn\nVersion: 0.1\n"
             ),
             f"{dist}/entry_points.txt": (
                 "[vllm.general_plugins]\n"
@@ -140,10 +130,7 @@ def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
 
 
 def test_the_plugin_asset_is_read_lazily_not_at_import():
-    """``payloads`` must import when the plugin asset is absent.
-
-    That is because every eval imports ``payloads``.
-    """
+    """Every eval imports ``payloads``, also when the asset is absent."""
     assert "SMOLBENCH_ATTN_DIR" in payloads.attention_capture_plugin_py()
 
     def reads(tree):
@@ -191,11 +178,9 @@ def test_attn_helpers_post_and_poll_the_agent(calls, monkeypatch):
     [(n, bad) for n, values in _BAD_SETTINGS.items() for bad in values],
 )
 def test_a_bad_capture_serve_is_refused_before_serving(calls, name, bad):
-    given = (
-        {"capture": {}, name: bad}
-        if name == "max_model_len"
-        else {"capture": {name: bad}}
-    )
+    given = {"capture": {name: bad}}
+    if name == "max_model_len":
+        given = {"capture": {}, name: bad}
     with pytest.raises(ValueError, match=f"^'{MODEL}': {name} must be"):
         _serve(**given)
     assert calls == []
@@ -208,9 +193,8 @@ def test_a_capture_only_setting_is_refused_on_a_generation_serve(
     calls, name, value
 ):
     """Only the ``capture`` value holds one, and a generation serve has none."""
-    with pytest.raises(
-        TypeError, match=f"unexpected keyword argument '{name}'"
-    ):
+    error = f"unexpected keyword argument '{name}'"
+    with pytest.raises(TypeError, match=error):
         _serve(**{name: value})
     assert calls == []
     _serve(capture=None)
@@ -296,46 +280,27 @@ def test_a_capture_serve_refuses_a_spec_that_would_corrupt_the_capture(
     assert calls == []
 
 
-@pytest.mark.parametrize("case", _UNFIT_SPECS)
-def test_a_refused_apply_leaves_the_payload_unchanged(case):
-    """There are edits to leak when the apply is refused.
-
-    That is because the case is without ``--enforce-eager`` and with a new GPU
-    share.
-    """
-    removed, added, kwargs, _ = _UNFIT_SPECS[case]
-    args = [
-        a
-        for a in EC2_DEPLOY_SPECS[MODEL]["vllm_args"]
-        if a not in (*removed, "--enforce-eager")
-    ]
+@pytest.mark.parametrize("case", [*_UNFIT_SPECS, "missing-asset"])
+def test_a_refused_apply_leaves_the_payload_unchanged(monkeypatch, case):
+    """No ``--enforce-eager`` and a new GPU share: there are edits to leak."""
+    refusal = ValueError
+    if case == "missing-asset":
+        refusal = FileNotFoundError
+        missing = raiser(refusal("plugin"))
+        monkeypatch.setattr(payloads, "attention_capture_plugin_py", missing)
+    removed, added, kwargs, _ = _UNFIT_SPECS.get(case, _unfit(""))
+    removed = {*removed, "--enforce-eager"}
+    args = [a for a in EC2_DEPLOY_SPECS[MODEL]["vllm_args"] if a not in removed]
     payload = {
         "served_model_name": MODEL,
         "max_model_len": 131072,
         "vllm_args": [*args, *added],
     } | kwargs
     before = copy.deepcopy(payload)
-    with pytest.raises(ValueError):
+    with pytest.raises(refusal):
         ec2.CaptureSettings(gpu_memory_utilization=0.9).apply(
             payload, context_overridden=bool(kwargs)
         )
-    assert payload == before
-
-
-def test_a_missing_plugin_asset_leaves_the_payload_unchanged(monkeypatch):
-    monkeypatch.setattr(
-        payloads,
-        "attention_capture_plugin_py",
-        raiser(FileNotFoundError("plugin")),
-    )
-    payload = {
-        "served_model_name": MODEL,
-        "max_model_len": 131072,
-        "vllm_args": list(EC2_DEPLOY_SPECS[MODEL]["vllm_args"]),
-    }
-    before = copy.deepcopy(payload)
-    with pytest.raises(FileNotFoundError):
-        ec2.CaptureSettings().apply(payload)
     assert payload == before
 
 
@@ -362,32 +327,20 @@ def test_a_capture_serve_adds_only_the_flags_a_spec_lacks(calls, spec_args):
     del spec_args[at : at + 2]
     spec_args.remove("--enforce-eager")
     _serve(capture={"gpu_memory_utilization": 0.9})
-    spec_args += [
-        "--enforce-eager",
-        "--max-num-batched-tokens",
-        "131072",
-    ]  # nothing left to add
+    # Now nothing is left to add.
+    spec_args += ["--enforce-eager", "--max-num-batched-tokens", "131072"]
     _serve(capture={})
-    base = spec_args[:-3]
     first, second = (payload["vllm_args"] for payload in _served(calls))
-    assert first == [
-        *base,
-        "--enforce-eager",
-        "--max-num-batched-tokens",
-        "131072",
-        "--gpu-memory-utilization",
-        "0.9",
-    ]
+    assert first == [*spec_args, "--gpu-memory-utilization", "0.9"]
     assert second == spec_args
 
 
 def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(
     calls,
 ):
-    """The ceiling follows the context.
+    """vLLM would split the prefill the plugin records under a lower ceiling.
 
-    Otherwise vLLM would split the prefill the plugin records. The override
-    holds for its own serve only.
+    The override holds for its own serve only.
     """
     for kwargs, context in (
         ({"max_model_len": 49152}, 49152),
@@ -398,10 +351,8 @@ def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(
         _serve(capture={}, force=True, **kwargs)
         (payload,) = _served(calls)
         assert payload["max_model_len"] == context
-        assert payload["vllm_args"][-2:] == [
-            "--max-num-batched-tokens",
-            str(context),
-        ]
+        ceiling = ["--max-num-batched-tokens", str(context)]
+        assert payload["vllm_args"][-2:] == ceiling
         assert EC2_DEPLOY_SPECS[MODEL]["max_model_len"] == 131072
 
 
