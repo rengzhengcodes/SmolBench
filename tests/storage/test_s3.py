@@ -65,47 +65,36 @@ def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it():
         objects.presign_put(objects.fresh_client("us-west-2"), *target)
 
 
-def test_error_code_degrades_instead_of_raising():
-    """It runs inside except blocks, where a raise would mask the AWS error."""
-    assert (
-        s3.error_code(client_error("EntityAlreadyExists"))
-        == "EntityAlreadyExists"
-    )
-    assert s3.error_code(ValueError("no .response at all")) == ""
-    for response in (
-        None,
-        "<html>429 Too Many Requests</html>",
-        {"Error": None},
-        {},
-    ):
-        err = RuntimeError("boom")
-        err.response = response
-        assert s3.error_code(err) == "", response
+@pytest.mark.parametrize(
+    "exc, code, is_aws, is_access",
+    [
+        (client_error("EntityAlreadyExists"), "EntityAlreadyExists", 1, 0),
+        (client_error("ExpiredToken"), "ExpiredToken", 1, 1),
+        (client_error("SlowDown"), "SlowDown", 1, 1),
+        (client_error("NoSuchKey"), "NoSuchKey", 1, 0),
+        (client_error("404"), "404", 1, 0),
+        (EndpointConnectionError(endpoint_url="x"), "", 1, 1),
+        (ValueError("bad npz: no .response at all"), "", 0, 0),
+        (KeyError("a bug"), "", 0, 0),
+    ],
+)
+def test_an_access_failure_is_not_a_missing_key_or_a_bug(
+    exc, code, is_aws, is_access
+):
+    assert s3.error_code(exc) == code
+    assert isinstance(exc, objects.aws_errors()) == is_aws
+    assert objects.is_access_failure(exc) == is_access
 
 
 @pytest.mark.parametrize(
-    "err",
-    [client_error("ExpiredToken"), EndpointConnectionError(endpoint_url="x")],
+    "response",
+    [None, "<html>429 Too Many Requests</html>", {"Error": None}, {}],
 )
-def test_aws_errors_catch_refusals_and_transport_failures_only(err):
-    with pytest.raises(objects.aws_errors()):
-        raise err
-    assert not issubclass(KeyError, objects.aws_errors())
-
-
-def test_an_access_failure_is_not_a_missing_key():
-    for exc in (
-        client_error("ExpiredToken"),
-        client_error("SlowDown"),
-        EndpointConnectionError(endpoint_url="x"),
-    ):
-        assert objects.is_access_failure(exc), exc
-    for exc in (
-        client_error("NoSuchKey"),
-        client_error("404"),
-        ValueError("bad npz"),
-    ):
-        assert not objects.is_access_failure(exc), exc
+def test_error_code_degrades_instead_of_raising(response):
+    """It runs inside except blocks, where a raise would mask the AWS error."""
+    err = RuntimeError("boom")
+    err.response = response
+    assert s3.error_code(err) == ""
 
 
 def test_listing_error_returns_aws_errors_and_raises_the_rest(monkeypatch):
