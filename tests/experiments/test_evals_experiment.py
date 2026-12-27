@@ -119,28 +119,12 @@ def test_sync_down_delegates_to_the_harness(
     assert exp.sync_down() == 7
 
 
-def test_shards_partition_the_seeds() -> None:
-    assert build(n_replicates=5, shard=(1, 2), state_file="s.json").seeds == (
-        1,
-        3,
-    )
-    assert build(n_replicates=5, shard=(0, 2), state_file="s.json").seeds == (
-        0,
-        2,
-        4,
-    )
-    assert build(n_replicates=5).seeds == (0, 1, 2, 3, 4)
-
-    unsharded = build().seeds
-    for count in (1, 2, 3, 4, 7, 30):
-        shards = [
-            build(shard=(index, count), state_file="s.json").seeds
-            for index in range(count)
-        ]
-        collected = [seed for shard in shards for seed in shard]
-        assert sorted(collected) == sorted(unsharded)
-        assert len(collected) == len(set(collected))
-        sizes = [len(shard) for shard in shards]
-        assert max(sizes) - min(sizes) <= 1
-        for index, shard in enumerate(shards):
-            assert all(seed % count == index for seed in shard)
+@pytest.mark.parametrize(
+    "n, count", [(5, 2), *((30, count) for count in (1, 2, 3, 4, 7, 30))]
+)
+def test_a_shard_is_a_stride_of_the_seeds(n: int, count: int) -> None:
+    seeds = build(n_replicates=n).seeds
+    assert seeds == tuple(range(n))
+    for index in range(count):
+        shard = build(n_replicates=n, shard=(index, count), state_file="s.json")
+        assert shard.seeds == seeds[index::count]
