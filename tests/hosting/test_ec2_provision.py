@@ -536,127 +536,89 @@ _VER = "0.27.2rc1.dev122+g8efa13b70"
 _CACHE = ['vllm:cache_config_info{num_gpu_blocks="12345"} 1.0']
 _DIGEST = "vllm/vllm-openai@sha256:cec2df507519abc"
 _FP = {"image_repo_digests": [_DIGEST], "weights_digest": "abc123def456"}
-_SERVED_AT = "2026-08-18T00:00:00+00:00"
-_LAST_SERVE = {
-    "model": "ministral-3-14b",
-    "tp": 4,
-    "max_model_len": 131072,
-    "vllm_args": ["--seed", "0"],
-    "image": "vllm/vllm-openai@sha256:deadbeef",
-    "served_at": _SERVED_AT,
-}
-_STATE = {
+_MODEL = "ministral-3-14b"
+#: The box, as the state file and the config both name it.
+_PLACE = {
     "instance_type": "g7.24xlarge",
     "region": "us-east-2",
     "availability_zone": "us-east-2c",
     "instance_id": "i-abc123",
+}
+#: What the last serve launched, in both too.
+_SERVED = {
+    "tp": 4,
+    "max_model_len": 131072,
+    "vllm_args": ["--seed", "0"],
+    "served_at": "2026-08-18T00:00:00+00:00",
+}
+_LAST_SERVE = {"model": _MODEL, "image": "vllm/vllm-openai@sha256:deadbeef"}
+_STATE = {
+    **_PLACE,
     "public_ip": "203.0.113.10",
     "vllm_api_key": "vk-stub-secret",
     "control_token": "ct-stub-secret",
-    "last_serve": _LAST_SERVE,
+    "last_serve": _LAST_SERVE | _SERVED,
 }
-_HAPPY = dict(
-    instance_type="g7.24xlarge",
-    gpu="4x RTX PRO 4500 32GB",
-    instance_id="i-abc123",
-    region="us-east-2",
-    availability_zone="us-east-2c",
-    tp=4,
-    max_model_len=131072,
-    served_at=_SERVED_AT,
-    hf_model_id=EC2_DEPLOY_SPECS["ministral-3-14b"]["hf_model_id"],
-    vllm_args=["--seed", "0"],
-    vllm_image=ec2.EC2_VLLM_IMAGE,
-    vllm_image_digest=_DIGEST,
-    vllm_version=_VER,
-    vllm_cache_config=_CACHE,
-    agent_fingerprint=_FP,
-    attention_backend_log=["INFO backend."],
-    max_parallel_requests=3,
-    stream=True,
-)
+_PROBED = {"vllm_version": _VER, "agent_fingerprint": _FP}
+_HAPPY = {
+    **_PLACE,
+    **_SERVED,
+    **_PROBED,
+    "gpu": "4x RTX PRO 4500 32GB",
+    "hf_model_id": EC2_DEPLOY_SPECS[_MODEL]["hf_model_id"],
+    "vllm_image": ec2.EC2_VLLM_IMAGE,
+    "vllm_image_digest": _DIGEST,
+    "vllm_cache_config": _CACHE,
+    "attention_backend_log": ["INFO backend."],
+    "max_parallel_requests": 3,
+    "stream": True,
+}
 # No box: box-derived fields are blank, but the env-only client config survives.
 _NO_BOX = dict.fromkeys(
     "instance_type gpu vllm_args max_model_len served_at vllm_version "
     "vllm_cache_config agent_fingerprint vllm_image_digest".split()
-)
-_NO_BOX.update(max_parallel_requests=8, stream=False)
-# Another model is served: last_serve fields are not attributed to this
-# one; live probes survive.
-_MISMATCH = {
-    "vllm_args": None,
-    "max_model_len": None,
-    "served_at": None,
-    "vllm_version": _VER,
-    "agent_fingerprint": _FP,
-}
-_OTHER_STATE = _STATE | {"last_serve": _LAST_SERVE | {"model": "gemma-4-12b"}}
-_RAISE = object()
+) | {"max_parallel_requests": 8, "stream": False}
+_OTHER = {"last_serve": _STATE["last_serve"] | {"model": "gemma-4-12b"}}
+_FLAGS = {"EC2_MAX_PARALLEL_REQUESTS": "3", "EC2_STREAM_COMPLETIONS": "1"}
+_BAD_FLAG = {"EC2_STREAM_COMPLETIONS": "maybe"}
 
 
 @pytest.mark.parametrize(
     "state,model,env,expected",
     [
-        (
-            _STATE,
-            "ministral-3-14b",
-            {"EC2_MAX_PARALLEL_REQUESTS": "3", "EC2_STREAM_COMPLETIONS": "1"},
-            _HAPPY,
-        ),
-        (
-            _RAISE,
-            "ministral-3-14b",
-            {},
-            None,
-        ),  # no snapshot could be built at all
+        (_STATE, _MODEL, _FLAGS, _HAPPY),
+        # No snapshot can be built at all.
+        (RuntimeError("corrupt state"), _MODEL, {}, None),
         (None, "gemma-4-12b", {}, _NO_BOX),
-        (_OTHER_STATE, "ministral-3-14b", {}, _MISMATCH),
+        # Another model is served: its last_serve fields are not attributed to
+        # this one; live probes survive.
+        (_STATE | _OTHER, _MODEL, {}, dict.fromkeys(_SERVED) | _PROBED),
         # env_flag rejects "maybe", which must degrade only the stream field.
-        (
-            _STATE,
-            "ministral-3-14b",
-            {"EC2_STREAM_COMPLETIONS": "maybe"},
-            {
-                "stream": None,
-                "vllm_args": ["--seed", "0"],
-                "vllm_version": _VER,
-            },
-        ),
+        (_STATE, _MODEL, _BAD_FLAG, _SERVED | _PROBED | {"stream": None}),
     ],
+    ids=["served", "unreadable-state", "no-box", "other-model", "bad-flag"],
 )
 def test_server_config(monkeypatch, state, model, env, expected):
-    for name in ("EC2_MAX_PARALLEL_REQUESTS", "EC2_STREAM_COMPLETIONS"):
+    for name in _FLAGS:
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    load = (
-        raiser(RuntimeError("corrupt state"))
-        if state is _RAISE
-        else lambda: state
-    )
-    monkeypatch.setattr(ec2, "_load_state", load)
-    version, cache, agent = [], [], []
-    monkeypatch.setattr(
-        ec2, "_fetch_vllm_version", lambda *a: version.append(a) or _VER
-    )
-    monkeypatch.setattr(
-        ec2, "_fetch_vllm_cache_config", lambda *a: cache.append(a) or _CACHE
-    )
-    monkeypatch.setattr(
-        ec2,
-        "_fetch_agent_fingerprint",
-        lambda *a: agent.append(a) or (_FP, ["INFO backend."]),
-    )
+    monkeypatch.setattr(ec2, "_load_state", Mock(side_effect=[state]))
+    version, cache = Mock(return_value=_VER), Mock(return_value=_CACHE)
+    agent = Mock(return_value=(_FP, ["INFO backend."]))
+    monkeypatch.setattr(ec2, "_fetch_vllm_version", version)
+    monkeypatch.setattr(ec2, "_fetch_vllm_cache_config", cache)
+    monkeypatch.setattr(ec2, "_fetch_agent_fingerprint", agent)
     cfg = provider.server_config(model)
     if expected is None:
         assert cfg is None
         return
-    assert {k: cfg[k] for k in expected} == expected
-    assert set(cfg) == set(
-        _HAPPY
-    )  # readers rely on the full schema being present
-    probed = [] if state is None else [("203.0.113.10", "vk-stub-secret")]
-    assert (version, cache, len(agent)) == (probed, probed, len(probed))
+    assert cfg == cfg | expected
+    # Readers rely on the full schema being present.
+    assert set(cfg) == set(_HAPPY)
+    probed = [call("203.0.113.10", "vk-stub-secret")] if state else []
+    assert version.call_args_list == cache.call_args_list == probed
+    assert agent.call_args_list == [call(state)] * len(probed)
 
 
 _IDLE = "vllm:num_requests_running{} 0.0\n"
