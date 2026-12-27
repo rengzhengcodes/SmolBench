@@ -1,7 +1,6 @@
 """Tests of the analysis driver.
 
-They cover script order, the ``with_sim`` gate, and loading the scripts by
-path.
+They cover the banner over the report and loading the scripts by path.
 """
 
 import os
@@ -11,38 +10,18 @@ import sys
 import pytest
 
 from tests._paths import NOTEBOOKS, REPO_ROOT
-from tests.analysis._trees import (
-    multiplicity_sim,
-    power_analysis,
-    run_all,
-)
+from tests.analysis._trees import power_analysis, run_all
 
 
-def test_the_simulation_runs_only_when_the_run_file_asks(
+def test_the_driver_prints_a_banner_and_runs_the_report(
     monkeypatch, tmp_path, capsys
 ):
-    calls, config = [], str(
-        NOTEBOOKS / "induction" / "analysis" / "configs" / "run_all.yaml"
+    monkeypatch.setattr(power_analysis, "main", lambda path: print("on", path))
+    assert run_all.main(tmp_path) == 0
+    rule = "=" * 78
+    assert capsys.readouterr().out == (
+        f"\n{rule}\npower_analysis\n{rule}\non {tmp_path}\n"
     )
-    for module in (power_analysis, multiplicity_sim):
-        monkeypatch.setattr(
-            module,
-            "main",
-            lambda results_dir, name=module.__name__: calls.append(
-                (name, results_dir)
-            ),
-        )
-    run_all.main([], results_dir=tmp_path)
-    assert calls == [("power_analysis", tmp_path)]
-    assert "\npower_analysis\n" in capsys.readouterr().out
-    calls.clear()
-    run_all.main([config, "with-sim"], results_dir=tmp_path)
-    assert calls == [
-        ("power_analysis", tmp_path),
-        ("multiplicity_sim", tmp_path),
-    ]
-    out = capsys.readouterr().out
-    assert out.index("\npower_analysis\n") < out.index("\nmultiplicity_sim\n")
 
 
 @pytest.mark.parametrize(

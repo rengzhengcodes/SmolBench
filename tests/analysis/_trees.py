@@ -18,7 +18,6 @@ sys.path.insert(0, str(NOTEBOOKS / "induction" / "analysis"))
 
 # The scripts below are importable only after the sys.path line above.
 # pylint: disable=wrong-import-position
-import multiplicity_sim
 import power_analysis
 import run_all
 import study_design
@@ -41,7 +40,6 @@ __all__ = [
     "N_PRIMARY",
     "N_REPLICATES",
     "build_tree",
-    "multiplicity_sim",
     "power_analysis",
     "run_all",
     "study_design",

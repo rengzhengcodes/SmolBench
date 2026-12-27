@@ -177,8 +177,7 @@ def gcmh_stat(succ: np.ndarray, n_per_stratum: int) -> np.ndarray:
 def build_primary_contrasts() -> list[Contrast]:
     """Build PRIMARY ladder and information contrasts.
 
-    Keep ladder contrasts first: the report and multiplicity_sim's PART 4
-    split at that boundary.
+    Keep ladder contrasts first: the report splits at that boundary.
     """
     ladders = [
         (

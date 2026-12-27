@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tests._paths import NOTEBOOKS
-from tests.analysis._trees import multiplicity_sim, power_analysis, study_design
+from tests.analysis._trees import power_analysis, study_design
 
 FLOOR_P = 2 / 2**30  # Sign-flip resolution floor for 30 seeds.
 
@@ -19,7 +19,7 @@ def _reject(pvals: np.ndarray, method: str) -> np.ndarray:
 
 
 def test_results_dir_is_the_store_mirror() -> None:
-    for module in (study_design, power_analysis, multiplicity_sim):
+    for module in (study_design, power_analysis):
         assert (
             module.RESULTS_DIR == NOTEBOOKS / "induction" / "results"
         ), module.__name__

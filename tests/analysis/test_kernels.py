@@ -7,13 +7,12 @@ import numpy as np
 import pytest
 from scipy.stats import binomtest, chi2, permutation_test
 from statsmodels.duration.survfunc import survdiff
-from statsmodels.stats.contingency_tables import StratifiedTable, Table
+from statsmodels.stats.contingency_tables import StratifiedTable
 from statsmodels.stats.multitest import multipletests
 
 from tests.analysis._trees import (
     N_PRIMARY,
     N_REPLICATES,
-    multiplicity_sim,
     study_design,
 )
 
@@ -79,9 +78,7 @@ def test_gcmh_stat_is_calibrated_under_the_null() -> None:
     assert 0.03 <= rejected.mean() <= 0.07, rejected.mean()
 
 
-def test_one_exact_mcnemar_serves_every_call_site_and_matches_binomtest() -> (
-    None
-):
+def test_mcnemar_exact_p_matches_binomtest() -> None:
     rng = np.random.default_rng(3)
     b = np.append(rng.integers(0, 40, 300), [0, 4, 0])
     c = np.append(rng.integers(0, 40, 300), [0, 4, 5])
@@ -93,21 +90,6 @@ def test_one_exact_mcnemar_serves_every_call_site_and_matches_binomtest() -> (
         study_design.mcnemar_exact_p(b, c), expected, atol=1e-12
     )
     assert study_design.mcnemar_exact_p(0, 0) == 1.0
-    assert multiplicity_sim.mcnemar_exact_p is study_design.mcnemar_exact_p
-
-
-def test_trend_stat_matches_the_linear_by_linear_test() -> None:
-    """With one stratum it is the squared linear-by-linear z-score."""
-    rng = np.random.default_rng(5)
-    n = N_REPLICATES
-    shape = (1, study_design.N_RUNGS, 1)
-    for _ in range(20):
-        succ = rng.binomial(n, rng.uniform(0.2, 0.9, size=shape), size=shape)
-        counts = np.column_stack([n - succ[0], succ[0]])
-        table = Table(counts, shift_zeros=False)
-        expected = table.test_ordinal_association().zscore ** 2
-        ours = multiplicity_sim.trend_stat(succ, n)[0]
-        assert np.isclose(ours, expected, atol=1e-9), (ours, succ)
 
 
 def test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary():

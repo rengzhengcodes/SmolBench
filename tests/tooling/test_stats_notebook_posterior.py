@@ -345,7 +345,6 @@ def test_notebook_text_keeps_the_calibration_beside_its_table(
     joined = "\n".join(markdown[start:end])
     for token in (
         "design_effect",
-        "multiplicity_sim",
         "B_GRID",
         "DRIFT_TOL",
         "R = 30",
