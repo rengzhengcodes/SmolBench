@@ -3957,7 +3957,7 @@ def replay_model(
     Not raised: a manifest write failure (``report.manifest_error``) and the
     death of the engine. When the engine dies, the box's log tail goes to a new
     ``attention_engine_log--<tag>--<utc stamp>.log`` while the box is up
-    (``report.engine_log``), the verified jobs are audited, and the report says
+    (``report.engine_log``), the captured jobs are audited, and the report says
     what is left (``engine_died``, ``not_sent``).
 
     Args:

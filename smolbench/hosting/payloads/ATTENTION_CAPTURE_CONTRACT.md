@@ -174,9 +174,10 @@ query_start, classes, put_urls, meta_put_urls`) starts a background thread that 
 loop above; replies 202. `/status["attn"]` reports
 `{"running": bool, "total": n, "done": n, "current": job_id|null,
   "results": {job_id: {"<rank>": done-json}}, "error": str|null}`.
-The client polls `/status` (which also feeds the idle watchdog), verifies
-every upload by HEAD + a sampled download whose array shapes must fit the job,
-and writes the address `index.json`. The longest sequence of a
+The client polls `/status` (which also feeds the idle watchdog) and takes each
+rank's done-json as the result; it reads no upload back while the instance is
+up. The caller audits every rank's objects after the instance is terminated,
+before anything counts as verified, and writes the address `index.json`. The longest sequence of a
 model is sent FIRST so an out-of-memory prefill fails before hours of work.
 
 ## Mode `mass` (added 2026-09-26): every response token's attention by key class
