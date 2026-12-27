@@ -102,6 +102,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Union
 
+import joblib
 import numpy as np
 
 from smolbench.deduction.horn import render as horn_render
@@ -3954,7 +3955,7 @@ def _audit_job(
     expected_p = job.n_tokens - int(job.query_start)  # type: ignore[arg-type]
     array_failure: Optional[str] = None
     # Digest of each rank's mass bytes, for the duplicate-rank check below.
-    digests: dict[bytes, int] = {}
+    digests: dict[str, int] = {}
     duplicate: Optional[str] = None
     job_mode: Optional[str] = None
     for rank in range(tp):
@@ -4106,11 +4107,9 @@ def _audit_job(
                 # legitimately, and must not trip the check.
                 mass = np.asarray(loaded[mass_name])
                 if mass.any():
-                    digest = hashlib.sha256(
-                        str(mass.shape).encode()
-                        + str(mass.dtype).encode()
-                        + mass.tobytes()
-                    ).digest()
+                    # joblib hashes shape, dtype and memory order too; C order
+                    # makes equal arrays hash equal however they are stored.
+                    digest = joblib.hash(np.ascontiguousarray(mass))
                     first = digests.setdefault(digest, rank)
                     if first != rank and duplicate is None:
                         duplicate = (
