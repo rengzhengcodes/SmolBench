@@ -782,6 +782,8 @@ def test_each_verdict_has_its_own_schedule_and_cap(
     }
 
 
+# Either step by step through all twelve backoffs, or supervised from the start.
+@pytest.mark.parametrize("stepped", [12, 0], ids=["stepped", "supervised"])
 @pytest.mark.parametrize(
     "kind,log_text",
     [
@@ -802,8 +804,16 @@ def test_a_reclaim_backs_off_and_is_bounded(
     clock: SimpleNamespace,
     kind: str,
     log_text: str,
+    stepped: int,
 ) -> None:
+    schedule = [60, 120, 240, 480, 960] + [1800] * 7
     launches = _fake_launches(monkeypatch, rc=1, log_text=log_text)
+    launched_at, popen = [], subprocess.Popen
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *a, **k: launched_at.append(clock.now) or popen(*a, **k),
+    )
     if kind == "lane":
         owner = _lane_fleet(tmp_path, "glm-4.7")
         owner.seen = {"glm-4.7"}  # present: the verdict comes from the log tail
@@ -811,25 +821,26 @@ def test_a_reclaim_backs_off_and_is_bounded(
         _, owner = _shard_fleet(tmp_path)
     (run,) = owner.runs.values()
     owner.launch([run.key])
-    delays = []
-    for expected in range(1, 8):
+    for expected, delay in enumerate(schedule[:stepped], start=1):
         owner.step()
         assert run.reclaim_relaunches == expected
-        assert run.pending_relaunch_at is not None
-        delays.append(run.pending_relaunch_at - clock.monotonic())
+        assert run.pending_relaunch_at == clock.monotonic() + delay
         before = len(launches)
         clock.jump(7200)  # a wall-clock step must not end the backoff
-        clock.now += delays[-1] - 1
+        clock.now += delay - 1
         owner.step()
         assert len(launches) == before, "relaunched before the backoff elapsed"
         clock.now += 1
         owner.step()
         assert len(launches) == before + 1 and run.pending_relaunch_at is None
-    assert delays == [60, 120, 240, 480, 960, 1800, 1800]
     monkeypatch.setattr(owner, "observe", lambda: None)  # no instance sweep
     assert "MAX_RECLAIM_RELAUNCHES=12" in owner.supervise()[run.key]
-    # One poll finds each exit, and five more backoffs elapse.
-    assert sum(clock.slept) == 5 * 1800 + 6 * owner.poll_seconds
+    # One poll finds each exit, then the backoff elapses.
+    gaps = [
+        later - earlier - owner.poll_seconds
+        for earlier, later in zip(launched_at, launched_at[1:])
+    ]
+    assert gaps[stepped:] == schedule[stepped:]
     assert run.halted and run.reclaim_relaunches == 13 == len(launches)
 
 
