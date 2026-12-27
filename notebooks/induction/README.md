@@ -69,20 +69,25 @@ from the older development branches.
 1. **R = 30 replicates** came from the power analysis of the original three-model
    periodic study (commit `51bfc2d4`, rationale corrected in `e8b756ae`). It
    sized 15 clearly separated contrasts as harmonic-stratified CMH difference
-   tests at Bonferroni alpha = 0.05/18; each reaches 80% power with R <= 14. It
-   sized the three near-ties as TOST equivalence tests within +/-0.15 accuracy at
-   alpha = 0.05/3; they need up to R = 29. One replicate of headroom gives 30. The
-   script's own headline of 59 is the requirement when every contrast is a
-   difference test, and was not used. The chromatic study (`4db8c838`) took its
+   tests; each reaches 80% power with R <= 14. It sized the three near-ties as
+   TOST equivalence tests within +/-0.15 accuracy; they need up to R = 29. Both
+   used per-test thresholds stricter than 0.05. One replicate of headroom gives
+   30. The script's own headline of 59 is the requirement when every contrast is
+   a difference test, and was not used. The chromatic study (`4db8c838`) took its
    R = 30 from the periodic one.
-2. **The 21-model ladder kept that R.** `power_analysis.py` is its
+2. **The 21-model ladder kept that R.** `power_analysis.py` was its
    pre-registration sizing check (commit `90ded367`). The same commit fixed the
    three contrast tiers.
-3. **The multiplicity and error-rate plan** came from `multiplicity_sim.py`
-   (commit `270f7600`). It kept the three-tier scheme: Bonferroni over the 210
-   primary contrasts, Benjamini-Hochberg over the 63 secondary ones and
-   Bonferroni over the 7 family gates. It also found that the design is matched
-   on item, which favours a paired test over the planned unpaired CMH.
+3. **The error-rate plan** came from a simulation study, `multiplicity_sim.py`
+   (commit `270f7600`). It kept stricter per-test thresholds for the 210 primary
+   contrasts and the 7 family gates. It also found that the design is matched on
+   item, which favours a paired test over the planned unpaired CMH.
+
+The stricter thresholds and the simulation study were removed on 2026-12-27 at the
+owner's ruling; commit `299e4af8` is the last with them. The code now tests at the
+uncorrected alpha of 0.05, so the power report no longer reproduces the sizing
+above. Only the 63 exploratory secondary contrasts keep a stricter sizing
+threshold, the Benjamini-Hochberg rank-1 one.
 
 The reports that applied this plan to the collected data (`paired_analysis.py`,
 `significance_report.py`, `extens_vs_noise.py`) did not determine the procedure
