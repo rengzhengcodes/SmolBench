@@ -378,6 +378,14 @@ def summarize_rows(
     out = {
         "rows": p,
         "rows_answer": int(answer[0, :, 0].sum()) if entropy.size else 0,
+        "sum_entropy": total(entropy, every),
+        "sum_entropy_answer": total(entropy, answer),
+        "sum_prompt_entropy": total(pe, defined),
+        "sum_prompt_entropy_answer": total(pe, defined & answer),
+        "n_prompt_entropy": defined.sum(1).astype(np.int64),
+        "n_prompt_entropy_answer": (defined & answer).sum(1).astype(np.int64),
+        "sum_mass": total(mass, every),
+        "sum_mass_answer": total(mass, answer),
         "sum_sink": total(sink, every),
         "sum_pad_ratio": total(
             mass[..., 1] / np.where(baseline > 0, baseline, 1.0), baseline > 0
@@ -390,19 +398,12 @@ def summarize_rows(
             defined,
         ),
     }
-    for suffix, where in (("", every), ("_answer", answer)):
-        counted = defined & where
-        out |= {
-            f"sum_entropy{suffix}": total(entropy, where),
-            f"sum_mass{suffix}": total(mass, where),
-            f"sum_prompt_entropy{suffix}": total(pe, counted),
-            f"n_prompt_entropy{suffix}": counted.sum(1).astype(np.int64),
-        }
-        if prompt_entropy_by_class is not None:
-            by_class = np.asarray(prompt_entropy_by_class, np.float64)
-            out[f"sum_prompt_entropy_by_class{suffix}"] = total(
-                by_class, counted
-            )
+    if prompt_entropy_by_class is not None:
+        by_class = np.asarray(prompt_entropy_by_class, np.float64)
+        out["sum_prompt_entropy_by_class"] = total(by_class, defined)
+        out["sum_prompt_entropy_by_class_answer"] = total(
+            by_class, defined & answer
+        )
     return out
 
 
@@ -719,7 +720,7 @@ class CaptureBox:
 
     @property
     def sent(self) -> dict[str, dict]:
-        """Every job line sent to the box by job id; none may be sent twice."""
+        """Every job line sent, in order, by job id; none may be sent twice."""
         lines = [line for batch in self.batches for line in batch["jobs"]]
         by_id = {line["job_id"]: line for line in lines}
         assert len(by_id) == len(lines), "a job was sent twice"
