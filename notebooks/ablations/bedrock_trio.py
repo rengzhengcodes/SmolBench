@@ -781,8 +781,8 @@ def check_related_prompts(
 
     - the real rules exist and share one label length;
     - only added rule lines and then whitespace are inserted;
-    - each added line has a real period and a label that is no shorter than a
-      real one and neither equals, contains nor is contained in one;
+    - each added line has a real period and a lowercase label that is no shorter
+      than a real one and neither equals, contains nor is contained in one;
     - no ``(period, label)`` pair repeats;
     - label lengths do not decrease, and a longer label appears only after every
       permitted pair of each shorter length is used.

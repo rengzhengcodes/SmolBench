@@ -18,7 +18,8 @@ stop or repeated failures.
 Two processes can collect one model's cells concurrently (the README has an
 example over two Bedrock regions) if the caller gives each disjoint cells
 (``rep_indices``) and its own local rows file (``rows_label``; the rows lock is
-per file). Each process pulls bucket rows before choosing cells, pushes only
+per file). Splitting by replicate, not by arm, keeps arm and region
+unconfounded. Each process pulls bucket rows before choosing cells, pushes only
 rows the bucket lacks, and prints how many cells were already done and how many
 were covered twice. A labelled file is a working copy; reports read
 ``horn/<model>.jsonl``, refreshed from the bucket by
