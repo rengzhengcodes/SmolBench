@@ -189,6 +189,19 @@ def test_rebuild_refuses_to_label_an_answer_by_offsets_of_other_tokens() -> (
         _rebuild("abc", DSV31, "plan", "7 is it", **kw)
 
 
+def test_rebuild_gives_plain_int_ids_that_json_can_send() -> None:
+    tok, numpy_ids = CharTokenizer(), Mock(spec=("encode",))
+
+    def encode(text: str) -> SimpleNamespace:
+        full = tok.encode(text)
+        return SimpleNamespace(ids=np.array(full.ids), offsets=full.offsets)
+
+    numpy_ids.encode.side_effect = encode
+    r = _rebuild("abc", DSV31, "plan", "7", tokenizer=numpy_ids)
+    assert r == _rebuild("abc", DSV31, "plan", "7", tokenizer=CharTokenizer())
+    json.dumps([r.prompt_ids, r.completion_ids])
+
+
 def test_the_stub_tokenizer_has_no_method_that_the_real_one_lacks() -> None:
     public = {name for name in dir(CharTokenizer) if name[0] != "_"}
     assert public <= set(dir(tokenization.HFTokenizer))
