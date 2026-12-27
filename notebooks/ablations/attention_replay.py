@@ -1072,10 +1072,10 @@ def _pad_spans_in_pieces(
 
     The mapping does not require tiling. Membership is decided per token in
     prompt coordinates (a token with a non-empty piece whose ``[start, end)``
-    lies inside the merged union of the ranges), then each contiguous run of
-    members is mapped via cumulative piece lengths. This avoids single-shift
-    failures on byte-level tokenizers whose offsets overlap across a split
-    character.
+    lies inside the merged union of the ranges), then each member is mapped via
+    cumulative piece lengths. This avoids single-shift failures on byte-level
+    tokenizers whose offsets overlap across a split character. Token starts must
+    not decrease.
 
     Args:
         offsets: ``(start, end)`` prompt-text character offsets for every prompt
@@ -1089,10 +1089,10 @@ def _pad_spans_in_pieces(
         q_start: Offset of `located` in the prompt text.
 
     Returns:
-        ``(piece_spans, member_indices, straddling_count)``: one span per run of
-        consecutive member tokens in piece-concatenation coordinates, the member
-        token indices, and the count of non-empty-piece tokens that overlap the
-        union without lying inside it.
+        ``(piece_spans, member_indices, straddling_count)``: one span per member
+        token in piece-concatenation coordinates, the member token indices, and
+        the count of non-empty-piece tokens that overlap the union without lying
+        inside it.
 
     Raises:
         ValueError: When a range reaches into stripped whitespace.
@@ -1107,44 +1107,24 @@ def _pad_spans_in_pieces(
         q_start + len(located),
     )
 
-    members: list[int] = []
-    straddling = 0
-    cursor = (
-        0  # first range that can still hold a token (tokens come in text order)
-    )
-    for index, ((start, end), piece) in enumerate(zip(offsets, pieces)):
-        if not piece:
-            continue
-        while cursor < len(union) and union[cursor][1] <= start:
-            cursor += 1
-        # Ranges are disjoint and do not touch, so only the current one can
-        # contain the token; the next one may still overlap it (a token that
-        # spans a gap between two ranges).
-        if (
-            cursor < len(union)
-            and union[cursor][0] <= start
-            and end <= union[cursor][1]
-        ):
-            members.append(index)
-        elif any(
-            lo < end and start < hi for lo, hi in union[cursor : cursor + 2]
-        ):
-            straddling += 1
+    # Per token, the first range that ends after the token's start: only it can
+    # hold the token, and a token that misses it misses every later one. The
+    # last range, past any text, stands for "none left".
+    lows, highs = np.array([*union, (sys.maxsize, sys.maxsize)]).T
+    starts, ends = np.array(offsets, dtype=np.int64).reshape(-1, 2).T
+    first = np.searchsorted(highs, starts, side="right")
+    kept = np.array([piece != "" for piece in pieces], dtype=bool)
+    inside = kept & (lows[first] <= starts) & (ends <= highs[first])
+    straddling = kept & (lows[first] < ends) & ~inside
 
-    # Piece coordinates: cumulative piece lengths, one span per run of
-    # consecutive members.
-    cum = [0]
-    for piece in pieces:
-        cum.append(cum[-1] + len(piece))
-    piece_spans: list[tuple[int, int]] = []
-    run_start: Optional[int] = None
-    for pos, index in enumerate(members):
-        if run_start is None:
-            run_start = index
-        if pos + 1 == len(members) or members[pos + 1] != index + 1:
-            piece_spans.append((cum[run_start], cum[index + 1]))
-            run_start = None
-    return piece_spans, frozenset(members), straddling
+    members = np.flatnonzero(inside).tolist()
+    # Piece coordinates: cumulative piece lengths.
+    cum = list(itertools.accumulate(map(len, pieces), initial=0))
+    return (
+        [(cum[index], cum[index + 1]) for index in members],
+        frozenset(members),
+        int(straddling.sum()),
+    )
 
 
 def rebuild_sequence(
