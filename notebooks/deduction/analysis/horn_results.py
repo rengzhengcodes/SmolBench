@@ -238,11 +238,7 @@ def mean_ci(
     ):  # percentiles interpolate, so one infinite value would give nan
         return (float(x[0]),) * 3
     draws = x[rng.integers(0, x.size, size=(N_BOOT, x.size))].mean(axis=1)
-    return (
-        float(x.mean()),
-        float(np.percentile(draws, 2.5)),
-        float(np.percentile(draws, 97.5)),
-    )
+    return float(x.mean()), *np.percentile(draws, [2.5, 97.5]).tolist()
 
 
 def arm_stats(
