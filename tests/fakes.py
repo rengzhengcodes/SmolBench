@@ -32,6 +32,7 @@ import huggingface_hub
 import numpy as np
 import pytest
 from botocore.exceptions import ClientError
+from scipy.special import entr, softmax, xlogy
 
 from smolbench.common import Mark, Marks, Numeric
 from smolbench.experiments import attention, attention_analysis
@@ -358,10 +359,6 @@ def graded_marks(
 TWO_LAYERS = ((0, False), (0, True))
 
 
-def _plogp(p: np.ndarray) -> np.ndarray:
-    return np.where(p > 0.0, p * np.log(np.where(p > 0.0, p, 1.0)), 0.0)
-
-
 def summarize_rows(
     mass,
     entropy,
@@ -406,7 +403,7 @@ def summarize_rows(
         / (np.arange(query_start, query_start + p) + 1.0)
     )
     m, r = mass[..., :3].sum(-1), mass[..., 3]
-    chain = entropy + _plogp(m) + _plogp(r) + _plogp(sink)
+    chain = entropy + xlogy(m, m) + xlogy(r, r) + xlogy(sink, sink)
     out = {
         "rows": p,
         "rows_answer": int(answer[0, :, 0].sum()) if entropy.size else 0,
@@ -481,16 +478,14 @@ def synthetic_capture(
                 logits = rng.normal(0.0, np.resize(scale, heads)[h], t)
                 logits[qs:] += boost
                 full = np.append(np.where(allowed, logits, -np.inf), sink_logit)
-                probs = np.exp(full - full.max())
-                probs /= probs.sum()
+                probs = softmax(full)
                 mass[cell] = np.bincount(
                     key_classes, weights=probs[:t], minlength=4
                 )
-                ent[cell], sink[cell] = -_plogp(probs).sum(), probs[t]
+                ent[cell], sink[cell] = entr(probs).sum(), probs[t]
                 keys = allowed & (j < qs)
                 if keys.any():
-                    prompt = np.exp(logits[keys] - logits[keys].max())
-                    parts = -_plogp(prompt / prompt.sum())
+                    parts = entr(softmax(logits[keys]))
                     pe[cell] = parts.sum()
                     by_class[cell] = np.bincount(
                         classes[keys], weights=parts, minlength=3
