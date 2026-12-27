@@ -85,7 +85,9 @@ CAPTION = (
 
 
 def spread_of(sd: float, n: int, spread: str) -> float:
-    """Return the ``±`` of a cell with sample deviation ``sd`` over ``n`` seeds.
+    """Return the ``±`` of a cell with sample standard deviation ``sd``.
+
+    ``n`` is the number of seeds.
 
     Returns:
         ``sd``, ``2 * sd``, or the 95% t half-width ``t * sd / sqrt(n)``, with
