@@ -209,7 +209,6 @@ AUDIT = {"audit_only": True}
         ("reps", "a", {"study": "horn"}),
         ("arms", [], {"study": "horn"}),
         ("job_ids", [], {}),
-        # The driver does not check the types again.
         ("job_ids", "abc", {}),
         ("seeds", [True], {}),
         ("reps", [1.5], {"study": "horn"}),

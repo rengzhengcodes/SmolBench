@@ -1169,6 +1169,35 @@ def test_the_labels_are_accepted_for_the_induction_study(
     assert build_jobs(tmp_path, "p", label_added_lines=True) == ([], [])
 
 
+@pytest.mark.parametrize(
+    "name, bad",
+    [
+        *(("arms", bad) for bad in ("lem", [0], [None])),
+        *(
+            (name, bad)
+            for name in ("reps", "seeds")
+            for bad in ("01", ["1"], [1.5], [True])
+        ),
+        *(
+            (name, bad)
+            for name in ("label_added_lines", "label_answer_tokens")
+            for bad in ("no", 1, None)
+        ),
+    ],
+)
+def test_a_selection_that_would_silently_pick_or_label_wrongly_is_refused(
+    horn, name, bad
+) -> None:
+    """The notebook passes these without the checks of a run file."""
+    with pytest.raises(ValueError, match=f"^{name} must be"):
+        horn_plan(horn, **{name: bad})
+
+
+def test_a_selection_reads_its_filters_once(horn) -> None:
+    plan = horn_plan(horn, arms=iter(["lem", "lem"]), seeds=np.arange(100, 101))
+    assert plan.jobs == horn_plan(horn, arms=["lem"], seeds=[100]).jobs > 0
+
+
 def test_every_manifest_of_a_labelled_run_records_the_flag(
     tmp_path: Path, monkeypatch
 ) -> None:

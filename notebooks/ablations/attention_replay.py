@@ -1561,12 +1561,16 @@ class ReplaySelection:
     ``plan_replay``, ``replay_model``, and ``audit_existing`` accept these
     fields as keywords and construct one selection. After initialization,
     filters are frozen sets, `mode` is resolved, and paths are ``Path`` objects.
-    The types of the values are not checked here: ``run_attention.AttentionRun``
-    checks those of a run file.
+    The notebook builds one without ``run_attention.AttentionRun``, so the
+    values that would select or label the wrong tokens without an error are
+    refused here.
 
     Raises:
-        ValueError: When `study` or `mode` is unknown, or a deduction-only field
-            (`horn_rows`, `rungs_dir`, `arms`, `reps`) is set for induction.
+        ValueError: When `study` or `mode` is unknown; a deduction-only field
+            (`horn_rows`, `rungs_dir`, `arms`, `reps`) is set for induction;
+            `arms` is text or holds a non-string; `seeds` or `reps` is text or
+            holds a non-integer (a ``bool`` is none); or a label switch is not
+            a ``bool``.
     """
 
     #: ``"induction"`` (default) or ``"horn"``.
@@ -1642,13 +1646,37 @@ class ReplaySelection:
             clean["rungs_dir"] = Path(
                 bt.RUNGS_DIR if self.rungs_dir is None else self.rungs_dir
             )
-        if self.arms is not None:
-            # Duplicates drop; the order given stays.
-            clean["arms"] = tuple(dict.fromkeys(self.arms))
-        # An empty filter selects nothing; only ``None`` is no filter.
-        for name in ("reps", "seeds", "job_ids"):
-            if getattr(self, name) is not None:
-                clean[name] = frozenset(getattr(self, name))
+        for name in ("label_added_lines", "label_answer_tokens"):
+            if not isinstance(getattr(self, name), bool):  # "no" is true
+                raise ValueError(
+                    f"{name} must be a bool, got {getattr(self, name)!r}"
+                )
+        # An empty filter selects nothing; only ``None`` is no filter. Text
+        # would be read letter by letter and match nothing.
+        for name, kind in (
+            ("arms", str),
+            ("reps", numbers.Integral),
+            ("seeds", numbers.Integral),
+        ):
+            given = getattr(self, name)
+            if given is None:
+                continue
+            values = tuple(given)
+            if isinstance(given, str) or not all(
+                isinstance(v, kind) and not isinstance(v, bool) for v in values
+            ):
+                raise ValueError(
+                    f"{name} must be a list of "
+                    f"{"names" if kind is str else "integers"}, got {given!r}"
+                )
+            # Duplicates drop; the order given of the arms stays.
+            clean[name] = (
+                tuple(dict.fromkeys(values))
+                if kind is str
+                else frozenset(values)
+            )
+        if self.job_ids is not None:
+            clean["job_ids"] = frozenset(self.job_ids)
         for name, value in clean.items():
             object.__setattr__(self, name, value)
 
