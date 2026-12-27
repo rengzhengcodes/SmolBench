@@ -34,8 +34,13 @@ AUDIT_TABLE = {
 
 
 def _cfg(model: str, without: str = "") -> dict:
-    """The model's attention config, without one of its keys."""
+    """The model's own attention config, or a copy without one of its keys.
+
+    Every test shares the own one, so code that writes to it is caught.
+    """
     cfg = kvb._text_config(RAW[model])
+    if not without:
+        return cfg
     return {key: value for key, value in cfg.items() if key != without}
 
 
