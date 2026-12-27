@@ -79,12 +79,12 @@ def test_the_committed_config_is_the_studys(
     )
 
 
-def test_a_well_formed_file_loads_once_per_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_well_formed_file_loads_and_the_committed_one_only_once(
+    tmp_path: Path,
 ) -> None:
     path = tmp_path / "study_config.toml"
     path.write_text(GOOD_TOML)
-    config = sc.load_study_config(path)
+    config = sc._load_cached(path)
     assert config.results.bucket == "b"
     assert (config.roster.families["fam"], config.roster.tags["b"]) == (
         ("a", "b"),
@@ -100,10 +100,7 @@ def test_a_well_formed_file_loads_once_per_file(
         power_targets=(0.80, 0.90),
         equivalence_deltas=(0.10, 0.15, 0.20),
     )
-    # Equivalent paths share the cached object; None names the committed file.
-    monkeypatch.chdir(tmp_path)
-    assert sc.load_study_config(Path("study_config.toml")) is config
-    assert sc.load_study_config(None) is sc.load_study_config()
+    assert sc.load_study_config() is sc.load_study_config()
 
 
 FAM, TAG_A, TAG_B = 'fam = ["a", "b"]\n', 'a = "a_tag"\n', 'b = "b_tag"\n'
@@ -124,15 +121,6 @@ TAG_C = TAG_B + 'c = "c_tag"\n'
         ("more than one", {FAM: FAM + 'other = ["b", "c"]\n', TAG_B: TAG_C}),
         ("at least two rungs", {FAM: 'fam = ["a"]\n', TAG_B: ""}),
         ("no family", {FAM: "", TAG_A: "", TAG_B: ""}),
-        ("n_replicates", {"n_replicates = 30": "n_replicates = 0"}),
-        ("seed", {"seed = 0\nalpha": "seed = -1\nalpha"}),
-        # ``true`` is a typo, not a seed.
-        ("seed", {"seed = 0\nalpha": "seed = true\nalpha"}),
-        ("base_seed", {"base_seed = 0": "base_seed = -1"}),
-        ("alpha", {"alpha = 0.05": "alpha = 1.5"}),
-        ("power_targets", {"[0.80, 0.90]": "[0.90, 0.80]"}),  # levels ascend
-        ("in (0, 1)", {"[0.10, 0.15, 0.20]": "[0.10, 1.5]"}),
-        ("equivalence_deltas", {"[0.10, 0.15, 0.20]": "[]"}),
         # The sizing tables print two power columns.
         ("exactly two", {"[0.80, 0.90]": "[0.80]"}),
     ],
@@ -146,4 +134,4 @@ def test_a_malformed_config_raises_naming_the_defect(
     path = tmp_path / "study_config.toml"
     path.write_text(text)
     with pytest.raises(ValueError, match=re.escape(expected)):
-        sc.load_study_config(path)
+        sc._load_cached(path)

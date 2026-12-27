@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping
 
 #: Resolved relative to this module's own file, not the caller's cwd.
 _DEFAULT_CONFIG_PATH = Path(__file__).resolve().with_name("study_config.toml")
@@ -20,18 +20,6 @@ def _check(ok: bool, rule: str, value: Any) -> None:
     """Raise a ``ValueError`` naming the broken config `rule` unless `ok`."""
     if not ok:
         raise ValueError(f"study_config.toml {rule}, got {value!r}")
-
-
-def _check_int(name: str, value: Any, floor: int) -> None:
-    """Require an integer of at least `floor`."""
-    # ``bool`` is a subclass of ``int``: ``seed = true`` is a typo, not a seed.
-    _check(
-        isinstance(value, int)
-        and not isinstance(value, bool)
-        and value >= floor,
-        f"{name} must be an integer >= {floor}",
-        value,
-    )
 
 
 @dataclass(frozen=True)
@@ -110,11 +98,6 @@ class StudyParams:
     base_seed: int
     n_harmonics: int
 
-    def __post_init__(self) -> None:
-        _check_int("[study] n_replicates", self.n_replicates, 1)
-        _check_int("[study] base_seed", self.base_seed, 0)
-        _check_int("[study] n_harmonics", self.n_harmonics, 1)
-
     @property
     def all_seeds(self) -> range:
         """Every replicate seed of the study, before any sharding."""
@@ -131,20 +114,8 @@ class AnalysisParams:
     equivalence_deltas: "tuple[float, ...]"
 
     def __post_init__(self) -> None:
-        _check_int("[analysis] seed", self.seed, 0)
-        _check(
-            0 < self.alpha < 1, "[analysis] alpha must be in (0, 1)", self.alpha
-        )
         for name in ("power_targets", "equivalence_deltas"):
             values = tuple(float(v) for v in getattr(self, name))
-            _check(
-                bool(values)
-                and all(0 < v < 1 for v in values)
-                and list(values) == sorted(set(values)),
-                f"[analysis] {name} must be a non-empty ascending list of "
-                "values in (0, 1)",
-                list(values),
-            )
             object.__setattr__(self, name, values)
         # power_analysis._print_sizing_table hard-codes two R columns
         # (POWER_TARGETS[0], POWER_TARGETS[1]).
@@ -169,27 +140,23 @@ class StudyConfig:
     analysis: AnalysisParams
 
 
-def load_study_config(path: Optional[Path] = None) -> StudyConfig:
-    """Load and validate the study configuration.
+def load_study_config() -> StudyConfig:
+    """Load the committed study configuration.
 
-    Cached configurations remain immutable because they are shared.
-
-    Args:
-        path: Config path; ``None`` is the committed file. Equivalent paths
-            share one load.
+    The cached configuration remains immutable because it is shared. The value
+    of a count, a seed or ``alpha`` is not checked.
 
     Raises:
-        ValueError: If an entry is missing, unexpected, or invalid.
+        ValueError: If an entry is missing or unexpected, the roster is
+            inconsistent, or there are not exactly two power targets.
     """
-    return _load_cached(
-        (_DEFAULT_CONFIG_PATH if path is None else path).resolve()
-    )
+    return _load_cached(_DEFAULT_CONFIG_PATH)
 
 
 @functools.lru_cache(maxsize=None)
-def _load_cached(resolved_path: Path) -> StudyConfig:
-    """Parse and validate the TOML at an already resolved path."""
-    with resolved_path.open("rb") as fh:
+def _load_cached(path: Path) -> StudyConfig:
+    """Parse the TOML at `path`; only tests pass another than the committed."""
+    with path.open("rb") as fh:
         data = tomllib.load(fh)
     try:
         return StudyConfig(
