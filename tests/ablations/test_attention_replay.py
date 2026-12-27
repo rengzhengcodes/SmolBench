@@ -1029,22 +1029,17 @@ def _entries(s3: FakeAws, report) -> list[dict]:
 def test_a_job_over_the_capture_context_is_recorded_as_excluded_and_never_sent(
     tmp_path,
 ) -> None:
-    shortest = _jobs(tmp_path)[0].n_tokens
-    s3 = FakeAws()
+    shortest, s3 = _jobs(tmp_path)[0].n_tokens, FakeAws()
     box = CaptureBox(s3)
     report = replay(tmp_path, box, s3, capture_max_model_len=shortest)
     assert len(report.verified) == 1 and report.over_context
     assert not set(report.over_context) & set(box.sent)
-    statuses = [
-        e["status"]
-        for k in report.manifests
-        for e in json.loads(s3.objects[k])["jobs"]
-    ]
-    assert sorted(statuses) == ["excluded_over_context", "verified"]
+    statuses = sorted(entry["status"] for entry in _entries(s3, report))
+    assert statuses == ["excluded_over_context", "verified"]
 
 
-def _with_cell(cell: tuple[int, int, int], value: float):
-    """An edit of one ``[layer, row, head]`` cell."""
+def _with_cell(cell: tuple[int, ...], value: float):
+    """An edit of one ``[layer, row, head]`` cell, or of a whole row."""
 
     def edit(a):
         a[cell] = value
@@ -1054,39 +1049,30 @@ def _with_cell(cell: tuple[int, int, int], value: float):
 
 
 @pytest.mark.parametrize(
-    "meta_over, word",
+    "rank, changes, word",
     [
-        ({1: {"rank": 0}}, "meta rank"),
-        ({1: {"tp": 4}}, "meta tp"),
-        ({0: {"model": "nemotron-3-super-120b-a12b"}}, "meta model"),
-        ({0: {"job_id": "s0.intens.other.q9"}}, "meta job_id"),
-        ({0: {"layers": [0, 1, 2], "rows_shape": [3, None, 2, 4]}}, "layer"),
-        ({0: {"num_heads_local": 4}}, "num_heads_local"),
+        (1, {"rank": 0}, "meta rank"),
+        (1, {"tp": 4}, "meta tp"),
+        (0, {"model": NEMO}, "meta model"),
+        (0, {"job_id": "s0.intens.other.q9"}, "meta job_id"),
+        (0, {"layers": [0, 1, 2], "rows_shape": [3, 13, 2, 4]}, "layer"),
+        (0, {"num_heads_local": 4}, "num_heads_local"),
+        (0, {"rows_shape": [2, 1, 2, 4]}, "rows_shape"),
     ],
 )
 def test_the_audit_checks_every_meta_against_the_job_and_the_config(
-    tmp_path, meta_over, word
+    tmp_path, rank, changes, word
 ) -> None:
     s3, jobs = _stored(tmp_path)
-    # never downloaded by the array sample, so the meta checks must still cover
-    # it
+    # Never downloaded by the array sample, so the meta checks must still cover
+    # it.
     victim = jobs[1]
-    for rank, over in meta_over.items():
-        if "rows_shape" in over:
-            over = over | {
-                "rows_shape": [
-                    3,
-                    victim.n_tokens - int(victim.query_start),
-                    2,
-                    4,
-                ]
-            }
-        set_meta(s3, victim, rank, **over)
+    assert victim.n_tokens - int(victim.query_start) == 13
+    set_meta(s3, victim, rank, **changes)
     result = audit(s3, jobs, arrays="sample")
-    assert (
-        result[victim.job_id] and word in result[victim.job_id].lower()
-    ), result
-    assert result[jobs[0].job_id] is None and result[jobs[2].job_id] is None
+    reason = result.pop(victim.job_id)
+    assert reason and word in reason.lower(), reason
+    assert result == {jobs[0].job_id: None, jobs[2].job_id: None}
 
 
 def test_arrays_all_checks_every_job_and_rejects_identical_rank_mass(
@@ -1094,176 +1080,106 @@ def test_arrays_all_checks_every_job_and_rejects_identical_rank_mass(
 ) -> None:
     s3, jobs = _stored(tmp_path)
     victim = jobs[1]  # second job of the intens run: outside the default sample
+    (npz0, _), (npz1, _) = (attention.rank_keys(victim.key, r) for r in (0, 1))
 
     def read_npz() -> set[str]:
-        return {
-            c["Key"] for c in s3.sent("get_object") if c["Key"].endswith(".npz")
-        }
+        keys = {call["Key"] for call in s3.sent("get_object")}
+        return {key for key in keys if key.endswith(".npz")}
 
     store_edited(s3, victim, entropy=_with_cell((0, -1, 0), 40.0))
-    assert (
-        audit(s3, jobs, arrays="sample")[victim.job_id] is None
-    )  # the sample never looked at its arrays
-    assert attention.rank_keys(victim.key, 0)[0] not in read_npz()
+    # The sample never looked at its arrays.
+    assert audit(s3, jobs, arrays="sample")[victim.job_id] is None
+    assert npz0 not in read_npz()
     s3.calls.clear()
-    full = audit(s3, jobs)
-    assert full[victim.job_id] and "entropy" in full[victim.job_id].lower()
+    reason = audit(s3, jobs)[victim.job_id]
+    assert reason and "entropy" in reason.lower()
     assert read_npz() == {
         attention.rank_keys(j.key, r)[0] for j in jobs for r in range(2)
     }
 
     store_capture(s3, victim)
-    s3.objects[attention.rank_keys(victim.key, 1)[0]] = s3.objects[
-        attention.rank_keys(victim.key, 0)[0]
-    ]
+    s3.objects[npz1] = s3.objects[npz0]
     result = audit(s3, jobs)
-    assert (
-        result[victim.job_id]
-        and "rank 1 duplicates rank 0" in result[victim.job_id]
-    ), result
-    assert result[jobs[0].job_id] is None and result[jobs[2].job_id] is None
+    assert "rank 1 duplicates rank 0" in result.pop(victim.job_id)
+    assert result == {jobs[0].job_id: None, jobs[2].job_id: None}
     store_edited(s3, victim, classes=lambda a: a[::-1])
     assert "classes differ" in audit(s3, jobs)[victim.job_id]
-
-
-def test_the_audit_rejects_prompt_entropy_that_is_nan_or_out_of_range(
-    tmp_path,
-) -> None:
-    job, s3 = _jobs(tmp_path)[0], FakeAws()
-    # Row i = w - 2 still sees key query_start - 1: NaN there is wrong even if
-    # the window is 2.
-    cap = job_capture(job, layers=((2, False), (0, False)))
-    assert (
-        np.isnan(cap["prompt_entropy"][0, 1:]).all()
-        and not np.isnan(cap["prompt_entropy"][0, 0]).any()
-    )
-    store_capture(s3, job, cap)
-    assert audit(s3, [job])[job.job_id] is None
-    store_edited(s3, job, cap, prompt_entropy=_with_cell((0, 0, 0), np.nan))
-    reason = audit(s3, [job])[job.job_id]
-    assert reason and "prompt_entropy" in reason and "row 0" in reason, reason
-    for value, word in (
-        (math.log(int(job.query_start)) + 0.2, "above"),
-        (-0.05, "below"),
-        (np.inf, "inf"),
-    ):
-        store_edited(s3, job, prompt_entropy=_with_cell((1, 0, 1), value))
-        reason = audit(s3, [job])[job.job_id]
-        assert (
-            reason and "prompt_entropy" in reason and word in reason.lower()
-        ), reason
-    for array_edit, word in (
-        (None, "no prompt_entropy"),
-        (lambda a: a[:, :, :1], "shape"),
-    ):
-        store_edited(s3, job, cap, prompt_entropy=array_edit)
-        assert word in audit(s3, [job])[job.job_id]
-    store_capture(s3, job, cap)
-    set_meta(s3, job, 0, rows_shape=[2, 1, 2, 4])
-    assert "rows_shape" in audit(s3, [job])[job.job_id]
     with pytest.raises(ValueError, match="arrays must be"):
-        audit(s3, [job], arrays="some")
-    s3.get_object = raiser(EndpointConnectionError(endpoint_url="https://s3"))
-    with pytest.raises(
-        EndpointConnectionError
-    ):  # an unreadable store is no verdict on the capture
-        audit(s3, [job])
+        audit(s3, jobs, arrays="some")
 
 
-def _uniform(job: attention.Job) -> dict:
-    """A capture whose first two heads attend uniformly.
-
-    Every entropy sits exactly on its ceiling.
-    """
-    return job_capture(
-        job, scale=(0.0, 0.0, 1.0, 1.0), layers=((0, False), (0, False))
-    )
+# A window of 2: row i = w - 2 = 0 still sees key query_start - 1, later rows
+# see no prompt key.
+_WINDOW = {"layers": ((2, False), (0, False))}
+# Each row still sums to 1.
+_BAD_MASS = {
+    "mass": lambda a: a * 0 + [1.5, -0.5, 0, 0],
+    "sink": lambda a: a * 0,
+}
 
 
 @pytest.mark.parametrize(
-    "cap_kw, edits, word",
+    "cap_kw, edit, word",
     [
-        (
-            {},
-            {
-                "mass": lambda a: a * 0 + [1.5, -0.5, 0, 0],
-                "sink": lambda a: a * 0,
-            },
-            "mass minimum",
-        ),  # sums to 1
-        (
-            {"layers": ((2, False), (0, False))},
-            {"prompt_entropy": _with_cell((0, 1, 1), 0.25)},
-            "row 1",
-        ),  # no key seen
-        (
-            {"layers": ((2, False), (0, False))},
-            {"mass": _with_cell((0, 1, 0, 0), 1e-4)},
-            "prompt_entropy",
-        ),  # NaN, mass > 0
-        (
-            {},
-            {"prompt_entropy": _with_cell((1, -1, 0), np.nan)},
-            "nan",
-        ),  # a global layer always sees the prompt
+        ({}, _BAD_MASS, "mass minimum"),
+        ({}, _with_cell((1, 0, 1), math.log(30) + 0.2), "above the ceiling"),
+        ({}, _with_cell((1, 0, 1), -0.05), "is below -"),
+        ({}, _with_cell((1, 0, 1), np.inf), "inf"),
+        # A global layer always sees the prompt.
+        ({}, _with_cell((1, -1, 0), np.nan), "nan"),
+        (_WINDOW, _with_cell((0, 0, 0), np.nan), "row 0"),
+        (_WINDOW, _with_cell((0, 1, 1), 0.25), "row 1"),  # no key seen
+        # NaN, mass > 0.
+        (_WINDOW, {"mass": _with_cell((0, 1, 0, 0), 1e-4)}, "prompt_entropy"),
+        (_WINDOW, None, "no prompt_entropy"),
+        (_WINDOW, lambda a: a[:, :, :1], "shape"),
     ],
 )
 def test_the_mass_audit_rejects_a_value_the_geometry_forbids(
-    tmp_path, cap_kw, edits, word
+    tmp_path, cap_kw, edit, word
 ) -> None:
+    """An ``edit`` that is not a dict is one of ``prompt_entropy``."""
     job, s3 = _jobs(tmp_path)[0], FakeAws()
+    assert job.query_start == 30  # the log of it is the ceiling
     cap = job_capture(job, **cap_kw)
     store_capture(s3, job, cap)
     assert audit(s3, [job]) == {job.job_id: None}
+    edits = edit if isinstance(edit, dict) else {"prompt_entropy": edit}
     store_edited(s3, job, cap, **edits)
     reason = audit(s3, [job])[job.job_id]
-    assert (
-        reason
-        and word in reason.lower()
-        and ("mass" in word or "prompt_entropy" in reason)
-    ), reason
+    assert reason and word in reason.lower(), reason
+    assert "mass" in word or "prompt_entropy" in reason, reason
 
 
 def test_the_mass_audit_accepts_the_extremes_and_an_old_version(
     tmp_path,
 ) -> None:
     job, s3 = _jobs(tmp_path)[0], FakeAws()
-    q, uniform, drowned = (
-        int(job.query_start),
-        _uniform(job),
-        job_capture(job, boost=20.0),
-    )
-    assert uniform["prompt_entropy"].max() == pytest.approx(
-        math.log(q), abs=2e-3
-    )
+    q, two_global = int(job.query_start), ((0, False), (0, False))
+    windowed = job_capture(job, **_WINDOW)["prompt_entropy"][0]
+    assert np.isnan(windowed[1:]).all() and not np.isnan(windowed[0]).any()
+    # The first two heads attend uniformly: each entropy is on its ceiling.
+    uniform = job_capture(job, scale=(0.0, 0.0, 1.0, 1.0), layers=two_global)
+    highest = uniform["prompt_entropy"].max()
+    assert highest == pytest.approx(math.log(q), abs=2e-3)
     # Some rows' prompt mass underflows float16 to 0 while its entropy stays
     # well defined.
-    assert (drowned["mass"][..., :3].sum(-1) == 0).any() and np.isfinite(
-        drowned["prompt_entropy"]
-    ).all()
-    for cap in (
-        uniform,
-        drowned,
-        job_capture(job, scale=25.0),
-    ):  # the last: one key holds nearly every row
+    drowned = job_capture(job, boost=20.0)
+    assert (drowned["mass"][..., :3].sum(-1) == 0).any()
+    assert np.isfinite(drowned["prompt_entropy"]).all()
+    peaked = job_capture(job, scale=25.0)  # one key holds nearly every row
+    for cap in (uniform, drowned, peaked):
         store_capture(s3, job, cap)
         assert audit(s3, [job]) == {job.job_id: None}
     # Row i attends query_start + i + 1 keys, so its entropy is at most the log
     # of that.
-    store_edited(
-        s3, job, uniform, entropy=_with_cell((1, 0, 1), math.log(q + 2) + 0.2)
-    )
-    assert "entropy" in audit(s3, [job])[job.job_id]
+    above = _with_cell((1, 0, 1), math.log(q + 2) + 0.2)
+    store_edited(s3, job, uniform, entropy=above)
+    assert "exceeds the ceiling" in audit(s3, [job])[job.job_id]
     # Version 1 has no prompt entropy: valid unless version 2 is required.
     store_edited(s3, job, version=1, prompt_entropy=None)
     assert audit(s3, [job]) == {job.job_id: None}
     assert "capture_version" in audit(s3, [job], capture_version=2)[job.job_id]
-
-
-def test_the_mass_audit_refuses_prompt_entropy_under_a_version_1_meta(
-    tmp_path,
-) -> None:
-    job, s3 = _jobs(tmp_path)[0], FakeAws()
     store_capture(s3, job, version=1)
     assert audit(s3, [job])[job.job_id].startswith(
         "rank 0: npz holds prompt_entropy but the meta names"
@@ -1275,103 +1191,84 @@ def _mixed_store(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
 
     One has a bad meta, one has a bad array outside the sample.
     """
-    _two_seeds(tmp_path)
-    s3, jobs = FakeAws(), [p.job for p in build_jobs(tmp_path)[0]]
-    for job in jobs:
-        store_capture(s3, job)
-    # Written here: ``rank`` is also the name of a parameter of ``set_meta``.
-    meta_key = attention.rank_keys(jobs[1].key, 1)[1]
-    meta = json.loads(s3.objects[meta_key]) | {"rank": 0}
-    s3.objects[meta_key] = json.dumps(meta).encode()
-    store_edited(
-        s3,
-        jobs[5],
-        mass=lambda a: a * 0 + [1.5, -0.5, 0, 0],
-        sink=lambda a: a * 0,
-    )
+    s3, jobs = _stored(tmp_path, _two_seeds)
+    set_meta(s3, jobs[1], 1, rank=0)
+    store_edited(s3, jobs[5], **_BAD_MASS)
     return s3, jobs
 
 
-@pytest.mark.parametrize("arrays", ["all", "sample"])
+@pytest.mark.parametrize("arrays, bad", [("all", [1, 5]), ("sample", [1])])
 def test_a_threaded_audit_gives_the_sequential_result_on_a_client_per_thread(
-    tmp_path, arrays
+    tmp_path, arrays, bad
 ) -> None:
     s3, jobs = _mixed_store(tmp_path)
     runs = []
 
     def new_client(clients):
-        clients.append(FakeAws(s3.objects))
-        return clients[-1]
+        client = FakeAws(s3.objects)
+        clients.append(client)
+        return client
 
     for workers in (1, 4):
         clients: list[FakeAws] = []
-        verdicts = audit(
-            s3,
-            jobs,
-            arrays=arrays,
-            factory=functools.partial(new_client, clients),
-            workers=workers,
-        )
+        factory = functools.partial(new_client, clients)
+        kw = {"arrays": arrays, "factory": factory, "workers": workers}
+        verdicts = list(audit(s3, jobs, **kw).items())
         assert 1 <= len(clients) <= workers and all(c.calls for c in clients)
-        runs.append(
-            (
-                list(verdicts.items()),
-                sorted(c["Key"] for x in clients for c in x.sent("get_object")),
-            )
-        )
+        read = (c["Key"] for x in clients for c in x.sent("get_object"))
+        runs.append((verdicts, sorted(read)))
     assert runs[0] == runs[1], "the same verdicts, order and downloads"
-    bad = {jobs[1].job_id} | ({jobs[5].job_id} if arrays == "all" else set())
-    assert {job_id for job_id, reason in runs[0][0] if reason} == bad and [
-        j for j, _ in runs[0][0]
-    ] == [job.job_id for job in jobs]
+    verdicts = runs[0][0]
+    assert [job_id for job_id, _ in verdicts] == [job.job_id for job in jobs]
+    assert [i for i, (_, reason) in enumerate(verdicts) if reason] == bad
+
+
+def test_an_audit_refuses_a_bad_thread_count_and_raises_what_the_factory_does(
+    tmp_path,
+) -> None:
+    s3, jobs = _mixed_store(tmp_path)
     for workers in (0, -1, True, 2.0):
         with pytest.raises(ValueError, match="workers"):
             audit(s3, jobs, workers=workers)
-    with pytest.raises(
-        RuntimeError, match="credentials expired"
-    ):  # no verdict on any job
-        audit(
-            s3,
-            jobs,
-            factory=raiser(RuntimeError("credentials expired")),
-            workers=3,
-        )
+    expired = raiser(RuntimeError("credentials expired"))
+    with pytest.raises(RuntimeError, match="credentials expired"):
+        audit(s3, jobs, factory=expired, workers=3)  # no verdict on any job
 
 
 @pytest.mark.parametrize(
-    "code, access",
+    "failure, access",
     [
-        ("ExpiredToken", True),
-        ("AccessDenied", True),
-        ("SlowDown", True),
-        ("NoSuchKey", False),
+        (client_error("ExpiredToken", "GetObject"), True),
+        (client_error("AccessDenied", "GetObject"), True),
+        (client_error("SlowDown", "GetObject"), True),
+        (EndpointConnectionError(endpoint_url="https://s3"), True),
+        (client_error("NoSuchKey", "GetObject"), False),
     ],
 )
 def test_an_unreadable_store_stops_the_audit_instead_of_failing_the_capture(
-    tmp_path, monkeypatch, code, access
+    tmp_path, monkeypatch, failure, access
 ) -> None:
     """An expired session must not be written as audit_failed.
 
     The manifest it would be written into is append-only.
     """
     s3, jobs = _stored(tmp_path)
-    get = s3.get_object
+    get, stem = s3.get_object, jobs[1].key.removesuffix("npz")
 
     def get_object(**kw):
-        if kw["Key"].startswith(jobs[1].key.removesuffix("npz")):
-            raise client_error(code, "GetObject")
+        if kw["Key"].startswith(stem):
+            raise failure
         return get(**kw)
 
     monkeypatch.setattr(s3, "get_object", get_object)
     if access:
-        with pytest.raises(ClientError, match=code):
+        with pytest.raises(type(failure)) as caught:
             audit(s3, jobs)
+        assert caught.value is failure
     else:
         result = audit(s3, jobs)
-        assert (
-            "audit raised ClientError" in result[jobs[1].job_id]
-            and result[jobs[0].job_id] is None
-        )
+        assert "audit raised ClientError" in result[jobs[1].job_id]
+        assert result[jobs[0].job_id] is None
 
 
 # (window, has_sink) per layer; windows 6 and 10 are below the first Gemma
