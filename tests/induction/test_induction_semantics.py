@@ -229,7 +229,11 @@ def _padded_to(target):
         ),
         # A placeholder that the query cannot fill; a literal dollar is $$.
         (_how_many("include '$lable'?"), KeyError, "lable"),
-        (_how_many("$5 labels include '$label'?"), ValueError, "Invalid place"),
+        (
+            _how_many("$5 labels include '$label'?"),
+            ValueError,
+            "Invalid placeholder",
+        ),
         # A token target absent from the mapping, or itself padded.
         (_padded_to("nope"), ValueError, "nope"),
         (_padded_to("noise_intens"), ValueError, "noise_intens"),
