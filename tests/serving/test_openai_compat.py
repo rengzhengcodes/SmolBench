@@ -324,14 +324,20 @@ def test_a_malformed_url_raises_at_the_first_attempt(url, error):
     "method, first, setting, value, message",
     [
         # An explicit 0 is not read as "use the default".
-        ("complete", "p", "request_timeout", 0, r"Invalid timeout \(10\.0, 0"),
+        (
+            "complete",
+            "p",
+            "request_timeout",
+            0,
+            r"Invalid timeout \(10\.0, 0\)",
+        ),
         *(
             (
                 "evaluate",
                 QUIZ,
                 "max_parallel",
                 n,
-                f"must be at least 1, got {n}",
+                f"max_parallel must be at least 1, got {n}",
             )
             for n in (0, -1)
         ),
