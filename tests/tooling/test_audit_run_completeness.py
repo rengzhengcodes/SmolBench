@@ -28,9 +28,8 @@ def _store(default=range(30), short=None) -> SimpleNamespace:
 
 
 def _main(store, monkeypatch: pytest.MonkeyPatch) -> int:
-    monkeypatch.setattr(
-        audit, "load_dotenv", lambda *_a, **_kw: None
-    )  # keep the real keys.env out
+    # Keep the real keys.env out.
+    monkeypatch.setattr(audit, "load_dotenv", lambda *_a, **_kw: None)
     monkeypatch.setattr(audit, "_induction_store", lambda: store)
     return audit.main([])
 
@@ -75,9 +74,8 @@ def test_the_audit_follows_smolbench_results_s3(
     assert (store.bucket, store.base_prefix) == ("redirected-bucket", "base")
     assert store.experiment == audit.INDUCTION_EXPERIMENT
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3")
-    assert (
-        audit._induction_store().bucket == default_results_uri().split("/")[2]
-    )
+    default = default_results_uri().split("/")[2]
+    assert audit._induction_store().bucket == default
 
 
 @pytest.mark.parametrize(
