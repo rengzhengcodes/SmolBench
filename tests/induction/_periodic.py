@@ -1,8 +1,12 @@
-"""Test template, arms and quiz builder shared by the periodic-quiz tests."""
+"""Template, arms, quiz builder and tokenizers of the periodic-quiz tests."""
 
 import string
 
+import pytest
+from conftest import StubTokenizer
+
 from smolbench.common import Numeric, ToF
+from smolbench.serving.tokenization import TiktokenTokenizer
 from smolbench.induction.periodic import (
     CONDITIONS,
     Prompter,
@@ -31,13 +35,22 @@ TOF_PROMPTER = Prompter(
 def build_quizzes(
     cfg, tokenizer, prompter=NUMERIC_PROMPTER, conditions=POSITIVE_ARMS
 ):
-    """Render ``cfg`` into one quiz per arm.
-
-    The quizzes are True/False when ``prompter`` is ``TOF_PROMPTER``.
-    """
+    """One quiz per arm of ``cfg``, True/False under ``TOF_PROMPTER``."""
     rendered = get_periodic_prompts(
         cfg, prompter, tokenizer=tokenizer, conditions=conditions
     )
     return quizzes_from_prompts(
         rendered, ToF if prompter is TOF_PROMPTER else Numeric, conditions
     )
+
+
+def load_tokenizer(name):
+    """The stub, or a tiktoken encoding (skipped if unavailable offline)."""
+    if name == "stub":
+        return StubTokenizer()
+    try:
+        return TiktokenTokenizer(name)
+    # Any failure to load the encoding (ImportError, network, cache miss, a
+    # tiktoken plugin's own error) means that it is unavailable, so skip.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        pytest.skip(f"tiktoken {name} unavailable offline: {exc}")
