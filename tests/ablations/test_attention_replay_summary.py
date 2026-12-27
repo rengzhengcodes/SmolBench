@@ -48,87 +48,95 @@ from tests.fakes import (
 ar = attention_replay()
 BY_CLASS = "sum_prompt_entropy_by_class"
 RESPONSE = 11  # response rows of a default synthetic capture
-CELL_00 = (
-    np.arange(8).reshape(4, 2) == 0
-)  # layer 0, head 0 of a rank's [4 layers, 2 heads] array
+#: Layer 0, head 0 of a rank's [4 layers, 2 heads] array.
+CELL_00 = np.arange(8).reshape(4, 2) == 0
 MARKS = ["ab", "abcd ef"]
 
 
-def _stored(seed, mode="summary", **kw):
-    """A capture, its job and the bucket holding both ranks."""
-    cap = synthetic_capture(seed, **kw)
-    job, s3 = capture_job(cap, mode=mode), FakeAws()
-    store_capture(s3, job, cap)
-    return cap, job, s3
+def _cap(seed: int, n_answer: int = 4, **kw) -> dict:
+    """A capture whose last ``n_answer`` response tokens are the answer.
+
+    The capture has 11 response tokens.
+    """
+    prompt = (0,) * 4 + (1,) * 6 + (0,) * 3 + (2,)
+    response = (3,) * (RESPONSE - n_answer) + (4,) * n_answer
+    return synthetic_capture(seed, classes=prompt + response, **kw)
 
 
-def _reason(s3, job, layers=4):
+def _stored(cap, mode="summary", *, edited=(0,), **kw):
+    """A bucket holding both ranks of ``cap``, and the capture's job.
+
+    ``kw`` holds the meta ``version`` and the edits of the ``edited`` ranks.
+    """
+    s3, job = FakeAws(), capture_job(cap, mode=mode)
+    store_edited(s3, job, cap, edited=edited, **kw)
+    return s3, job
+
+
+def _reason(s3, job, layers=4, **kw):
     """The audit's verdict on one capture: None when it passes."""
-    return audit(s3, [job], layers=layers)["q0"]
+    return audit(s3, [job], layers=layers, **kw)["q0"]
 
 
-def _corrupt_rank0(s3, job, cap, **changes):
-    store_edited(s3, job, cap, edited=[0], **changes)
+def _bump(sign, k=0):
+    """An edit that moves the counts of one diagonal by ``sign``."""
+    return lambda a: a + sign * np.eye(4, 2, k=k, dtype=np.int64)
+
+
+#: (array of rank 0, its edit (None drops it), word the failure must contain).
+#: ``_V3_CORRUPTIONS`` edit a capture without answer rows: with some, halving
+#: ``sum_mass`` would trip the check against ``sum_mass_answer`` first.
+_V3_CORRUPTIONS = [
+    ("rows", lambda a: a + 1, "rows"),
+    ("sum_chain_lo", None, "sum_chain_lo"),
+    ("sum_entropy", lambda a: np.c_[a, a[:, 0]], "sum_entropy"),
+    ("sum_sink", lambda a: np.where(CELL_00, np.nan, a), "finite"),
+    ("n_prompt_entropy", _bump(1, k=-1), "n_prompt_entropy"),
+    ("n_prompt_entropy", _bump(-1), "n_prompt_entropy"),
+    ("n_pad_ratio", _bump(-1), "n_pad_ratio"),
+    ("sum_mass", lambda a: a * 0.5, "sum_mass"),
+    # Class-0 sums of -0.5, the difference moved to class 3: totals still right,
+    # one sum negative.
+    ("sum_mass", lambda a: a + (a[..., :1] + 0.5) * [-1, 0, 0, 1], "sum_mass"),
+    ("sum_entropy", lambda a: a + 11 * (math.log(27) + 1.0), "entropy"),
+    (
+        "sum_prompt_entropy",
+        lambda a: a * 0 + (math.log(14) + 1.0) * 11,
+        "prompt_entropy",
+    ),
+    ("sum_m_hp", lambda a: a + 50.0, "sum_m_hp"),
+    ("sum_m_hp", lambda a: a - 50.0, "sum_m_hp"),
+]
+_V4_CORRUPTIONS = [
+    (BY_CLASS, None, BY_CLASS),
+    ("sum_entropy_answer", None, "sum_entropy_answer"),
+    ("rows_answer", None, "rows_answer"),
+    (BY_CLASS, lambda a: a[..., :2], BY_CLASS),
+    (BY_CLASS, lambda a: a * np.nan, "finite"),
+    (BY_CLASS, lambda a: a * 1.01, "sums to"),
+    (BY_CLASS, lambda a: a + np.eye(3)[0] * 0.05, "sums to"),
+    # Class 0 becomes -0.25 and class 1 takes the difference, so the sum still
+    # holds.
+    (BY_CLASS, lambda a: a + (a[..., :1] + 0.25) * [-1, 1, 0], "negative"),
+    ("rows_answer", lambda a: a + 1, "rows_answer"),
+    ("n_prompt_entropy_answer", lambda a: a - 1, "n_prompt_entropy_answer"),
+    ("sum_entropy_answer", lambda a: a + 1000.0, "exceeds"),
+    ("sum_mass_answer", lambda a: a + 100.0, "exceeds"),
+    (f"{BY_CLASS}_answer", lambda a: a * 0.9, f"{BY_CLASS}_answer"),
+]
 
 
 @pytest.mark.parametrize(
-    "array, change, word",
-    [
-        ("rows", lambda a: a + 1, "rows"),
-        ("sum_chain_lo", None, "sum_chain_lo"),
-        (
-            "sum_entropy",
-            lambda a: np.concatenate([a, a[:, :1]], axis=1),
-            "sum_entropy",
-        ),
-        (
-            "sum_sink",
-            lambda a: np.where(
-                np.arange(a.size).reshape(a.shape) == 0, np.nan, a
-            ),
-            "finite",
-        ),
-        (
-            "n_prompt_entropy",
-            lambda a: a + np.eye(4, 2, k=-1, dtype=np.int64),
-            "n_prompt_entropy",
-        ),
-        (
-            "n_prompt_entropy",
-            lambda a: a - np.eye(4, 2, dtype=np.int64),
-            "n_prompt_entropy",
-        ),
-        (
-            "n_pad_ratio",
-            lambda a: a - np.eye(4, 2, dtype=np.int64),
-            "n_pad_ratio",
-        ),
-        ("sum_mass", lambda a: a * 0.5, "sum_mass"),
-        # Class-0 sums of -0.5, the difference moved to class 3: totals still
-        # right, one sum negative.
-        (
-            "sum_mass",
-            lambda a: a + (a[..., :1] + 0.5) * np.array([-1, 0, 0, 1]),
-            "sum_mass",
-        ),
-        ("sum_entropy", lambda a: a + 11 * (math.log(27) + 1.0), "entropy"),
-        (
-            "sum_prompt_entropy",
-            lambda a: a * 0 + (math.log(14) + 1.0) * 11,
-            "prompt_entropy",
-        ),
-        ("sum_m_hp", lambda a: a + 50.0, "sum_m_hp"),
-        ("sum_m_hp", lambda a: a - 50.0, "sum_m_hp"),
-    ],
+    "seed, n_answer, array, change, word",
+    [(16, 0, *row) for row in _V3_CORRUPTIONS]
+    + [(60, 4, *row) for row in _V4_CORRUPTIONS],
 )
-def test_the_summary_audit_rejects_a_corrupt_capture(
-    array, change, word
+def test_the_audit_refuses_a_summary_capture_that_breaks_a_rule(
+    seed, n_answer, array, change, word
 ) -> None:
-    cap, job, s3 = _stored(16, boost=1.0)
-    _corrupt_rank0(s3, job, cap, **{array: change})
-    reason = _reason(s3, job)
-    assert reason is not None and reason.startswith("rank 0: "), reason
-    assert word in reason, reason
+    cap = _cap(seed, n_answer, boost=1.0)
+    reason = _reason(*_stored(cap, **{array: change}))
+    assert reason.startswith("rank 0: ") and word in reason
 
 
 def test_the_summary_audit_rejects_a_prompt_entropy_sum_where_none_is_defined():
@@ -136,65 +144,44 @@ def test_the_summary_audit_rejects_a_prompt_entropy_sum_where_none_is_defined():
 
     This is so because no row sees a prompt key.
     """
-    cap, job, s3 = _stored(17, layers=((0, False), (1, False)))
+    cap = synthetic_capture(17, layers=((0, False), (1, False)))
     assert (cap["summary"]["n_prompt_entropy"][1] == 0).all()
-    assert _reason(s3, job, layers=2) is None
-    _corrupt_rank0(
-        s3,
-        job,
-        cap,
-        sum_prompt_entropy=lambda a: a + np.array([[0.0, 0.0], [0.5, 0.0]]),
-    )
-    reason = _reason(s3, job, layers=2)
-    assert reason is not None and "prompt_entropy" in reason, reason
+    assert _reason(*_stored(cap), layers=2) is None
+    edit = {"sum_prompt_entropy": lambda a: a + [[0.0, 0.0], [0.5, 0.0]]}
+    assert "prompt_entropy" in _reason(*_stored(cap, **edit), layers=2)
 
 
 def test_the_summary_audit_rejects_identical_ranks() -> None:
-    cap, job, s3 = _stored(18)
+    cap = synthetic_capture(18)
+    s3, job = _stored(cap)
     rank0 = s3.objects[attention.rank_keys(job.key, 0)[0]]
     store_capture(s3, job, cap, corrupt=lambda rank, blob: rank0)
-    reason = _reason(s3, job)
-    assert reason is not None and "duplicates" in reason, reason
+    assert "duplicates" in _reason(s3, job)
 
 
 @pytest.mark.parametrize("seed, boost", [(11, 0.0), (12, 2.0), (13, -1.0)])
 def test_a_capture_is_certified_only_by_the_audit_of_its_own_mode_and_version(
     seed, boost
 ) -> None:
-    assert (
-        attention.CAPTURE_VERSIONS["mass"],
-        attention.CAPTURE_VERSIONS["summary"],
-        ar.ACCEPTED_VERSIONS["summary"],
-        ar.ACCEPTED_VERSIONS["mass"],
-    ) == (2, 4, (3, 4), (1, 2))
-    for mode, other, version in (
-        ("summary", "mass", 4),
-        ("mass", "summary", 2),
+    assert ar.ACCEPTED_VERSIONS == {"mass": (1, 2), "summary": (3, 4)}
+    for mode, other, version, never_written in (
+        ("summary", "mass", 4, (1, 2)),
+        ("mass", "summary", 2, (3, 4)),
     ):
-        _, job, s3 = _stored(seed, mode, boost=boost)
+        assert attention.CAPTURE_VERSIONS[mode] == version
+        s3, job = _stored(synthetic_capture(seed, boost=boost), mode)
         assert _reason(s3, job) is None
-        assert audit(
-            s3, [job], layers=4, mode=mode, capture_version=version
-        ) == {"q0": None}
-        assert (
-            f"meta mode '{mode}' is not '{other}'"
-            in audit(s3, [job], layers=4, mode=other)["q0"]
-        )
-        for wrong in (
-            (1, 2) if mode == "summary" else (3, 4)
-        ):  # a version the mode never writes
+        assert _reason(s3, job, mode=mode, capture_version=version) is None
+        reason = _reason(s3, job, mode=other)
+        assert f"meta mode '{mode}' is not '{other}'" in reason
+        for wrong in never_written:
             set_meta(s3, job, 0, capture_version=wrong)
             assert "capture_version" in _reason(s3, job)
 
 
-def _verdicts(cap, job, name, edits) -> list[bool]:
+def _verdicts(cap, name, edits) -> list[bool]:
     """Whether the audit passes with rank 0's ``name`` replaced by each edit."""
-    passed = []
-    for change in edits:
-        s3 = FakeAws()
-        _corrupt_rank0(s3, job, cap, **{name: change})
-        passed.append(_reason(s3, job) is None)
-    return passed
+    return [_reason(*_stored(cap, **{name: edit})) is None for edit in edits]
 
 
 def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
@@ -208,12 +195,11 @@ def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
         ar._PE_CHAIN_REL_TOL,
         ar._ENTROPY_CEIL_TOL,
     )
-    cap, job, _ = _stored(20)
+    cap = synthetic_capture(20)
     s, p = cap["summary"], RESPONSE
     # sum_mass + sum_sink may deviate from P by _ROW_SUM_TOL per row.
     assert _verdicts(
         cap,
-        job,
         "sum_mass",
         [
             lambda a, f=f: a + np.array([0, 0, 0, f * row_sum * p])
@@ -230,7 +216,6 @@ def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
     ):
         assert _verdicts(
             cap,
-            job,
             "sum_m_hp",
             [
                 lambda a, v=bound + sign * f * tol: np.where(CELL_00, v, a)
@@ -242,7 +227,6 @@ def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
     ceiling = np.mean(np.log(cap["query_start"] + np.arange(p) + 1)) + ceil
     assert _verdicts(
         cap,
-        job,
         "sum_entropy",
         [
             lambda a, v=(ceiling + excess) * p: np.where(CELL_00, v, a)
@@ -407,7 +391,8 @@ def test_a_summary_run_requires_version_4_metas(tmp_path, meta_version) -> None:
 def test_audit_caps_gate_tol_and_skips_only_the_size_check_for_an_existing_npz(
     kind,
 ) -> None:
-    cap, job, s3 = _stored(21, mode=kind)
+    cap = synthetic_capture(21)
+    s3, job = _stored(cap, kind)
     assert ar.MAX_GATE_TOL == 0.05
     # Ranks at 0.03 and 0.05 both pass the cap, also with a gate figure only the
     # looser one admits.
@@ -416,49 +401,30 @@ def test_audit_caps_gate_tol_and_skips_only_the_size_check_for_an_existing_npz(
     assert _reason(s3, job) is None
     set_meta(s3, job, 1, gate_tol=0.051, gate_max_rel=0.001)
     reason = _reason(s3, job)
-    assert reason and "rank 1" in reason and "gate_tol" in reason
+    assert "rank 1" in reason and "gate_tol" in reason
     set_meta(s3, job, 1, gate_tol=0.05, gate_max_rel=0.06)
     assert _reason(s3, job)
 
     store_capture(s3, job, cap)
     npz_key, meta_key = attention.rank_keys(job.key, 1)
     set_meta(s3, job, 1, bytes=json.loads(s3.objects[meta_key])["bytes"] + 7)
-    assert "size" in (_reason(s3, job) or "")
-    set_meta(
-        s3, job, 1, npz_put="existing"
-    )  # the stored npz came from an earlier run
+    assert "size" in _reason(s3, job)
+    # The stored npz came from an earlier run.
+    set_meta(s3, job, 1, npz_put="existing")
     assert _reason(s3, job) is None
     # The array content, the other meta fields and the npz's existence are still
     # checked.
     good = s3.objects[npz_key]
-    s3.objects[npz_key] = edit_npz(
-        good,
-        **{"sum_mass" if kind == "summary" else "mass": lambda a: a * 0 - 1},
-    )
+    mass = "sum_mass" if kind == "summary" else "mass"
+    s3.objects[npz_key] = edit_npz(good, **{mass: lambda a: a * 0 - 1})
     assert _reason(s3, job)
     s3.objects[npz_key] = good
     set_meta(s3, job, 1, n_tokens=job.n_tokens + 1)
-    assert "n_tokens" in (_reason(s3, job) or "")
+    assert "n_tokens" in _reason(s3, job)
     set_meta(s3, job, 1, n_tokens=job.n_tokens)
     assert _reason(s3, job) is None
     del s3.objects[npz_key]
     assert _reason(s3, job)
-
-
-def _cap(seed: int, n_answer: int = 4, **kw) -> dict:
-    """A capture whose last ``n_answer`` response tokens are the answer.
-
-    The capture has 11 response tokens.
-    """
-    classes = (
-        (0,) * 4
-        + (1,) * 6
-        + (0,) * 3
-        + (2,)
-        + (3,) * (11 - n_answer)
-        + (4,) * n_answer
-    )
-    return synthetic_capture(seed, classes=classes, **kw)
 
 
 @pytest.mark.parametrize(
@@ -467,88 +433,28 @@ def _cap(seed: int, n_answer: int = 4, **kw) -> dict:
 def test_the_audit_passes_both_summary_versions_each_under_its_own_rules(
     version, n_answer
 ) -> None:
-    cap, s3 = _cap(40 + n_answer, n_answer, boost=1.0), FakeAws()
-    job = capture_job(cap)
-    store_capture(s3, job, cap, version=version)
-    for required, passes in (
-        (None, True),
-        (version, True),
-        (7 - version, False),
-    ):
-        reason = audit(
-            s3, [job], layers=4, mode="summary", capture_version=required
-        )["q0"]
-        assert (reason is None) is passes and (
-            passes or "capture_version" in reason
-        ), reason
+    cap = _cap(40 + n_answer, n_answer, boost=1.0)
+    stored = _stored(cap, version=version)
+    for required in (None, version):
+        kw = {"mode": "summary", "capture_version": required}
+        assert _reason(*stored, **kw) is None
+    reason = _reason(*stored, mode="summary", capture_version=7 - version)
+    assert "capture_version" in reason
     # A split that breaks the identity fails version 4; a version-3 meta skips
     # every version-4 rule.
-    store_edited(
-        s3, job, cap, version=version, **{BY_CLASS: np.ones((4, 2, 3))}
-    )
-    assert (audit(s3, [job], layers=4)["q0"] is None) is (version == 3)
+    ones = {BY_CLASS: np.ones((4, 2, 3))}
+    stored = _stored(cap, edited=(0, 1), version=version, **ones)
+    assert (_reason(*stored) is None) is (version == 3)
 
 
-def test_the_identity_tolerance_admits_float32_order_and_tf32_rounding() -> (
-    None
-):
+@pytest.mark.parametrize("factor, passes", [(1 + 4.9e-4, True), (1.002, False)])
+def test_the_identity_tolerance_admits_float32_order_and_tf32_rounding(
+    factor, passes
+) -> None:
     """A relative 5e-4 deviation (TF32's 2**-11) passes; 2e-3 fails."""
-    cap, s3 = _cap(61), FakeAws()
-    job = capture_job(cap)
-    for factor, passes in ((1 + 4.9e-4, True), (1 + 2e-3, False)):
-        store_edited(
-            s3, job, cap, **{BY_CLASS: lambda a, factor=factor: a * factor}
-        )
-        assert (audit(s3, [job], layers=4)["q0"] is None) is passes, factor
-
-
-#: name -> (array of rank 0, its edit (None drops it), word the failure must
-#: contain)
-_V4_CORRUPTIONS = {
-    "missing-by-class": (BY_CLASS, None, BY_CLASS),
-    "missing-answer": ("sum_entropy_answer", None, "sum_entropy_answer"),
-    "missing-rows-answer": ("rows_answer", None, "rows_answer"),
-    "by-class-shape": (BY_CLASS, lambda a: a[..., :2], BY_CLASS),
-    "by-class-nan": (BY_CLASS, lambda a: a * np.nan, "finite"),
-    "identity": (BY_CLASS, lambda a: a * 1.01, "sums to"),
-    "identity-one-class": (
-        BY_CLASS,
-        lambda a: a + np.eye(3)[0] * 0.05,
-        "sums to",
-    ),
-    # Class 0 becomes -0.25 and class 1 takes the difference, so the sum still
-    # holds.
-    "negative": (
-        BY_CLASS,
-        lambda a: a + (a[..., :1] + 0.25) * [-1.0, 1.0, 0.0],
-        "negative",
-    ),
-    "rows-answer": ("rows_answer", lambda a: a + 1, "rows_answer"),
-    "n-answer": (
-        "n_prompt_entropy_answer",
-        lambda a: a - 1,
-        "n_prompt_entropy_answer",
-    ),
-    "answer-exceeds": ("sum_entropy_answer", lambda a: a + 1000.0, "exceeds"),
-    "answer-mass-exceeds": ("sum_mass_answer", lambda a: a + 100.0, "exceeds"),
-    "answer-identity": (
-        f"{BY_CLASS}_answer",
-        lambda a: a * 0.9,
-        f"{BY_CLASS}_answer",
-    ),
-}
-
-
-@pytest.mark.parametrize("name", sorted(_V4_CORRUPTIONS))
-def test_the_audit_refuses_a_version_4_capture_that_breaks_a_rule(name) -> None:
-    field, edit, word = _V4_CORRUPTIONS[name]
-    cap, s3 = _cap(60, boost=1.0), FakeAws()
-    job = capture_job(cap)
-    store_edited(s3, job, cap, edited=[0], **{field: edit})
-    reason = audit(s3, [job], layers=4)["q0"]
-    assert (
-        reason is not None and reason.startswith("rank 0: ") and word in reason
-    ), reason
+    edit = {BY_CLASS: lambda a: a * factor}
+    stored = _stored(_cap(61), edited=(0, 1), **edit)
+    assert (_reason(*stored) is None) is passes
 
 
 def test_load_capture_carries_version_4_arrays_refuses_ranks_that_disagree():
