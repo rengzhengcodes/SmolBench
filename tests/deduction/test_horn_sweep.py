@@ -521,7 +521,7 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     # a key the sweep would refuse stops the search before any level runs,
     # though the level has rows
     for bad, message in [
-        ({"order": "sideways"}, "rejected its keys: order: "),
+        ({"order": "sideways"}, r"runs\.one\.order: Input should be "),
         ({"thinking": "on"}, "thinking: Extra"),
         ({"backend": "openai"}, "endpoint: Field required"),
         ({"no_such_option": 1}, "no_such_option: "),
@@ -562,9 +562,7 @@ def test_calibrate_refuses_a_key_of_the_other_backend(
         spec_key="K",
         **keys,
     )
-    with pytest.raises(
-        SystemExit, match=f"rejected its keys: {key}: Extra inputs"
-    ):
+    with pytest.raises(SystemExit, match=rf"runs\.one\.{key}: Extra inputs"):
         calibrate.main(argv)
 
 

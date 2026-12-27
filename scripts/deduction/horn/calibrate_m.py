@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from pydantic import ValidationError, model_validator
+from pydantic import model_validator
 from ruamel.yaml import YAML
 
 HERE = Path(__file__).resolve().parent
@@ -128,16 +128,7 @@ class CalibrationRun(RunModel):
             raise ValueError(
                 f"start {self.start} is not on the ladder {self.ladder}"
             )
-        try:
-            sweep_run(self, self.start)
-        except ValidationError as err:
-            problems = "; ".join(
-                f"{".".join(map(str, e["loc"]))}: {e["msg"]}"
-                for e in err.errors()
-            )
-            raise ValueError(
-                f"the {self.backend} sweep rejected its keys: {problems}"
-            ) from None
+        sweep_run(self, self.start)  # raises pydantic's own ValidationError
         return self
 
 
