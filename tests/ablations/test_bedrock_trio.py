@@ -163,21 +163,40 @@ def _arms(paths):
     return sorted(path.name.split("--")[0] for path in paths)
 
 
+def _loaded(root):
+    """The (model, arm) pairs that the study's reader finds."""
+    return set(induction_repro.load_cells(root / "induction"))
+
+
+def _harness(root, **kw):
+    return bt.induction_harness([DSV31], seeds=[0], results_dir=root, **kw)
+
+
 def _induce(harness):
     bt.run_induction(harness, DSV31, "us-east-1", HIGH, max_parallel=4)
 
 
-def test_induction_writes_released_layout_and_resumes(mantle, rs, tmp_path):
-    harness = bt.induction_harness([DSV31], seeds=[0], results_dir=tmp_path)
-    _induce(harness)
-    assert len(mantle.requests) == 36, "four arms x 9 questions"
+def test_induction_writes_released_layout_sends_only_missing_arms_and_resumes(
+    mantle, rs, tmp_path, monkeypatch
+):
+    answered = mantle.default_response
+    # The paper arms first, with what Bedrock sometimes returns: the bare answer
+    # as reasoning and no content.
+    mantle.default_response = _final("", reasoning="280")
+    with monkeypatch.context() as m:
+        m.setattr(bt, "INDUCTION_ARMS", bt.INDUCTION_PAPER_ARMS)
+        _induce(_harness(tmp_path))
+    assert len(mantle.requests) == 27, "three arms x 9 questions"
+    mantle.default_response = answered
+    harness = _harness(tmp_path)
+    for _ in range(2):  # the second run bills nothing
+        _induce(harness)
+        assert len(mantle.requests) == 36
     assert {r["body"]["model"] for r in mantle.requests} == {"deepseek.v3-v1:0"}
     assert all("temperature" not in r["body"] for r in mantle.requests)
 
-    assert set(induction_repro.load_cells(tmp_path / "induction")) == _cells(
-        bt.INDUCTION_ARMS
-    )
-    seed_dir = tmp_path / "induction" / "induction" / "deepseek-v3.1" / "seed=0"
+    assert _loaded(tmp_path) == _cells(bt.INDUCTION_ARMS)
+    seed_dir = tmp_path / "induction/induction/deepseek-v3.1/seed=0"
     assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
     data = yaml_loads(next(seed_dir.glob("extens--*.yaml")).read_text())
     # The ICLR budget: the context limit less the longest prompt and the
@@ -192,39 +211,10 @@ def test_induction_writes_released_layout_and_resumes(mantle, rs, tmp_path):
     }
     report = bt.induction_reasoning_report(tmp_path)
     assert set(report) == _cells(bt.INDUCTION_ARMS)
-    assert all(
-        v["unreasoned"] == 0 and v["marks"] == 9 and v["empty_response"] == 0
-        for v in report.values()
-    )
-
-    _induce(harness)
-    assert (
-        len(mantle.requests) == 36
-    ), "a finished replicate must not be re-billed"
-
-
-def test_local_tree_with_paper_arms_gets_only_review_arm_empty_answers_counted(
-    mantle, rs, tmp_path, monkeypatch
-):
-    del rs  # Unused: the fixture installs the stub tokenizer in the driver.
-    # What Bedrock sometimes returns: the bare answer as reasoning and no
-    # content.
-    mantle.default_response = _final("", reasoning="280")
-    with monkeypatch.context() as m:
-        m.setattr(bt, "INDUCTION_ARMS", bt.INDUCTION_PAPER_ARMS)
-        _induce(bt.induction_harness([DSV31], seeds=[0], results_dir=tmp_path))
-    assert len(mantle.requests) == 27
-    _induce(bt.induction_harness([DSV31], seeds=[0], results_dir=tmp_path))
-    assert (
-        len(mantle.requests) == 36
-    ), "only the ablation arm's 9 questions are sent"
-    seed_dir = tmp_path / "induction" / "induction" / "deepseek-v3.1" / "seed=0"
-    assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
-    report = bt.induction_reasoning_report(tmp_path).values()
-    assert all(
-        v["empty_response"] == 9 == v["null_score"] and v["unreasoned"] == 0
-        for v in report
-    )
+    for (_, arm), v in report.items():
+        assert v["marks"] == 9 and v["unreasoned"] == 0
+        blank = 0 if arm == "related_intens" else 9
+        assert v["empty_response"] == v["null_score"] == blank
 
 
 def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
@@ -239,27 +229,18 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     # The bucket as the earlier runner left it: the three paper arms of seed 0.
     with monkeypatch.context() as m:
         m.setattr(bt, "INDUCTION_ARMS", bt.INDUCTION_PAPER_ARMS)
-        _induce(
-            bt.induction_harness(
-                [DSV31], seeds=[0], results_dir=local, s3_uri=URI
-            )
-        )
+        _induce(_harness(local, s3_uri=URI))
     before = dict(fake_s3.objects)
     assert len(mantle.requests) == 27 and len(before) == 3
     # A tree without the ablation arm: the mirror and both reports work.
     assert bt.pull_induction(URI, mirror) == 3
-    assert set(induction_repro.load_cells(mirror / "induction")) == _cells(
-        bt.INDUCTION_PAPER_ARMS
-    )
-    assert set(bt.induction_reasoning_report(mirror)) == _cells(
-        bt.INDUCTION_PAPER_ARMS
-    )
+    paper = _cells(bt.INDUCTION_PAPER_ARMS)
+    assert _loaded(mirror) == paper
+    assert set(bt.induction_reasoning_report(mirror)) == paper
     text = induction_repro.report(mirror / "induction")
     assert "noise_intens-extens" in text and "related_intens" not in text
 
-    harness = bt.induction_harness(
-        [DSV31], seeds=[0], results_dir=local, s3_uri=URI
-    )
+    harness = _harness(local, s3_uri=URI)
     assert (
         isinstance(harness.store, S3ResultsStore)
         and harness.store.describe() == URI + "/induction"
@@ -297,38 +278,26 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
 
     # A tree with the ablation arm.
     assert bt.pull_induction(URI, mirror) == 1
-    assert set(induction_repro.load_cells(mirror / "induction")) == _cells(
-        bt.INDUCTION_ARMS
-    )
-    row = bt.induction_reasoning_report(mirror)[
-        ("deepseek-v3.1", "related_intens")
-    ]
+    assert _loaded(mirror) == _cells(bt.INDUCTION_ARMS)
+    counts = bt.induction_reasoning_report(mirror)
+    row = counts["deepseek-v3.1", "related_intens"]
     assert row["marks"] == 9 and row["unreasoned"] == 0
-    first_words = [
-        line.split()[:1]
-        for line in induction_repro.report(mirror / "induction").splitlines()
-    ]
-    assert ["related_intens"] in first_words and [
-        "related_intens-extens"
-    ] in first_words
+    text = induction_repro.report(mirror / "induction")
+    first_words = {
+        word for line in text.splitlines() for word in line.split()[:1]
+    }
+    assert {"related_intens", "related_intens-extens"} <= first_words
 
     # Objects the reader cannot handle are not mirrored; a supersession marker
     # is.
     fake_s3.objects[f"{PREFIX}/induction/README.txt"] = b"x"
-    fake_s3.objects[
-        f"{PREFIX}/induction/deepseek-v3.1/seed=abc/extens--1.yaml"
-    ] = b"x"
+    bad_seed = f"{PREFIX}/induction/deepseek-v3.1/seed=abc/extens--1.yaml"
+    fake_s3.objects[bad_seed] = b"x"
     assert bt.pull_induction(URI, fresh) == 4
     assert bt.pull_induction(URI, fresh) == 0, "same-size files are kept"
-    assert set(induction_repro.load_cells(fresh / "induction")) == _cells(
-        bt.INDUCTION_ARMS
-    )
-    assert (
-        fresh / "induction" / "induction" / "deepseek-v3.1" / "seed=0"
-    ).is_dir()
-    assert not list(fresh.rglob("*.part")) and not list(
-        fresh.rglob("README.txt")
-    )
+    assert _loaded(fresh) == _cells(bt.INDUCTION_ARMS)
+    assert (fresh / "induction/induction/deepseek-v3.1/seed=0").is_dir()
+    assert not [*fresh.rglob("*.part"), *fresh.rglob("README.txt")]
     # The attention replay reads the same mirror, from the same root as the
     # report.
     runs = attention_replay().find_runs(fresh / "induction", "deepseek-v3.1")
@@ -340,8 +309,7 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
         address, harness.store.list_runs(address)[0], "test"
     )
     assert bt.pull_induction(URI, fresh) == 1
-    cells = induction_repro.load_cells(fresh / "induction")
-    assert set(cells) == _cells(("intens", "extens", "related_intens"))
+    assert _loaded(fresh) == _cells(("intens", "extens", "related_intens"))
 
 
 def test_push_and_pull_horn_rows_are_append_only_and_exact(
