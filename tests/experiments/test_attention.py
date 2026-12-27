@@ -433,7 +433,8 @@ def test_verification_checks_a_rows_capture(rows, positions, good) -> None:
 @pytest.mark.parametrize(
     "meta, edits, good",
     [
-        ({}, {}, False),  # a size mismatch fails the job ...
+        ({}, {}, False),  # a cut-off npz fails the job ...
+        ({"bytes": 1}, {}, False),  # ... as does one that is too long ...
         ({"npz_put": "existing"}, {}, True),  # ... unless the npz is earlier
         ({"npz_put": "new"}, {}, False),
         # Every other check still applies to that rank.
@@ -447,7 +448,7 @@ def test_only_the_size_check_is_skipped_for_an_existing_npz(
 ) -> None:
     s3, j = FakeAws(), job("q0", 5, 3)
     store_edited(s3, j, edited=[0], **edits or {})
-    set_meta(s3, j, 0, bytes=1, **meta)
+    set_meta(s3, j, 0, **{"bytes": 10**9} | meta)
     if edits is None:
         del s3.objects[attention.rank_keys(j.key, 0)[0]]
     assert verify(s3, [j]) == ((["q0"], []) if good else ([], ["q0"]))
