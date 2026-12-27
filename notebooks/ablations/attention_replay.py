@@ -1075,8 +1075,7 @@ def _pad_spans_in_pieces(
     prompt coordinates (a token with a non-empty piece whose ``[start, end)``
     lies inside the merged union of the ranges), then each member is mapped via
     cumulative piece lengths. This avoids single-shift failures on byte-level
-    tokenizers whose offsets overlap across a split character. Token starts must
-    not decrease.
+    tokenizers whose offsets overlap across a split character.
 
     Args:
         offsets: ``(start, end)`` prompt-text character offsets for every prompt
@@ -1108,13 +1107,15 @@ def _pad_spans_in_pieces(
         q_start + len(located),
     )
 
-    # Per token, the first range that ends after the token's start: only it can
-    # hold the token, and a token that misses it misses every later one. The
-    # last range, past any text, stands for "none left".
+    # Per token, the first range that ends after the token's start, never one
+    # before an earlier token's: only it can hold the token, and a token that
+    # misses it misses every later one. The last range, past any text, stands
+    # for "none left".
     lows, highs = np.array([*union, (sys.maxsize, sys.maxsize)]).T
     starts, ends = np.array(offsets, dtype=np.int64).reshape(-1, 2).T
-    first = np.searchsorted(highs, starts, side="right")
     kept = np.array([piece != "" for piece in pieces], dtype=bool)
+    first = np.searchsorted(highs, starts, side="right")
+    first = np.maximum.accumulate(np.where(kept, first, 0))
     inside = kept & (lows[first] <= starts) & (ends <= highs[first])
     straddling = kept & (lows[first] < ends) & ~inside
 
