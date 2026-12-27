@@ -160,8 +160,10 @@ def test_the_plan_filters_overrides_the_context_and_reports_unreadable_rows(
         len(planned) == 1 and len(errors) == 1 and "torn" in errors[0]
     ), errors
     assert horn_plan(horn).per_arm["lem"]["exception_rows"] == 1
-    plan = horn_plan(horn | {"horn_rows": tmp_path / "horn" / "absent.jsonl"})
-    assert plan.jobs == 0 and plan.errors and "absent.jsonl" in plan.errors[0]
+    absent = tmp_path / "horn" / "absent.jsonl"
+    plan = horn_plan(horn | {"horn_rows": absent})
+    assert plan.jobs == 0
+    assert plan.errors == [f"{absent}: the rows file does not exist"]
 
 
 @pytest.mark.parametrize(

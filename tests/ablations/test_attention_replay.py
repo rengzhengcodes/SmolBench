@@ -150,6 +150,14 @@ def test_rebuild_refuses_a_query_or_pad_it_cannot_place(
         _rebuild(query, *args, **kw)
 
 
+def test_rebuild_names_a_bad_single_pad_before_the_second_argument() -> None:
+    for pad, reason in (((0, 99), "0 <= start"), ((0, 1), "not both")):
+        with pytest.raises(ValueError, match=reason):
+            _rebuild(
+                "abcdef", DSV31, pad_query_span=pad, pad_query_spans=[(0, 1)]
+            )
+
+
 def test_a_tokenizer_without_the_formats_delimiters_is_refused() -> None:
     tok = CharTokenizer(("<|turn>",))  # no <|channel>, <channel|> or <turn|>
     with pytest.raises(ar.ReasoningFormatError):
@@ -211,7 +219,13 @@ def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(
     monkeypatch.setattr(
         ar, "_spec_repo_revision", lambda model: ({}, "org/tpl", revision)
     )
-    with pytest.raises(ar.TemplateUnavailable, match="chat_template.jinja"):
+    # A plan error holds this text, so the JSON report does too.
+    uncached = (
+        f"any: cannot fetch chat_template.jinja of org/tpl@{revision}: it is "
+        "not in the local cache and no cached 'not in the repository' answer "
+        "exists: LocalEntryNotFoundError: "
+    )
+    with pytest.raises(ar.TemplateUnavailable, match=f"^{uncached}"):
         ar.load_chat_template("any", local_files_only=True)
     # The hub's cached "not in the repo" marker is a real answer, so the
     # config entry decides.

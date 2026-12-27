@@ -727,17 +727,23 @@ def load_chat_template(
             lambda: _hub_text(repo, name, revision, local_files_only),
         )
     except TemplateUnavailable as exc:
+        absent = exc.__cause__
+        if not isinstance(absent, errors.EntryNotFoundError):
+            raise
         # Offline, the hub raises the Local subclass both for a file that is not
         # cached and for one it once answered "not in the repository" (a
         # .no_exist marker). Falling back on the first could pick another
         # template than the repository's own file.
-        absent = exc.__cause__
-        if not isinstance(absent, errors.EntryNotFoundError) or (
+        if (
             isinstance(absent, errors.LocalEntryNotFoundError)
             and try_to_load_from_cache(repo, name, revision=revision)
             is not _CACHED_NO_EXIST
         ):
-            raise
+            raise TemplateUnavailable(
+                f"{model}: cannot fetch {name} of {where}: it is not in the "
+                "local cache and no cached 'not in the repository' answer "
+                f"exists: {type(absent).__name__}: {absent}"
+            ) from absent
     if source is None:
         source = config.get("chat_template")
         if isinstance(source, list):
@@ -989,8 +995,6 @@ def rebuild_sequence(
     notes: list[str] = []
     name, spans = "pad_query_spans element", pad_query_spans
     if pad_query_span is not None:
-        if pad_query_spans is not None:
-            raise ValueError("pass pad_query_span or pad_query_spans, not both")
         name, spans = "pad_query_span", [pad_query_span]
     for span in () if spans is None else spans:
         if not 0 <= span[0] <= span[1] <= len(query):
@@ -998,6 +1002,8 @@ def rebuild_sequence(
                 f"{name} {tuple(span)} must satisfy 0 <= start <= end <= "
                 f"{len(query)} (the length of the query)"
             )
+    if pad_query_span is not None and pad_query_spans is not None:
+        raise ValueError("pass pad_query_span or pad_query_spans, not both")
 
     # Phase 1: render the prompt and locate the query in it.
     messages: list[dict[str, str]] = [{"role": "user", "content": query}]
@@ -1274,9 +1280,9 @@ EXTENS_ARM: str = "extens"
 
 
 def _related_pad_span(
-    intens_query: str, query: str, arm: str = RELATED_ARM
+    intens_query: str, related_query: str, arm: str = RELATED_ARM
 ) -> tuple[int, int]:
-    """Return the range `query` adds between the rules and the question.
+    """Return the range a query adds between the rules and the question.
 
     Both arms located this way start with the rule lines of their ``intens``
     query (the head, before ``bt.QUESTION_START``) and add lines before the
@@ -1287,16 +1293,17 @@ def _related_pad_span(
 
     Args:
         intens_query: The ``intens`` query of the same seed and question.
-        query: The query of `arm`.
-        arm: ``RELATED_ARM`` or ``EXTENS_ARM``.
+        related_query: The query of `arm`.
+        arm: Arm name used in the error messages.
 
     Returns:
-        Half-open ``[start, end)`` slice of `query` with ``0 < start < end``.
+        Half-open ``[start, end)`` slice of `related_query` with
+        ``0 < start < end``.
 
     Raises:
-        ValueError: When `intens_query` lacks ``QUESTION_START``, or `query`
-            does not start with the head, lacks ``QUESTION_START`` after it, has
-            nothing between them, or (``extens``) asks another question.
+        ValueError: When `intens_query` lacks ``QUESTION_START``, or
+            `related_query` does not start with the head, lacks
+            ``QUESTION_START`` after it, or has nothing between them.
     """
     cut = intens_query.find(bt.QUESTION_START)
     if cut < 0:
@@ -1304,10 +1311,10 @@ def _related_pad_span(
             f"the intens query has no {bt.QUESTION_START!r}; "
             "cannot find the head"
         )
-    end = query.rfind(bt.QUESTION_START)
+    end = related_query.rfind(bt.QUESTION_START)
     for bad, problem in (
         (
-            not query.startswith(intens_query[:cut]),
+            not related_query.startswith(intens_query[:cut]),
             " does not start with the intens query's rules",
         ),
         (end < cut, f" has no {bt.QUESTION_START!r} after the rules"),
@@ -1315,20 +1322,26 @@ def _related_pad_span(
             end == cut,
             " has an empty pad (nothing between rules and question)",
         ),
-        (
-            arm == EXTENS_ARM and query[end:] != intens_query[cut:],
-            "'s question differs from the intens query's; "
-            "cannot locate the listing",
-        ),
     ):
         if bad:
             raise ValueError(f"the {arm} query{problem}")
     return cut, end
 
 
-def _extens_listing_span(intens_query: str, query: str) -> tuple[int, int]:
-    """Return the range of the position listing in an ``extens`` query."""
-    return _related_pad_span(intens_query, query, EXTENS_ARM)
+def _extens_listing_span(
+    intens_query: str, extens_query: str
+) -> tuple[int, int]:
+    """Return the range of the position listing in an ``extens`` query.
+
+    As ``_related_pad_span``; also refuses a query that asks another question.
+    """
+    start, end = _related_pad_span(intens_query, extens_query, EXTENS_ARM)
+    if extens_query[end:] != intens_query[start:]:
+        raise ValueError(
+            "the extens query's question differs from the intens query's; "
+            "cannot locate the listing"
+        )
+    return start, end
 
 
 @dataclass
@@ -1454,6 +1467,9 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     built = _Built(arm_order=_horn_arm_order((), sel.arms))
     try:
         chunks = rows_path.read_bytes().split(b"\n")
+    except FileNotFoundError:
+        built.errors.append(f"{rows_path}: the rows file does not exist")
+        return built
     except OSError as exc:
         built.errors.append(
             f"{rows_path}: cannot read the rows file: "

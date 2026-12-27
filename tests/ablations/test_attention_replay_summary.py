@@ -565,6 +565,9 @@ def test_the_listing_span_is_what_extens_adds_after_the_rules() -> None:
     why = "the related_intens query does not start"
     with pytest.raises(ValueError, match=why):
         ar._related_pad_span(intens, "x" + extens)
+    # Only the listing requires the same question.
+    other = extens.replace("'ab'", "'cd'")
+    assert ar._related_pad_span(intens, other, "extens") == (start, end)
 
 
 def test_the_extens_listing_is_class_1_only_with_the_flag(
