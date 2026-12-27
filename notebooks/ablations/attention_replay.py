@@ -4458,12 +4458,10 @@ def _write_run_manifests(
     optional: dict[str, Any] = {name: True for name, on in flags.items() if on}
     if report.serve_settings is not None:
         optional["serve"] = report.serve_settings
-    folder = prefix
     try:
         client = make_s3()
         for items in runs:
             run = items[0].run
-            folder = run_prefix(prefix, run)
             payload = {
                 "model": report.model,
                 "run": {
@@ -4512,16 +4510,20 @@ def _write_run_manifests(
                 **optional,
             }
             report.manifests.append(
-                write_manifest(client, bucket, folder, payload)
+                write_manifest(client, bucket, run_prefix(prefix, run), payload)
             )
     except Exception as exc:  # pylint: disable=broad-exception-caught
         report.manifest_error = f"{type(exc).__name__}: {exc}"
+        what, then = "manifests", "the capture results are kept on the report"
+        if post_hoc_audit:  # ``audit_existing`` passes one run at a time.
+            what = f"manifest of {run_prefix(prefix, runs[0][0].run)}"
+            then = "no further run is audited"
         logging.error(
-            "attention_replay: writing the manifest of %s failed after %s were "
-            "written; no other is written, the results are kept on the report: "
-            "%s",
-            folder,
+            "attention_replay: writing the %s failed after %s were written; "
+            "%s: %s",
+            what,
             len(report.manifests),
+            then,
             report.manifest_error,
         )
 

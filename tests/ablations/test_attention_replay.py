@@ -1535,7 +1535,7 @@ def test_box_is_shut_down_before_audit_reads_s3_and_before_manifests(
     "script, written", [(_DENIED, 2), ((), 1), (_DENIED, 0)]
 )
 def test_a_failed_shutdown_or_manifest_keeps_the_report_and_the_manifests(
-    tmp_path, monkeypatch, script, written
+    tmp_path, monkeypatch, caplog, script, written
 ) -> None:
     """The shutdown fails or not; ``written`` manifest puts of 2 succeed.
 
@@ -1563,6 +1563,11 @@ def test_a_failed_shutdown_or_manifest_keeps_the_report_and_the_manifests(
         assert report.manifest_error is None
     else:
         assert "manifest PUT denied" in report.manifest_error
+        assert (
+            f"writing the manifests failed after {written} were written; the "
+            "capture results are kept on the report: OSError: manifest PUT "
+            "denied"
+        ) in caplog.text
     assert box.calls == _lifecycle()
 
 
@@ -1833,7 +1838,7 @@ def test_audit_existing_keeps_finished_folders_and_touches_only_chosen_seeds(
 
 @pytest.mark.usefixtures("no_ec2")
 def test_audit_existing_keeps_report_without_manifest_and_never_audits_twice(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ) -> None:
     s3, jobs = _stored(tmp_path)
     ids = [job.job_id for job in jobs]
@@ -1843,6 +1848,18 @@ def test_audit_existing_keeps_report_without_manifest_and_never_audits_twice(
         patch.setattr(s3, "put_object", denied)
         report = audit_existing(tmp_path, s3)
     assert "manifest PUT denied" in report.manifest_error
+    # The log names the folder of the run, also when no client can be built.
+    folder = jobs[0].key.rsplit("/", 1)[0] + "/"
+    failed = (
+        f"writing the manifest of {folder} failed after 0 were written; no "
+        "further run is audited: RuntimeError: "
+    )
+    assert f"{failed}manifest PUT denied" in caplog.text
+    # Clients: the listing's, the one audit worker's, the manifest's.
+    clients = Mock(side_effect=[s3, s3, RuntimeError("no client")])
+    kw = {"s3_client_factory": clients, "workers": 1, **stubs()}
+    ar.audit_existing(GEMMA, tmp_path, S3_URI, **kw)
+    assert f"{failed}no client" in caplog.text
     assert report.manifests == [] and report.verified == ids[:2]
     assert not any("manifest--" in k for k in s3.objects)
     audit_existing(tmp_path, s3)
