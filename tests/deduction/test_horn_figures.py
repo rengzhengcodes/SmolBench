@@ -170,6 +170,38 @@ def test_load_data_reads_a_row_with_a_unicode_line_separator(mf, data, sep):
             mf.horn_results.load_data(folder, "iclr")
 
 
+def test_the_markdown_table_does_not_depend_on_the_order_of_a_mapping(mf, data):
+    """Cells stand under their own heading; a contrast without seeds is a dash.
+
+    A summary read back from JSON may hold null in the fields of such a
+    contrast.
+    """
+    folder, _ = data
+    results = mf.horn_results
+    models, _ = results.load_data(folder, "iclr")
+    summary = results.summarise(models)
+    want = results.markdown_table(summary)
+    entry = summary[MODEL]
+    for part in ("arms", "deltas"):
+        entry[part] = dict(reversed(entry[part].items()))
+    assert results.markdown_table(summary) == want
+    entry["deltas"]["lem-both"] = {"n_seeds": 0, "mean": None, "p": None}
+    row = results.markdown_table(summary).splitlines()[2]
+    assert row.split(" | ")[8] == "—"
+    del entry["arms"]["disc"]
+    with pytest.raises(KeyError, match="disc"):
+        results.markdown_table(summary)
+
+
+def test_the_ratios_follow_the_ladder_and_leave_out_other_models(mf, data):
+    models, _ = mf.horn_results.load_data(data[0], "iclr")
+    shuffled = ["not-in-the-ladder", *reversed(mf.horn_results.MODELS)]
+    ratios = mf.horn_reasoning_figure.combined_ratios(
+        {m: models[MODEL] for m in shuffled}
+    )
+    assert list(ratios) == list(mf.horn_results.PAPER_NAME.values())
+
+
 def test_the_figure_scripts_declare_their_runs(mf):
     config = REPO_ROOT / "notebooks/deduction/analysis/configs/iclr.yaml"
     run = load_run(config, "figures", mf.FiguresRun)

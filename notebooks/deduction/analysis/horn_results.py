@@ -381,17 +381,23 @@ def markdown_table(summary: dict[str, dict]) -> str:
         row[1] += f" ^{flags(s)}" if flags(s) else ""
         row += [str(s["m"]), str(s["n"])]
         best, worst = tables.best_worst(s["arms"])
-        for arm, st in s["arms"].items():
+        for arm in ARMS:
+            st = s["arms"][arm]
             if st["mean"] is None:
                 row.append("—")
                 continue
             half = tables.half_width(st, "ci")
-            mark = {best: "**", worst: "*"}.get(arm, "")
+            mark = {worst: "*", best: "**"}.get(arm, "")
             row.append(f"{mark}{st["mean"]:.3f} ± {half:.3f} ({st["n"]}){mark}")
-        for d in s["deltas"].values():
+        for a, b in DELTAS:
+            d = s["deltas"][f"{a}-{b}"]
+            if d["n_seeds"] == 0:
+                row.append("—")
+                continue
             mark = tables.stars(d["p"])
-            cell = f"{d["mean"]:+.1f}{mark} [{d["lo"]:+.1f}, {d["hi"]:+.1f}]"
-            row.append(cell if d["n_seeds"] else "—")
+            row.append(
+                f"{d["mean"]:+.1f}{mark} [{d["lo"]:+.1f}, {d["hi"]:+.1f}]"
+            )
     note = (
         "\nPass rate = mean over theory seeds of per-seed pass@1 "
         "(3 replicates); ± = 95% CI half-width over seeds. Bold = best arm, "

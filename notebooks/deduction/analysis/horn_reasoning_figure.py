@@ -63,13 +63,15 @@ def combined_ratios(
     """Return paper name -> arm -> (induction, deduction, geometric mean) ratio.
 
     A ratio is mean output tokens over those of lem; in deduction, over the
-    seeds both arms have. Entries follow ladder order.
+    seeds both arms have. Entries follow ladder order; a model outside it is
+    left out.
     """
     out = {}
-    for model, mr in models.items():
+    for model in (m for m in hr.MODELS if m in models):
+        arms_of = models[model].arms
         out[hr.PAPER_NAME[model]] = ratios = {}
         high, *others = INDUCTION[model]
-        lem, *arms = (seed_tokens(mr.arms[a]) for a in ("lem", "pad", "both"))
+        lem, *arms = (seed_tokens(arms_of[a]) for a in ("lem", "pad", "both"))
         for arm, thousands, by_seed in zip(("pad", "both"), others, arms):
             # Sorted, because the order of the float sums sets their last bits.
             if seeds := sorted(lem.keys() & by_seed.keys()):
