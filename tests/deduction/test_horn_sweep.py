@@ -58,6 +58,11 @@ def _proof(cell_dir):
     return "\n".join(designed_proof(load_arm(cell_dir)[0]))
 
 
+def _stored_proof(cell_dir):
+    meta = json.loads((cell_dir / "meta.json").read_text())
+    return "\n".join(meta["designed_proof"])
+
+
 def _reply(content, finish_reason="stop", **reasoning):
     reply = chat_completion(content, usage=USAGE, **reasoning)
     reply["choices"][0]["finish_reason"] = finish_reason
@@ -219,7 +224,7 @@ def test_thinking_args():
 def test_abort_is_exception_retried_and_nonzero_exit(
     rung, stub_server, tmp_path
 ):
-    out, proof = tmp_path / "rows.jsonl", _proof(rung / "s0000" / "lem")
+    out, proof = tmp_path / "rows.jsonl", _stored_proof(rung / "s0000/lem")
     stub_server.default_response = _reply(
         f"<think>hm</think>\nFinal proof:\n```\n{proof}\n```\n"
     )
@@ -272,8 +277,9 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
     rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
     _render(rung, seeds="0,1", arms=["lem"])
     (rung / "s0001" / "lem" / "meta.json").write_text("{torn")
+    proof = _stored_proof(rung / "s0000/lem")
     events = [
-        {"contentBlockDelta": {"delta": {"text": _proof(rung / "s0000/lem")}}},
+        {"contentBlockDelta": {"delta": {"text": proof}}},
         {"messageStop": {"stopReason": "end_turn"}},
     ]
     fake = FakeAws(replies={"converse_stream": {"stream": events}})
