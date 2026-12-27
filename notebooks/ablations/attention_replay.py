@@ -1914,9 +1914,7 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
 #: "nothing", so fill mode can never take it for "no filter" and re-send
 #: everything. A string or bytes object is refused too.
 _JOB_IDS = pydantic.TypeAdapter(
-    Annotated[
-        frozenset[pydantic.InstanceOf[str]], pydantic.Field(min_length=1)
-    ],
+    Annotated[list[pydantic.InstanceOf[str]], pydantic.Field(min_length=1)],
     config=pydantic.ConfigDict(title="job_ids"),
 )
 
@@ -2039,7 +2037,12 @@ class ReplaySelection:
                 raise ValueError(
                     f"job_ids must be a sequence or a set, got {self.job_ids!r}"
                 )
-            clean["job_ids"] = _JOB_IDS.validate_python(self.job_ids)
+            # list() and frozenset() run outside pydantic, which would turn an
+            # error raised by the sequence or by an id's hash into a ValueError.
+            ids: Any = self.job_ids
+            if not isinstance(ids, (str, bytes)):
+                ids = list(ids)
+            clean["job_ids"] = frozenset(_JOB_IDS.validate_python(ids))
         for name, value in clean.items():
             object.__setattr__(self, name, value)
 
