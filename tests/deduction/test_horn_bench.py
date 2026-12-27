@@ -212,8 +212,9 @@ def test_unknown_arms_are_refused():
             render(generate(1), bad)
 
 
-def test_checker_verdicts():
-    th = generate(5, m=2, height=2)
+@pytest.mark.parametrize("seed, m", [(5, 2), (1, 12)])
+def test_checker_verdicts(seed, m):
+    th = generate(seed, m=m, height=2)
     r, good, const = render(th, "lem"), designed_proof(th), f"({th.constant})"
     invented = good[0].replace(
         f"derive {th.links[0].head}", "derive nonsense", 1
