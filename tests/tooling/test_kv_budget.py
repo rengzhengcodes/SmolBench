@@ -33,11 +33,14 @@ AUDIT_TABLE = {
 }
 
 
+def _cfg(model: str, without: str = "") -> dict:
+    """The model's attention config, without one of its keys."""
+    cfg = kvb._text_config(RAW[model])
+    return {key: value for key, value in cfg.items() if key != without}
+
+
 def _kv_gb(model: str, tp: int = 1, naive: bool = False) -> float:
-    return (
-        kvb.kv_bytes(kvb._text_config(RAW[model]), CTX, tp=tp, naive=naive)
-        / 1e9
-    )
+    return kvb.kv_bytes(_cfg(model), CTX, tp=tp, naive=naive) / 1e9
 
 
 @pytest.mark.parametrize("model,expected", AUDIT_TABLE.items())
@@ -61,7 +64,7 @@ def test_hybrid_pattern_bills_only_attention_layers(
     model: str, attention: int
 ) -> None:
     """Mamba-2 and MLP/MoE layers of the NemotronH stack hold no KV."""
-    cfg = kvb._text_config(RAW[model])
+    cfg = _cfg(model)
     assert cfg["hybrid_override_pattern"].count("*") == attention
     assert kvb._kv_layers(cfg) == ["full"] * attention
     share = attention / cfg["num_hidden_layers"]
@@ -76,19 +79,13 @@ def test_hybrid_pattern_bills_only_attention_layers(
 def test_kv_bytes_refuses_a_sliding_layer_without_a_window(
     window: dict,
 ) -> None:
-    cfg = {
-        k: v
-        for k, v in kvb._text_config(RAW["gemma-4-12b"]).items()
-        if k != "sliding_window"
-    }
+    cfg = _cfg("gemma-4-12b", without="sliding_window") | window
     with pytest.raises(ValueError, match="no sliding_window"):
-        kvb.kv_bytes({**cfg, **window}, CTX)
+        kvb.kv_bytes(cfg, CTX)
 
 
 def test_gemma_global_layers_use_their_own_head_geometry() -> None:
-    cfg, e2b = (
-        kvb._text_config(RAW[m]) for m in ("gemma-4-12b", "gemma-4-e2b")
-    )
+    cfg, e2b = _cfg("gemma-4-12b"), _cfg("gemma-4-e2b")
     assert kvb._layer_kv_shape(cfg, "sliding") == (8, 256)
     assert kvb._layer_kv_shape(cfg, "full") == (1, 512)
     # E2B's null global head count falls back to num_key_value_heads
@@ -96,11 +93,8 @@ def test_gemma_global_layers_use_their_own_head_geometry() -> None:
     assert kvb._layer_kv_shape(e2b, "full") == (1, 512)
     # and its last 20 of 35 layers share an earlier layer's KV
     owning = kvb._kv_layers(e2b)
-    assert (owning.count("sliding"), owning.count("full"), len(owning)) == (
-        12,
-        3,
-        35 - 20,
-    )
+    assert (owning.count("sliding"), owning.count("full")) == (12, 3)
+    assert len(owning) == 35 - 20
 
 
 def test_replication_is_per_layer() -> None:
@@ -113,7 +107,7 @@ def test_replication_is_per_layer() -> None:
     assert _kv_gb("gemma-4-12b", tp=4) == pytest.approx(
         sliding + 4 * global_, rel=1e-6
     )
-    assert kvb._replication(kvb._text_config(RAW["gemma-4-12b"]), 4) == 4
+    assert kvb._replication(_cfg("gemma-4-12b"), 4) == 4
 
 
 @pytest.mark.parametrize(
@@ -122,11 +116,9 @@ def test_replication_is_per_layer() -> None:
 def test_sliding_window_pattern_alone_gives_the_layer_types_mix(
     model: str,
 ) -> None:
-    cfg = kvb._text_config(RAW[model])
+    cfg = _cfg(model)
     assert cfg["sliding_window_pattern"] == "LLLG"
-    by_pattern = kvb._layer_mix(
-        {k: v for k, v in cfg.items() if k != "layer_types"}
-    )
+    by_pattern = kvb._layer_mix(_cfg(model, without="layer_types"))
     assert by_pattern[:4] == ["sliding"] * 3 + ["full"]
     assert by_pattern == kvb._layer_mix(cfg)
 
@@ -139,28 +131,19 @@ def test_layer_mix_refuses_an_unknown_layer_type() -> None:
 
 
 def test_only_the_v4_rungs_are_shared_latents() -> None:
-    notes = {
-        m: (kvb._latent(kvb._text_config(raw)) or [None])[0]
-        for m, raw in RAW.items()
-    }
-    assert {
-        m for m, note in notes.items() if note == "shared latent (K=V)"
-    } == {"deepseek-v4-pro", "deepseek-v4-flash"}
-    assert {m for m, note in notes.items() if note == "MLA"} == {
-        "deepseek-v3.1",
-        "glm-4.7-flash",
+    latents = {model: kvb._latent(_cfg(model)) for model in RAW}
+    assert {model: found[0] for model, found in latents.items() if found} == {
+        "deepseek-v4-pro": "shared latent (K=V)",
+        "deepseek-v4-flash": "shared latent (K=V)",
+        "deepseek-v3.1": "MLA",
+        "glm-4.7-flash": "MLA",
     }
 
 
 @pytest.mark.parametrize("model", ["deepseek-v3.1", "deepseek-v4-pro"])
 def test_latent_refuses_a_config_without_the_rope_width(model: str) -> None:
-    cfg = {
-        k: v
-        for k, v in kvb._text_config(RAW[model]).items()
-        if k != "qk_rope_head_dim"
-    }
     with pytest.raises(KeyError, match="qk_rope_head_dim"):
-        kvb._latent(cfg)
+        kvb._latent(_cfg(model, without="qk_rope_head_dim"))
 
 
 def test_main_refuses_a_model_without_a_deploy_spec(
@@ -178,17 +161,12 @@ def test_tp_and_attention_kind() -> None:
 
     These mechanisms are shared latent and MLA.
     """
-    pro, v31 = (
-        kvb._text_config(RAW[m]) for m in ("deepseek-v4-pro", "deepseek-v3.1")
-    )
-    assert (
-        pro["model_type"] == "deepseek_v4" and pro["num_key_value_heads"] == 1
-    )
+    pro, v31 = _cfg("deepseek-v4-pro"), _cfg("deepseek-v3.1")
+    assert pro["model_type"] == "deepseek_v4"
+    assert pro["num_key_value_heads"] == 1
     assert pro["qk_rope_head_dim"] == 64 and "kv_lora_rank" not in pro
-    assert (
-        kvb._latent(pro) == ("shared latent (K=V)", 576)
-        and kvb._replication(pro, 8) == 1.0
-    )
+    assert kvb._latent(pro) == ("shared latent (K=V)", 576)
+    assert kvb._replication(pro, 8) == 1.0
     assert _kv_gb("deepseek-v4-pro") == pytest.approx(
         61 * (512 + 64) * 2 * CTX / 1e9, rel=1e-9
     )
