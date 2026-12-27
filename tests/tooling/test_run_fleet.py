@@ -159,8 +159,14 @@ def _fake_launches(
     launches: list[str] = []
 
     def popen(
-        unused_cmd: Any, *, stdout: Any, env: dict[str, str], **_kwargs: Any
+        unused_cmd: Any,
+        *,
+        stdout: Any,
+        stderr: int,
+        env: dict[str, str],
+        **_kwargs: Any,
     ) -> SimpleNamespace:
+        assert stderr == subprocess.STDOUT, "errors belong in the log"
         model = env["INDUCTION_MODELS"]
         script = (scripts or {}).get(model, [(rc, log_text)])
         code, text = script[min(launches.count(model), len(script) - 1)]
@@ -168,11 +174,7 @@ def _fake_launches(
         stdout.write(text.encode())
         return _proc(code)
 
-    monkeypatch.setattr(
-        sup,
-        "subprocess",
-        SimpleNamespace(Popen=popen, STDOUT=subprocess.STDOUT),
-    )
+    monkeypatch.setattr(subprocess, "Popen", popen)
     return launches
 
 
@@ -185,11 +187,7 @@ def _fake_fleet(
     """Fake the launches, instance sweep, results store and shutdown command."""
     shutdowns: list[Any] = []
     monkeypatch.setattr(
-        laneruns,
-        "subprocess",
-        SimpleNamespace(
-            run=lambda cmd, env, **_k: shutdowns.append((cmd, env))
-        ),
+        subprocess, "run", lambda cmd, env, **_k: shutdowns.append((cmd, env))
     )
     monkeypatch.setattr(status, "fleet_rows", lambda: [])
     monkeypatch.setattr(
@@ -268,13 +266,9 @@ def test_a_job_with_a_run_file_launches_with_it(
 ) -> None:
     ran = []
     monkeypatch.setattr(
-        sup,
-        "subprocess",
-        SimpleNamespace(
-            Popen=lambda cmd, **kwargs: ran.append((cmd, kwargs["env"]))
-            or _proc(0),
-            STDOUT=subprocess.STDOUT,
-        ),
+        subprocess,
+        "Popen",
+        lambda cmd, **kwargs: ran.append((cmd, kwargs["env"])) or _proc(0),
     )
     job = jobs.Job(
         key="any",
@@ -1346,11 +1340,7 @@ def test_a_launch_logs_the_separator_before_the_child_starts(
         on_disk.append(run.log.read_text())
         return _proc(0)
 
-    monkeypatch.setattr(
-        sup,
-        "subprocess",
-        SimpleNamespace(Popen=popen, STDOUT=subprocess.STDOUT),
-    )
+    monkeypatch.setattr(subprocess, "Popen", popen)
     run.log.unlink()
     run.launch()
     assert on_disk == [f"{run.separator}\n"]
@@ -1396,11 +1386,7 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
         )
         return _proc(1)
 
-    monkeypatch.setattr(
-        sup,
-        "subprocess",
-        SimpleNamespace(Popen=popen, STDOUT=subprocess.STDOUT),
-    )
+    monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(shardruns, "find_adoptable", lambda pattern, env: None)
     monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
     config = tmp_path / "config"
