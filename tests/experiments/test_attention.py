@@ -61,83 +61,65 @@ def run(
     )
 
 
-def test_mass_job_gates_inside_the_completion_and_refuses_malformed_jobs() -> (
-    None
-):
-    j = job("s0.intens.ts.q0", 10, 9)
-    assert j.mode == "mass" and j.query_start == 10 and j.n_tokens == 19
+MASS_JOB = {
+    "job_id": "q0",
+    "prompt_token_ids": (1, 2),
+    "completion_token_ids": (3, 4),
+    "classes": [0, 0, 3, 3],
+    "key": "p/q0.npz",
+}
+
+
+@pytest.mark.parametrize("mode", ["mass", "summary"])
+def test_a_mass_job_gates_inside_the_completion_and_carries_its_mode(mode):
+    j = job("s0.intens.ts.q0", 10, 9, mode)
+    assert (j.mode, j.query_start, j.n_tokens) == (mode, 10, 19)
     assert j.positions == (13, 16, 18)  # one third, two thirds, last
-    assert attention.mass_gate_positions(5, 1) == (5,)
-    assert j.mass_keys()["classes"] == [0] * 10 + [3] * 9
-    good = dict(
-        job_id="q0",
-        prompt_token_ids=(1, 2),
-        completion_token_ids=(3,),
-        classes=[0, 0, 3],
-        key="p/q0.npz",
-    )
-    for bad, match in [
-        ({"completion_token_ids": ()}, "empty|completion"),
-        ({"classes": [0, 0]}, "classes"),
-        ({"classes": [0, 3, 3]}, "class"),
-        ({"classes": [0, 0, 0]}, "class"),
-        ({"classes": [0, 7, 3]}, "class"),
-        ({"key": "p/q0.json"}, "npz"),
-        ({"job_id": "a:b"}, "job_id|id"),
-        ({"mode": "rows"}, "mode"),
-        ({"completion_token_ids": (3, 4), "classes": [0, 0, 4, 3]}, "follows"),
-    ]:
-        with pytest.raises(ValueError, match=match):
-            attention.mass_job(**{**good, **bad})
-
-
-def test_mass_job_accepts_an_answer_suffix_and_refuses_misplaced_class_4() -> (
-    None
-):
-    build = functools.partial(attention.mass_job, "q0", key="p/q0.npz")
-    assert build(
-        (1, 2), (3, 4, 5), [0, 2, 3, 4, 4], mode="summary"
-    ).classes == (0, 2, 3, 4, 4)
-    assert build((1,), (3, 4), [0, 4, 4]).classes == (0, 4, 4)
-    for classes, needle in (
-        ([4, 3, 3], "prompt token"),
-        ([0, 4, 3], "follows"),
-        ([0, 3, 5], "outside"),
-        ([0, 3, 2], "other than 3 or 4"),
-    ):
-        with pytest.raises(ValueError, match=needle):
-            build((1,), (3, 4), classes)
-
-
-def test_summary_is_a_capture_mode_and_a_job_carries_its_mode() -> None:
-    assert attention.CAPTURE_MODES == ("rows", "mass", "summary")
-    j = job("s100.rep0", 10, 9, "summary")
-    assert (
-        j.mode == "summary"
-        and j.query_start == 10
-        and j.positions == (13, 16, 18)
-    )
     assert j.mass_keys() == {
-        "mode": "summary",
+        "mode": mode,
         "query_start": 10,
         "classes": [0] * 10 + [3] * 9,
     }
-    # Mass is the builder's default; a rows job has no additions to the wire
-    # line.
-    assert (
-        attention.mass_job("q0", (1,), (2,), [0, 3], "p/q0.npz").mode == "mass"
-    )
+    for classes in ((0, 2, 3, 4), (0, 0, 4, 4)):  # an answer suffix
+        built = attention.mass_job(**MASS_JOB | {"classes": classes}, mode=mode)
+        assert built.classes == classes
+
+
+def test_mass_is_the_builders_default_and_a_rows_job_adds_no_keys() -> None:
+    assert attention.CAPTURE_MODES == ("rows", "mass", "summary")
+    assert attention.mass_gate_positions(5, 1) == (5,)
+    assert attention.mass_job(**MASS_JOB).mode == "mass"
     # An empty dict exactly: ``None`` would also be falsy.
     keys = attention.Job("q0", (1,), (2,), (1,), "p/q0.npz").mass_keys()
     assert isinstance(keys, dict) and not keys
-    for kw, match in (
-        ({"mode": "sum"}, "mode"),
-        ({"mode": "summary", "classes": [3, 3]}, "class"),
-    ):
-        with pytest.raises(ValueError, match=match):
-            attention.mass_job(
-                "q0", (1,), (2,), **{"classes": [0, 3], "key": "p/q0.npz", **kw}
+
+
+@pytest.mark.parametrize(
+    "bad, match",
+    [
+        ({"completion_token_ids": ()}, "empty completion"),
+        ({"key": "p/q0.json"}, "npz"),
+        ({"job_id": "a:b"}, "job_id"),
+        *(({"mode": mode}, "mode must be") for mode in ("rows", "sum")),
+        ({"mode": "summary", "classes": [0, 3, 3, 3]}, "prompt token"),
+        *(
+            ({"classes": classes}, match)
+            for classes, match in (
+                ([0, 0, 3], "3 classes for 4 tokens"),
+                ([0, 3, 3, 3], "prompt token"),
+                ([4, 0, 3, 3], "prompt token"),
+                ([0, 7, 3, 3], "outside"),
+                ([0, 0, 3, 5], "outside"),
+                ([0, 0, 0, 0], "other than 3 or 4"),
+                ([0, 0, 3, 2], "other than 3 or 4"),
+                ([0, 0, 4, 3], "follows"),
             )
+        ),
+    ],
+)
+def test_mass_job_refuses_malformed_jobs(bad, match) -> None:
+    with pytest.raises(ValueError, match=match):
+        attention.mass_job(**MASS_JOB | bad)
 
 
 def test_versions_and_array_names_match_the_plugin() -> None:
