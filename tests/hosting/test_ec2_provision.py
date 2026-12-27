@@ -11,6 +11,7 @@ import inspect
 from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import requests
@@ -144,16 +145,13 @@ def test_experiment_tag_reads_the_environment_at_call_time(monkeypatch):
 _GROUP = {"SecurityGroups": [{"GroupId": "sg-1"}]}
 
 
-def _launch_replies(az):
-    """What a launch asks AWS, in a region whose default VPC has one subnet.
-
-    The subnet is in ``az``.
-    """
+def _launch_replies(az="us-east-2b", block_state="active"):
+    """The AWS of a region whose default VPC has one subnet, in ``az``."""
     return {
         "describe_capacity_reservations": {
             "CapacityReservations": [
                 {
-                    "State": "active",
+                    "State": block_state,
                     "InstanceType": "p5.48xlarge",
                     "AvailabilityZone": "us-east-2b",
                 }
@@ -174,10 +172,7 @@ def _launch_replies(az):
 
 @pytest.fixture(name="block_launch")
 def fixture_block_launch(fake_s3, monkeypatch, tmp_path):
-    """Launch into capacity block cr-0abc, in us-east-2b.
-
-    The one agent call is stubbed.
-    """
+    """Launch into capacity block cr-0abc, in us-east-2b; no agent call."""
     del fake_s3  # Unused: requested so that every AWS call reaches the fake.
     env = {
         "EC2_CAPACITY_RESERVATION": "cr-0abc",
@@ -197,145 +192,107 @@ def fixture_block_launch(fake_s3, monkeypatch, tmp_path):
 def test_a_capacity_block_launch_fits_the_block_and_packs_its_user_data(
     fake_s3, block_launch
 ):
-    fake_s3.replies.update(_launch_replies("us-east-2b"))
+    fake_s3.replies.update(_launch_replies())
     state = block_launch()
     (request,) = fake_s3.sent("run_instances")
-    assert (
-        request["InstanceType"] == "p5.48xlarge"
-        and request[_IMO] == _BLOCK
-        and request[_CRS] == _TARGET
+    (interface,) = request["NetworkInterfaces"]
+    assert request["InstanceType"] == "p5.48xlarge"
+    assert (request[_IMO], request[_CRS]) == (_BLOCK, _TARGET)
+    assert (interface["SubnetId"], interface["Groups"]) == (
+        "subnet-1",
+        ["sg-1"],
     )
-    assert request["NetworkInterfaces"][0]["SubnetId"] == "subnet-1"
-    assert request["ImageId"] == "ami-1" and request["NetworkInterfaces"][0][
-        "Groups"
-    ] == ["sg-1"]
+    assert request["ImageId"] == "ami-1"
     # The raw render exceeds EC2's 16 KB cap, so the compression is
     # load-bearing.
-    assert (
-        request["UserData"][:2] == b"\x1f\x8b"
-        and len(request["UserData"]) < 16384
-    )
-    script = gzip.decompress(request["UserData"]).decode()
-    assert (
-        len(script) > 16384
-        and state["control_token"] in script
-        and state["vllm_api_key"] in script
-    )
+    packed = request["UserData"]
+    script = gzip.decompress(packed).decode()
+    assert packed[:2] == b"\x1f\x8b" and len(packed) < 16384 < len(script)
+    assert state["control_token"] in script and state["vllm_api_key"] in script
     assert ec2._load_state() == state
-    assert (
-        state["instance_id"] == "i-new"
-        and state["capacity_reservation_id"] == "cr-0abc"
-    )
-    assert (state["region"], state["availability_zone"]) == (
-        "us-east-2",
-        "us-east-2b",
-    )
-    assert {kw["region"] for kw in fake_s3.sent("fresh_client")} == {
-        "us-east-2"
-    }  # no Spot hunt
+    assert state == state | {
+        "instance_id": "i-new",
+        "capacity_reservation_id": "cr-0abc",
+        "region": "us-east-2",
+        "availability_zone": "us-east-2b",
+    }
+    # No Spot hunt.
+    assert {c["region"] for c in fake_s3.sent("fresh_client")} == {"us-east-2"}
 
 
 def test_a_launch_with_a_weights_cache_prepares_its_bucket_and_profile(
     fake_s3, block_launch, monkeypatch
 ):
-    fake_s3.replies.update(_launch_replies("us-east-2b"), head_bucket=None)
+    fake_s3.replies.update(_launch_replies(), head_bucket=None)
     monkeypatch.setattr(ec2, "EC2_S3_MODEL_CACHE", "s3://cache-bucket/hf")
     monkeypatch.setattr(ec2, "EC2_S3_CACHE_REGION", "us-west-2")
-    profiles = []
-    monkeypatch.setattr(
-        ec2._aws,
-        "ensure_instance_profile",
-        lambda *a: profiles.append(a) or "the-profile",
-    )
+    ensure = Mock(spec=(), return_value="the-profile")
+    monkeypatch.setattr(ec2._aws, "ensure_instance_profile", ensure)
     state = block_launch()
     assert fake_s3.sent("head_bucket") == [{"Bucket": "cache-bucket"}]
-    assert {"service": "s3", "region": "us-west-2"} in fake_s3.sent(
-        "fresh_client"
+    cache_client = {"service": "s3", "region": "us-west-2"}
+    assert cache_client in fake_s3.sent("fresh_client")
+    ensure.assert_called_once_with(
+        ec2.EC2_INSTANCE_ROLE_NAME, "cache-bucket", 12
     )
-    assert profiles == [(ec2.EC2_INSTANCE_ROLE_NAME, "cache-bucket", 12)]
     (request,) = fake_s3.sent("run_instances")
-    assert (
-        request["IamInstanceProfile"] == {"Name": "the-profile"}
-        and state["s3_cache"] == "s3://cache-bucket/hf"
-    )
-    assert (
-        "S3_CACHE_URI=s3://cache-bucket/hf\n"
-        in gzip.decompress(request["UserData"]).decode()
-    )
+    assert request["IamInstanceProfile"] == {"Name": "the-profile"}
+    assert state["s3_cache"] == "s3://cache-bucket/hf"
+    script = gzip.decompress(request["UserData"]).decode()
+    assert "S3_CACHE_URI=s3://cache-bucket/hf\n" in script
 
 
-def test_a_block_without_a_subnet_fails_before_anything_is_looked_up_or_created(
-    fake_s3, block_launch
-):
-    fake_s3.replies.update(
-        _launch_replies("us-east-2a")
-    )  # the region has a subnet, the block's AZ none
-    with pytest.raises(
-        RuntimeError,
-        match=(
-            "^no default-VPC subnet in us-east-2b"
-            " for capacity block cr-0abc$"
+@pytest.mark.parametrize(
+    "az,block_state,error,asked",
+    [
+        # The region has a subnet, the block's AZ none.
+        (
+            "us-east-2a",
+            "active",
+            "no default-VPC subnet in us-east-2b for capacity block cr-0abc$",
+            ["describe_vpcs", "describe_subnets"],
         ),
-    ):
-        block_launch()
-    asked = [name for name, _ in fake_s3.calls if name != "fresh_client"]
-    assert asked == [
-        "describe_capacity_reservations",
-        "describe_vpcs",
-        "describe_subnets",
-    ]
-
-
-def test_a_block_that_is_not_active_yet_reads_as_a_capacity_error(
-    fake_s3, block_launch
-):
-    """The supervisor retries on this wording.
-
-    It does so at its slow no-capacity cadence.
-    """
-    replies = _launch_replies("us-east-2b")
-    replies["describe_capacity_reservations"]["CapacityReservations"][0][
-        "State"
-    ] = "scheduled"
-    fake_s3.replies.update(replies)
-    with pytest.raises(
-        RuntimeError,
-        match=(
-            "^InsufficientInstanceCapacity"
-            " .capacity block cr-0abc is 'scheduled'"
+        # The supervisor retries on this wording, at its slow no-capacity
+        # cadence.
+        (
+            "us-east-2b",
+            "scheduled",
+            "InsufficientInstanceCapacity "
+            r"\(capacity block cr-0abc is 'scheduled'",
+            [],
         ),
-    ):
+    ],
+    ids=["no-subnet", "not-active-yet"],
+)
+def test_a_block_that_cannot_launch_fails_before_any_other_lookup_or_creation(
+    fake_s3, block_launch, az, block_state, error, asked
+):
+    fake_s3.replies.update(_launch_replies(az, block_state))
+    with pytest.raises(RuntimeError, match=f"^{error}"):
         block_launch()
-    assert not fake_s3.sent("run_instances")
+    calls = [name for name, _ in fake_s3.calls if name != "fresh_client"]
+    assert calls == ["describe_capacity_reservations", *asked]
 
 
 @pytest.mark.parametrize("visible", [True, False])
 def test_a_security_group_lost_to_a_racing_run_is_found_again_or_fails(
     fake_s3, visible
 ):
-    """The racer's group may not be visible yet.
-
-    ``None`` must never reach the ingress call.
-    """
-    listings = iter(
-        [{"SecurityGroups": []}, _GROUP if visible else {"SecurityGroups": []}]
-    )
+    """An invisible group must fail: ``None`` must never reach the ingress."""
+    nothing = {"SecurityGroups": []}
+    listings = [nothing, _GROUP if visible else nothing]
     fake_s3.replies.update(
-        describe_security_groups=lambda **_kw: next(listings),
+        describe_security_groups=Mock(side_effect=listings),
         authorize_security_group_ingress=None,
-        create_security_group=client_error(
-            "InvalidGroup.Duplicate", "CreateSecurityGroup"
-        ),
+        create_security_group=client_error("InvalidGroup.Duplicate"),
     )
     with (
         nullcontext()
         if visible
         else pytest.raises(ClientError, match="InvalidGroup.Duplicate")
     ):
-        assert (
-            ec2._ensure_security_group("us-east-2", "vpc-1", "203.0.113.7")
-            == "sg-1"
-        )
+        group = ec2._ensure_security_group("us-east-2", "vpc-1", "203.0.113.7")
+        assert group == "sg-1"
     ingress = [
         (kw["GroupId"], kw["IpPermissions"][0]["FromPort"])
         for kw in fake_s3.sent("authorize_security_group_ingress")
