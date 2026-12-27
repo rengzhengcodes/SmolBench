@@ -590,6 +590,29 @@ def test_replay_resumes_and_never_writes_a_key_twice(tmp_path) -> None:
     assert len(again.skipped_existing) == 3
 
 
+def test_an_upload_the_box_wrongly_calls_good_is_never_recorded_as_verified(
+    tmp_path,
+) -> None:
+    """Only the audit reads the uploads back; the box reported all three ok."""
+    s3, box = _replay_fakes(tmp_path)
+    stop = box.shutdown_instance
+
+    def damaged(wait=True):
+        cut, short, lost = (k for k in list(s3.objects) if k.endswith("r1.npz"))
+        s3.objects[cut] = s3.objects[cut][:-9]
+        s3.objects[short] = edit_npz(s3.objects[short], mass=lambda a: a[:, 1:])
+        del s3.objects[lost]
+        stop(wait)
+
+    box.shutdown_instance = damaged
+    report = replay(tmp_path, box, s3)
+    assert not report.verified and not report.failed
+    assert len(report.audit_failures) == len(box.sent) == 3
+    manifests = [json.loads(s3.objects[key]) for key in report.manifests]
+    statuses = [job["status"] for m in manifests for job in m["jobs"]]
+    assert len(statuses) == 3 and "verified" not in statuses
+
+
 def test_replay_refuses_a_missing_weight_mirror(tmp_path) -> None:
     s3, box = _replay_fakes(tmp_path)
     box.model_cache_uri = lambda: ""
