@@ -2368,6 +2368,32 @@ def test_audit_existing_skips_only_jobs_with_an_audit_outcome(tmp_path) -> None:
 
 
 @pytest.mark.usefixtures("no_ec2")
+def test_audit_existing_finds_manifests_under_a_prefix_with_glob_characters(
+    tmp_path,
+) -> None:
+    s3, prefix = FakeAws(), "run[1]/a*b"
+    s3.bucket = "bucket"
+    write_results(tmp_path)
+    jobs = [item.job for item in build_jobs(tmp_path, prefix)[0]]
+    for job in jobs:
+        store_capture(s3, job)
+
+    def run():
+        return ar.audit_existing(
+            GEMMA,
+            tmp_path,
+            f"s3://bucket/{prefix}",
+            s3_client_factory=lambda: s3,
+            **stubs(),
+        )
+
+    ids = sorted(job.job_id for job in jobs)
+    assert ids and sorted(run().verified) == ids
+    again = run()
+    assert sorted(again.skipped_existing) == ids and not again.verified
+
+
+@pytest.mark.usefixtures("no_ec2")
 def test_audit_existing_keeps_finished_folders_and_touches_only_chosen_seeds(
     tmp_path, monkeypatch
 ) -> None:
