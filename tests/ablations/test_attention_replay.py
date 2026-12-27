@@ -1433,7 +1433,10 @@ def test_write_manifest_refuses_a_value_json_cannot_encode() -> None:
         ({"attn_exc": RuntimeError("box unreachable")}, ()),
         # A spot request can land a box and then fail, so termination runs for
         # provisioning too.
-        ({"provision_exc": RuntimeError("failed after launch")}, ()),
+        (
+            {"provision_exc": RuntimeError("spot request failed after launch")},
+            (),
+        ),
         # The capture error stays the raised one when the shutdown also fails.
         ({"attn_exc": RuntimeError("box unreachable")}, _DENIED),
         # Ctrl-C during the graceful shutdown escapes before the termination,
