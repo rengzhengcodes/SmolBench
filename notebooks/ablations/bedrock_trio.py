@@ -1442,9 +1442,7 @@ def run_horn(
             if ramp is None:
                 return sweep.run_cell(client, cell, st)
             if not ramp.acquire(stop, deadline):
-                return (
-                    None  # the stop flag or the deadline came while it waited
-                )
+                return None  # the stop or the deadline came while it waited
             try:
                 return sweep.run_cell(client, cell, st)
             finally:
@@ -1479,21 +1477,15 @@ def run_horn(
                     if row is None:
                         continue
                     unpushed += 1
-                    if row["verdict"] == "exception":
-                        failures += 1
-                    else:
-                        failures = 0
-                    if (
-                        max_consecutive_failures
-                        and failures >= max_consecutive_failures
-                    ):
+                    failed = row["verdict"] == "exception"
+                    failures = failures + 1 if failed else 0
+                    if 0 < max_consecutive_failures <= failures:
                         # Workers may pick a cell before the cancel below; the
                         # flag stops them.
                         halt()
                         stopped = (
                             f"{model.key}: {failures} consecutive cells "
-                            "failed; "
-                            f"last error: {row.get("reason")}"
+                            f"failed; last error: {row.get("reason")}"
                         )
                         break
                     if s3_uri is not None and unpushed >= push_every:
@@ -1564,9 +1556,8 @@ def run_horn(
         # Every future is done here (the pool has shut down); a cell that
         # returned ``None`` or was cancelled never started.
         unstarted = sum(
-            1
+            f.cancelled() or (not f.exception() and f.result() is None)
             for f in futs
-            if f.cancelled() or (not f.exception() and f.result() is None)
         )
         if unstarted:
             why = (
