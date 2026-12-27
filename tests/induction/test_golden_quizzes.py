@@ -62,9 +62,9 @@ def test_production_golden(run_study, monkeypatch):
 
 
 def test_production_arms_that_ignore_the_tokenizer(run_study, monkeypatch):
-    hashes = []
-    for tokenizer in (TOKENIZER, load_tokenizer("cl100k_base")):
-        monkeypatch.setattr(run_study, "for_model", lambda _, t=tokenizer: t)
-        hashes.append(production_hashes(run_study, 0))
-    stub, real = hashes
+    def hashes(tokenizer):
+        monkeypatch.setattr(run_study, "for_model", lambda _model: tokenizer)
+        return production_hashes(run_study, 0)
+
+    stub, real = map(hashes, (TOKENIZER, load_tokenizer("cl100k_base")))
     assert [a for a in stub if stub[a] != real[a]] == ["noise_intens"]
