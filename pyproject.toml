@@ -40,7 +40,8 @@ dependencies = [
     # notebooks/deduction/analysis/.
     "matplotlib>=3.9",
     # smolbench.experiments.run_config validates YAML run files against the model a
-    # driver declares (strict types, unknown keys refused).
+    # driver declares (strict types, unknown keys refused);
+    # smolbench.hosting.lifecycle checks its capture settings with it.
     "pydantic>=2.9",
     # smolbench.experiments.run_config reads run files with ruamel.yaml because it
     # refuses a repeated key; pydantic keeps the last one. smolbench.io.result_files

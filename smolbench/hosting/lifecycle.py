@@ -13,7 +13,6 @@ the model roster and the chat client know, which this layer must not import.
 
 import base64
 import contextlib
-import dataclasses
 import functools
 import gzip
 import json
@@ -25,9 +24,11 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn, Optional, TypeVar
+from typing import Annotated, Any, NamedTuple, NoReturn, Optional, TypeVar
 
 import requests
+from pydantic import Field, InstanceOf
+from pydantic.dataclasses import dataclass
 
 from smolbench.hosting import aws as _aws
 from smolbench.hosting import payloads
@@ -1624,53 +1625,36 @@ DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S: int = 3600
 MIN_CAPTURE_EXECUTE_TIMEOUT_S: int = 300
 
 
-@dataclasses.dataclass(frozen=True)
+#: A finite number in (0, 1). ``InstanceOf`` keeps the object as given; the
+#: bounds also refuse a bool, NaN and infinity.
+_Share = Annotated[InstanceOf[numbers.Real], Field(gt=0, lt=1)]
+
+
+@dataclass(frozen=True, config={"extra": "forbid"})
 class CaptureSettings:
     """Optional settings of one capture serve.
 
     Every default leaves the serve's own value.
 
     Raises:
-        ValueError: A field has an invalid type or value (a ``bool`` is never a
-            number here).
+        ValueError: A field is unknown, or has an invalid type or value (a
+            ``bool`` is never a number here).
     """
 
     #: ``VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS``, the seconds vLLM allows one model
     #: step: an int >= ``MIN_CAPTURE_EXECUTE_TIMEOUT_S``. None means
     #: ``DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S``.
-    execute_model_timeout_s: Optional[int] = None
+    execute_model_timeout_s: Optional[
+        Annotated[InstanceOf[int], Field(ge=MIN_CAPTURE_EXECUTE_TIMEOUT_S)]
+    ] = None
     #: ``SMOLBENCH_ATTN_GATE_TOL``, in (0, 1). None leaves the plugin's own
     #: default.
-    gate_tol: Optional[float] = None
+    gate_tol: Optional[_Share] = None
     #: ``SMOLBENCH_ATTN_FILL=1``: the plugin completes partially stored
     #: captures.
-    fill: bool = False
+    fill: InstanceOf[bool] = False
     #: Replaces the spec's ``--gpu-memory-utilization``, in (0, 1).
-    gpu_memory_utilization: Optional[float] = None
-
-    def __post_init__(self) -> None:
-        timeout = self.execute_model_timeout_s
-        if timeout is not None and (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, int)
-            or timeout < MIN_CAPTURE_EXECUTE_TIMEOUT_S
-        ):
-            raise ValueError(
-                "execute_model_timeout_s must be an int >= "
-                f"{MIN_CAPTURE_EXECUTE_TIMEOUT_S}, got {timeout!r}"
-            )
-        if not isinstance(self.fill, bool):
-            raise ValueError(f"fill must be a bool, got {self.fill!r}")
-        for name in ("gate_tol", "gpu_memory_utilization"):
-            value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool)
-                or not isinstance(value, numbers.Real)
-                or not 0 < value < 1  # also refuses NaN and infinity
-            ):
-                raise ValueError(
-                    f"{name} must be a finite number in (0, 1), got {value!r}"
-                )
+    gpu_memory_utilization: Optional[_Share] = None
 
     def apply(
         self, payload: dict[str, Any], context_overridden: bool = False
@@ -1874,11 +1858,11 @@ def serve_model(
         KeyError: ``model`` has no ``EC2_DEPLOY_SPECS`` entry.
         FileNotFoundError: The plugin asset of a capture serve is missing;
             raised before ``/serve`` is posted.
-        ValueError: ``max_model_len`` or a capture setting is invalid; raised
-            before any state or agent access. Or the spec's args do not fit a
-            capture (see ``CaptureSettings.apply``); raised before ``/serve``
-            is posted.
-        TypeError: ``capture`` is not a mapping of ``CaptureSettings`` fields.
+        ValueError: ``max_model_len`` is invalid, or a capture setting is
+            invalid or unknown; raised before any state or agent access. Or the
+            spec's args do not fit a capture (see ``CaptureSettings.apply``);
+            raised before ``/serve`` is posted.
+        TypeError: ``capture`` is not a mapping with text keys.
         RuntimeError: The instance became healthy serving something else.
     """
     if spec is None:

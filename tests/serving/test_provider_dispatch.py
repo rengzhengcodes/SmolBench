@@ -186,7 +186,7 @@ def test_capture_settings_are_checked_by_the_lifecycle(monkeypatch):
     )
     assert provider.check_capture_settings(**CAPTURE) is None
     assert built == [real(**CAPTURE)]
-    with pytest.raises(ValueError, match="gate_tol must be"):
+    with pytest.raises(ValueError, match=r"CaptureSettings\ngate_tol\n"):
         provider.check_capture_settings(gate_tol=2)
     assert (
         provider.default_capture_execute_timeout_s()
