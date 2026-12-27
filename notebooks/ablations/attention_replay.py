@@ -138,25 +138,11 @@ INSTANCE_TYPES: dict[str, tuple[str, ...]] = {
     # ~240 GB of BF16 weights fit in 640 GB (p5) and 1128 GB (p5e) of HBM.
     "nemotron-3-super-120b-a12b": ("p5.48xlarge", "p5e.48xlarge"),
     # The ~690 GB FP8 checkpoint does not fit the p5's 640 GB of HBM, so the
-    # larger-memory H200 types only.
+    # larger-memory H200 types only. The pinned vLLM image starts it only when
+    # the weight mirror holds the repository's metadata archive (``meta.tar``,
+    # with ``tokenizer.json``); without it the engine dies at startup, on a
+    # billed box, with "Couldn't instantiate the backend tokenizer".
     "deepseek-v3.1": ("p5e.48xlarge", "p5en.48xlarge"),
-}
-
-#: Models whose serving on the pinned vLLM image is not verified, with the
-#: reason. ``replay_model`` refuses them (``ServeUnverified``) unless told
-#: otherwise; they can still be planned. Capture supports them: the plugin wraps
-#: vLLM's ``Attention.forward`` and its multi-head latent attention (MLA) path.
-SERVE_UNVERIFIED: dict[str, str] = {
-    "deepseek-v3.1": (
-        "on 2026-09-19, on the vLLM image pinned as EC2_VLLM_IMAGE in the EC2 "
-        "provider (digest sha256:26354b5e...), this model died at engine "
-        "start on every attempt with transformers' error \"Couldn't "
-        "instantiate the backend tokenizer ... You need to have "
-        'sentencepiece or tiktoken installed to convert a slow tokenizer"; '
-        "the root cause was never diagnosed. The model served on EC2 before "
-        "only on other (nightly) vLLM images. The capture plugin's multi-head "
-        "latent attention path has never run live."
-    ),
 }
 
 #: Context length to serve per model for capture, in place of the spec's
@@ -382,10 +368,6 @@ def _resolve_mode(mode: Optional[str], study: str = "induction") -> str:
 
 class ApprovalRequired(PermissionError):
     """Raised by ``replay_model`` unless the caller passes ``approved=True``."""
-
-
-class ServeUnverified(RuntimeError):
-    """Serving is unverified and the caller did not override the refusal."""
 
 
 class ShutdownFailed(RuntimeError):
@@ -2248,9 +2230,6 @@ class ReplayPlan:
     #: Tensor-parallel degree on the first instance type, or ``None`` when none
     #: is listed.
     tp_estimate: Optional[int]
-    #: False when the model is listed in ``SERVE_UNVERIFIED``.
-    serve_verified: bool
-    serve_unverified_reason: Optional[str]
     #: Context length of the capture serve; jobs above it are ``over_context``.
     capture_max_model_len: int
     #: Estimated bytes of captured arrays (capturable jobs only), or ``None``.
@@ -2360,12 +2339,6 @@ class ReplayPlan:
                     )
                 )
         lines.append("  capture: supported")
-        if self.serve_verified:
-            lines.append("  serving: no known blocker")
-        else:
-            lines.append(
-                f"  serving: UNVERIFIED: {self.serve_unverified_reason}"
-            )
         lines.append(
             f"  instance types: {", ".join(self.instance_types) or "none"}; "
             f"tp estimate: {self.tp_estimate}"
@@ -2672,8 +2645,6 @@ def _plan_one(
         **_token_stats(all_planned, max_len),
         instance_types=instance_types,
         tp_estimate=tp,
-        serve_verified=model not in SERVE_UNVERIFIED,
-        serve_unverified_reason=SERVE_UNVERIFIED.get(model),
         capture_max_model_len=max_len,
         est_capture_bytes=est_bytes,
         est_basis=est_basis,
@@ -3917,7 +3888,6 @@ def replay_model(
     *,
     approved: bool = False,
     instance_types: Optional[Sequence[str]] = None,
-    allow_unverified_serve: bool = False,
     batch_size: int = attention.DEFAULT_BATCH_SIZE,
     poll_s: int = attention.DEFAULT_POLL_S,
     batch_timeout_s: int = attention.DEFAULT_BATCH_TIMEOUT_S,
@@ -3968,8 +3938,6 @@ def replay_model(
         approved: Must be the singleton ``True`` (``1`` and ``"yes"`` are
             refused).
         instance_types: Types to hunt, overriding ``INSTANCE_TYPES[model_key]``.
-        allow_unverified_serve: Must be the singleton ``True`` to run a model in
-            ``SERVE_UNVERIFIED``.
         batch_size: Passed to ``attention.run_capture_batches``, as are `poll_s`
             and `batch_timeout_s`.
         url_ttl_s: Presigned PUT lifetime in seconds; must exceed
@@ -4003,8 +3971,6 @@ def replay_model(
             an ``Exception``.
         ApprovalRequired: When ``approved is not True`` (before any AWS client
             or factory).
-        ServeUnverified: When the model is in ``SERVE_UNVERIFIED`` and
-            `allow_unverified_serve` is not ``True`` (before any AWS call).
         ValueError: Before planning: `fill` without `job_ids`, invalid
             `job_ids`, non-bool `fill`, or invalid serve settings. At planning:
             unknown `job_ids` or a malformed line in the rows file. Right after
@@ -4063,7 +4029,7 @@ def replay_model(
             "reading the launch summary above (it provisions a billed spot GPU "
             "box)"
         )
-    # Each override follows the gate's rule: only the True singleton lifts its
+    # The override follows the gate's rule: only the True singleton lifts the
     # refusal, and a refused run costs nothing.
     if (
         sel.study == "horn"
@@ -4080,8 +4046,6 @@ def replay_model(
             "length. Use mode='summary' (the default for study='horn'), or "
             "pass allow_horn_mass=True to capture the mass arrays anyway."
         )
-    if model_key in SERVE_UNVERIFIED and allow_unverified_serve is not True:
-        raise ServeUnverified(f"{model_key}: {SERVE_UNVERIFIED[model_key]}")
     if not types:
         raise ValueError(
             f"no instance types known for {model_key!r}; pass instance_types="

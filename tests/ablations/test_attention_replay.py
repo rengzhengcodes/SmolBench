@@ -407,14 +407,7 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
     assert plan.est_basis.startswith("ESTIMATE:")
     assert "layers=61, heads=128, tp=8" in plan.est_basis
     assert "not stored" in plan.bedrock_token_counts and plan.approximations
-    reason, text = ar.SERVE_UNVERIFIED[DSV31], plan.summary()
-    assert not plan.serve_verified and plan.serve_unverified_reason == reason
-    assert "capture: supported" in text
-    assert f"serving: UNVERIFIED: {reason}" in text
-    write_results(tmp_path)
-    gemma = ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA]
-    assert gemma.serve_verified and gemma.serve_unverified_reason is None
-    assert "UNVERIFIED" not in gemma.summary()
+    assert "capture: supported" in plan.summary()
 
 
 def test_missing_or_damaged_vendored_config_file_is_not_replaced_by_download(
@@ -460,7 +453,7 @@ def test_deepseek_serves_shorter_context_longer_job_counted_per_arm_never_sent(
         assert re.search(line, plan.summary())
     s3 = FakeAws()
     box = CaptureBox(s3)
-    report = replay(tmp_path, box, s3, model=DSV31, allow_unverified_serve=True)
+    report = replay(tmp_path, box, s3, model=DSV31)
     assert box.calls == _lifecycle(DSV31)
     assert box.serve_kwargs == [{"max_model_len": 49152}]
     assert len(report.verified) == len(box.sent) == 3
@@ -478,13 +471,7 @@ TRUTHY = (1, "yes", "True")
             (GEMMA, {"approved": bad}, ar.ApprovalRequired, "approved=True")
             for bad in (False, None, *TRUTHY)
         ),
-        # The approval gate comes first; then only the True singleton lifts the
-        # serve refusal.
         (DSV31, {"approved": False}, ar.ApprovalRequired, "approved=True"),
-        *(
-            (DSV31, kw, ar.ServeUnverified, "tokenizer")
-            for kw in ({}, *({"allow_unverified_serve": bad} for bad in TRUTHY))
-        ),
         (GEMMA, {"mode": "rows"}, ValueError, "mode must be"),
         (GEMMA, {"fill": True}, ValueError, "job_ids"),
         # run_capture_batches relies on these two refusals.
@@ -508,7 +495,6 @@ def test_replay_refuses_before_any_client_and_the_gates_say_what_would_launch(
     if error is not ValueError:
         out = capsys.readouterr().out
         assert ar.INSTANCE_TYPES[model][0] in out and "us-east-1" in out
-        assert ("serving: UNVERIFIED" in out) == (model == DSV31)
 
 
 def test_find_runs_reads_only_the_models_own_folder(tmp_path: Path) -> None:

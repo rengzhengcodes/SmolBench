@@ -22,11 +22,11 @@ that model; ``seeds`` splits one model across several runs.
 already in the bucket that no manifest records yet. It reads and writes S3 only
 and ignores ``--approved``.
 
-Exit codes: 0 when all sent jobs pass capture and audit; 1 on an exception
-(including refusing an unverified serve), a bad command line, or anything wrong
-in the run file; 3 when any job fails capture or audit, or was not sent (a dead
-engine stops sending the rest, listed in the report); 4 when the box could not
-be shut down (it may still be billing; the report is written first). With
+Exit codes: 0 when all sent jobs pass capture and audit; 1 on an exception, a
+bad command line, or anything wrong in the run file; 3 when any job fails
+capture or audit, or was not sent (a dead engine stops sending the rest, listed
+in the report); 4 when the box could not be shut down (it may still be billing;
+the report is written first). With
 ``audit_only``: 0 when all audited jobs are verified (or there is nothing to
 audit), 3 on audit failures, 1 on an exception. Reports are
 ``attention_report[--horn]--<model>--<stamp>.json`` and
@@ -196,8 +196,6 @@ class AttentionRun(RunModel):
     #: Label of this run in the instance tag; needed when two runs of one model
     #: are live at once (for example ``s0-14``).
     run_label: Optional[str] = None
-    #: Also run a model whose serving on the pinned image is unverified.
-    allow_unverified_serve: bool = False
     #: Instance types to hunt, overriding the model's list.
     instance_types: Optional[_Names] = None
     #: Ceiling of one ``/attn`` batch, in seconds.
@@ -427,7 +425,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 # report.
                 engine_log_dir=report_dir,
                 **options(
-                    "allow_unverified_serve",
                     "instance_types",
                     "batch_timeout_s",
                     "url_ttl_s",

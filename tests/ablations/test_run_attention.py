@@ -221,6 +221,8 @@ AUDIT = {"audit_only": True}
         ("gpu_memory_utilization", "high", {}),
         # The launch decision is a word of the command line, never a key.
         ("approved", True, {}),
+        # A key that no longer exists: every model needs only --approved.
+        ("allow_unverified_serve", True, {"model": DSV31}),
         # Valid values in the wrong place: deduction keys in the induction
         # study, serve keys in an audit.
         ("horn_rows", "x.jsonl", {}),
@@ -320,7 +322,6 @@ def test_without_approved_the_plan_is_printed_and_nothing_is_built(
 #: Every keyword the driver passes to ``replay_model``, at its default.
 DEFAULTS = {
     "approved": True,
-    "allow_unverified_serve": False,
     "instance_types": None,
     "batch_timeout_s": 2400,
     "url_ttl_s": 3600,
@@ -369,7 +370,6 @@ def test_an_approved_run_passes_every_key_and_names_its_report(
         "audit_arrays": "sample",
         "batch_timeout_s": 5,
         "url_ttl_s": 6,
-        "allow_unverified_serve": True,
         "label_added_lines": True,
         "label_answer_tokens": True,
     }
@@ -473,17 +473,11 @@ def test_failed_or_unsent_jobs_and_an_engine_death_are_printed_and_exit_3(
     assert _report(tmp_path).items() >= fields.items()
 
 
-def test_an_unverified_serve_is_refused_unless_the_key_is_given(
-    main, tmp_path, monkeypatch, capsys
+def test_deepseek_launches_on_the_approval_switch_alone(
+    main, tmp_path, monkeypatch
 ) -> None:
-    box, seen = _boxed(monkeypatch)
-    keys = {"model": DSV31, "results_root": _root(tmp_path, DSV31)}
-    main("--approved", code=1, **keys)
-    assert "ServeUnverified" in capsys.readouterr().err
-    assert not box.calls
-    assert seen.call_args.kwargs["allow_unverified_serve"] is False
-    main("--approved", **keys, allow_unverified_serve=True)
-    assert seen.call_args.kwargs["allow_unverified_serve"] is True
+    box, _ = _boxed(monkeypatch)
+    main("--approved", model=DSV31, results_root=_root(tmp_path, DSV31))
     assert box.calls[-1] == "shutdown"
 
 

@@ -207,7 +207,7 @@ The captures measure the open checkpoint reading Bedrock's text, not Bedrock's o
 text, the chat template is the open repository's, and newlines around the thinking
 delimiters are not restored.
 
-The notebook section is off by default and has three switches:
+The notebook section is off by default and has two switches:
 
 - `ATTENTION = True` plans the replay offline (jobs, tokens, errors, storage estimate) and
   reports the captures already stored. Planning makes no AWS call.
@@ -215,7 +215,6 @@ The notebook section is off by default and has three switches:
   instance, serves the checkpoint, captures, terminates the instance and then audits every
   stored array against the model's shape. It refuses anything but the literal `True` before
   any AWS client is built.
-- `ATTENTION_ALLOW_UNVERIFIED = True` is also needed for `deepseek-v3.1`.
 
 Safeguards: a mark with mis-decoded text is listed as an error and never sent; jobs already
 in the bucket are skipped; uploads use `If-None-Match: *`, so they cannot replace an
@@ -227,9 +226,9 @@ instance without the mirror was billed for 15 minutes and vLLM failed at startup
 
 `deepseek-v3.1`: vLLM serves it with multi-head latent attention. The plugin captures that
 layer by rebuilding per-head keys and values with the layer's own projection, as vLLM's
-prefill path does. `replay_model` asks for `allow_unverified_serve` for this model, because
-the pinned vLLM image starts it only when the weight mirror holds the repository's metadata
-archive (`meta.tar`, with `tokenizer.json`; added 2026-11-16). For capture it is served with
+prefill path does. The pinned vLLM image starts this model only when the weight mirror holds
+the repository's metadata archive (`meta.tar`, with `tokenizer.json`; added 2026-11-16).
+Without the archive vLLM fails at startup on a billed instance. For capture it is served with
 a 49,152-token context by default; `capture_max_model_len` raises it. The longest cell
 captured is 121,265 tokens, with a 122,880-token context. vLLM's flash-attention backend for this layer treats a sequence of 512 tokens or fewer
 as decode, a path the plugin refuses to capture, so the plugin sets that threshold to 1 when
