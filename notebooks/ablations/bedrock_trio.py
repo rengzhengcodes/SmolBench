@@ -645,26 +645,18 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
     proto = repro.load_protocol()
     s3 = repro.s3_client(proto["bucket"], proto["region"])
     prefix = f"{proto["prefix"]}/{key}/seed={seed}/"
-    keys = [
-        o["Key"]
-        for o in s3.list_objects_v2(Bucket=proto["bucket"], Prefix=prefix).get(
-            "Contents", []
-        )
-    ]
+    page = s3.list_objects_v2(Bucket=proto["bucket"], Prefix=prefix)
+    keys = [o["Key"] for o in page.get("Contents", [])]
     out: dict[str, list[str]] = {}
     # The ablation arm has no released counterpart.
     for arm in INDUCTION_PAPER_ARMS:
         runs = sorted(
-            k
-            for k in keys
-            if k.rsplit("/", 1)[1].startswith(f"{arm}--")
-            and k.endswith(".yaml")
+            k for k in keys if re.search(rf"/{arm}--[^/]*\.yaml\Z", k)
         )
         if not runs:
             continue
         body = s3.get_object(Bucket=proto["bucket"], Key=runs[0])["Body"].read()
-        marks = yaml_loads(body)["marks"]
-        out[arm] = [m.get("query", "") for m in marks]
+        out[arm] = [m.get("query", "") for m in yaml_loads(body)["marks"]]
     return out
 
 
