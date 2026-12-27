@@ -54,8 +54,8 @@ OUT = Path(__file__).resolve().parents[1] / "results"
 CORRUPT_TOKEN = "极"
 
 #: Column headings of the paper table (``horn_table.tex``): three arms, two
-#: deltas, full model names, no m or n. The outcome and reasoning figures use the
-#: same arm names, never the arm codes; the ladder figures show the codes.
+#: deltas, full model names, no m or n. The outcome and reasoning figures use
+#: the same arm names, never the arm codes; the ladder figures show the codes.
 PAPER_ARM = {
     "lem": "high density",
     "pad": "high density + irrelevant",
