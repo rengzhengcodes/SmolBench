@@ -112,7 +112,7 @@ class Experiment:
         if self.shard is None:
             return every
         index, count = self.shard
-        return tuple(s for r, s in enumerate(every) if r % count == index)
+        return every[index::count]
 
     @property
     def results_dir(self) -> Path:
