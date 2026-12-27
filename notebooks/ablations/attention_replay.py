@@ -3138,11 +3138,8 @@ def _summary_checks(
     by_class = attention.SUMMARY_BY_CLASS_ARRAY
     v4 = capture_version >= 4
     v4_names = (*attention.SUMMARY_V4_ARRAYS, "rows_answer") if v4 else ()
-    required = (
-        *attention.SUMMARY_ARRAYS,
-        "sliding_window",
-        "has_sink",
-    ) + v4_names
+    geometry = ("sliding_window", "has_sink")  # one entry per layer each
+    required = (*attention.SUMMARY_ARRAYS, *geometry, *v4_names)
     for name in required:
         if name not in arrays:
             yield f"summary npz has no {name}" + (
@@ -3172,8 +3169,7 @@ def _summary_checks(
     }
     if v4:
         expected_shapes["rows_answer"] = ()
-    expected_shapes["sliding_window"] = (n_layers,)
-    expected_shapes["has_sink"] = (n_layers,)
+    expected_shapes |= dict.fromkeys(geometry, (n_layers,))
     for name, shape in expected_shapes.items():
         if stored[name].shape != shape:
             yield f"{name} shape {stored[name].shape} is not {shape}"
@@ -3272,15 +3268,12 @@ def _summary_checks(
     # 1e-6 per row), but the per-class reduction on the GPU is a matmul that may
     # run in TF32 (relative error about 2**-11, like float16 storage), so the
     # same per-row allowance as the mass audit is kept.
-    deviation = np.abs(values["sum_mass"].sum(-1) + values["sum_sink"] - p)
+    total = values["sum_mass"].sum(-1) + values["sum_sink"]
+    deviation = np.abs(total - p)
     yield deviation > _ROW_SUM_TOL * p, lambda cell: (
-        "sum_mass.sum(-1) + sum_sink = "
-        + format(
-            float(values["sum_mass"][cell].sum() + values["sum_sink"][cell]),
-            ".6g",
-        )
-        + f" at {_cell_text(cell)} deviates from "
-        f"P = {p} by {float(deviation[cell]):.4g} "
+        f"sum_mass.sum(-1) + sum_sink = {float(total[cell]):.6g} at "
+        f"{_cell_text(cell)} deviates from P = {p} by "
+        f"{float(deviation[cell]):.4g} "
         f"(> {_ROW_SUM_TOL} x P = {_ROW_SUM_TOL * p:.4g})"
     )
 
@@ -3466,15 +3459,13 @@ def _answer_checks(
         yield from _zero_checks(
             values, names, np.ones_like(n_ans, dtype=bool), "rows_answer is 0"
         )
-    for name, whole in (
-        ("sum_prompt_entropy_answer", "sum_prompt_entropy"),
-        (
-            "sum_prompt_entropy_by_class_answer",
-            attention.SUMMARY_BY_CLASS_ARRAY,
-        ),
-        ("sum_entropy_answer", "sum_entropy"),
-        ("sum_mass_answer", "sum_mass"),
+    for whole in (
+        "sum_prompt_entropy",
+        attention.SUMMARY_BY_CLASS_ARRAY,
+        "sum_entropy",
+        "sum_mass",
     ):
+        name = f"{whole}_answer"
         over = values[name] > values[whole] + 1e-9 * np.maximum(
             np.abs(values[whole]), 1.0
         )
