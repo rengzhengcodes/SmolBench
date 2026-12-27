@@ -242,9 +242,8 @@ def write_marks(marks: Marks, path: Path) -> None:
 
     Resume skips require intact existing files.
     """
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as file:
-        file.write(marks_to_yaml(marks))
+    tmp = Path(f"{path}.tmp")
+    tmp.write_text(marks_to_yaml(marks), encoding="utf-8")
     os.replace(tmp, path)
 
 
