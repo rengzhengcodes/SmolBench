@@ -22,7 +22,7 @@ from smolbench.hosting.payloads import AGENT_PY
 from tests._paths import load_by_path
 
 
-def _job(job_id, prompt, completion, positions, **mass):
+def _job(job_id, prompt, completion, positions, mode="mass", classes=None):
     urls = [f"{job_id[1:]}r0", f"{job_id[1:]}r1"]
     return {
         "job_id": job_id,
@@ -31,13 +31,16 @@ def _job(job_id, prompt, completion, positions, **mass):
         "positions": positions,
         "put_urls": [f"u{url}" for url in urls],
         "meta_put_urls": [f"m{url}" for url in urls],
-        **mass,
+        "mode": mode,
+        "query_start": len(prompt),
+        "classes": classes or [0] * len(prompt) + [3] * len(completion),
     }
 
 
-ROWS_JOBS = [_job("q0", [1, 2, 3], [4, 5], [3, 4]), _job("q1", [9], [8], [1])]
-_CLASSES = {"mode": "mass", "query_start": 4, "classes": [0, 1, 1, 2, 3, 3]}
-MASS_JOB = _job("q7", [1, 2, 3, 4], [5, 6], [5], **_CLASSES)
+JOBS = [_job("q0", [1, 2, 3], [4, 5], [3, 4]), _job("q1", [9], [8], [1])]
+SUMMARY_JOB = _job(
+    "q7", [1, 2, 3, 4], [5, 6], [5], "summary", [0, 1, 1, 2, 3, 3]
+)
 ATTN = {"served_model_name": "demo", "tp": 2, "jobs": []}
 RANKS = {
     str(r): {"ok": True, "error": None, "gate_max_rel": g}
@@ -148,10 +151,10 @@ def post_attn(agent: ModuleType, *jobs: dict, wait: bool = True):
 @pytest.mark.parametrize(
     "jobs, prompts",
     [
-        (ROWS_JOBS, [[1, 2, 3, 4, 5], [9, 8]]),
-        ([MASS_JOB, ROWS_JOBS[1]], [[1, 2, 3, 4, 5, 6], [9, 8]]),
+        (JOBS, [[1, 2, 3, 4, 5], [9, 8]]),
+        ([SUMMARY_JOB, JOBS[1]], [[1, 2, 3, 4, 5, 6], [9, 8]]),
     ],
-    ids=["rows", "mass"],
+    ids=["mass", "summary"],
 )
 def test_attn_runs_every_job_in_order_and_reports_each_rank(
     agent, vllm, jobs, prompts
@@ -169,8 +172,7 @@ def test_attn_runs_every_job_in_order_and_reports_each_rank(
         assert req.full_url == "http://127.0.0.1:8000/v1/completions"
         assert req.headers["Authorization"] == "Bearer key"
         assert timeout == 1200
-    # current.json, armed before the request: mass keys are copied verbatim, a
-    # rows job gains none.
+    # current.json, armed before the request: the other keys are copied as is.
     armed = [current for _, _, current in vllm.seen]
     assert armed == [
         {k: v for k, v in job.items() if not k.endswith("_token_ids")}
@@ -200,14 +202,14 @@ def test_stale_done_files_are_never_read_as_this_jobs_result(
     vllm.ranks = {}
     agent.ATTN_WAIT_S = 0.2
     monkeypatch.setattr(agent.time, "sleep", lambda s: None)
-    post_attn(agent, ROWS_JOBS[0])
+    post_attn(agent, JOBS[0])
     assert list(agent.ATTN["results"]["q0"]) == ["error"]
     assert agent.ATTN["done"] == 1 and agent.ATTN["running"] is False
 
 
 def test_a_failing_job_is_recorded_and_the_loop_continues(agent, vllm) -> None:
     vllm.before = Mock(side_effect=[RuntimeError("vLLM said no"), None])
-    post_attn(agent, *ROWS_JOBS)
+    post_attn(agent, *JOBS)
     assert agent.ATTN == {
         "running": False,
         "total": 2,
@@ -221,14 +223,14 @@ def test_a_failing_job_is_recorded_and_the_loop_continues(agent, vllm) -> None:
 def test_a_second_attn_while_one_runs_is_refused(agent, vllm) -> None:
     gate = threading.Event()
     vllm.before = lambda: gate.wait(20)
-    post_attn(agent, ROWS_JOBS[0], wait=False)
-    second = post_attn(agent, ROWS_JOBS[0], wait=False)
+    post_attn(agent, JOBS[0], wait=False)
+    second = post_attn(agent, JOBS[0], wait=False)
     gate.set()
     agent.ATTN_THREAD.join(timeout=30)
     assert second.replies == [(409, {"error": "attn already running"})]
     assert (agent.ATTN["running"], agent.ATTN["done"]) == (False, 1)
     seq_before = agent.ATTN_SEQ
-    assert post_attn(agent, ROWS_JOBS[1]).replies[0][0] == 202
+    assert post_attn(agent, JOBS[1]).replies[0][0] == 202
     assert agent.ATTN_SEQ > seq_before
 
 
@@ -298,11 +300,13 @@ def test_bad_payloads_are_refused_without_starting_anything(
     assert agent.launched == []
 
 
-def test_a_job_without_its_urls_is_recorded_and_the_loop_continues(
-    agent, vllm
+@pytest.mark.parametrize("key", ["put_urls", "mode"])
+def test_a_job_without_a_key_is_recorded_and_the_loop_continues(
+    agent, vllm, key
 ) -> None:
-    post_attn(agent, _without(ROWS_JOBS[0], "put_urls"), ROWS_JOBS[1])
-    assert agent.ATTN["results"] == {"q0": {"error": "'put_urls'"}, "q1": RANKS}
+    """At once: a job the plugin ignores would wait 1800 s on a billed box."""
+    post_attn(agent, _without(JOBS[0], key), JOBS[1])
+    assert agent.ATTN["results"] == {"q0": {"error": f"'{key}'"}, "q1": RANKS}
     assert [armed["job_id"] for _, _, armed in vllm.seen] == ["q1"]
 
 

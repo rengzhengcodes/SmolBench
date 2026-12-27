@@ -337,6 +337,15 @@ class Box:
         self.plugin = load_by_path(source, "smolbench_attn")
         no_sleep = types.SimpleNamespace(sleep=lambda _s: None, time=time.time)
         monkeypatch.setattr(self.plugin, "time", no_sleep)
+        #: The softmax rows and sinks the gate checks, one pair per captured
+        #: layer; they are never uploaded.
+        self.gate_rows, rows_for = [], self.plugin._rows_for
+
+        def recorded(*args):
+            self.gate_rows.append(rows_for(*args))
+            return self.gate_rows[-1]
+
+        monkeypatch.setattr(self.plugin, "_rows_for", recorded)
         self.plugin.register()
 
     def _put(self, url, data=None, headers=None, timeout=None):
@@ -351,6 +360,10 @@ class Box:
         return types.SimpleNamespace(status_code=status)
 
     def arm(self, job_id, n_tokens, positions, *, seq=1, tp=1, **fields):
+        """Arm a job, in mass mode over its last token unless told otherwise.
+
+        A field given as None is left out.
+        """
         job = {
             "job_id": job_id,
             "seq": seq,
@@ -358,8 +371,11 @@ class Box:
             "positions": positions,
             "put_urls": [f"put://{job_id}/r{r}.npz" for r in range(tp)],
             "meta_put_urls": [f"put://{job_id}/r{r}.json" for r in range(tp)],
-            **fields,
-        }
+            "mode": "mass",
+            "query_start": n_tokens - 1,
+            "classes": [0] * (n_tokens - 1) + [3],
+        } | fields
+        job = {name: value for name, value in job.items() if value is not None}
         path = self.root / "current.json"
         path.write_text(json.dumps(job))
         # The plugin re-reads the file only when its mtime changed: two jobs
@@ -372,13 +388,10 @@ class Box:
         """Arm a job of one token per class of the well-formed ``classes``.
 
         The prompt is the tokens of the classes below 3, and the gate is at the
-        last token unless ``positions`` says otherwise. As from the agent, a
-        rows job carries neither its mode nor the classes.
+        last token unless ``positions`` says otherwise.
         """
-        t = len(classes)
-        if mode != "rows":
-            start = sum(c < 3 for c in classes)
-            fields |= {"mode": mode, "query_start": start, "classes": classes}
+        t, start = len(classes), sum(c < 3 for c in classes)
+        fields |= {"mode": mode, "query_start": start, "classes": classes}
         self.arm(
             job_id, t, [t - 1] if positions is None else positions, **fields
         )
@@ -425,17 +438,15 @@ def _rank_boxes(monkeypatch, tmp_path):
         yield rank, box
 
 
-# -------------------------------------------------- rows mode, arming, the gate
-def _assert_rows_match(npz, layers, refs, positions):
+# -------------------------------------------------- gate rows, arming, the gate
+def _assert_rows_match(box, layers, refs, positions):
     """Rows equal the eager ones, and are exactly 0 where a key is masked."""
-    t = npz["rows"].shape[-1]
-    shape = (len(layers), len(positions), layers[0].num_heads, t)
-    assert npz["rows"].shape == shape and npz["rows"].dtype == np.float16
-    assert list(npz["positions"]) == positions
-    keys = torch.arange(t)
-    for li, (layer, ref) in enumerate(zip(layers, refs)):
+    assert len(box.gate_rows) == len(layers)
+    keys = torch.arange(t := box.gate_rows[0][0].shape[-1])
+    for layer, ref, (got, sink) in zip(layers, refs, box.gate_rows):
         ref_rows, ref_sink = ref(positions)
-        got, sink = _tensor(npz["rows"][li]), _tensor(npz["sink"][li])
+        assert got.shape == (len(positions), layer.num_heads, t)
+        sink = torch.zeros(got.shape[:2]) if sink is None else sink
         assert torch.allclose(got, ref_rows, atol=2e-3), layer.layer_name
         # The sink column restores the mass it took from the row.
         total = got.sum(-1) + sink
@@ -464,7 +475,8 @@ def test_rows_match_eager_reference_across_window_gqa_sink_softcap_kv_sharing(
     refs = _run(layers, t)
     assert box.ok("q7")["gate_max_rel"] < 3e-2
     npz = box.npz("q7")
-    _assert_rows_match(npz, layers, refs, positions)
+    _assert_rows_match(box, layers, refs, positions)
+    assert list(npz["positions"]) == positions
     assert list(npz["layers"]) == [0, 1, 2, 3, 4]
     assert list(npz["has_sink"]) == [False, False, True, False, False]
     assert list(npz["sliding_window"]) == [0, 7, 0, 0, 7]
@@ -488,8 +500,6 @@ def test_plain_attention_meta_says_mha_with_or_without_the_mla_module(
     want = {"attention": "mha", "num_kv_heads_local": 2, "head_size": 8}
     meta = box.meta("pa", capture_version=2, **want)
     assert not {"qk_head_dim", "v_head_dim", "kv_lora_rank"} & set(meta)
-    # Mass mode only.
-    assert "prompt_entropy" not in box.npz("pa").files
 
 
 def test_only_the_armed_forward_is_captured_and_only_once_per_seq(box) -> None:
@@ -529,6 +539,15 @@ def test_register_wraps_once_and_a_broken_job_file_never_breaks_serving(
     assert out and not box.uploads
 
 
+@pytest.mark.parametrize("mode", [None, "rows"])
+def test_a_job_without_a_known_mode_is_never_armed(box, capsys, mode) -> None:
+    box.arm("x", 10, [9], mode=mode)
+    _run([_attn(0)], 10)
+    error = "unknown mode 'rows'" if mode else "KeyError('mode')"
+    assert error in capsys.readouterr().out
+    assert not box.uploads and not (box.root / "done").exists()
+
+
 def test_a_class_vector_of_another_length_fails_the_job(box) -> None:
     layer = _attn(0)
     for seq, mode in enumerate(("mass", "summary"), 1):
@@ -548,7 +567,7 @@ def test_the_gate_fails_the_job_when_the_layer_lies_about_its_scale(
     layers = [_attn(0, d=16), _attn(1, d=16)]
     # The plugin reads this scale; the "kernel" output uses ref_scale.
     layers[1].impl.scale = 0.01
-    cases = itertools.product(("rows", "summary"), (4.0, math.nan))
+    cases = itertools.product(("mass", "summary"), (4.0, math.nan))
     for seq, (mode, ref_scale) in enumerate(cases, 1):
         layers[1].ref_scale = ref_scale
         box.arm_reduced(f"bad{seq}", mode, [0] * 10 + [3] * 14, seq=seq)
@@ -940,7 +959,8 @@ def test_mla_rows_equal_the_reference_softmax(box, qk_nope, v_head_dim) -> None:
     refs = _run(layers, t, seed=11)
     assert box.ok("mla1")["gate_max_rel"] < 3e-2
     npz = box.npz("mla1")
-    _assert_rows_match(npz, layers, refs, positions)
+    _assert_rows_match(box, layers, refs, positions)
+    assert list(npz["positions"]) == positions
     assert list(npz["layers"]) == [0, 1, 2]
     assert list(npz["kv_shared_from"]) == [-1, -1, -1]
     assert list(npz["sliding_window"]) == [0, 0, 0]
@@ -984,7 +1004,7 @@ def test_two_ranks_concatenate_to_the_full_model(monkeypatch, tmp_path, kind):
         q, k, _ = qkv = [_bf16(gen, 26, 4 * 8) for _ in range(3)]
         ref = functools.partial(_reference_rows, _attn(0), q, k)
     for rank, box in _rank_boxes(monkeypatch, tmp_path):
-        for seq, mode in enumerate(("rows", "summary"), 1):
+        for seq, mode in enumerate(("mass", "summary"), 1):
             box.arm_reduced(mode, mode, classes, positions, seq=seq, tp=2)
             if kind == "mla":
                 layer = _mla(0, weight=weight.chunk(2)[rank])
@@ -994,11 +1014,11 @@ def test_two_ranks_concatenate_to_the_full_model(monkeypatch, tmp_path, kind):
                 _attn(0, 2, 2).forward(*halves)
             assert box.ok(mode, rank)["rank"] == rank
             box.meta(mode, rank, rank=rank, tp=2, num_heads_local=2)
-        rows = box.npz("rows", rank)["rows"][0]
+        rows, _ = box.gate_rows[0]
         split = box.npz("summary", rank)["sum_prompt_entropy_by_class"][0]
         per_rank.append((rows, split))
     rows, split = zip(*per_rank)
-    got = _tensor(np.concatenate(rows, axis=1))
+    got = torch.cat(rows, dim=1)
     assert torch.allclose(got, ref(positions)[0], atol=2e-3)
     *_, want = _eager_rows([ref], classes)
     np.testing.assert_allclose(

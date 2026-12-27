@@ -11,7 +11,7 @@ every mark stores vLLM's exact prompt and completion token ids. Capture then
 teacher-forces that exact sequence through the SAME checkpoint in the SAME
 serving stack (same kernels, same precision -- MXFP4 gpt-oss stays MXFP4) as
 one prefill (`max_tokens=1`), and a vLLM *general plugin* wrapping
-`Attention.forward` computes the softmax rows of the answer token(s) from the
+`Attention.forward` computes the softmax rows of the completion tokens from the
 post-RoPE queries and keys the layer receives. Causal attention at a position
 depends only on the prefix, so these rows are the attention of generation.
 
@@ -59,11 +59,15 @@ an identity check for "this forward is that job".
 
 ```json
 {"job_id": "q3", "seq": 17, "n_tokens": 31877, "positions": [31870, 31871],
+ "mode": "summary", "query_start": 21883, "classes": [0, 0, "...", 3, 3],
  "put_urls": ["<presigned PUT for rank 0 .npz>", "..."],
  "meta_put_urls": ["<presigned PUT for rank 0 .json>", "..."]}
 ```
 `positions` index into prompt + completion ids. `seq` is a monotonically
 increasing counter so a re-written file with the same job id is a new job.
+`mode` is `"mass"` or `"summary"` (the sections below). A job without `mode`,
+`query_start` or `classes` is an error: the agent records it for that job and
+sends no request.
 
 ## What each rank captures and uploads
 
@@ -90,14 +94,13 @@ assessed by loosening it deliberately and recording the measured
 client side caps the tolerance a capture may declare at 0.05 in the audit.
 
 Upload (per rank, via the presigned URLs in the job file):
-* `.npz`: `rows` float16 `[L, P, H_local, T]`, `sink` float16 `[L, P, H_local]`
-  (all-zero where a layer has no sink), `layers` int32 `[L]` (model layer
-  index), `positions` int32 `[P]`, `has_sink` bool `[L]`,
+* `.npz`: the statistics of the job's mode, `layers` int32 `[L]` (model layer
+  index), `positions` int32 (the gate positions), `has_sink` bool `[L]`,
   `sliding_window` int32 `[L]` (0 = full), `kv_shared_from` int32 `[L]`
   (-1 = own KV).
 * `.json` meta: `job_id, rank, tp, n_tokens, positions, layers, num_heads_local,
   num_kv_heads_local, head_size, capture_version (2; 4 for summary mode, 3 for earlier summary captures; absent = 1), attention ("mha" | "mla" | "mixed"; see
-  the last section), dtype ("float16"), gate: {layer: {max_abs,
+  the last section), dtype ("float16"; "float64" for summary mode), gate: {layer: {max_abs,
   max_rel}}, gate_tol, vllm_commit, model, bytes, wall_s`.
 * then `<SMOLBENCH_ATTN_DIR>/done/<job_id>.r<rank>.json`:
   `{"ok": bool, "error": str|null, "gate_max_rel": float, "bytes": int,
@@ -166,14 +169,14 @@ agent and plugin only PUT to the URLs they are given. The ablation replay
 ## Agent endpoint `/attn`
 
 `POST /attn {"served_model_name": str, "tp": int, "jobs": [job, ...]}`
-(a job = `job_id, prompt_token_ids, completion_token_ids, positions,
-put_urls, meta_put_urls`) starts a background thread that runs the trigger
+(a job = `job_id, prompt_token_ids, completion_token_ids, positions, mode,
+query_start, classes, put_urls, meta_put_urls`) starts a background thread that runs the trigger
 loop above; replies 202. `/status["attn"]` reports
 `{"running": bool, "total": n, "done": n, "current": job_id|null,
   "results": {job_id: {"<rank>": done-json}}, "error": str|null}`.
 The client polls `/status` (which also feeds the idle watchdog), verifies
-every upload by HEAD + a sampled download whose `rows.shape[-1]` must equal
-`n_tokens`, and writes the address `index.json`. The longest sequence of a
+every upload by HEAD + a sampled download whose array shapes must fit the job,
+and writes the address `index.json`. The longest sequence of a
 model is sent FIRST so an out-of-memory prefill fails before hours of work.
 
 ## Mode `mass` (added 2026-09-26): every response token's attention by key class
@@ -204,9 +207,9 @@ Job file additions (the agent copies them from the `/attn` job verbatim):
   uniform baseline `n_c(p) / (p + 1)` (class counts over the causal prefix)
   is computable offline for every query.
 * `query_start`: first completion index; queries are `query_start .. T-1`.
-* `positions`: the GATE positions in mass mode (a few completion indices,
-  always including `T-1`): full rows are computed there and checked by
-  `rows @ V` against the kernel output exactly as in rows mode.
+* `positions`: the GATE positions (a few completion indices, always including
+  `T-1`): full rows are computed there, checked by `rows @ V` against the
+  kernel output, and not stored.
 
 Per rank the plugin computes, in query chunks sized to keep the float32
 logits under ~1 GB, `A = softmax(...)` for the chunk and reduces it with the
@@ -216,17 +219,16 @@ one-hot class matrix, storing:
   to 1),
 * `entropy` float16 `[L, P, H_local]` -- row entropy in nats over tokens
   (+ the sink column when present), the dispersion statistic itself,
-* `sink` float16 `[L, P, H_local]` (zeros without sinks),
+* `sink` float16 `[L, P, H_local]` (all-zero where a layer has no sink),
 * `prompt_entropy` float16 `[L, P, H_local]` -- entropy in nats of the row's
   attention restricted to the prompt keys `[0, query_start)` and renormalized
   to 1 (computed as a softmax over those keys' logits; see the 2026-11-16
   note below),
 * `classes` uint8 `[T]`, `query_start` int32, `positions` int32 (the gate
-  positions), `layers`, `has_sink`, `sliding_window`, `kv_shared_from` as in
-  rows mode. `P = T - query_start`.
-Meta json gains `mode`, `query_start`, `n_classes`, and (both modes)
-`capture_version`. Rows mode (`mode` absent
-or `"rows"`) is unchanged. `verify` checks `mass.shape[1] == n_tokens -
+  positions), `layers`, `has_sink`, `sliding_window`, `kv_shared_from` as
+  above. `P = T - query_start`.
+Meta json gains `mode`, `query_start`, `n_classes` and
+`capture_version`. `verify` checks `mass.shape[1] == n_tokens -
 query_start` and `mass.shape[-1] == 4`.
 
 ## Prompt entropy and `capture_version` (added 2026-11-16)
@@ -246,10 +248,9 @@ the row has no attendable prompt key: sliding-window rows with `i >= w - 1`,
 and every row when `query_start == 0`. On such rows the stored prompt mass
 (classes 0+1+2) is exactly 0.
 
-The meta json carries `capture_version`: 2 for rows and mass captures (3 for
+The meta json carries `capture_version`: 2 for mass captures (3 for
 summary captures, see the next section); a meta without the field is version 1.
-Version 2 added `prompt_entropy` (mass mode) and the field itself. Rows mode has
-no `prompt_entropy`.
+Version 2 added `prompt_entropy` and the field itself.
 
 A new masking rule (a layer type that masks prompt keys other than causally or
 by the sliding window) must encode its geometry in the npz: the audit derives
@@ -358,7 +359,7 @@ job's.
 | `capture_version` | Kind |
 |---|---|
 | 1 (field absent) | mass without `prompt_entropy` |
-| 2 | mass with `prompt_entropy` (and rows mode) |
+| 2 | mass with `prompt_entropy` |
 | 3 | summary |
 | 4 | summary with `sum_prompt_entropy_by_class` and the answer-row arrays |
 
@@ -462,7 +463,7 @@ gate, or with PyTorch's own error in the done file.
   `head_size = 576`).
 * In a `"mixed"` job the head counts and `head_size` describe the last
   captured layer (the plugin reads them from that layer's view).
-* `capture_version` is not changed by MLA: the new fields are additive (2 for rows and mass, 3 for summary).
+* `capture_version` is not changed by MLA: the new fields are additive (2 for mass, 3 for summary).
 
 ### Limits
 

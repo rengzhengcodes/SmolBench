@@ -14,7 +14,6 @@ from smolbench.hosting import payloads
 from tests.fakes import (
     CaptureBox,
     FakeAws,
-    npz_bytes,
     raiser,
     set_meta,
     store_capture,
@@ -88,13 +87,10 @@ def test_a_mass_job_gates_inside_the_completion_and_carries_its_mode(mode):
         assert built.classes == classes
 
 
-def test_mass_is_the_builders_default_and_a_rows_job_adds_no_keys() -> None:
-    assert attention.CAPTURE_MODES == ("rows", "mass", "summary")
+def test_mass_is_the_builders_default() -> None:
+    assert attention.CAPTURE_MODES == ("mass", "summary")
     assert attention.mass_gate_positions(5, 1) == (5,)
     assert attention.mass_job(**MASS_JOB).mode == "mass"
-    # An empty dict exactly: ``None`` would also be falsy.
-    keys = attention.Job("q0", (1,), (2,), (1,), "p/q0.npz").mass_keys()
-    assert isinstance(keys, dict) and not keys
 
 
 @pytest.mark.parametrize(
@@ -130,7 +126,7 @@ def test_versions_and_array_names_match_the_plugin() -> None:
     assert "\nCAPTURE_VERSION = 2\n" in source
     assert "\nSUMMARY_CAPTURE_VERSION = 4\n" in source
     assert "\nANSWER_CLASS = 4\n" in source and attention.ANSWER_CLASS == 4
-    assert attention.CAPTURE_VERSIONS == {"rows": 2, "mass": 2, "summary": 4}
+    assert attention.CAPTURE_VERSIONS == {"mass": 2, "summary": 4}
     assert set(attention.SUMMARY_ARRAYS) == {
         "rows",
         "sum_entropy",
@@ -407,34 +403,15 @@ def test_verification_fails_only_the_job_with_a_bad_array(
 
 
 @pytest.mark.parametrize(
-    "stored, wrong", [("summary", ["mass"]), ("mass", ["summary", "rows"])]
+    "stored, wrong", [("summary", "mass"), ("mass", "summary")]
 )
 def test_a_capture_verifies_only_in_its_own_mode(stored, wrong) -> None:
     s3, j = FakeAws(), job("q0", 5, 3, stored)
     store_capture(s3, j)
     assert verify(s3, [j]) == (["q0"], [])
-    for mode in wrong:
-        assert verify(s3, [j], mode) == ([], ["q0"]), mode
-
-
-@pytest.mark.parametrize(
-    "rows, positions, good",
-    [
-        ((2, 2, 4, 5), (3, 4), True),
-        ((2, 2, 4, 6), (3, 4), False),
-        ((2, 4, 5), (3, 4), False),
-        ((2, 2, 4, 5), (2, 4), False),
-    ],
-)
-def test_verification_checks_a_rows_capture(rows, positions, good) -> None:
-    j = attention.Job("q0", (1, 2, 3), (4, 5), (3, 4), "p/run/q0.npz")
-    arrays = {"rows": np.zeros(rows, np.float16), "positions": positions}
-    blob, s3 = npz_bytes(arrays), FakeAws()
-    for rank in range(2):
-        npz, meta = attention.rank_keys(j.key, rank)
-        s3.objects[npz] = blob
-        s3.objects[meta] = b'{"n_tokens": 5, "bytes": %d}' % len(blob)
-    assert verify(s3, [j]) == ((["q0"], []) if good else ([], ["q0"]))
+    assert verify(s3, [j], wrong) == ([], ["q0"])
+    with pytest.raises(ValueError, match="mode must be"):
+        verify(s3, [j], "rows")
 
 
 @pytest.mark.parametrize(

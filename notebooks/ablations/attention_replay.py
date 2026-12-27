@@ -311,9 +311,8 @@ MAX_GATE_TOL: float = 0.05
 #: a run that passed no ``gate_tol`` (the string ``"3e-2"`` in the plugin
 #: source; a test pins the two together).
 PLUGIN_DEFAULT_GATE_TOL: float = 0.03
-#: Capture modes of the replay: ``attention.CAPTURE_MODES`` without ``rows``,
-#: which has no key classes.
-MODES: tuple[str, ...] = ("mass", "summary")
+#: Capture modes of the replay.
+MODES: tuple[str, ...] = attention.CAPTURE_MODES
 #: Capture versions the audit accepts for each mode; a run requires the one in
 #: ``attention.CAPTURE_VERSIONS``. No version is in both rows, so an audit of
 #: one kind can never certify the other. Mass: 1 has no ``prompt_entropy`` and
@@ -369,8 +368,7 @@ def _resolve_mode(mode: Optional[str], study: str = "induction") -> str:
     what it got before summary mode existed.
 
     Raises:
-        ValueError: When `mode` is neither ``None`` nor in ``MODES`` (``"rows"``
-            included, as this replay needs key classes).
+        ValueError: When `mode` is neither ``None`` nor in ``MODES``.
     """
     if mode is None:
         return "summary" if study == "horn" else "mass"

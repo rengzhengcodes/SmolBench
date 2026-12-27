@@ -51,10 +51,8 @@ DEFAULT_BATCH_SIZE: int = 16
 DEFAULT_POLL_S: int = 30
 
 #: The only capture modes the plugin knows (its ``_read_job`` raises on any
-#: other value, and a mode absent from the job file means ``"rows"``). No
-#: function here builds a rows job (``mass_job`` refuses the mode); sending and
-#: verifying accept one.
-CAPTURE_MODES: tuple[str, ...] = ("rows", "mass", "summary")
+#: other value).
+CAPTURE_MODES: tuple[str, ...] = ("mass", "summary")
 #: The per-(layer, head) arrays every summary npz holds, whatever its version,
 #: with their trailing shape after ``[L, H_local]``. The ``sum_*`` arrays are
 #: sums of the mass-mode per-row statistics over the response rows and ``n_*``
@@ -120,11 +118,11 @@ MIN_PAD_RUN_CHARS: int = 32
 CAPTURE_MARKER: str = "vllm-prefill-plugin"
 
 #: Capture-format version each mode's plugin writes into its metas, mirrored
-#: from the plugin's ``CAPTURE_VERSION`` (rows, mass) and
+#: from the plugin's ``CAPTURE_VERSION`` (mass) and
 #: ``SUMMARY_CAPTURE_VERSION`` (summary; 3 before ``SUMMARY_V4_ARRAYS``).
 #: ``fill_refusal`` compares it with the stored meta's, so a version-3 stem is
 #: never completed with version-4 objects.
-CAPTURE_VERSIONS: dict[str, int] = {"rows": 2, "mass": 2, "summary": 4}
+CAPTURE_VERSIONS: dict[str, int] = {"mass": 2, "summary": 4}
 
 #: A job id doubles as the box's done-file stem (``<job_id>.r<rank>.json``) and
 #: as the agent's results key, so it is restricted to characters that are safe
@@ -146,14 +144,13 @@ def _check_mode(mode: str) -> None:
 class Job:
     """One capture request: a token sequence, its positions and its upload key.
 
-    The positions are its gate or answer positions.
+    The positions are its gate positions.
     """
 
     job_id: str
     prompt_token_ids: tuple[int, ...]
     completion_token_ids: tuple[int, ...]
-    #: Indices into ``prompt + completion``: the graded answer's token(s) in
-    #: rows mode, the self-consistency GATE positions in mass mode (where the
+    #: Indices into ``prompt + completion`` of the self-consistency GATE (the
     #: queries actually reduced are all of ``query_start .. n_tokens - 1``).
     positions: tuple[int, ...]
     #: Bucket key of the ``.npz``, treated as a STEM only: the box writes
@@ -161,22 +158,15 @@ class Job:
     #: mode-independent, so one key stem holds one mode's arrays at a time; the
     #: caller's own manifest is where the mode that wrote them is recorded.
     key: str
-    #: The mass fields come LAST and default, so a rows job can be built with
-    #: the four leading fields alone.
-    mode: str = "rows"
-    #: Per-token key class over ``prompt + completion``; mass mode only. See
-    #: ``token_classes`` for the four labels.
-    classes: Optional[tuple[int, ...]] = None
+    #: One of ``CAPTURE_MODES``.
+    mode: str
+    #: Per-token key class over ``prompt + completion``. See ``token_classes``
+    #: for the labels.
+    classes: tuple[int, ...]
 
     @property
-    def query_start(self) -> Optional[int]:
-        """Return the first completion index, or `None` for a rows job.
-
-        A job without `classes` also has none: no upload can answer it as a mass
-        or summary job.
-        """
-        if self.mode == "rows" or self.classes is None:
-            return None
+    def query_start(self) -> int:
+        """Return the first completion index."""
         return len(self.prompt_token_ids)
 
     @property
@@ -185,21 +175,11 @@ class Job:
         return len(self.prompt_token_ids) + len(self.completion_token_ids)
 
     def mass_keys(self) -> dict[str, Any]:
-        """Return the mass/summary-mode additions to a wire job.
-
-        Return `{}` in rows mode. Shared by mass and summary mode so
-        `run_capture_batches` and the plugin's `_read_job` cannot drift.
-
-        Raises:
-            TypeError: If a non-rows job has no `classes`, so that it fails here
-                and not on the box.
-        """
-        if self.mode == "rows":
-            return {}
+        """Return the mode, query start and classes of a wire job."""
         return {
             "mode": self.mode,
-            "query_start": int(self.query_start),  # type: ignore[arg-type]
-            "classes": list(self.classes),  # type: ignore[arg-type]
+            "query_start": self.query_start,
+            "classes": list(self.classes),
         }
 
 
@@ -445,7 +425,7 @@ def mass_job(
             prompt in `0..2`, completion `3` optionally followed by answer
             tokens `4`.
         key: Bucket key stem for the job's `.npz`; must end in `.npz`.
-        mode: `"mass"` or `"summary"`. `"rows"` is rejected.
+        mode: One of `CAPTURE_MODES`.
 
     Returns:
         Frozen `Job` with tuple token-id and class sequences.
@@ -459,8 +439,7 @@ def mass_job(
         >>> job.query_start, job.positions, job.n_tokens
         (2, (3, 4), 5)
     """
-    if mode not in ("mass", "summary"):
-        raise ValueError(f"mode must be 'mass' or 'summary', got {mode!r}")
+    _check_mode(mode)
     if not _JOB_ID_RE.match(job_id):
         raise ValueError(f"job_id {job_id!r} must match {_JOB_ID_RE.pattern}")
     if not key.endswith(".npz"):
@@ -537,9 +516,6 @@ def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
     `arrays` is the loaded `NpzFile`. `L` and `H_local` are the file's own: no
     model config is known here. With `T = n_tokens` and `P` response rows:
 
-    * rows: `rows` is `[L, positions, H_local, T]` (not the HF replay path's
-      `(L, H, P, T)`) and `positions` are the job's. The other modes keep only
-      self-consistency gate probes there, so theirs are not checked.
     * mass: `mass` is `[L, P, H_local, N_TOKEN_CLASSES]`, and `entropy` is the
       same without the class axis.
     * summary: `rows` is `P` and every `SUMMARY_V3_ARRAYS` entry is
@@ -547,12 +523,12 @@ def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
       `SUMMARY_V4_ARRAYS` entry, with a 0-d `rows_answer` in `0..P`; an older
       file is checked for those only if it holds them.
 
-    In mass and summary mode `classes` must cover every token, so that the
-    uniform baseline `n_c(p) / (p + 1)` is computable offline.
+    `classes` must cover every token, so that the uniform baseline
+    `n_c(p) / (p + 1)` is computable offline. `positions` are only gate probes
+    and are not checked.
 
     Raises:
-        ValueError: If a shape or a value differs, or `job.query_start` is
-            `None` in mass or summary mode.
+        ValueError: If a shape or a value differs.
         KeyError: If an array is absent (e.g. an upload of another mode, or a
             summary without `capture_version`).
     """
@@ -566,23 +542,10 @@ def _check_arrays(arrays: Any, job: Job, mode: str) -> None:
             raise ValueError(f"{name} shape {got} is not {want}")
         return got
 
-    if mode == "rows":
-        last_axis = shape("rows", None, None, None, None)[-1]
-        if last_axis != job.n_tokens:
-            raise ValueError(
-                f"rows last axis {last_axis} != n_tokens {job.n_tokens}"
-            )
-        if list(arrays["positions"]) != list(job.positions):
-            raise ValueError("stored positions differ from the job's")
-        return
-    if job.query_start is None:
-        raise ValueError(
-            f"job {job.job_id} has no query_start; it is not a {mode} job"
-        )
     n_classes = len(arrays["classes"])
     if n_classes != job.n_tokens:
         raise ValueError(f"classes covers {n_classes} of {job.n_tokens} tokens")
-    n_rows = job.n_tokens - int(job.query_start)
+    n_rows = job.n_tokens - job.query_start
     if mode == "mass":
         mass = shape("mass", None, n_rows, None, N_TOKEN_CLASSES)
         shape("entropy", *mass[:3])
@@ -607,8 +570,8 @@ def verify_capture_uploads(
     jobs: Sequence[Job],
     tp: int,
     *,
+    mode: str,
     sample: int = 1,
-    mode: str = "rows",
 ) -> tuple[list[str], list[str]]:
     """Check every rank's uploads and shape-check a sample of the arrays.
 
@@ -983,8 +946,7 @@ def run_capture_batches(
                     "positions": list(job.positions),
                     "put_urls": [npz for npz, _ in urls],
                     "meta_put_urls": [meta for _, meta in urls],
-                    # The agent copies these into ``current.json`` verbatim and
-                    # the plugin validates them against ``n_tokens``.
+                    # The agent copies these into ``current.json`` verbatim.
                     **job.mass_keys(),
                 }
             )

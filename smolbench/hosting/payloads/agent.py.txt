@@ -229,10 +229,8 @@ def attn_job(name, tp, job):
     cur = os.path.join(ATTN_DIR, "current.json")
     doc = {"job_id": job_id, "seq": ATTN_SEQ, "n_tokens": len(ids),
            "positions": job["positions"], "put_urls": job["put_urls"],
-           "meta_put_urls": job["meta_put_urls"]}
-    for key in ("mode", "query_start", "classes"):  # mass mode; absent stays absent
-        if key in job:
-            doc[key] = job[key]
+           "meta_put_urls": job["meta_put_urls"], "mode": job["mode"],
+           "query_start": job["query_start"], "classes": job["classes"]}
     with open(cur + ".tmp", "w") as fh:
         json.dump(doc, fh)
     os.replace(cur + ".tmp", cur)
