@@ -1773,50 +1773,39 @@ def _induction_items(
         return marks_from_yaml(run.path.read_text(encoding="utf-8")).marks
 
     def prepare(run: Run, idx: int, mark: Any) -> _Inputs:
-        _refuse_misdecoded(
-            query=mark.query, reasoning=mark.reasoning, response=mark.response
-        )
+        stored = {
+            name: getattr(mark, name)
+            for name in ("query", "reasoning", "response")
+        }
+        _refuse_misdecoded(**stored)
         # By construction, from the intens query of the same seed and question:
         # always for related_intens; for extens only with the flag (else its pad
         # is found by rule).
         pad_span: Optional[tuple[int, int]] = None
         listing = run.arm == EXTENS_ARM and sel.label_added_lines
         if run.arm == RELATED_ARM or listing:
-            what = (
-                "the listing of an extens"
-                if listing
-                else "the pad of a related_intens"
-            )
+            part, article = ("listing", "an") if listing else ("pad", "a")
             base_run = run_of.get((run.seed, RELATED_BASE_ARM))
             if base_run is None:
                 raise ValueError(
                     f"no {RELATED_BASE_ARM} run for seed {run.seed}; "
-                    f"cannot locate {what} mark"
+                    f"cannot locate the {part} of {article} {run.arm} mark"
                 )
             base = marks_of(base_run)
             if idx >= len(base):
                 raise ValueError(
-                    f"question {idx} is missing from the "
-                    f"{RELATED_BASE_ARM} run "
-                    f"({len(base)} questions); cannot locate the "
-                    + ("listing" if listing else "pad")
+                    f"question {idx} is missing from the {RELATED_BASE_ARM} "
+                    f"run ({len(base)} questions); cannot locate the {part}"
                 )
-            pad_span = (_extens_listing_span if listing else _related_pad_span)(
-                base[idx].query, mark.query
-            )
+            span_of = _extens_listing_span if listing else _related_pad_span
+            pad_span = span_of(base[idx].query, mark.query)
         return (
-            {
-                "query": mark.query,
-                "reasoning": mark.reasoning,
-                "response": mark.response,
-                "pad_query_span": pad_span,
-            },
+            {**stored, "pad_query_span": pad_span},
             # A labelled extens job without a class-1 token would read as
             # unpadded.
             (
                 "the extens listing was located but no token is class 1 "
-                "after the rebuild; not planned "
-                "unlabelled"
+                "after the rebuild; not planned unlabelled"
                 if listing
                 else None
             ),
