@@ -690,19 +690,15 @@ def test_seeds_and_job_ids_select_exactly_those_jobs_everywhere(
 
     # Every number equals the plan of a folder that holds seed 1 alone; the
     # order of a list is nothing.
-    assert (
-        plan(both, seeds=[1]) == plan(only) and plan(both, seeds=[1]).marks == 3
-    )
-    assert (
-        plan(both) == plan(both, seeds=[0, 1]) == plan(both, seeds=[1, 0])
-        and plan(both).marks == 6
-    )
+    assert plan(both, seeds=[1]) == plan(only) and plan(only).marks == 3
+    assert plan(both) == plan(both, seeds=[0, 1]) == plan(both, seeds=[1, 0])
+    assert plan(both).marks == 6
     ids = [p.job.job_id for p in build_jobs(both)[0]]
-    chosen = plan(both, job_ids=[ids[-1], ids[0]])
-    assert chosen.jobs == 2 and [
-        item["job_id"] for item in chosen.selected
-    ] == [ids[0], ids[-1]]
-    assert [i for i in ids if i in chosen.summary()] == [ids[0], ids[-1]]
+    ends = [ids[0], ids[-1]]
+    chosen = plan(both, job_ids=ends[::-1])
+    assert chosen.jobs == 2
+    assert [item["job_id"] for item in chosen.selected] == ends
+    assert [i for i in ids if i in chosen.summary()] == ends
     for kw, word in (
         ({"job_ids": ["s9.intens.nope.q0"]}, "s9.intens.nope.q0"),
         ({"seeds": [True]}, "integers"),
@@ -715,25 +711,18 @@ def test_seeds_and_job_ids_select_exactly_those_jobs_everywhere(
     for seed in (1, 0):  # after seed 1's run, seed 0 is still unsent
         box, before = CaptureBox(s3), set(s3.objects)
         report = replay(both, box, s3, seeds=[seed])
-        assert (
-            sorted(report.verified)
-            == sorted(box.sent)
-            == [i for i in sorted(ids) if i.startswith(f"s{seed}.")]
-        )
+        mine = [i for i in sorted(ids) if i.startswith(f"s{seed}.")]
+        assert sorted(report.verified) == sorted(box.sent) == mine
         new = set(s3.objects) - before
-        assert len(new) == 3 * 4 + 2 and all(
-            f"seed={seed}/" in key for key in new
-        )
+        assert len(new) == 3 * 4 + 2
+        assert all(f"seed={seed}/" in key for key in new)
     for seeds in ([], [7]):
         box = CaptureBox(FakeAws())
         report = replay(both, box, box.s3, seeds=seeds)
-        assert (
-            report.plan.runs,
-            report.plan.jobs,
-            report.plan.total_tokens,
-            report.plan.errors,
-        ) == (0, 0, 0, [])
-        assert not box.calls and not box.s3.puts and not report.verified
+        empty = report.plan
+        assert (empty.runs, empty.jobs, empty.total_tokens) == (0, 0, 0)
+        assert empty.errors == [] and not report.verified
+        assert not box.calls and not box.s3.puts
 
 
 def _run_dir(root: Path, arm: str, stamp: str = STAMP_A, seed: int = 0) -> Path:
