@@ -3737,11 +3737,11 @@ def audit_captures(
     if arrays not in ("sample", "all"):
         raise ValueError(f"arrays must be 'sample' or 'all', got {arrays!r}")
     if mode is not None:
-        _resolve_mode(
-            mode
-        )  # refuse an unknown mode here, not as one failure per job
+        # Refuse an unknown mode here, not as one failure per job.
+        _resolve_mode(mode)
     _check_workers(workers, "workers")
-    n_layers, n_heads = attention_shape(config)
+    # What every meta must state or fit.
+    declared = (model, *attention_shape(config), capture_version, mode)
 
     # One client per worker thread, filled on first use: the audit is dominated
     # by multi-GB downloads, so a client per thread costs nothing, and no two
@@ -3754,18 +3754,7 @@ def audit_captures(
             # recorded as a verdict on this job (manifests are append-only).
             local.client = client_factory()
         try:
-            return _audit_job(
-                local.client,
-                bucket,
-                job,
-                tp,
-                sampled,
-                model,
-                n_layers,
-                n_heads,
-                capture_version,
-                mode,
-            )
+            return _audit_job(local.client, bucket, job, tp, sampled, *declared)
         # Recorded as this job's verdict, none hidden; the other jobs go on.
         except Exception as exc:  # pylint: disable=broad-exception-caught
             if objects.is_access_failure(exc):
