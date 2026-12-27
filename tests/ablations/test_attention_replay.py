@@ -503,40 +503,27 @@ def test_replay_resumes_and_never_writes_a_key_twice(tmp_path) -> None:
     # A capture from an earlier invocation already sits under the first intens
     # mark.
     existing = (
-        f"bedrock-trio/attention/induction/{GEMMA}/seed=0/"
-        f"intens--{STAMP_A}/q0.r0.npz"
+        f"{S3_PREFIX}/induction/{GEMMA}/seed=0/intens--{STAMP_A}/q0.r0.npz"
     )
     s3.objects[existing] = b"earlier"
     report = replay(tmp_path, box, s3)
-    assert box.calls == [
-        "provision:" + ",".join(ar.INSTANCE_TYPES[GEMMA]),
-        f"serve:{GEMMA}:capture=True",
-        "shutdown",
-    ]
-    assert len(box.sent) == 2 and not any(
-        j.endswith(".q0") and ".intens." in j for j in box.sent
-    )
-    assert (
-        len(report.verified) == 2
-        and not report.failed
-        and not report.audit_failures
-    )
+    assert box.calls == _lifecycle()
+    assert len(box.sent) == len(report.verified) == 2
+    assert not any(j.endswith(".q0") and ".intens." in j for j in box.sent)
+    assert not report.failed and not report.audit_failures
     assert s3.objects[existing] == b"earlier"
     assert len(s3.puts) == len(set(s3.puts)), "a key was written twice"
     assert report.manifests and all("manifest--" in k for k in report.manifests)
     manifest = json.loads(s3.objects[report.manifests[0]])
-    assert (
-        manifest["mode"] == "mass"
-        and manifest["capture"] == attention.CAPTURE_MARKER
-    )
+    assert manifest["mode"] == "mass"
+    assert manifest["capture"] == attention.CAPTURE_MARKER
     # The captured classes are the rebuilt ones: query rows start at the first
     # completion token.
     for key in s3.objects:
         if key.endswith(".r0.npz") and key != existing:
             arrays = np.load(io.BytesIO(s3.objects[key]))
-            assert arrays["classes"].tolist().index(3) == int(
-                arrays["query_start"]
-            )
+            start = int(arrays["query_start"])
+            assert arrays["classes"].tolist().index(3) == start
     # Second invocation: everything exists, so nothing is provisioned and
     # nothing is written.
     puts_before, second_box = list(s3.puts), CaptureBox(s3)
@@ -565,22 +552,22 @@ def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(
     s3, box = _replay_fakes(tmp_path)
     monkeypatch.setattr(ar, "STATE_DIR", tmp_path / "state")
 
+    def fake_provision(types):
+        # Two GPUs, so that the provider's own ``derive_tp`` gives the fake's
+        # two ranks.
+        state = box.provision_spot_instance(types)
+        return state | {"instance_type": "g7.12xlarge"}
+
     def fake_serve_model(
         model, spec, heads, list_models, *, capture, max_model_len, force
     ):
         # Unused: the fake box takes the model and the capture settings only.
         del spec, heads, list_models, force
-        return box.serve_model(
-            model, capture=capture, max_model_len=max_model_len
-        )
+        kw = {"capture": capture, "max_model_len": max_model_len}
+        return box.serve_model(model, **kw)
 
     fakes = {
-        # A box with two GPUs, so that the provider's own ``derive_tp`` gives
-        # the fake's two ranks.
-        "provision_spot_instance": lambda types: box.provision_spot_instance(
-            types
-        )
-        | {"instance_type": "g7.12xlarge"},
+        "provision_spot_instance": fake_provision,
         "serve_model": fake_serve_model,
         "shutdown_instance": lambda wait: box.shutdown_instance(wait=wait),
         "attn_start": box.attn_start,
@@ -595,24 +582,17 @@ def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(
     monkeypatch.setattr(lifecycle, "EC2_S3_MODEL_CACHE", "s3://mirror/hf")
     report = replay(tmp_path, None, s3)
     assert len(report.verified) == 3 and report.tp == box.tp
-    assert box.calls == [
-        "provision:" + ",".join(ar.INSTANCE_TYPES[GEMMA]),
-        f"serve:{GEMMA}:capture=True",
-        "shutdown",
-    ]
+    assert box.calls == _lifecycle()
+
+
+_SAMPLED = {"audit_workers": 1, "audit_arrays": "sample", "mode": "summary"}
 
 
 @pytest.mark.parametrize(
     "kw, workers, arrays, mode, version",
     [
         ({}, 8, "all", "mass", 2),  # every job's arrays, unless told to sample
-        (
-            {"audit_workers": 1, "audit_arrays": "sample", "mode": "summary"},
-            1,
-            "sample",
-            "summary",
-            4,
-        ),
+        (_SAMPLED, 1, "sample", "summary", 4),
     ],
 )
 def test_replay_audits_with_its_own_settings_and_sends_the_mode(
@@ -624,16 +604,11 @@ def test_replay_audits_with_its_own_settings_and_sends_the_mode(
     report = replay(tmp_path, box, s3, **kw)
     assert len(report.verified) == 3 and report.plan.mode == mode
     seen = audits.call_args.kwargs
-    assert (
-        seen["workers"],
-        seen["arrays"],
-        seen["mode"],
-        seen["capture_version"],
-    ) == (workers, arrays, mode, version)
+    assert (seen["workers"], seen["arrays"]) == (workers, arrays)
+    assert (seen["mode"], seen["capture_version"]) == (mode, version)
+    manifests = [json.loads(s3.objects[key]) for key in report.manifests]
     assert {line["mode"] for line in box.sent.values()} == {mode}
-    assert {
-        json.loads(s3.objects[key])["mode"] for key in report.manifests
-    } == {mode}
+    assert {manifest["mode"] for manifest in manifests} == {mode}
 
 
 def test_each_run_gets_its_own_instance_tag_and_state_file(
@@ -646,19 +621,12 @@ def test_each_run_gets_its_own_instance_tag_and_state_file(
     monkeypatch.setattr(ar, "STATE_DIR", tmp_path / "state")
     monkeypatch.delenv("EC2_EXPERIMENT_TAG", raising=False)
     write_results(tmp_path)
-    provisions = []
-    for kw in ({}, {"run_label": "s0-14"}):
+    tag = f"smolbench-rebuttal-attention-{GEMMA}"
+    for kw, own in (({}, tag), ({"run_label": "s0-14"}, tag + "-s0-14")):
         box = CaptureBox(FakeAws())
         replay(tmp_path, box, box.s3, **kw)
-        provisions += box.provisions
-    tags = [
-        f"smolbench-rebuttal-attention-{GEMMA}",
-        f"smolbench-rebuttal-attention-{GEMMA}-s0-14",
-    ]
-    assert provisions == [
-        (tag, str(tmp_path / "state" / f".ec2_state--{tag}.json"))
-        for tag in tags
-    ]
+        state_file = tmp_path / "state" / f".ec2_state--{own}.json"
+        assert box.provisions == [(own, str(state_file))]
     assert ar.run_tag("a b/c", "x:y") == f"{ar.EC2_TAG}-a-b-c-x-y"
     assert "EC2_EXPERIMENT_TAG" not in os.environ
 
@@ -676,38 +644,27 @@ def test_a_stored_job_missing_a_rank_is_reported_partial_and_not_sent(
 
     Ranks 0..tp-2 are stored.
     """
-    jobs, tp = (
-        _jobs(tmp_path),
-        ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA].tp_estimate,
-    )
+    jobs, s3 = _jobs(tmp_path), FakeAws()
+    tp = ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA].tp_estimate
     assert tp >= 2
-    s3 = FakeAws(
-        {
-            key: b"{}"
-            for job in jobs
-            for rank in range(tp)
-            for key in attention.rank_keys(job.key, rank)
-        }
-    )
+    for job in jobs:
+        for rank in range(tp):
+            s3.objects |= dict.fromkeys(
+                attention.rank_keys(job.key, rank), b"{}"
+            )
     gone = _drop_rank(s3, jobs[1], tp - 1)
     box = CaptureBox(s3)
     with caplog.at_level(logging.WARNING):
         report = replay(tmp_path, box, s3)
-    assert (
-        not box.calls
-        and report.partial == [jobs[1].job_id]
-        and len(report.skipped_existing) == 3
-    )
+    assert not box.calls and report.partial == [jobs[1].job_id]
+    assert len(report.skipped_existing) == 3
     assert all(key in caplog.text for key in gone)
     # Without a known tp only rank 0 can be judged.
     monkeypatch.setitem(ar.INSTANCE_TYPES, GEMMA, ())
     del s3.objects[attention.rank_keys(jobs[0].key, 0)[1]]
     report = replay(tmp_path, box, s3, instance_types=("p5.48xlarge",))
-    assert (
-        not box.calls
-        and report.partial == [jobs[0].job_id]
-        and "unknown" in caplog.text.lower()
-    )
+    assert not box.calls and report.partial == [jobs[0].job_id]
+    assert "unknown" in caplog.text.lower()
 
 
 def _two_seeds(root: Path) -> None:
