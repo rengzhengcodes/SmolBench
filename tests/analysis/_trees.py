@@ -3,11 +3,8 @@
 This is not a conftest, to not shadow.
 """
 
-import contextlib
 import hashlib
-import io
 import sys
-from collections.abc import Callable
 from itertools import product
 from pathlib import Path
 
@@ -47,19 +44,10 @@ __all__ = [
     "multiplicity_sim",
     "power_analysis",
     "run_all",
-    "run_captured",
     "study_design",
 ]
 
 FIRST_CELL: tuple[str, str] = (MODELS[0], INFOS[0])
-
-
-def run_captured(fn: Callable[[], object]) -> str:
-    """Everything `fn` writes to stdout and stderr."""
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        fn()
-    return buf.getvalue()
 
 
 def build_tree(

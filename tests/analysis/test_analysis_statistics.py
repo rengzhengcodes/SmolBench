@@ -30,7 +30,6 @@ from tests.analysis._trees import (
     build_tree,
     multiplicity_sim,
     power_analysis,
-    run_captured,
     study_design,
 )
 from tests.fakes import raiser
@@ -375,7 +374,7 @@ def test_equivalence_sizing_pools_successes_and_sizes_true_ties() -> None:
 
 
 def test_censored_contrasts_are_counted_and_rendered(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def fake_results(contrasts: list, *_args: object) -> list:
         """Size every contrast except the first, which stays censored."""
@@ -403,9 +402,8 @@ def test_censored_contrasts_are_counted_and_rendered(
             "r_star": 40,
             "n_censored": n_censored,
         }
-        return run_captured(
-            lambda: power_analysis.render_recommended_replicates(primary)
-        )
+        power_analysis.render_recommended_replicates(primary)
+        return capsys.readouterr().out
 
     out = render(3)
     assert (
