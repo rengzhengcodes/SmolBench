@@ -77,15 +77,9 @@ def recompute(models: tuple[tuple[str, str, str], ...] = MODELS) -> None:
         table = ar.read_entropy_table(key, RESULTS_DIR / ar.CAPTURE_FOLDER)
         out: dict[str, dict[str, object]] = {}
         for (study, arm), stats in table.items():
-            mean, lower, upper, n, n_seeds = ar.entropy_ci(
-                stats, layers=layers, n_boot=N_BOOT, seed=0
-            )
-            out[f"{study}/{arm}"] = {
-                "mean": mean,
-                "lower": lower,
-                "upper": upper,
-                "responses": n,
-                "seeds": n_seeds,
+            ci = ar.entropy_ci(stats, layers=layers, n_boot=N_BOOT, seed=0)
+            names = ("mean", "lower", "upper", "responses", "seeds")
+            out[f"{study}/{arm}"] = dict(zip(names, ci, strict=True)) | {
                 "layers": layers,
                 "n_boot": N_BOOT,
             }
