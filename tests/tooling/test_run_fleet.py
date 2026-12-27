@@ -832,44 +832,55 @@ def test_each_verdict_has_its_own_schedule_and_cap(
     }
 
 
-def test_a_reclaim_backs_off_and_is_bounded(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace
-) -> None:
-    launches = _fake_launches(
-        monkeypatch,
-        rc=1,
-        log_text=(
-            "botocore ... InsufficientInstanceCapacity for "
-            "p6-b200.48xlarge\n"
+@pytest.mark.parametrize(
+    "kind,log_text",
+    [
+        (
+            "lane",
+            "botocore ... InsufficientInstanceCapacity for p6-b200.48xlarge\n",
         ),
-    )
-    lanes = _lane_fleet(tmp_path, "glm-4.7")
-    run = lanes.runs["glm-4.7"]
-    lanes.seen = {"glm-4.7"}  # present: the verdict comes from the log tail
-    lanes.launch(["glm-4.7"])
+        (
+            "shard",
+            "ERROR:root:No spot capacity for any (instance type, region)\n",
+        ),
+    ],
+    ids=["lane", "shard"],
+)
+def test_a_reclaim_backs_off_and_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    clock: SimpleNamespace,
+    kind: str,
+    log_text: str,
+) -> None:
+    launches = _fake_launches(monkeypatch, rc=1, log_text=log_text)
+    if kind == "lane":
+        owner = _lane_fleet(tmp_path, "glm-4.7")
+        owner.seen = {"glm-4.7"}  # present: the verdict comes from the log tail
+    else:
+        _, owner = _shard_fleet(tmp_path)
+    (run,) = owner.runs.values()
+    owner.launch([run.key])
     delays = []
-    for expected in range(1, policy.MAX_RECLAIM_RELAUNCHES + 2):
-        lanes.step()
-        if run.halted:
-            break
+    for expected in range(1, 8):
+        owner.step()
         assert run.reclaim_relaunches == expected
         assert run.pending_relaunch_at is not None
         delays.append(run.pending_relaunch_at - clock.monotonic())
         before = len(launches)
         clock.jump(7200)  # a wall-clock step must not end the backoff
         clock.now += delays[-1] - 1
-        lanes.step()
+        owner.step()
         assert len(launches) == before, "relaunched before the backoff elapsed"
         clock.now += 1
-        lanes.step()
+        owner.step()
         assert len(launches) == before + 1 and run.pending_relaunch_at is None
-    assert run.halted and str(policy.MAX_RECLAIM_RELAUNCHES) in run.halt_reason
-    assert len(launches) == 1 + policy.MAX_RECLAIM_RELAUNCHES
-    assert delays[:2] == [
-        policy.RECLAIM_BACKOFF_BASE_SECONDS,
-        2 * policy.RECLAIM_BACKOFF_BASE_SECONDS,
-    ]
-    assert max(delays) == policy.RECLAIM_BACKOFF_CAP_SECONDS
+    assert delays == [60, 120, 240, 480, 960, 1800, 1800]
+    monkeypatch.setattr(owner, "observe", lambda: None)  # no instance sweep
+    assert "MAX_RECLAIM_RELAUNCHES=12" in owner.supervise()[run.key]
+    # One poll finds each exit, and five more backoffs elapse.
+    assert sum(clock.slept) == 5 * 1800 + 6 * owner.poll_seconds
+    assert run.halted and run.reclaim_relaunches == 13 == len(launches)
 
 
 def test_an_empty_first_sweep_is_unknown_and_a_later_one_means_gone(
@@ -1118,37 +1129,6 @@ def _shard_fleet(tmp_path: Path, **state: Any) -> tuple[Any, Any]:
     return shard, sup.Supervisor(
         "run_shards", {shard.key: shard}, poll_seconds=30, stagger_seconds=5
     )
-
-
-def test_a_shard_reclaim_is_capped_and_backed_off_like_a_fleet_lane(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace
-) -> None:
-    launched_at = []
-    launches = _fake_launches(
-        monkeypatch,
-        rc=1,
-        log_text=(
-            "ERROR:root:No spot capacity for any (instance type, region)\n"
-        ),
-    )
-    real_launch = shardruns.ShardRun.launch
-    monkeypatch.setattr(
-        shardruns.ShardRun,
-        "launch",
-        lambda self: (launched_at.append(clock.now), real_launch(self)),
-    )
-    shard, supervisor = _shard_fleet(tmp_path)
-    supervisor.launch([shard.key])
-    assert "MAX_RECLAIM_RELAUNCHES" in supervisor.supervise()[shard.key]
-    assert shard.halted
-    assert shard.reclaim_relaunches == policy.MAX_RECLAIM_RELAUNCHES + 1
-    assert len(launches) == 1 + policy.MAX_RECLAIM_RELAUNCHES
-    # One 30 s poll finds the exit, then the backoff elapses.
-    gaps = [
-        later - earlier - 30
-        for earlier, later in zip(launched_at, launched_at[1:])
-    ]
-    assert gaps == [60, 120, 240, 480, 960] + [1800] * 7
 
 
 @pytest.mark.parametrize(
