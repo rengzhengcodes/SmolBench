@@ -43,7 +43,8 @@ S3 layout, append-only rule, and approval gate:
 
     each with its meta ``.json`` beside it and a ``manifest--<utc>.json`` per
     folder. ``<arm>--<stamp>`` is the stem of the stored result file; ``rank``
-    runs over the tensor-parallel ranks.
+    runs over the tensor-parallel ranks. The listing prefix
+    ``s<seed>.rep<rep>.`` never collides with other cells or induction keys.
 
     The bucket is append-only: nothing here deletes or overwrites an object.
     ``replay_model`` states the rules for skipping stored jobs, completing
