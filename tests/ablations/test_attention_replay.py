@@ -1948,24 +1948,14 @@ def test_a_capture_error_stays_the_raised_error_when_the_shutdown_also_fails(
 def test_the_default_s3_client_signs_the_no_overwrite_condition(
     monkeypatch,
 ) -> None:
-    """SigV2, boto3's default for presigning S3, drops IfNoneMatch.
-
-    boto3 presigns S3 with SigV2 unless told otherwise.
-    """
+    """SigV2, boto3's default for presigning S3, drops IfNoneMatch."""
     set_fake_key(monkeypatch)
+    key = "bedrock-trio/attention/induction/m/seed=0/intens--t/q0.r0.npz"
     url = objects.presign_put(
-        ar._default_s3_factory(),
-        ar.BUCKET,
-        "bedrock-trio/attention/induction/m/seed=0/intens--t/q0.r0.npz",
-        "application/octet-stream",
-        60,
+        ar._default_s3_factory(), ar.BUCKET, key, "application/octet-stream", 60
     )
-    signed = (
-        parse_qs(urlsplit(url).query)
-        .get("X-Amz-SignedHeaders", [""])[0]
-        .split(";")
-    )
-    assert "if-none-match" in signed, url
+    (signed,) = parse_qs(urlsplit(url).query)["X-Amz-SignedHeaders"]
+    assert "if-none-match" in signed.split(";"), url
 
 
 # the intens rules; related_intens adds more before the question
