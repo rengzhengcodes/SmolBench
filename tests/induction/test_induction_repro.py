@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import defaultdict
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -188,8 +189,10 @@ def test_an_unknown_spread_or_a_missing_cell_is_refused(mod):
             mod.markdown_table(summary)
     del cells["glm-4.7", "noise_intens"]
     missing = re.escape("('glm-4.7', 'noise_intens')")
-    with pytest.raises(KeyError, match=missing):
-        mod.summarise(cells)
+    # A mapping that makes up an empty cell when asked for it is refused too.
+    for lacking in (cells, defaultdict(dict, cells)):
+        with pytest.raises(KeyError, match=missing):
+            mod.summarise(lacking)
 
 
 def test_results_script_checks_the_data_then_writes_the_tables(

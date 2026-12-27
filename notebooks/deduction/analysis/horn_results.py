@@ -374,10 +374,9 @@ def markdown_table(summary: dict[str, dict]) -> str:
     for family, model in ((f, m) for f, models in FAMILIES for m in models):
         row = [family, DISPLAY[model]]
         rows.append(row)
-        if model not in summary:
+        if (s := summary.get(model)) is None:
             row += ["", "0", *["—"] * (len(ARMS) + len(DELTAS))]
             continue
-        s = summary[model]
         row[1] += f" ^{flags(s)}" if flags(s) else ""
         row += [str(s["m"]), str(s["n"])]
         best, worst = tables.best_worst(s["arms"])

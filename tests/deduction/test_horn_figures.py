@@ -196,6 +196,9 @@ def test_the_markdown_table_does_not_depend_on_the_order_of_a_mapping(mf, data):
     del entry["arms"]["disc"]
     with pytest.raises(KeyError, match="disc"):
         results.markdown_table(summary)
+    # A null entry is a model that was not run.
+    not_run = results.markdown_table({})
+    assert results.markdown_table({MODEL: None}) == not_run
 
 
 def test_the_ratios_follow_the_ladder_and_leave_out_other_models(mf, data):
