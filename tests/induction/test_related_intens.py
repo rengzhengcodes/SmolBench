@@ -1,7 +1,4 @@
-"""The ``related_intens`` arm: rules, irrelevant rule lines and whitespace.
-
-The rules are the intensional ones; the whitespace goes up to ``extens``.
-"""
+"""The ``related_intens`` arm: ``intens``, irrelevant rules, then whitespace."""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -31,16 +28,13 @@ ALL_ARMS = {**POSITIVE_ARMS, **ABLATION_CONDITIONS}
 
 
 class WordyTokenizer(StubTokenizer):
-    """The stub with three characters per word token instead of four.
-
-    So other line counts fit.
-    """
+    """Three characters per word token, not four, so other line counts fit."""
 
     word_chars = 3
 
 
 class NewlineMergeTokenizer(StubTokenizer):
-    """Whitespace with a newline plus other characters costs one extra.
+    """A newline run with other whitespace costs one extra.
 
     So some remainders are unreachable.
     """
@@ -59,42 +53,34 @@ def render(cfg, tokenizer, conditions=ALL_ARMS):
     )
 
 
-def added_text(q) -> tuple[str, str]:
-    """The text that ``related_intens`` adds to ``intens``.
+def lengths_match(tok, q):
+    """Whether ``related_intens`` has the token count of ``extens``."""
+    return tok.count(q.prompts["related_intens"]) == tok.count(
+        q.prompts["extens"]
+    )
 
-    The rule lines come first, then the whitespace.
-    """
+
+def added_text(q):
+    """The rule lines, then the whitespace, that the arm adds to ``intens``."""
     intens, related = q.prompts["intens"], q.prompts["related_intens"]
     rules_end, question = intens.index("\nQ:"), related.rindex("\nQ:")
-    assert related.startswith(
-        intens[:rules_end]
-    ), "related must start with the intens rules"
-    assert (
-        related[question:] == intens[rules_end:]
-    ), "the question text must be identical"
+    assert related.startswith(intens[:rules_end])
+    assert related[question:] == intens[rules_end:]
     added = related[rules_end:question]
     pad = re.sub(rf"\A(?:{RULE})*", "", added)
-    assert not pad.strip(), (
-        "only rule lines and then whitespace may sit between the rules and "
-        "the question"
-    )
+    assert not pad.strip(), "only rule lines and whitespace may be added"
     return added.removesuffix(pad), pad
 
 
 def test_stream_is_seeded_and_exhausts_the_shortest_unrelated_labels_first():
-    period_to_label, _ = PeriodicConfig(
-        n=9, labels=9, seed=3
-    ).generate_sequence()
+    cfg = PeriodicConfig(n=9, labels=9, seed=3)
+    period_to_label, _ = cfg.generate_sequence()
     real = tuple(period_to_label.values())
     assert {len(label) for label in real} == {2}
     pool = (26**2 - 9) * 9  # every permitted two-letter label at every period
+    streams = (related_rule_lines(period_to_label, seed) for seed in (3, 3, 4))
     lines, again, other = (
-        list(
-            itertools.islice(
-                related_rule_lines(period_to_label, seed), pool + 500
-            )
-        )
-        for seed in (3, 3, 4)
+        list(itertools.islice(stream, pool + 500)) for stream in streams
     )
     assert lines == again != other
     assert len(set(lines)) == len(lines)
@@ -104,11 +90,8 @@ def test_stream_is_seeded_and_exhausts_the_shortest_unrelated_labels_first():
         periodic._render_intensional({k: label}) for k, label in pairs
     ]
     assert {k for k, _ in pairs} == set(period_to_label)
-    assert not [
-        label
-        for _, label in pairs
-        if any(r in label or label in r for r in real)
-    ]
+    drawn = {label for _, label in pairs}
+    assert not [(x, r) for x in drawn for r in real if r in x or x in r]
     assert [len(label) for _, label in pairs] == [2] * pool + [3] * 500
 
 
@@ -127,15 +110,10 @@ def test_a_filler_needs_a_token_target():
 
 
 def test_the_review_arm_is_opt_in():
-    assert tuple(CONDITIONS) == HEAD_ARMS and tuple(ABLATION_CONDITIONS) == (
-        "related_intens",
-    )
-    arm = ABLATION_CONDITIONS["related_intens"]
-    assert (arm.match_tokens_to, arm.filler, arm.omit_range) == (
-        "extens",
-        related_rule_lines,
-        False,
-    )
+    assert tuple(CONDITIONS) == HEAD_ARMS
+    [(name, arm)] = ABLATION_CONDITIONS.items()
+    assert (name, arm.match_tokens_to) == ("related_intens", "extens")
+    assert (arm.filler, arm.omit_range) == (related_rule_lines, False)
 
 
 @pytest.mark.parametrize("seed", (0, 5))
@@ -150,12 +128,9 @@ def test_every_tokenizer_takes_an_exact_prefix_of_one_stream(seed):
             answer for _, answer in numeric_count_query_gen(*sequence, seed)
         ]
         for q in queries:
-            assert (
-                tok.count(q.prompts["related_intens"])
-                == tok.count(q.prompts["extens"])
-                == q.token_counts["related_intens"]
-                == q.token_counts["extens"]
-            )
+            counted = {q.token_counts[a] for a in ("related_intens", "extens")}
+            assert lengths_match(tok, q)
+            assert counted == {tok.count(q.prompts["extens"])}
         added = [added_text(q)[0] for q in queries]
         line_counts.append([text.count("\n") for text in added])
         assert all(line_counts[-1]) and added == [
@@ -167,26 +142,19 @@ def test_every_tokenizer_takes_an_exact_prefix_of_one_stream(seed):
 def test_a_rendered_prompt_continues_with_longer_labels():
     # One-letter labels: 23 permitted labels x 3 periods = 69 lines, far short
     # of the 1001-line listing.
-    cfg = PeriodicConfig(
-        n=3, labels=("a", "b", "c"), periods=(7, 11, 13), seed=4
-    )
+    cfg = PeriodicConfig(n=3, labels=tuple("abc"), periods=(7, 11, 13), seed=4)
     tok = StubTokenizer()
     for q in render(cfg, tok):
-        assert tok.count(q.prompts["related_intens"]) == tok.count(
-            q.prompts["extens"]
-        )
+        assert lengths_match(tok, q)
         labels = [label for _, label in re.findall(RULE, added_text(q)[0])]
-        assert [len(label) for label in labels] == [1] * 69 + [2] * (
-            len(labels) - 69
-        ) and len(labels) > 69
+        longer = len(labels) - 69
+        assert longer > 0
+        assert [len(label) for label in labels] == [1] * 69 + [2] * longer
         assert not set("abc") & set("".join(labels))
 
 
 def test_the_filler_search_starts_from_the_previous_querys_line_count():
-    """The calls for one replicate of nine questions are pinned.
-
-    This is because each call tokenizes a whole prompt.
-    """
+    """Pinned for nine questions: each call tokenizes a whole prompt."""
     tok = StubTokenizer()
     render(PeriodicConfig(n=9, labels=9, seed=0), tok)
     assert tok.calls == 99
@@ -203,21 +171,15 @@ def test_the_filler_search_starts_from_the_previous_querys_line_count():
 def test_the_filler_search_finds_the_crossing_nearest_its_start(
     last_fit, fit, probes
 ):
-    """This count crosses the target of 100 at 100, at 160 and at 700.
-
-    It does so however many lines are cached.
-    """
+    """This count crosses the target of 100 at 100, at 160 and at 700."""
     state, asked = periodic._FillerState(iter(["line"] * 2000)), []
-    state.ensure(1024)
+    state.ensure(1024)  # the lines already cached must not matter
     state.last_fit = last_fit
 
     def count(n):
         asked.append(n)
-        return (
-            n
-            if n <= 130
-            else 90 if n <= 160 else 500 if n < 650 else 90 if n <= 700 else 600
-        )
+        steps = ((130, n), (160, 90), (649, 500), (700, 90), (math.inf, 600))
+        return next(tokens for last, tokens in steps if n <= last)
 
     assert periodic._largest_fitting_count("arm", count, 100, state) == fit
     assert asked == [*probes, fit, fit + 1]  # the last two check the bracket
@@ -228,50 +190,45 @@ def test_the_filler_search_finds_the_crossing_nearest_its_start(
 )
 def test_a_stream_that_ends_first_gives_all_its_lines(available, fit):
     state = periodic._FillerState(iter(["line"] * available))
-    assert (
-        periodic._largest_fitting_count("arm", lambda n: n, 100, state) == fit
-    )
+    found = periodic._largest_fitting_count("arm", lambda n: n, 100, state)
+    assert found == fit
 
 
 def test_filler_failures_name_the_condition():
     tok, state = NewlineMergeTokenizer(), periodic._FillerState(iter(()))
+    arm = ABLATION_CONDITIONS["related_intens"]
+    rule = "Every 2 positions write ab.\n"
 
     def fill(target):
         return periodic._render_with_filler(
-            "arm",
-            ABLATION_CONDITIONS["related_intens"],
-            lambda text: text + "\nQ:",
-            "Every 2 positions write ab.\n",
-            target,
-            tok,
-            " \t",
-            state,
+            "arm", arm, "{}\nQ:".format, rule, target, tok, " \t", state
         )
 
-    base = tok.count("Every 2 positions write ab.\n\nQ:")
-    assert fill(base) == "Every 2 positions write ab.\n\nQ:"
-    with pytest.raises(
-        ValueError,
-        match=rf"condition 'arm': the rules alone are {base} tokens, "
-        rf"over the 'extens' target of {base - 1}\.",
+    base = tok.count(rule + "\nQ:")
+    assert fill(base) == rule + "\nQ:"
+    for target, message in (
+        (
+            base - 1,
+            f"the rules alone are {base} tokens, over the 'extens' target of "
+            rf"{base - 1}\.",
+        ),
+        (
+            base + 1,
+            "no prompt of 0 filler lines or up to 3 fewer could be padded to "
+            f"the target of {base + 1} tokens",
+        ),
     ):
-        fill(base - 1)
-    with pytest.raises(
-        ValueError,
-        match=rf"condition 'arm': no prompt of 0 filler lines or up to 3 fewer "
-        rf"could be padded to the target of {base + 1} tokens",
-    ):
-        fill(base + 1)
+        with pytest.raises(ValueError, match=f"condition 'arm': {message}"):
+            fill(target)
     # A count that changes between calls is the only way to break the bracketed
     # search.
     drifting = itertools.chain((0, 200), itertools.repeat(0))
     state = periodic._FillerState(iter("abc"))
     state.last_fit = 1
-    with pytest.raises(
-        ValueError, match="condition 'arm': token count is not monotone"
-    ):
+    message = "condition 'arm': token count is not monotone"
+    with pytest.raises(ValueError, match=message):
         periodic._largest_fitting_count(
-            "arm", lambda n: next(drifting), 100, state
+            "arm", lambda _: next(drifting), 100, state
         )
 
 
@@ -294,22 +251,16 @@ def test_drop_back_reaches_exact_count_when_one_token_remainder_is_unreachable(
     # count leaves exactly one.
     cfg = PeriodicConfig(n=3, labels=3, seed=0, periods=(4, 5, 7))
     for q in render(cfg, tok):
-        related, extens = q.prompts["related_intens"], q.prompts["extens"]
-        assert tok.count(related) == tok.count(extens)
+        assert lengths_match(tok, q)
         added, pad = added_text(q)
         assert pad, "after the drop-back the remainder is whitespace"
         # One more stream line would have fitted under the target: the arm
         # dropped back.
-        next_line = next(
-            itertools.islice(
-                related_rule_lines(cfg.generate_sequence()[0], 0),
-                added.count("\n"),
-                None,
-            )
-        )
-        assert tok.count(
-            related.replace(added + pad, added + next_line, 1)
-        ) <= tok.count(extens)
+        stream = related_rule_lines(cfg.generate_sequence()[0], 0)
+        next_line = next(itertools.islice(stream, added.count("\n"), None))
+        related = q.prompts["related_intens"]
+        longer = related.replace(added + pad, added + next_line, 1)
+        assert tok.count(longer) <= tok.count(q.prompts["extens"])
     assert unreachable, "the case must exercise an unreachable remainder"
 
 
@@ -340,7 +291,7 @@ HEAD_PINS = {
 HEAD_ARMS = ("intens", "extens", "noise_intens", "zero")
 
 
-def _arm_hash(quiz) -> str:
+def _arm_hash(quiz):
     joined = b"".join(
         q.prompt.encode() + b"\0" + repr(q.answer).encode() + b"\0"
         for q in quiz
@@ -365,11 +316,8 @@ def test_existing_arms_are_byte_identical_to_head(run_study, seed):
     )
     assert tuple(merged) == (*HEAD_ARMS, "related_intens")
     for arm in HEAD_ARMS:  # opting into the ablation arm leaves these untouched
-        assert (
-            _arm_hash(default[arm])
-            == _arm_hash(merged[arm])
-            == HEAD_PINS[(seed, arm)]
-        ), arm
+        hashes = {_arm_hash(default[arm]), _arm_hash(merged[arm])}
+        assert hashes == {HEAD_PINS[seed, arm]}, arm
     assert [q.answer for q in merged["related_intens"]] == [
         q.answer for q in merged["intens"]
     ]
@@ -378,6 +326,5 @@ def test_existing_arms_are_byte_identical_to_head(run_study, seed):
 def test_driver_defaults_and_budget_are_unchanged(run_study):
     assert run_study.INFO_TYPES == HEAD_ARMS
     assert tuple(run_study.EXPERIMENT.info_types) == run_study.INFO_TYPES
-    assert (
-        run_study.completion_budget("deepseek-v3.1", range(0, 30)) == 99741
-    )  # HEAD's value
+    # HEAD's value.
+    assert run_study.completion_budget("deepseek-v3.1", range(0, 30)) == 99741
