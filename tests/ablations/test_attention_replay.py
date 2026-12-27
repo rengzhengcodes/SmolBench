@@ -192,20 +192,20 @@ def test_real_tokenizer_delimiters_and_class_boundaries(
         assert {c for end, c in zip(ends, r.classes) if end <= start} == {2}
 
 
+def _write_config(folder: Path, **config) -> None:
+    (folder / "tokenizer_config.json").write_text(json.dumps(config))
+
+
 def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(
     tmp_path, monkeypatch
 ) -> None:
     revision = "0123456789abcdef0123456789abcdef01234567"
-    snapshot = tmp_path / "models--org--tpl" / "snapshots" / revision
+    repo = tmp_path / "models--org--tpl"
+    snapshot = repo / "snapshots" / revision
     snapshot.mkdir(parents=True)
-    (snapshot / "tokenizer_config.json").write_text(
-        json.dumps(
-            {
-                "chat_template": "CONFIG {{ messages[0]['content'] }}",
-                "bos_token": "<s>",
-                "eos_token": "</s>",
-            }
-        )
+    entry = "CONFIG {{ messages[0]['content'] }}"
+    _write_config(
+        snapshot, chat_template=entry, bos_token="<s>", eos_token="</s>"
     )
     monkeypatch.setattr(hub_constants, "HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr(
@@ -215,13 +215,7 @@ def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(
         ar.load_chat_template("any", local_files_only=True)
     # The hub's cached "not in the repo" marker is a real answer, so the
     # config entry decides.
-    marker = (
-        tmp_path
-        / "models--org--tpl"
-        / ".no_exist"
-        / revision
-        / "chat_template.jinja"
-    )
+    marker = repo / ".no_exist" / revision / "chat_template.jinja"
     marker.parent.mkdir(parents=True)
     marker.touch()
     template = ar.load_chat_template("any", local_files_only=True)
@@ -250,17 +244,13 @@ def test_a_tokenizer_config_without_a_special_token_is_refused(
         "hf_hub_download",
         lambda _repo, filename, **_kw: str(tmp_path / filename),
     )
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config))
+    _write_config(tmp_path, **config)
     template = ar.load_chat_template(GEMMA)
     assert (template.bos_token, template.eos_token) == ("<s>", "</s>")
     del config[name]
-    (tmp_path / "tokenizer_config.json").write_text(
-        json.dumps(config | ({name: entry} if entry else {}))
-    )
-    with pytest.raises(
-        ar.TemplateUnavailable,
-        match=f"{GEMMA}: tokenizer_config.json has no text for {name}",
-    ):
+    _write_config(tmp_path, **config, **({name: entry} if entry else {}))
+    reason = f"{GEMMA}: tokenizer_config.json has no text for {name}"
+    with pytest.raises(ar.TemplateUnavailable, match=reason):
         ar.load_chat_template(GEMMA)
 
 
