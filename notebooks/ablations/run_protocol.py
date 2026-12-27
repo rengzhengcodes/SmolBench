@@ -152,7 +152,10 @@ class HornRun(_Run):
 
     @model_validator(mode="after")
     def _check_against_each_other(self) -> HornRun:
-        """Repeat two checks ``bt.run_horn`` makes after the billed probe."""
+        """Check two limits that depend on another key.
+
+        ``bt.run_horn`` does not check them.
+        """
         if self.rep_indices is not None and max(self.rep_indices) >= self.reps:
             raise ValueError(
                 f"rep_indices: {self.rep_indices} must lie in range(reps), "

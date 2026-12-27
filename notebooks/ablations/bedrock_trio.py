@@ -1312,6 +1312,9 @@ def run_horn(
     ``rep_indices`` and a distinct ``out`` (``horn_rows_path(key, label=...)``)
     allow parallel processes for one model on disjoint cells.
 
+    The limits stated below are not checked here: ``run_protocol.HornRun``
+    checks those of a run file, before anything is billed.
+
     Args:
         rung: Rung folder from ``render_horn_rung``; needs a prompt for every
             arm and seed.
@@ -1335,39 +1338,11 @@ def run_horn(
         The rows written by this call.
 
     Raises:
-        ValueError: If an option does not meet the limit its entry above states.
         RuntimeError: If another sweep holds the rows lock.
         HornRunStopped: If ``max_consecutive_failures`` stopped the run.
         FileNotFoundError: If a requested arm of a seed has no rendered prompt.
         OSError: If ``out`` is gone when its rows are pushed.
     """
-    if push_every < 1:
-        raise ValueError(f"push_every must be >= 1, got {push_every}")
-    if max_consecutive_failures < 0:
-        raise ValueError(
-            "max_consecutive_failures must be >= 0, "
-            f"got {max_consecutive_failures}"
-        )
-    if deadline is not None and deadline.utcoffset() is None:
-        # A naive deadline would raise a TypeError in a worker thread at the
-        # first compare.
-        raise ValueError(f"deadline must be timezone-aware, got {deadline!r}")
-    wanted = None if rep_indices is None else set(rep_indices)
-    if wanted is not None and not wanted <= set(range(reps)):
-        outside = sorted(wanted - set(range(reps)))
-        raise ValueError(
-            f"rep_indices must lie in range({reps}), got {outside} outside it"
-        )
-    if ramp_start is not None:
-        if not 1 <= ramp_start <= concurrency:
-            raise ValueError(
-                "ramp_start must be between 1 and concurrency "
-                f"({concurrency}), got {ramp_start}"
-            )
-        if not 0 < ramp_minutes < float("inf"):
-            raise ValueError(
-                f"ramp_minutes must be positive and finite, got {ramp_minutes}"
-            )
     push_errors = objects.aws_errors()
     out = out or horn_rows_path(model.key)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1408,7 +1383,8 @@ def run_horn(
         cells = sweep.cells_in(
             rung, list(dict.fromkeys(arms)), list(seeds), reps
         )
-        if wanted is not None:
+        if rep_indices is not None:
+            wanted = set(rep_indices)
             cells = [c for c in cells if c.rep in wanted]
         todo = [c for c in cells if (st.model,) + c.key not in done]
         # The overlap guard, first half: a process that was given cells that the

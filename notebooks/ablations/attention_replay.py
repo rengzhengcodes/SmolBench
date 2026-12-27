@@ -82,11 +82,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, Optional, Union
+from typing import Any, Optional, Union
 
 import joblib
 import numpy as np
-import pydantic
 
 from smolbench.deduction.horn import render as horn_render
 from smolbench.deduction.horn.theory import Theory
@@ -1201,27 +1200,6 @@ def find_runs(results_root: Path, model: str) -> list[Run]:
     ]
 
 
-def _int_set(
-    values: Optional[Sequence[int]], name: str
-) -> Optional[frozenset[int]]:
-    """Return `values` as a frozen set; ``None`` (select all) stays ``None``.
-
-    An empty sequence gives an empty set, which selects nothing. Refuses strings
-    and bools so ``seeds="01"`` or ``reps=[True]`` cannot silently mis-filter.
-
-    Raises:
-        ValueError: When an entry is not an integer; names the filter `name`.
-    """
-    if values is None:
-        return None
-    chosen = set()
-    for value in values:
-        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-            raise ValueError(f"{name} must be integers, got {value!r}")
-        chosen.add(int(value))
-    return frozenset(chosen)
-
-
 def run_prefix(s3_prefix: str, run: Run) -> str:
     """Return the key prefix (with trailing ``/``) holding one run's captures.
 
@@ -1576,15 +1554,6 @@ def _horn_select(model: str, sel: "ReplaySelection") -> _Built:
     return built
 
 
-#: Checks the ``job_ids`` allow-list. An empty one is refused instead of meaning
-#: "nothing", so fill mode can never take it for "no filter" and re-send
-#: everything. A string or bytes object is refused too.
-_JOB_IDS = pydantic.TypeAdapter(
-    Annotated[list[pydantic.InstanceOf[str]], pydantic.Field(min_length=1)],
-    config=pydantic.ConfigDict(title="job_ids"),
-)
-
-
 @dataclass(frozen=True)
 class ReplaySelection:
     """Which stored transcripts one call replays, and how their jobs are built.
@@ -1592,14 +1561,12 @@ class ReplaySelection:
     ``plan_replay``, ``replay_model``, and ``audit_existing`` accept these
     fields as keywords and construct one selection. After initialization,
     filters are frozen sets, `mode` is resolved, and paths are ``Path`` objects.
+    The types of the values are not checked here: ``run_attention.AttentionRun``
+    checks those of a run file.
 
     Raises:
-        ValueError: When `study` or `mode` is unknown; `label_added_lines` or
-            `label_answer_tokens` is not a ``bool``; a deduction-only field
-            (`horn_rows`, `rungs_dir`, `arms`, `reps`) is set for induction;
-            `arms` is a string or holds a non-string; `seeds` or `reps` holds a
-            non-integer; or `job_ids` is empty, a string/bytes, or not a
-            sequence/set of strings.
+        ValueError: When `study` or `mode` is unknown, or a deduction-only field
+            (`horn_rows`, `rungs_dir`, `arms`, `reps`) is set for induction.
     """
 
     #: ``"induction"`` (default) or ``"horn"``.
@@ -1661,11 +1628,6 @@ class ReplaySelection:
             "results_root": Path(self.results_root),
             "mode": _resolve_mode(self.mode, self.study),
         }
-        for name in ("label_added_lines", "label_answer_tokens"):
-            if not isinstance(getattr(self, name), bool):
-                raise ValueError(
-                    f"{name} must be a bool, got {getattr(self, name)!r}"
-                )
         if self.study == "induction":
             extras = [
                 n
@@ -1681,28 +1643,12 @@ class ReplaySelection:
                 bt.RUNGS_DIR if self.rungs_dir is None else self.rungs_dir
             )
         if self.arms is not None:
-            if isinstance(self.arms, str) or not all(
-                isinstance(arm, str) for arm in self.arms
-            ):
-                raise ValueError(
-                    f"arms must be a sequence of arm names, got {self.arms!r}"
-                )
             # Duplicates drop; the order given stays.
             clean["arms"] = tuple(dict.fromkeys(self.arms))
-        clean["reps"] = _int_set(self.reps, "reps")
-        clean["seeds"] = _int_set(self.seeds, "seeds")
-        if self.job_ids is not None:
-            # A generator or a dict view is refused; the adapter would take it.
-            if not isinstance(self.job_ids, (Sequence, set, frozenset)):
-                raise ValueError(
-                    f"job_ids must be a sequence or a set, got {self.job_ids!r}"
-                )
-            # list() and frozenset() run outside pydantic, which would turn an
-            # error raised by the sequence or by an id's hash into a ValueError.
-            ids: Any = self.job_ids
-            if not isinstance(ids, (str, bytes)):
-                ids = list(ids)
-            clean["job_ids"] = frozenset(_JOB_IDS.validate_python(ids))
+        # An empty filter selects nothing; only ``None`` is no filter.
+        for name in ("reps", "seeds", "job_ids"):
+            if getattr(self, name) is not None:
+                clean[name] = frozenset(getattr(self, name))
         for name, value in clean.items():
             object.__setattr__(self, name, value)
 
@@ -3955,13 +3901,13 @@ def replay_model(
             an ``Exception``.
         ApprovalRequired: When ``approved is not True`` (before any AWS client
             or factory).
-        ValueError: Before planning: `fill` without `job_ids`, invalid
-            `job_ids`, non-bool `fill`, or invalid serve settings. At planning:
-            unknown `job_ids` or a malformed line in the rows file. Right after
-            approval: deduction mass mode without ``allow_horn_mass=True``
-            (names the byte/GB estimate). Before provisioning: no instance
-            types, invalid batch args, `audit_workers` < 1, unknown
-            ``tp_estimate`` in fill mode, or fill refusals.
+        ValueError: Before planning: `fill` without `job_ids`, non-bool `fill`,
+            or invalid serve settings. At planning: unknown `job_ids` or a
+            malformed line in the rows file. Right after approval: deduction
+            mass mode without ``allow_horn_mass=True`` (names the byte/GB
+            estimate). Before provisioning: no instance types, invalid batch
+            args, `audit_workers` < 1, unknown ``tp_estimate`` in fill mode, or
+            fill refusals.
         KeyError: When the model has no deploy spec, or a selected deduction
             row has no ``content`` or ``reasoning`` (both before the gate).
         RuntimeError: When planning fails, ``config.json`` lacks an attention

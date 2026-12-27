@@ -537,8 +537,7 @@ def test_unknown_job_ids_are_an_error_naming_them(horn) -> None:
     assert A not in str(caught.value)
     with pytest.raises(ValueError, match=re.escape(A)):
         horn_plan(horn, job_ids=[A], seeds=[101])
-    with pytest.raises(ValueError, match="job_ids"):
-        horn_plan(horn, job_ids=[])
+    assert horn_plan(horn, job_ids=[]).jobs == 0  # not "no filter"
     with pytest.raises(ValueError, match="nope"):
         audit_existing(UNUSED, FakeAws(), **horn, job_ids=["nope"])
 
@@ -1165,7 +1164,7 @@ def test_cells_whose_added_lines_cannot_be_located_are_refused(
         locate(query)
 
 
-def test_the_labels_are_accepted_for_the_induction_study_and_must_be_bools(
+def test_the_labels_are_accepted_for_the_induction_study(
     tmp_path: Path,
 ) -> None:
     plan = ar.plan_replay(
@@ -1175,18 +1174,6 @@ def test_the_labels_are_accepted_for_the_induction_study_and_must_be_bools(
         plan.label_added_lines is True and plan.jobs == 0 and plan.errors == []
     )
     assert build_jobs(tmp_path, "p", label_added_lines=True) == ([], [])
-    for name in ("label_added_lines", "label_answer_tokens"):
-        with pytest.raises(ValueError, match="must be a bool"):
-            ar.plan_replay(
-                tmp_path,
-                [GEMMA],
-                s3_uri=S3_URI,
-                study="horn",
-                horn_rows=tmp_path / "x.jsonl",
-                **{name: "yes"},
-            )
-        with pytest.raises(ValueError, match="must be a bool"):
-            ar.plan_replay(tmp_path, [GEMMA], s3_uri=S3_URI, **{name: 1})
 
 
 def test_every_manifest_of_a_labelled_run_records_the_flag(

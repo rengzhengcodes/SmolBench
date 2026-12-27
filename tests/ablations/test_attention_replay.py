@@ -369,12 +369,8 @@ def test_plan_replay_records_a_missing_template_instead_of_raising(
     plans = ar.plan_replay(tmp_path, [GEMMA, NEMO], **kw)
     assert plans[GEMMA].jobs == 0 and plans[GEMMA].errors
     assert plans[NEMO].marks == 0  # no results at all for this model
-    for models, bad, word in (
-        ([GEMMA], {"seeds": ["1"]}, "seeds must be integers"),
-        ([GEMMA, NEMO], {"job_ids": ["q"]}, "job_ids selects"),
-    ):
-        with pytest.raises(ValueError, match=word):
-            ar.plan_replay(tmp_path, models, **bad, **kw)
+    with pytest.raises(ValueError, match="job_ids selects"):
+        ar.plan_replay(tmp_path, [GEMMA, NEMO], job_ids=["q"], **kw)
     monkeypatch.setitem(ar.INSTANCE_TYPES, GEMMA, ())  # no tp can be derived
     plan = ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA]
     assert "no instance type" in plan.est_basis
@@ -757,13 +753,8 @@ def test_seeds_and_job_ids_select_exactly_those_jobs_everywhere(
     assert chosen.jobs == 2
     assert [item["job_id"] for item in chosen.selected] == ends
     assert [i for i in ids if i in chosen.summary()] == ends
-    for kw, word in (
-        ({"job_ids": ["s9.intens.nope.q0"]}, "s9.intens.nope.q0"),
-        ({"seeds": [True]}, "integers"),
-        ({"seeds": [1.5]}, "integers"),
-    ):
-        with pytest.raises(ValueError, match=word):
-            plan(both, **kw)
+    with pytest.raises(ValueError, match="s9.intens.nope.q0"):
+        plan(both, job_ids=["s9.intens.nope.q0"])
 
     s3 = FakeAws()
     for seed in (1, 0):  # after seed 1's run, seed 0 is still unsent

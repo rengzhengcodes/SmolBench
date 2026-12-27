@@ -209,6 +209,13 @@ AUDIT = {"audit_only": True}
         ("reps", "a", {"study": "horn"}),
         ("arms", [], {"study": "horn"}),
         ("job_ids", [], {}),
+        # The driver does not check the types again.
+        ("job_ids", "abc", {}),
+        ("seeds", [True], {}),
+        ("reps", [1.5], {"study": "horn"}),
+        ("arms", "lem", {"study": "horn"}),
+        ("label_added_lines", "yes", {}),
+        ("label_answer_tokens", 1, {}),
         ("job_ids", ["@empty.txt"], {}),
         ("job_ids", ["@missing.txt"], {}),
         ("instance_types", [], {}),
