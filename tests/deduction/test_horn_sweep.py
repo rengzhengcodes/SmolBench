@@ -9,8 +9,7 @@ from unittest.mock import ANY, Mock
 import pytest
 from conftest import chat_completion
 
-from smolbench.deduction.horn import bedrock_sweep
-from smolbench.deduction.horn import sweep as horn_sweep
+from smolbench.deduction.horn import bedrock_sweep, sweep
 from smolbench.deduction.horn.checker import designed_proof
 from smolbench.experiments.run_config import load_run
 from smolbench.deduction.horn.cli import RenderRun, cmd_render
@@ -26,11 +25,6 @@ def _load(name: str):
 
 def _render(out, **keys):
     cmd_render(RenderRun(command="render", m=3, out=str(out), **keys))
-
-
-@pytest.fixture(name="sweep", scope="module")
-def fixture_sweep():
-    return horn_sweep
 
 
 @pytest.fixture(name="rung", scope="module")
@@ -62,12 +56,7 @@ def _proof(cell_dir):
     return "\n".join(designed_proof(load_arm(cell_dir)[0]))
 
 
-def test_sweep_request_reasoning_split_and_cap_hit(
-    sweep, rung, stub_server, tmp_path
-):
-    # Unused: requested like in the other sweep tests; the script is loaded by
-    # path.
-    del sweep
+def test_sweep_request_reasoning_split_and_cap_hit(rung, stub_server, tmp_path):
     out, proof = tmp_path / "rows.jsonl", _proof(rung / "s0000" / "lem")
     first = proof.splitlines()[0]
     usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
@@ -123,7 +112,7 @@ def test_sweep_request_reasoning_split_and_cap_hit(
 
 
 def test_concurrent_cells_second_rung_and_torn_tail(
-    sweep, rung, monkeypatch, tmp_path
+    rung, monkeypatch, tmp_path
 ):
     """Each response is scored against its own theory.
 
@@ -168,9 +157,7 @@ def test_concurrent_cells_second_rung_and_torn_tail(
 
 
 @pytest.mark.parametrize("finish_reason", ["abort", "", None])
-def test_a_response_that_did_not_finish_is_an_exception_row(
-    sweep, finish_reason
-):
+def test_a_response_that_did_not_finish_is_an_exception_row(finish_reason):
     """The sweep retries a response that did not finish.
 
     It does so although ``verdict_fields`` scores a stored row without a reason.
@@ -199,7 +186,7 @@ def test_a_response_that_did_not_finish_is_an_exception_row(
         (32768, 86016, 1024),
     ],
 )
-def test_output_cap_fits_the_context(sweep, max_tokens, prompt_tokens, cap):
+def test_output_cap_fits_the_context(max_tokens, prompt_tokens, cap):
     st = sweep.Settings(
         "m",
         "k",
@@ -215,9 +202,7 @@ def test_output_cap_fits_the_context(sweep, max_tokens, prompt_tokens, cap):
 @pytest.mark.parametrize(
     "prompt_tokens,room", [(86017, 1023), (130000, -64952)]
 )
-def test_output_cap_refuses_a_prompt_that_leaves_no_room(
-    sweep, prompt_tokens, room
-):
+def test_output_cap_refuses_a_prompt_that_leaves_no_room(prompt_tokens, room):
     st = sweep.Settings("m", "k", {"max_tokens": 32768}, 131072, 1, 1, None)
     with pytest.raises(
         ValueError,
@@ -226,7 +211,7 @@ def test_output_cap_refuses_a_prompt_that_leaves_no_room(
         sweep.output_cap(st, prompt_tokens)
 
 
-def test_cells_are_replicate_major(sweep, tmp_path):
+def test_cells_are_replicate_major(tmp_path):
     """A run cut short leaves paired observations.
 
     Every seed and arm at replicate 0 comes first.
@@ -242,7 +227,7 @@ def test_cells_are_replicate_major(sweep, tmp_path):
     ]
 
 
-def test_a_requested_arm_without_a_prompt_is_an_error(sweep, tmp_path):
+def test_a_requested_arm_without_a_prompt_is_an_error(tmp_path):
     rung = write_rung(tmp_path) / "m20"
     (rung / "s0101" / "pad" / "prompt.md").unlink()
     with pytest.raises(FileNotFoundError, match="m20/s0101/pad/prompt.md"):
@@ -255,26 +240,21 @@ def test_a_requested_arm_without_a_prompt_is_an_error(sweep, tmp_path):
     )
 
 
-def test_thinking_args(sweep):
-    assert sweep.thinking_args("deepseek-v4-flash", "auto") == {
-        "chat_template_kwargs": {"thinking": True}
-    }
-    assert sweep.thinking_args("gemma-4-e2b", "auto") == {
-        "chat_template_kwargs": {"enable_thinking": True}
-    }
-    assert sweep.thinking_args("ministral-3-8b", "auto") == {}
-    assert sweep.thinking_args("anything", "off") == {}
+def test_thinking_args():
+    for key, mode, toggle in (
+        ("deepseek-v4-flash", "auto", {"thinking": True}),
+        ("gemma-4-e2b", "auto", {"enable_thinking": True}),
+        ("ministral-3-8b", "auto", None),
+        ("anything", "off", None),
+    ):
+        wanted = {"chat_template_kwargs": toggle} if toggle else {}
+        assert sweep.thinking_args(key, mode) == wanted
     with pytest.raises(SystemExit):
         sweep.thinking_args("not-a-roster-model", "auto")  # fails closed
     assert sweep.provider_system_prompt("gemma-4-e2b") is None
 
 
-def test_abort_is_exception_retried_and_nonzero_exit(
-    sweep, stub_server, tmp_path
-):
-    # Unused: requested like in the other sweep tests; the script is loaded by
-    # path.
-    del sweep
+def test_abort_is_exception_retried_and_nonzero_exit(stub_server, tmp_path):
     rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
     _render(rung, seeds="0", arms=["lem", "both"])
     meta = json.loads((rung / "s0000" / "lem" / "meta.json").read_text())
@@ -575,7 +555,7 @@ def test_calibrate_does_not_judge_older_rows_when_the_sweep_lacks_a_file(
 
 
 @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
-def test_a_row_with_a_unicode_line_separator_is_done(sweep, tmp_path, sep):
+def test_a_row_with_a_unicode_line_separator_is_done(tmp_path, sep):
     """A row cut in two would never count, and every rerun would pay for it."""
     out, cell = tmp_path / "rows.jsonl", ("mm", "m20", "lem", 100, 0)
     row = json.dumps(
@@ -629,7 +609,7 @@ def test_calibrate_next_level_walk():
     )  # 24 is in the band
 
 
-def test_reverse_order_and_skip_from(sweep, tmp_path):
+def test_reverse_order_and_skip_from(tmp_path):
     cells = sweep.cells_in(
         write_rung(tmp_path) / "m20", ["lem", "pad"], None, 2
     )
@@ -656,7 +636,7 @@ def test_reverse_order_and_skip_from(sweep, tmp_path):
     assert len(skip) == 2
 
 
-def test_a_skip_file_must_exist_at_the_start_only(sweep, tmp_path):
+def test_a_skip_file_must_exist_at_the_start_only(tmp_path):
     other = write_rows(
         tmp_path / "other.jsonl", [horn_row(101, "pad", model="mm")]
     )
