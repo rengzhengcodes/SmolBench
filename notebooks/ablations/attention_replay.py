@@ -2446,10 +2446,11 @@ def serve_settings(
 
     # Phase 2: replace each unset setting with the value the serve would use.
     share = gpu_memory_utilization
-    args = list(spec.get("vllm_args") or ())
-    flag = "--gpu-memory-utilization"
-    if share is None and flag in args:
-        share = float(args[args.index(flag) + 1])
+    if share is None:
+        args = list(spec.get("vllm_args") or ())
+        flag = "--gpu-memory-utilization"
+        if flag in args:
+            share = float(args[args.index(flag) + 1])
     return {
         "execute_model_timeout_s": (
             provider.default_capture_execute_timeout_s()
