@@ -83,124 +83,77 @@ def _prompt_pad(tok, rebuilt) -> str:
     )
 
 
+def _rebuild(query, model=GEMMA, reasoning="r", answer="1", **kw):
+    """``rebuild_sequence`` with the stubs of ``model`` that ``kw`` lacks."""
+    kw.setdefault("tokenizer", stubs()["tokenizer_for"](model))
+    kw.setdefault("template", chat_template(model))
+    fmt = ar.REASONING_FORMATS[model]
+    return ar.rebuild_sequence(query, reasoning, answer, fmt=fmt, **kw)
+
+
 def test_rebuild_labels_template_query_pad_and_completion_tokens() -> None:
     query = "Rule: x" + PAD + "Q?"
-    r = ar.rebuild_sequence(
-        query,
-        "think",
-        "42",
-        tokenizer=CharTokenizer(DS_SPECIALS),
-        template=chat_template(DSV31),
-        fmt=ar.REASONING_FORMATS[DSV31],
-    )
-    assert (
-        r.prompt_text
-        == "<｜begin▁of▁sentence｜><｜User｜>"
-        + query
-        + "<｜Assistant｜><think>"
-    )
+    r = _rebuild(query, DSV31, "think", "42")
+    head, tail = "<｜begin▁of▁sentence｜><｜User｜>", "<｜Assistant｜><think>"
+    assert r.prompt_text == head + query + tail
     # The template opened the thinking block, so the completion does not
     # repeat it.
     assert r.completion_text == "think</think>42<｜end▁of▁sentence｜>"
-    assert len(r.completion_ids) == 5 + 1 + 2 + 1 and len(r.classes) == len(
-        r.prompt_ids
-    ) + len(r.completion_ids)
+    assert len(r.completion_ids) == 5 + 1 + 2 + 1
+    assert len(r.classes) == len(r.prompt_ids) + len(r.completion_ids)
     # Template tokens and the space in "Rule: x" are 2, visible query
     # characters 0, the run 1.
     runs = [(c, len(list(group))) for c, group in groupby(r.classes)]
-    assert runs == [
-        (2, 2),
-        (0, 5),
-        (2, 1),
-        (0, 1),
-        (1, 80),
-        (0, 2),
-        (2, 2),
-        (3, 9),
-    ]
+    labels, lengths = zip(*runs)
+    assert labels == (2, 0, 2, 0, 1, 0, 2, 3)
+    assert lengths == (2, 5, 1, 1, 80, 2, 2, 9)
+
+
+SPACED = "  headXYZtail  "
+STRIPPED = "pad range {} reaches into whitespace"
+TWICE = "{{ messages[0]['content'] }}|{{ messages[0]['content'] }}"
 
 
 def test_rebuild_opens_thinking_block_shifts_pad_when_template_strips_query():
-    tok = CharTokenizer()
-    r = ar.rebuild_sequence(
-        "  headXYZtail  ",
-        "plan",
-        "7",
-        tokenizer=tok,
-        template=chat_template(),
-        fmt=ar.REASONING_FORMATS[GEMMA],
-        pad_query_span=(6, 9),
-    )
+    kw = {"tokenizer": CharTokenizer(), "pad_query_span": (6, 9)}
+    r = _rebuild(SPACED, GEMMA, "plan", "7", **kw)
     assert r.completion_text == "<|channel>thought\nplan<channel|>7<turn|>"
-    assert r.prompt_text.endswith("<|turn>model\n") and any(
-        "strip" in n for n in r.notes
-    ), r.notes
-    assert _prompt_pad(tok, r) == "XYZ" and r.classes.index(3) == len(
-        r.prompt_ids
-    )
+    assert r.prompt_text.endswith("<|turn>model\n")
+    assert any("strip" in n for n in r.notes), r.notes
+    assert _prompt_pad(kw["tokenizer"], r) == "XYZ"
+    assert r.classes.index(3) == len(r.prompt_ids)
 
 
 @pytest.mark.parametrize(
-    "pad, bad",
+    "query, template, pad, reason",
     [
-        ({"pad_query_span": (0, 9)}, "(0, 9)"),
-        ({"pad_query_span": (6, 15)}, "(6, 15)"),
-        ({"pad_query_spans": [(6, 9), (13, 15)]}, "(13, 15)"),
+        # Gemma's template strips the query.
+        (SPACED, None, (0, 9), STRIPPED.format((0, 9))),
+        (SPACED, None, (6, 15), STRIPPED.format((6, 15))),
+        (SPACED, None, [(6, 9), (13, 15)], STRIPPED.format((13, 15))),
+        ("abcdef", None, (-1, 2), "pad_query_span"),
+        ("abcdef", None, (3, 2), "pad_query_span"),
+        ("abcdef", None, (0, 99), "pad_query_span"),
+        ("abcdef", TWICE, (1, 3), "2 times"),
+        ("abcdef", TWICE, None, "2 times"),  # without a span too
+        ("abcdef", "nothing", None, "stored query"),
     ],
 )
-def test_a_pad_range_in_whitespace_the_template_stripped_is_refused(
-    pad, bad
+def test_rebuild_refuses_a_query_or_pad_it_cannot_place(
+    query, template, pad, reason
 ) -> None:
-    with pytest.raises(
-        ValueError, match=re.escape(f"pad range {bad} reaches into whitespace")
-    ):
-        ar.rebuild_sequence(
-            "  headXYZtail  ",
-            "plan",
-            "7",
-            tokenizer=CharTokenizer(),
-            template=chat_template(),
-            fmt=ar.REASONING_FORMATS[GEMMA],
-            **pad,
-        )
+    kw = {"pad_query_spans" if isinstance(pad, list) else "pad_query_span": pad}
+    if template:
+        kw["template"] = ar.ChatTemplate(template)
+    error = ar.TemplateMismatch if pad is None else ValueError
+    with pytest.raises(error, match=re.escape(reason)):
+        _rebuild(query, GEMMA if query == SPACED else DSV31, **kw)
 
 
-def test_rebuild_rejects_wrong_format_guess_bad_pad_span_and_repeated_query():
-    with pytest.raises(
-        ar.ReasoningFormatError
-    ):  # no <|channel> / <channel|> / <turn|> specials
-        ar.check_reasoning_format(
-            GEMMA, CharTokenizer(("<|turn>",)), "<|turn>model\n"
-        )
-    kw = {
-        "tokenizer": CharTokenizer(DS_SPECIALS),
-        "fmt": ar.REASONING_FORMATS[DSV31],
-    }
-    for span in ((-1, 2), (3, 2), (0, 99)):
-        with pytest.raises(ValueError, match="pad_query_span"):
-            ar.rebuild_sequence(
-                "abcdef",
-                "r",
-                "1",
-                template=chat_template(DSV31),
-                pad_query_span=span,
-                **kw,
-            )
-    twice = ar.ChatTemplate(
-        "{{ messages[0]['content'] }}|{{ messages[0]['content'] }}"
-    )
-    with pytest.raises(ValueError, match="2 times"):
-        ar.rebuild_sequence(
-            "abcdef", "r", "1", template=twice, pad_query_span=(1, 3), **kw
-        )
-    with pytest.raises(
-        ar.TemplateMismatch, match="2 times"
-    ):  # without a span too
-        ar.rebuild_sequence("abcdef", "r", "1", template=twice, **kw)
-    with pytest.raises(ar.TemplateMismatch, match="stored query"):
-        ar.rebuild_sequence(
-            "abcdef", "r", "1", template=ar.ChatTemplate("nothing"), **kw
-        )
+def test_a_tokenizer_without_the_formats_delimiters_is_refused() -> None:
+    tok = CharTokenizer(("<|turn>",))  # no <|channel>, <channel|> or <turn|>
+    with pytest.raises(ar.ReasoningFormatError):
+        ar.check_reasoning_format(GEMMA, tok, "<|turn>model\n")
 
 
 @pytest.mark.parametrize("model", [DSV31, NEMO, GEMMA])
@@ -212,29 +165,19 @@ def test_real_tokenizer_delimiters_and_class_boundaries(
     The stand-in template uses the real special tokens.
     """
     tok, cached = cached_checkpoint(model, monkeypatch)
-    stand_in = (
-        chat_template(model)
-        if model != NEMO
-        else ar.ChatTemplate(
+    stand_in = chat_template(model)
+    if model == NEMO:
+        stand_in = ar.ChatTemplate(
             "{% for m in messages %}<|im_start|>user\n"
             "{{ m['content'] }}<|im_end|>\n{% endfor %}"
             "{% if add_generation_prompt %}<|im_start|>assistant\n<think>\n"
             "{% endif %}"
         )
-    )
-    fmt, query = (
-        ar.REASONING_FORMATS[model],
-        "Sequence: 3 6 9" + PAD + "What comes next?",
-    )
+    fmt = ar.REASONING_FORMATS[model]
+    query = "Sequence: 3 6 9" + PAD + "What comes next?"
+    text = (query, model, "Step by step.", "12")
     for template in filter(None, (stand_in, cached)):
-        r = ar.rebuild_sequence(
-            query,
-            "Step by step.",
-            "12",
-            tokenizer=tok,
-            template=template,
-            fmt=fmt,
-        )
+        r = _rebuild(*text, tokenizer=tok, template=template)
         ar.check_reasoning_format(model, tok, r.prompt_text)
         # The delimiters are single special tokens of the real vocabulary.
         for special in (fmt.think_close, fmt.end_of_turn):
@@ -242,17 +185,11 @@ def test_real_tokenizer_delimiters_and_class_boundaries(
         assert r.completion_ids[-1] == tok.token_to_id(fmt.end_of_turn)
         assert tok.token_to_id(fmt.think_close) in r.completion_ids
         q = len(r.prompt_ids)
-        assert (
-            r.classes.index(3) == q
-            and set(r.classes[q:]) == {3}
-            and _prompt_pad(tok, r) == PAD
-        )
+        assert r.classes.index(3) == q and set(r.classes[q:]) == {3}
+        assert _prompt_pad(tok, r) == PAD
         start = r.prompt_text.index(query)
-        assert {
-            c
-            for (_, e), c in zip(tok.encode(r.prompt_text).offsets, r.classes)
-            if e <= start
-        } == {2}
+        ends = [end for _, end in tok.encode(r.prompt_text).offsets]
+        assert {c for end, c in zip(ends, r.classes) if end <= start} == {2}
 
 
 def test_an_uncached_template_file_offline_is_not_replaced_by_the_config_entry(
