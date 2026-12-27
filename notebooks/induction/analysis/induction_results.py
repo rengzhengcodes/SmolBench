@@ -135,10 +135,7 @@ def summarise(
     family = {m: f for f, ms in FAMILIES for m in ms}
     summary = {}
     for model, stats, deltas in model_stats(cells, ARMS, DELTAS):
-        for arm in ARMS:
-            if arm not in stats:
-                raise KeyError((model, arm))
-        n = min(len(cells[model, arm]) for arm in stats)
+        n = min(len(cells[model, arm]) for arm in ARMS)
         summary[model] = {
             "name": names.get(model, model),
             "family": family.get(model, "other"),
@@ -189,16 +186,10 @@ def markdown_table(summary: dict[str, dict], spread: str = "sd") -> str:
     )
     lines = [head, "|---|---:|---:|---:|---:|---:|---:|"]
     for s in summary.values():
+        arms = [s["arms"][arm] for arm in ARMS]
         cells = [s["name"], str(s["n"])]
-        for arm in ARMS:
-            a = s["arms"].get(arm)
-            if not a:
-                raise KeyError(arm)
-            cells.append(f"{a["mean"]:.3f} ± {a[spread]:.3f}")
-        for name in [f"{a}-{b}" for a, b in DELTAS]:
-            if name not in s["deltas"]:
-                raise KeyError(name)
-            cells.append(f"{s["deltas"][name]:+.1f}")
+        cells += [f"{a["mean"]:.3f} ± {a[spread]:.3f}" for a in arms]
+        cells += [f"{s["deltas"][f"{a}-{b}"]:+.1f}" for a, b in DELTAS]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
