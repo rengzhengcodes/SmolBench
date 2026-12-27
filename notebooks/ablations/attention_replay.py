@@ -80,6 +80,7 @@ The deduction (Horn) replay:
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import glob
@@ -715,19 +716,40 @@ def _spec_repo_revision(model: str) -> tuple[dict[str, Any], str, str]:
     return spec, repo, revision
 
 
-def _hub_json(
+@contextlib.contextmanager
+def _or_unavailable(what: str) -> Iterator[None]:
+    """Turn any failure of the body into ``TemplateUnavailable``.
+
+    The hub raises a wide family.
+    """
+    try:
+        yield
+    except Exception as exc:
+        raise TemplateUnavailable(
+            f"{what}: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _hub_text(
     repo: str, filename: str, revision: Optional[str], local_files_only: bool
-) -> Any:
-    """Download one JSON file from the hub (cache-aware) and parse it."""
-    # Late: importing this file, and reading a vendored config, stay free of the
-    # hub package.
+) -> str:
+    """Download one text file from the hub (cache-aware) and read it."""
+    # Late: importing this file, planning with an injected template and reading
+    # a vendored config stay free of the hub package.
     # pylint: disable-next=import-outside-toplevel
     from huggingface_hub import hf_hub_download
 
     path = hf_hub_download(
         repo, filename, revision=revision, local_files_only=local_files_only
     )
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return Path(path).read_text(encoding="utf-8")
+
+
+def _hub_json(
+    repo: str, filename: str, revision: Optional[str], local_files_only: bool
+) -> Any:
+    """Return one parsed JSON file of the hub (see ``_hub_text``)."""
+    return json.loads(_hub_text(repo, filename, revision, local_files_only))
 
 
 def _token_text(model: str, config: Mapping[str, Any], name: str) -> str:
@@ -775,80 +797,46 @@ def load_chat_template(
             `local_files_only`, a file that is simply not cached rather than
             marked ``_CACHED_NO_EXIST``).
     """
-    # Late: importing this file, and planning with an injected template, stay
-    # free of the hub package.
+    # Late: as in ``_hub_text``.
     # pylint: disable-next=import-outside-toplevel
     from huggingface_hub import (
         _CACHED_NO_EXIST,
-        hf_hub_download,
+        errors,
         try_to_load_from_cache,
-    )
-
-    # Late: as the import above.
-    # pylint: disable-next=import-outside-toplevel
-    from huggingface_hub.errors import (
-        EntryNotFoundError,
-        LocalEntryNotFoundError,
     )
 
     _, repo, revision = _spec_repo_revision(model)
     where = f"{repo}@{revision}"
-    try:
+    with _or_unavailable(
+        f"{model}: cannot load tokenizer_config.json of {where}"
+    ):
         config = _hub_json(
             repo, "tokenizer_config.json", revision, local_files_only
         )
-    # The hub raises a wide family here.
-    except Exception as exc:
-        raise TemplateUnavailable(
-            f"{model}: cannot load tokenizer_config.json of {where}: "
-            f"{type(exc).__name__}: {exc}"
-        ) from exc
 
     # Preference order: the repository's own template file, then the config
-    # entry.
-    source: Optional[str] = None
-    try:
-        path = hf_hub_download(
-            repo,
-            "chat_template.jinja",
-            revision=revision,
-            local_files_only=local_files_only,
-        )
-        source = Path(path).read_text(encoding="utf-8")
-    except LocalEntryNotFoundError as exc:
-        # LocalEntryNotFoundError subclasses EntryNotFoundError, so it must be
-        # caught first. Offline, the hub raises it both for a file that is
-        # simply not cached and for a file the hub once answered "not in the
-        # repository" (recorded as a .no_exist marker). Only the second is a
-        # real absence; falling back on the first could pick a different
-        # template than the repository's own file.
-        marker = try_to_load_from_cache(
-            repo, "chat_template.jinja", revision=revision
-        )
-        if marker is not _CACHED_NO_EXIST:
-            raise TemplateUnavailable(
-                f"{model}: cannot fetch chat_template.jinja of {where}: it is "
-                "not in the local cache and no cached 'not in the repository' "
-                "answer exists: "
-                f"{type(exc).__name__}: {exc}"
-            ) from exc
-    except EntryNotFoundError:
-        # the hub said the repository has no template file: the config entry
-        # decides
-        pass
-    except Exception as exc:
-        raise TemplateUnavailable(
-            f"{model}: cannot fetch chat_template.jinja of {where}: "
-            f"{type(exc).__name__}: {exc}"
-        ) from exc
+    # entry, which decides only when the repository is known to have no file.
+    name = "chat_template.jinja"
+    source: Any = None
+    with _or_unavailable(f"{model}: cannot fetch {name} of {where}"):
+        try:
+            source = _hub_text(repo, name, revision, local_files_only)
+        except errors.EntryNotFoundError as exc:
+            # Offline, the hub raises the Local subclass both for a file that is
+            # not cached and for one it once answered "not in the repository"
+            # (a .no_exist marker). Falling back on the first could pick another
+            # template than the repository's own file.
+            if isinstance(exc, errors.LocalEntryNotFoundError) and (
+                try_to_load_from_cache(repo, name, revision=revision)
+                is not _CACHED_NO_EXIST
+            ):
+                raise
     if source is None:
-        entry = config.get("chat_template")
-        if isinstance(entry, str):
-            source = entry
-        elif isinstance(entry, list):
+        source = config.get("chat_template")
+        if isinstance(source, list):
             named = {
                 e.get("name"): e.get("template")
-                for e in entry
+                for e in source
                 if isinstance(e, Mapping)
             }
             source = named.get("default")
@@ -895,14 +883,10 @@ def load_model_config(model: str) -> tuple[dict[str, Any], str]:
             dict(entry["config"]),
             f"vendored scripts/arch/arch_configs_raw.json @{revision}",
         )
-    try:
+    where = f"{repo}@{revision}"
+    with _or_unavailable(f"{model}: cannot load config.json of {where}"):
         config = _hub_json(repo, "config.json", revision, False)
-    except Exception as exc:
-        raise TemplateUnavailable(
-            f"{model}: cannot load config.json of {repo}@{revision}: "
-            f"{type(exc).__name__}: {exc}"
-        ) from exc
-    return config, f"downloaded config.json of {repo}@{revision}"
+    return config, f"downloaded config.json of {where}"
 
 
 def attention_shape(config: Mapping[str, Any]) -> tuple[int, int]:
