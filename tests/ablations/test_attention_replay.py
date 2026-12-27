@@ -303,10 +303,8 @@ def test_plan_replay_records_a_missing_template_instead_of_raising(
         with pytest.raises(ValueError, match=word):
             ar.plan_replay(tmp_path, models, **bad, **kw)
     monkeypatch.setitem(ar.INSTANCE_TYPES, GEMMA, ())  # no tp can be derived
-    assert (
-        "no instance type"
-        in ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA].est_basis
-    )
+    plan = ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA]
+    assert "no instance type" in plan.est_basis
 
 
 def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
@@ -314,61 +312,36 @@ def test_plan_replay_counts_marks_tokens_and_estimates_from_the_vendored_config(
 ) -> None:
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     write_results(tmp_path, DSV31)
-    kw = {
-        name: value for name, value in stubs().items() if name != "config_for"
-    }
+    kw = stubs()
+    del kw["config_for"]
     plan = ar.plan_replay(tmp_path, [DSV31], **kw)[DSV31]
-    assert (
-        plan.runs,
-        plan.marks,
-        plan.jobs,
-        plan.unreasoned_marks,
-        plan.errors,
-    ) == (2, 3, 3, 1, [])
+    assert (plan.runs, plan.marks, plan.jobs) == (2, 3, 3)
+    assert plan.unreasoned_marks == 1 and plan.errors == []
     # Each sequence: BOS, <｜User｜>, the query, <｜Assistant｜>, <think>; then "r"
     # (or nothing), </think>, "1" and the end of the turn: (tokens, completion
     # tokens) per mark.
     lengths = [(2 + 2 + 2 + 4, 4), (2 + 4 + 2 + 4, 4), (2 + 83 + 2 + 3, 3)]
-    assert plan.per_arm["intens"] == {
-        "marks": 2,
-        "total_tokens": 22,
-        "max_tokens": 12,
-        "over_context": 0,
-    }
-    assert (
-        plan.per_arm["noise_intens"]["max_tokens"] == 90 == plan.max_tokens
-        and plan.total_tokens == 112
-    )
-    assert (
-        plan.instance_types == ar.INSTANCE_TYPES[DSV31]
-        and plan.tp_estimate == 8
-    )
+    intens = {"marks": 2, "total_tokens": 22, "max_tokens": 12}
+    assert plan.per_arm["intens"] == intens | {"over_context": 0}
+    assert plan.per_arm["noise_intens"]["max_tokens"] == plan.max_tokens == 90
+    assert plan.total_tokens == 112
+    assert plan.instance_types == ar.INSTANCE_TYPES[DSV31]
+    assert plan.tp_estimate == 8
     # 61 attention layers (the unloaded MTP layer excluded), 128 heads, 7
     # float16 values a row and head.
-    assert plan.est_capture_bytes == sum(
-        61 * c * 128 * 7 * 2 + 8 * n for n, c in lengths
-    )
-    assert (
-        plan.est_basis.startswith("ESTIMATE:")
-        and "layers=61, heads=128, tp=8" in plan.est_basis
-    )
+    size = sum(61 * c * 128 * 7 * 2 + 8 * n for n, c in lengths)
+    assert plan.est_capture_bytes == size
+    assert plan.est_basis.startswith("ESTIMATE:")
+    assert "layers=61, heads=128, tp=8" in plan.est_basis
     assert "not stored" in plan.bedrock_token_counts and plan.approximations
-    assert (
-        not plan.serve_verified
-        and plan.serve_unverified_reason == ar.SERVE_UNVERIFIED[DSV31]
-    )
-    text = plan.summary()
-    assert (
-        "capture: supported" in text
-        and f"serving: UNVERIFIED: {ar.SERVE_UNVERIFIED[DSV31]}" in text
-    )
+    reason, text = ar.SERVE_UNVERIFIED[DSV31], plan.summary()
+    assert not plan.serve_verified and plan.serve_unverified_reason == reason
+    assert "capture: supported" in text
+    assert f"serving: UNVERIFIED: {reason}" in text
     write_results(tmp_path)
     gemma = ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA]
-    assert (
-        gemma.serve_verified
-        and gemma.serve_unverified_reason is None
-        and "UNVERIFIED" not in gemma.summary()
-    )
+    assert gemma.serve_verified and gemma.serve_unverified_reason is None
+    assert "UNVERIFIED" not in gemma.summary()
 
 
 def test_missing_or_damaged_vendored_config_file_is_not_replaced_by_download(
@@ -382,53 +355,44 @@ def test_missing_or_damaged_vendored_config_file_is_not_replaced_by_download(
     path.write_text('{"gemma-4-31b": ')
     with pytest.raises(json.JSONDecodeError):
         ar.load_model_config(GEMMA)
-    path.write_text(
-        "{}"
-    )  # a file without the model's entry: its pinned config is downloaded
+    # A file without the model's entry: its pinned config is downloaded.
+    path.write_text("{}")
     assert ar.load_model_config(GEMMA)[0] == CONFIG
+
+
+def _lifecycle(model: str = GEMMA) -> list[str]:
+    """The box calls of a replay that sent jobs."""
+    types = ",".join(ar.INSTANCE_TYPES[model])
+    return [f"provision:{types}", f"serve:{model}:capture=True", "shutdown"]
 
 
 def test_deepseek_serves_shorter_context_longer_job_counted_per_arm_never_sent(
     tmp_path,
 ) -> None:
-    assert (
-        ar.CAPTURE_MAX_MODEL_LEN[DSV31]
-        == 49152
-        < EC2_DEPLOY_SPECS[DSV31]["max_model_len"]
-        == 131072
-    )
-    write_run(
-        tmp_path, "intens", ["ab", "x" * 50_000], model=DSV31
-    )  # one token per character
+    assert ar.CAPTURE_MAX_MODEL_LEN[DSV31] == 49152
+    assert EC2_DEPLOY_SPECS[DSV31]["max_model_len"] == 131072
+    # One token per character.
+    write_run(tmp_path, "intens", ["ab", "x" * 50_000], model=DSV31)
     write_run(tmp_path, "noise_intens", ["ab", "cd"], model=DSV31)
     plan = ar.plan_replay(tmp_path, [DSV31], **stubs())[DSV31]
-    assert (
-        plan.jobs == 4
-        and plan.over_context == 1
-        and plan.capture_max_model_len == 49152
-    )
+    assert (plan.jobs, plan.over_context) == (4, 1)
+    assert plan.capture_max_model_len == 49152
     # Exclusions that differ by arm would bias a mean over responses, so each
     # arm has its count.
-    assert {
-        arm: s["over_context"] for arm, s in plan.per_arm.items() if s["marks"]
-    } == {"intens": 1, "noise_intens": 0}
+    arms = {arm: s for arm, s in plan.per_arm.items() if s["marks"]}
+    assert set(arms) == {"intens", "noise_intens"}
     for arm, n in (("intens", 1), ("noise_intens", 0)):
-        assert re.search(
-            rf"  arm {arm}: .*, {n} over the 49152-token capture context",
-            plan.summary(),
-        )
+        assert arms[arm]["over_context"] == n
+        line = rf"  arm {arm}: .*, {n} over the 49152-token capture context"
+        assert re.search(line, plan.summary())
     s3 = FakeAws()
     box = CaptureBox(s3)
     report = replay(tmp_path, box, s3, model=DSV31, allow_unverified_serve=True)
-    assert (
-        box.calls[0] == f"provision:{",".join(ar.INSTANCE_TYPES[DSV31])}"
-        and box.calls[-1] == "shutdown"
-    )
+    assert box.calls == _lifecycle(DSV31)
     assert box.serve_kwargs == [{"max_model_len": 49152}]
-    assert len(report.over_context) == 1 and len(report.verified) == 3 == len(
-        box.sent
-    )
-    assert report.over_context[0] not in box.sent
+    assert len(report.verified) == len(box.sent) == 3
+    (excluded,) = report.over_context
+    assert excluded not in box.sent
 
 
 @pytest.mark.parametrize(
