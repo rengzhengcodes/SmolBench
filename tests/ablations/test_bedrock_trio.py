@@ -862,7 +862,8 @@ def test_horn_rep_indices_run_only_those_replicates_later_call_sends_rest(
     # The decoding seed is the replicate index, also when a filter picks the
     # replicate.
     assert {r["body"]["seed"] for r in mantle.requests} == {1}
-    assert "0 of 8 cells of this call are already" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "0 of 8 cells of this call are already done" in printed
     assert len(horn(reps=3)) == 16
     assert {r["body"]["seed"] for r in mantle.requests[8:]} == {0, 2}
     assert horn(reps=3, rep_indices=[0, 1, 2]) == []
@@ -990,7 +991,8 @@ def test_overlapping_processes_report_the_duplicate_rows(
         assert bt.count_horn_duplicates(NEMO.key, URI, rows) == 8
     # A process that starts now finds replicate 1 done and says so.
     assert horn("late", reps=3, rep_indices=[1], s3_uri=URI) == []
-    assert "8 of 8 cells of this call are already" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "8 of 8 cells of this call are already done" in printed
 
 
 def test_an_exception_row_does_not_make_a_retry_a_duplicate(fake_s3, out):
