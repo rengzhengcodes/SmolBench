@@ -1297,16 +1297,15 @@ def test_cells_whose_added_lines_cannot_be_located_are_refused(
 ) -> None:
     rungs = _rendered(tmp_path)
     seed_dir = rungs / "m20" / "s0100"
-    query = (seed_dir / "pad" / "prompt.md").read_text(encoding="utf-8")
 
     def locate(text, arm="pad"):
         return ar._horn_added_line_spans(rungs, "m20", 100, arm, text, {})
 
+    query = (seed_dir / "pad" / "prompt.md").read_text(encoding="utf-8")
     added = {lo for lo, _ in locate(query)}
     assert added
-    with pytest.raises(
-        ValueError, match="disagree"
-    ):  # one library line more than the theory shows
+    # One library line more than the theory shows.
+    with pytest.raises(ValueError, match="disagree"):
         locate(query.replace("## Library\n", "## Library\nextra\n"))
     # A lemma line that differs from the lem arm's line in the same position.
     lines = query.split("\n")
@@ -1319,26 +1318,15 @@ def test_cells_whose_added_lines_cannot_be_located_are_refused(
         locate("\n".join(lines))
     with pytest.raises(ValueError, match="^arm 'nope': "):
         locate(query, "nope")
+    # A marked lemma line without its tag.
+    marked = (seed_dir / "marked-lemma" / "prompt.md").read_text("utf-8")
+    assert locate(marked, "marked-lemma")
+    untagged = marked.replace("\n" + horn_render.LEMMA_TAG, "\n", 1)
+    with pytest.raises(ValueError, match="first difference at lemma line 1;"):
+        locate(untagged, "marked-lemma")
     (seed_dir / "theory.json").unlink()
     with pytest.raises(ValueError, match="theory.json not found"):
         locate(query)
-
-
-def test_a_marked_lemma_prompt_with_an_untagged_lemma_line_is_refused(
-    tmp_path: Path,
-) -> None:
-    rungs = _rendered(tmp_path)
-    query = (rungs / "m20" / "s0100" / "marked-lemma" / "prompt.md").read_text(
-        encoding="utf-8"
-    )
-    assert ar._horn_added_line_spans(
-        rungs, "m20", 100, "marked-lemma", query, {}
-    )
-    head, _, rest = query.partition("\n" + horn_render.LEMMA_TAG)
-    with pytest.raises(ValueError, match="first difference at lemma line 1;"):
-        ar._horn_added_line_spans(
-            rungs, "m20", 100, "marked-lemma", head + "\n" + rest, {}
-        )
 
 
 def test_the_labels_are_accepted_for_the_induction_study_and_must_be_bools(
