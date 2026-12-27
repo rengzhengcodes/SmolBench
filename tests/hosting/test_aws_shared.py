@@ -144,26 +144,29 @@ def test_ec2_list_models_ignores_the_model_argument(stub_server, monkeypatch):
 @pytest.mark.parametrize(
     "slash,env,token,model",
     [
-        ("", {}, "stub-key", "qwen.qwen3-32b"),
-        ("/", {}, "stub-key", "qwen.qwen3-32b"),
         # A minted key beats the long-lived one.
         ("", {"API_KEY": "minted"}, "minted", "qwen.qwen3-32b"),
         ("/", {"BODY_MODEL": "served-id"}, "stub-key", "served-id"),
     ],
-    ids=["plain", "trailing-slash", "minted-key", "body-model"],
+    ids=["minted-key", "trailing-slash-body-model"],
 )
 def test_an_aws_request_carries_the_seed_and_obeys_its_overrides(
     stub_server, monkeypatch, slash, env, token, model
 ):
+    """An override set between two requests takes effect on the second."""
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stub-key")
+    monkeypatch.setenv("AWS_INFERENCE_BASE_URL", stub_server.base_url + slash)
     for name in ("API_KEY", "BODY_MODEL"):
         monkeypatch.delenv(f"AWS_INFERENCE_{name}", raising=False)
-    env = env | {"BASE_URL": stub_server.base_url + slash}
-    for name, value in env.items():
-        monkeypatch.setenv(f"AWS_INFERENCE_{name}", value)
-    aws.complete("p", "qwen.qwen3-32b", seed=1)
-    (request,) = stub_server.requests
-    assert request["path"] == "/v1/chat/completions"
-    assert request["headers"]["Authorization"] == f"Bearer {token}"
-    assert (request["body"]["seed"], request["body"]["model"]) == (1, model)
+    plain = {}, "stub-key", "qwen.qwen3-32b"
+    for given, bearer, sent_model in (plain, (env, token, model)):
+        for name, value in given.items():
+            monkeypatch.setenv(f"AWS_INFERENCE_{name}", value)
+        aws.complete("p", "qwen.qwen3-32b", seed=1)
+        request = stub_server.requests[-1]
+        assert request["path"] == "/v1/chat/completions"
+        assert request["headers"]["Authorization"] == f"Bearer {bearer}"
+        body = request["body"]
+        assert (body["seed"], body["model"]) == (1, sent_model)
+    assert len(stub_server.requests) == 2
     assert aws.list_models() == ["stub-model"]
