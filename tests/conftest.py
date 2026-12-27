@@ -26,15 +26,11 @@ from tests.fakes import FakeAws, attention_replay, graded_marks, raiser
 def import_run_study(
     name: str, env: dict[str, str] | None = None
 ) -> tuple[ModuleType | None, BaseException | None, dict[str, str]]:
-    """Import the induction driver under an isolated environment.
-
-    Args:
-        name: Temporary module name used for the isolated import.
-        env: Environment overrides applied while importing the module.
+    """Import the induction driver as ``name`` with ``env`` set meanwhile.
 
     Returns:
-        The imported module, the captured exception and the resulting
-        environment. The module or the exception is None.
+        The module, the exception it raised (one of the two is None) and the
+        environment it left.
     """
     module, exc = None, None
     with patch.dict(os.environ, env or {}):
@@ -52,7 +48,6 @@ class _StubHandler(BaseHTTPRequestHandler):
     """Record each request and send what ``server.reply`` answers."""
 
     def _reply(self, obj: Any, code: int) -> None:
-        """Write a JSON response body."""
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -61,14 +56,13 @@ class _StubHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _reply_sse(self, obj: Any) -> None:
-        """Emit character-level SSE frames."""
+        """Stream the completion as SSE, one frame per character."""
         message = (obj.get("choices") or [{}])[0].get("message") or {}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
 
         def frame(chunk: Any) -> None:
-            """Write one server-sent event frame."""
             # Raw UTF-8, as real servers send it; the header above names no
             # charset.
             self.wfile.write(
@@ -105,7 +99,6 @@ class _StubHandler(BaseHTTPRequestHandler):
     do_GET = do_POST  # pylint: disable=invalid-name
 
     def log_message(self, *args: Any) -> None:
-        """Suppress request logging in test servers."""
         return None
 
 
@@ -113,7 +106,6 @@ class StubServer(ThreadingHTTPServer):
     """OpenAI-compatible response stub."""
 
     def __init__(self):
-        """Initialize the scripted response server."""
         super().__init__(("127.0.0.1", 0), _StubHandler)
         self.requests: list = []
         self._responses: list = []
@@ -127,12 +119,10 @@ class StubServer(ThreadingHTTPServer):
         return 200, queued.pop(0) if queued else self.default_response
 
     def queue_response(self, obj: Any) -> None:
-        """Queue a response for the next request."""
         self._responses.append(obj)
 
     @property
     def base_url(self) -> str:
-        """Return the server's OpenAI-compatible base URL."""
         return f"http://127.0.0.1:{self.server_address[1]}/v1"
 
 
@@ -171,14 +161,12 @@ class StubTokenizer(Tokenizer):
     calls = 0  # how often this instance was asked to count
 
     def count(self, text: str) -> int:
-        """Return the stub token count and add one to ``calls``."""
         self.calls += 1
         words, runs = re.findall(r"\S+", text), re.findall(r"\s+", text)
         tokens = sum(math.ceil(len(word) / self.word_chars) for word in words)
         return tokens + sum(map(self.space_cost, runs))
 
     def space_cost(self, run: str) -> int:
-        """Return the token count of one whitespace run."""
         if len(set(run)) == 1 and len(run) > 8:
             return 1  # BPE-style run merge
         return math.ceil(len(run) / 2)
@@ -190,12 +178,10 @@ class TruncatingTokenizer(StubTokenizer):
     name = "truncating-512"
 
     def __init__(self, cap: int = 512):
-        """Initialize the capped tokenizer."""
         super().__init__()
         self.cap = cap
 
     def count(self, text: str) -> int:
-        """Return the capped token count."""
         return min(super().count(text), self.cap)
 
 
@@ -205,7 +191,6 @@ class MergeEverythingTokenizer(StubTokenizer):
     name = "merge-everything"
 
     def space_cost(self, run: str) -> int:
-        """Return one token for a run of any length."""
         return 1
 
 
@@ -320,10 +305,7 @@ def evaluated(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, dict]]:
 
 @pytest.fixture(scope="module")
 def run_study() -> ModuleType:
-    """The induction driver, imported once per test file.
-
-    It is imported without leaking its environment.
-    """
+    """The induction driver, imported once per test file; no env leaks."""
     module, exc, _ = import_run_study("induction_run_study")
     assert exc is None, exc
     assert isinstance(module, ModuleType)

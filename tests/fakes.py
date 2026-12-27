@@ -58,10 +58,7 @@ def raiser(exc: BaseException) -> Callable[..., Any]:
 
 
 def _argv(folder: Path, **keys: Any) -> list[str]:
-    """Write ``keys`` as the one run of a run file; return its command line.
-
-    A path is written as its text.
-    """
+    """Write ``keys`` as the one run of a run file; return its command line."""
     config = folder / "config.yaml"
     keys = {k: str(v) if isinstance(v, Path) else v for k, v in keys.items()}
     config.write_text(yaml_dumps({"runs": {"one": keys}}))
@@ -97,10 +94,7 @@ _S3_ARGUMENTS = {
 
 
 def set_fake_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Set a key that lets boto3 build a client without a lookup.
-
-    The key reaches nothing.
-    """
+    """Set a key that reaches nothing, so boto3 looks up no other."""
     for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
@@ -294,10 +288,7 @@ class FakeAws:
 
 
 def make_quizzes(seed: int, model: str) -> dict[str, tuple[Numeric, ...]]:
-    """Two ``intens`` questions and one ``extens`` question.
-
-    The counts are uneven, to test pooled slicing.
-    """
+    """Two ``intens`` questions, one ``extens``: uneven, for pooled slicing."""
     return {
         "intens": (
             Numeric(prompt=f"i1/{seed}/{model}", answer=1),
@@ -326,10 +317,7 @@ def stub_study() -> dict[str, Any]:
 def graded_marks(
     quiz: Sequence[Numeric], model: str, *, right: bool = True
 ) -> Marks:
-    """The marks of a model on ``quiz``.
-
-    The model answers every question of ``quiz`` correctly, or with "0".
-    """
+    """The marks of a model that answers all of ``quiz`` right, or with "0"."""
     rows = (
         (q.prompt, q.answer, str(q.answer) if right else "0", int(right))
         for q in quiz
@@ -354,18 +342,14 @@ def summarize_rows(
     query_start,
     prompt_entropy_by_class=None,
 ) -> dict:
-    """The summary-mode definition, applied to per-row arrays in float64.
+    """The reference the plugin's summary must match, in float64.
 
-    This is the reference the plugin's summary must match: the sums over the
-    response rows of the mass-mode per-row statistics, with ``prompt_entropy``
-    summed and counted where it is defined (not NaN), the pad ratio
-    (``whitespace_ratio``'s per-row quantity) summed and counted where its
-    baseline is positive, and the three chain-rule sums over the rows where
-    ``prompt_entropy`` is defined. Version 4: the same sums restricted to the
-    answer rows (row token class 4) and ``rows_answer``; with
-    ``prompt_entropy_by_class`` (``[L, P, H, 3]``, NaN where ``prompt_entropy``
-    is) also the class split, over all rows and over the answer rows. The
-    per-row arrays are ``[L, P, H(, 4)]``.
+    Sums the mass-mode ``[L, P, H(, 4)]`` statistics over the response rows:
+    ``prompt_entropy`` (also counted) and the three chain-rule sums where
+    ``prompt_entropy`` is defined (not NaN), the pad ratio (also counted) where
+    its baseline is positive. Version 4 adds the ``_answer`` sums over the
+    answer rows (token class 4) and, given ``prompt_entropy_by_class``
+    (``[L, P, H, 3]``), the class split.
     """
     mass, entropy, sink, pe = (
         np.asarray(a, np.float64) for a in (mass, entropy, sink, prompt_entropy)
@@ -502,12 +486,11 @@ def capture_npz(
     version: int = 4,
     summary: str = "summary",
 ) -> bytes:
-    """One rank's upload of ``cap`` in the plugin's layout.
+    """One rank's "mass" or "summary" upload of ``cap``, as the plugin's.
 
-    ``kind`` is "mass" or "summary". ``summary`` picks the summary stored
-    ("summary" or "summary_f16"). ``version`` is the summary capture version: 4
-    (what the plugin writes) adds the class split and the answer sums, 3 is the
-    layout of the stored earlier captures.
+    ``summary`` picks the summary stored ("summary" or "summary_f16"). Summary
+    version 4, what the plugin writes, adds the class split and the answer sums
+    to version 3, the layout of the earlier stored captures.
     """
     n_layers, _, heads = cap["entropy"].shape
     local = slice(rank * (heads // tp), (rank + 1) * (heads // tp))
@@ -541,10 +524,7 @@ def npz_bytes(arrays: dict) -> bytes:
 
 
 def edit_npz(blob: bytes, **changes: Any) -> bytes:
-    """Rewrite one npz.
-
-    Each change is a new array, a callable of the old one, or None (drop).
-    """
+    """Apply changes: a new array, a callable of the old one, or None (drop)."""
     arrays = dict(np.load(io.BytesIO(blob)))
     for name, change in changes.items():
         if change is None:
@@ -559,10 +539,7 @@ def edit_npz(blob: bytes, **changes: Any) -> bytes:
 def job_capture(
     job: attention.Job, seed: int = 0, *, layers=TWO_LAYERS, **kw: Any
 ) -> dict:
-    """A synthetic capture of a planned job.
-
-    The default layers fit ``CONFIG``.
-    """
+    """A synthetic capture of a planned job; the default fits ``CONFIG``."""
     return synthetic_capture(
         seed,
         query_start=int(job.query_start),
@@ -741,10 +718,7 @@ class CaptureBox:
 
     @property
     def sent(self) -> dict[str, dict]:
-        """Every job line sent to the box, by job id, in order.
-
-        No job may be sent twice.
-        """
+        """Every job line sent to the box by job id; none may be sent twice."""
         lines = [line for batch in self.batches for line in batch["jobs"]]
         by_id = {line["job_id"]: line for line in lines}
         assert len(by_id) == len(lines), "a job was sent twice"
@@ -798,10 +772,7 @@ class CaptureBox:
         return [{"fill": self.fill}, *self.serve_kwargs][-1]
 
     def _put(self, url: str, body: bytes) -> int | str:
-        """The status of the plugin's ``_put``.
-
-        200, or for an object that exists 412 or its fill-mode answer.
-        """
+        """The plugin's status: 200, or 412 or its fill-mode answer."""
         key, query = url.split("signed/", 1)[1].split("?", 1)
         condition = {"IfNoneMatch": "*"} if "if-none-match" in query else {}
         try:
@@ -993,10 +964,7 @@ PAD = " \t" * 40  # an 80-character whitespace run, like the noise arm's pad
 
 @functools.cache
 def attention_replay() -> ModuleType:
-    """The replay driver, loaded once.
-
-    Every test file and helper shares this copy.
-    """
+    """The replay driver, loaded once and shared by every test file."""
     module = load_by_path(
         "notebooks/ablations/attention_replay.py", "attention_replay_under_test"
     )
@@ -1041,10 +1009,7 @@ def cached_checkpoint(model: str, monkeypatch: Any) -> tuple[Any, Any]:
 
 
 def stubs() -> dict:
-    """The keyword arguments that keep the driver off the hub.
-
-    They are the tokenizer, template and config.
-    """
+    """The tokenizer, template and config that keep the driver off the hub."""
     toks = {
         m: CharTokenizer(DS_SPECIALS if m == DSV31 else GEMMA_SPECIALS)
         for m in (GEMMA, NEMO, DSV31)
@@ -1118,10 +1083,7 @@ def audit(
     factory: Callable[[], FakeAws] | None = None,
     **kw: Any,
 ) -> dict:
-    """``audit_captures`` of two-rank Gemma captures.
-
-    The captures have ``layers`` layers of 4 heads.
-    """
+    """``audit_captures`` of two-rank Gemma captures, 4 heads per layer."""
     return attention_replay().audit_captures(
         factory or (lambda: s3),
         "b",
@@ -1144,10 +1106,7 @@ def write_run(
     seed: int = 0,
     reasoning: str | None = "r",
 ) -> Path:
-    """Write one stored induction run.
-
-    A mark is a query or ``(query, reasoning, response)``.
-    """
+    """Store one induction run of queries or (query, reasoning, response)."""
     rows = [(m, reasoning, "1") if isinstance(m, str) else m for m in marks]
     path = root / "induction" / model / f"seed={seed}" / f"{arm}--{stamp}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1162,11 +1121,10 @@ def read_mirrored(
     *,
     summary: str = "summary",
 ) -> dict:
-    """Write captures to a local mirror and read them back.
+    """Mirror captures locally; return what ``read_captures`` makes of them.
 
-    The captures ``(capture, kind, summary version)`` are written as marks 0, 1,
-    ... of one verified run of the mirror. Returns what ``read_captures`` makes
-    of that ``intens`` arm.
+    Each ``(capture, kind, summary version)`` is one mark, from 0 on, of one
+    verified ``intens`` run.
     """
     run_dir = root / "induction" / GEMMA / "seed=0" / f"intens--{STAMP_A}"
     run_dir.mkdir(parents=True)
@@ -1188,10 +1146,7 @@ def read_mirrored(
 
 
 def write_results(root: Path, model: str = GEMMA) -> None:
-    """Three marks in two arms, plus a later ``intens`` run.
-
-    The later run must be ignored: the earliest wins.
-    """
+    """Three marks in two arms, and a later ``intens`` run (the first wins)."""
     write_run(root, "intens", ["ab", "abcd"], model=model)
     write_run(root, "intens", ["zzzzzzzz"], model=model, stamp=STAMP_B)
     write_run(
@@ -1227,10 +1182,7 @@ def write_rung(root: Path) -> Path:
 def horn_row(
     seed: int, arm: str, rep: int = 0, *, prompt: str | None = None, **over: Any
 ) -> dict:
-    """One successful cell.
-
-    ``prompt`` defaults to the text ``write_rung`` writes.
-    """
+    """One successful cell; ``prompt`` defaults to ``write_rung``'s text."""
     prompt = prompt or HORN_PROMPTS[arm] + f"Seed {seed}.\n"
     return {
         "model": "google.gemma-4-31b",
@@ -1254,10 +1206,7 @@ def horn_row(
 
 
 def write_rows(path: Path, rows: Sequence[dict], *, torn: str = "") -> Path:
-    """Write a rows file.
-
-    ``torn`` is a last line without its newline (a writer cut off mid-row).
-    """
+    """Write a rows file; ``torn`` is a last line cut off mid-row."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "".join(json.dumps(r) + "\n" for r in rows) + torn, encoding="utf-8"
@@ -1266,10 +1215,7 @@ def write_rows(path: Path, rows: Sequence[dict], *, torn: str = "") -> Path:
 
 
 def horn_plan(horn: dict, **kw: Any) -> Any:
-    """Plan the deduction cells.
-
-    ``horn`` holds the ``study``, ``horn_rows`` and ``rungs_dir`` arguments.
-    """
+    """Plan the cells of ``horn``: ``study``, ``horn_rows``, ``rungs_dir``."""
     return attention_replay().plan_replay(
         models=[GEMMA], s3_uri=S3_URI, **horn, **stubs(), **kw
     )[GEMMA]
@@ -1283,10 +1229,7 @@ def horn_replay(
     monkeypatch: Any,
     **kw: Any,
 ) -> Any:
-    """``replay`` of the deduction cells.
-
-    The state files are under ``tmp_path``.
-    """
+    """``replay`` of deduction cells, its state files under ``tmp_path``."""
     monkeypatch.setattr(attention_replay(), "STATE_DIR", tmp_path / "state")
     # The resume check expects every rank of the plan's tp (derived from the
     # real specs before any box exists); align it with the fake box's tp so a

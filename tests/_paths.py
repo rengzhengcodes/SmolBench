@@ -1,14 +1,7 @@
-"""Single source of truth for repo-relative path anchors.
+"""The repository's path anchors, a script loader and a notebook-cell finder.
 
-The anchors are used across the test suite, as are the two helpers that load a
-script by its path and find a notebook cell by its text.
-
-tests/ is grouped into subject subdirectories (analysis/, tooling/, one per
-smolbench package, induction/, deduction/) while tests/conftest.py and
-tests/fixtures/ stay at the tests/ root (pytest resolves conftest.py by
-directory ancestry). Import these constants instead of hand-counting
-``Path(__file__).resolve().parents[N]``, which silently breaks whenever a
-test file moves to a different directory depth.
+Import the anchors instead of counting ``Path(__file__).resolve().parents[N]``,
+which silently breaks when a test file moves to another directory depth.
 """
 
 import importlib.util
@@ -33,23 +26,13 @@ def load_by_path(
     snapshot_env: bool = False,
     on_path: bool = False,
 ) -> ModuleType:
-    """Load `path` as module `name` and register it during execution.
+    """Execute ``path`` (relative to the repository root) as module ``name``.
 
-    Registered in ``sys.modules`` before exec because a PEP 563 dataclass in the
-    loaded module resolves its own module through that entry. ``snapshot_env``
-    restores ``os.environ`` afterwards for scripts that call ``load_dotenv`` or
-    set ``EC2_*`` defaults at module scope.
-
-    Args:
-        path: Python source file to execute; a relative path starts at the
-            repository root.
-        name: Temporary module name.
-        snapshot_env: Restore ``os.environ`` after the module executes.
-        on_path: Put the file's folder on ``sys.path`` first, for a script that
-            imports its siblings by bare name.
-
-    Returns:
-        The executed module.
+    It enters ``sys.modules`` first because a PEP 563 dataclass resolves its own
+    module there. ``snapshot_env`` restores ``os.environ`` after a script that
+    calls ``load_dotenv`` or sets ``EC2_*`` defaults at module scope;
+    ``on_path`` first puts the file's folder on ``sys.path``, for a script that
+    imports its siblings.
     """
     path = REPO_ROOT / path
     if on_path and str(path.parent) not in sys.path:
@@ -62,10 +45,7 @@ def load_by_path(
 
 
 def cell_source(nb: dict, needle: str) -> str:
-    """Return the unique cell containing `needle`.
-
-    Indexes can silently drift.
-    """
+    """The one cell containing ``needle``; an index could silently drift."""
     sources = ["".join(cell["source"]) for cell in nb["cells"]]
     hits = [source for source in sources if needle in source]
     assert (
