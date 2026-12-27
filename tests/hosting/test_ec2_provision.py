@@ -7,11 +7,10 @@ They cover its provisioning helpers, server_config and live probes.
 # pylint: disable=protected-access
 
 import gzip
-import inspect
 from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call, create_autospec
 
 import pytest
 import requests
@@ -320,160 +319,115 @@ _BOX = {
     "public_ip": "9.9.9.9",
 }
 _IN_BLOCK = _BOX | {"capacity_reservation_id": "cr-block1"}
-_ADOPTED, _FRESH = object(), {"instance_id": "i-fresh"}
+_FRESH = {"instance_id": "i-fresh"}
 _DEAD = _LIVE | {"State": {"Name": "terminated"}}
 
 
 @pytest.mark.parametrize(
-    "reservation,saved,described,recovered,expected,replaced",
+    "reservation,saved,described,recovered,adopted,replaced",
     [
-        (None, _BOX, _LIVE, None, _ADOPTED, 0),
-        (
-            None,
-            _BOX,
-            _DEAD,
-            _BOX,
-            _ADOPTED,
-            0,
-        ),  # stale state file, live tagged box
-        (None, _BOX, _DEAD, None, _FRESH, 0),
-        ("cr-block1", _IN_BLOCK, _LIVE, None, _ADOPTED, 0),
-        ("cr-block1", _BOX, _LIVE, None, _FRESH, 1),
-        ("cr-block1", None, None, _BOX, _FRESH, 1),
+        (None, _BOX, _LIVE, None, _BOX, 0),
+        # A stale state file, but a live tagged box.
+        (None, _BOX, _DEAD, _BOX, _BOX, 0),
+        (None, _BOX, _DEAD, None, None, 0),
+        ("cr-block1", _IN_BLOCK, _LIVE, None, _IN_BLOCK, 0),
+        ("cr-block1", _BOX, _LIVE, None, None, 1),
+        ("cr-block1", None, None, _BOX, None, 1),
     ],
 )
 def test_provision_reuses_a_live_box_and_obeys_a_reservation(
-    monkeypatch, reservation, saved, described, recovered, expected, replaced
+    monkeypatch, reservation, saved, described, recovered, adopted, replaced
 ):
-    """A reservation reuses only in-block boxes.
-
-    Without a reservation, any live box is reused.
-    """
+    """A reservation reuses only in-block boxes; without one, any live box."""
     monkeypatch.delenv("EC2_CAPACITY_RESERVATION", raising=False)
     if reservation:
         monkeypatch.setenv("EC2_CAPACITY_RESERVATION", reservation)
-    waits, launched, written, ingress = [], [], [], []
-    fresh = inspect.signature(ec2._launch_fresh)
-    stubs = {
-        "_my_public_ip": lambda: "203.0.113.7",
-        "_load_state": lambda: saved and dict(saved),
-        "_describe_instance": lambda region, iid: described,
-        "_find_tagged_instance": lambda: recovered and ("us-west-2", _LIVE),
-        "_recover_state_from_instance": lambda region, instance: dict(
-            recovered
-        ),
-        "_authorize_ingress": lambda *a: ingress.append(a),
-        "_save_state": written.append,
-        "_clear_state": lambda: None,
-        "_wait_agent": lambda state: None,
-        "shutdown_instance": lambda wait=True: waits.append(wait),
-        "_launch_fresh": lambda *a, **k: launched.append(
-            fresh.bind(*a, **k).arguments
-        )
-        or dict(_FRESH),
+    found = recovered and ("us-west-2", _LIVE)
+    replies = {
+        "_my_public_ip": "203.0.113.7",
+        "_load_state": saved and dict(saved),
+        "_describe_instance": described,
+        "_find_tagged_instance": found,
+        "_recover_state_from_instance": recovered and dict(recovered),
+        "_authorize_ingress": None,
+        "_save_state": None,
+        "_clear_state": None,
+        "_wait_agent": None,
+        "shutdown_instance": None,
+        "_launch_fresh": dict(_FRESH),
     }
-    for name, stub in stubs.items():
+    for name, reply in replies.items():
+        stub = create_autospec(getattr(ec2, name), return_value=reply)
         monkeypatch.setattr(ec2, name, stub)
     state = ec2.provision_spot_instance()
-    assert waits == [False] * replaced  # must not block on p5-class teardown
-    assert launched == [
-        {
-            "instance_types": tuple(ec2.EC2_INSTANCE_TYPES),
-            "regions": tuple(ec2.EC2_REGIONS),
-            "volume_gb": ec2.EC2_ROOT_VOLUME_GB,
-            "idle_timeout_min": ec2.EC2_IDLE_TIMEOUT_MIN,
-            "max_lifetime_min": ec2.EC2_MAX_LIFETIME_MIN,
-            "my_ip": "203.0.113.7",
-        }
-    ] * (expected is _FRESH)
-    if expected is _ADOPTED:
-        assert (
-            state
-            == (recovered or saved) | {"public_ip": "1.2.3.4"}
-            == written[-1]
+    # A replaced box must not block on the p5-class teardown.
+    stops = ec2.shutdown_instance.call_args_list
+    assert stops == [call(wait=False)] * replaced
+    if adopted:
+        ec2._launch_fresh.assert_not_called()
+        ec2._authorize_ingress.assert_called_once_with(
+            "us-west-2", "sg-1", "203.0.113.7"
         )
-        assert ingress == [("us-west-2", "sg-1", "203.0.113.7")]
+        assert state == adopted | {"public_ip": "1.2.3.4"}
+        assert ec2._save_state.call_args == call(state)
     else:
         assert state == _FRESH
+        ec2._launch_fresh.assert_called_once_with(
+            instance_types=tuple(ec2.EC2_INSTANCE_TYPES),
+            regions=tuple(ec2.EC2_REGIONS),
+            volume_gb=ec2.EC2_ROOT_VOLUME_GB,
+            idle_timeout_min=ec2.EC2_IDLE_TIMEOUT_MIN,
+            max_lifetime_min=ec2.EC2_MAX_LIFETIME_MIN,
+            my_ip="203.0.113.7",
+        )
 
 
 def test_an_unreadable_tagged_box_is_never_relaunched_over(monkeypatch):
-    monkeypatch.setattr(ec2, "_load_state", lambda: None)
-    monkeypatch.setattr(
-        ec2, "_find_tagged_instance", lambda: ("us-west-2", _LIVE)
-    )
-    monkeypatch.setattr(
-        ec2, "_recover_state_from_instance", lambda region, instance: None
-    )
+    for name, reply in {
+        "_load_state": None,
+        "_find_tagged_instance": ("us-west-2", _LIVE),
+        "_recover_state_from_instance": None,
+    }.items():
+        monkeypatch.setattr(ec2, name, Mock(return_value=reply))
     with pytest.raises(RuntimeError, match="shutdown_instance"):
         ec2._adopt_existing("203.0.113.7")
 
 
 def test_shutdown_instance_survives_waiter_timeout(monkeypatch):
-    """An expired waiter must not raise.
-
-    The reason: TerminateInstances already succeeded.
-    """
-    expired = SimpleNamespace(
-        wait=raiser(WaiterError("InstanceTerminated", "expired", {}))
-    )
-    terminated, cleared = [], []
-
-    # boto3 fixes the keyword name InstanceIds.
-    def terminate_instances(InstanceIds):  # pylint: disable=invalid-name
-        terminated.append(InstanceIds)
-
-    ec2_client = SimpleNamespace(
-        terminate_instances=terminate_instances,
-        get_waiter=lambda name: expired,
-    )
-    monkeypatch.setattr(
-        ec2,
-        "_load_state",
-        lambda: {"instance_id": "i-slow", "region": "us-west-2"},
-    )
+    """TerminateInstances already succeeded when the waiter expires."""
+    waiter = Mock(spec=["wait"])
+    waiter.wait.side_effect = WaiterError("InstanceTerminated", "expired", {})
+    aws = Mock(spec=["terminate_instances", "get_waiter"])
+    aws.get_waiter.return_value = waiter
+    clear = create_autospec(ec2._clear_state)
+    state = {"instance_id": "i-slow", "region": "us-west-2"}
+    monkeypatch.setattr(ec2, "_load_state", lambda: state)
     monkeypatch.setattr(ec2, "_agent", lambda *a, **k: {})
-    monkeypatch.setattr(ec2._aws, "ec2_client", lambda region: ec2_client)
-    monkeypatch.setattr(
-        ec2,
-        "_clear_state",
-        lambda instance_id=None: cleared.append(instance_id),
-    )
+    monkeypatch.setattr(ec2._aws, "ec2_client", lambda region: aws)
+    monkeypatch.setattr(ec2, "_clear_state", clear)
     ec2.shutdown_instance(wait=True)
-    assert terminated == [["i-slow"]]
-    assert cleared == ["i-slow"]  # cleared as the owner of i-slow, not blindly
+    for ask in (aws.terminate_instances, waiter.wait):
+        ask.assert_called_once_with(InstanceIds=["i-slow"])
+    # Cleared as the owner of i-slow, not blindly.
+    clear.assert_called_once_with("i-slow")
 
 
 def test_spot_price_map(monkeypatch):
-    """Newest observation per (type, AZ) wins.
-
-    A client failure degrades to price-blind.
-    """
+    """The newest price per (type, AZ) wins; a client failure gives none."""
+    kind, a, b = "p5.48xlarge", "us-east-1a", "us-east-1b"
     rows = [
-        {
-            "InstanceType": "p5.48xlarge",
-            "AvailabilityZone": az,
-            "SpotPrice": price,
-        }
-        for az, price in [
-            ("us-east-1a", "20.00"),
-            ("us-east-1a", "99.00"),
-            ("us-east-1b", "21.50"),
-        ]
+        {"InstanceType": kind, "AvailabilityZone": az, "SpotPrice": price}
+        for az, price in [(a, "20.00"), (a, "99.00"), (b, "21.50")]
     ]
-    aws = FakeAws(
-        replies={"describe_spot_price_history": {"SpotPriceHistory": rows}}
-    )
+    replies = {"describe_spot_price_history": {"SpotPriceHistory": rows}}
+    aws = FakeAws(replies=replies)
     monkeypatch.setattr(ec2._aws, "ec2_client", lambda region: aws)
-    assert ec2._spot_price_map("us-east-1", ["p5.48xlarge"]) == {
-        ("p5.48xlarge", "us-east-1a"): 20.00,
-        ("p5.48xlarge", "us-east-1b"): 21.50,
-    }
-    monkeypatch.setattr(
-        ec2._aws, "ec2_client", raiser(RuntimeError("no credentials"))
-    )
+    prices = ec2._spot_price_map("us-east-1", [kind])
+    assert prices == {(kind, a): 20.00, (kind, b): 21.50}
+    refused = raiser(RuntimeError("no credentials"))
+    monkeypatch.setattr(ec2._aws, "ec2_client", refused)
     # An empty dict exactly: ``None`` would also be falsy.
-    prices = ec2._spot_price_map("us-east-1", ["p5.48xlarge"])
+    prices = ec2._spot_price_map("us-east-1", [kind])
     assert isinstance(prices, dict) and not prices
 
 
