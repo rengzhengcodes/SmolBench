@@ -1601,9 +1601,10 @@ def horn_reference(
     with Path(path).open(newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh):
             if r["model"] in wanted:
+                cell = cells[(r["model"], r["arm"])]
                 ok = r["verdict"] == "success"
                 toks, m = int(r["completion_tokens"]), int(r["m"])
-                cells[(r["model"], r["arm"])].append((ok, toks, m))
+                cell.append((ok, toks, m))
     out = {}
     for (key, arm), rows in cells.items():
         tokens = sorted(toks for _, toks, _ in rows)
