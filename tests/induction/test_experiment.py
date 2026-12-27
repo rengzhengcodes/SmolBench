@@ -7,7 +7,7 @@ import dataclasses
 import os
 import subprocess
 import sys
-from unittest.mock import ANY, MagicMock, Mock, call
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import pytest
 
@@ -18,7 +18,7 @@ from smolbench.io.results_store import LocalResultsStore
 from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import CONDITIONS
 from smolbench.serving import provider
-from tests.fakes import make_quizzes, stub_study
+from tests.fakes import make_quizzes, raiser, stub_study
 
 NO_KWARGS = {"extra_args": None, "max_parallel": None, "request_timeout": None}
 SOME_KWARGS = {"extra_args": {"max_completion_tokens": 64}, "max_parallel": 8}
@@ -35,10 +35,7 @@ RECEIPT = (
 
 @pytest.fixture(name="exp")
 def fixture_exp(monkeypatch) -> InductionExperiment:
-    """A small periodic experiment.
-
-    It starts with no provider in the environment.
-    """
+    """A small periodic experiment, with no provider in the environment."""
     monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
     return InductionExperiment(
         notebook_dir="periodic", n_replicates=3, **stub_study()
@@ -46,7 +43,6 @@ def fixture_exp(monkeypatch) -> InductionExperiment:
 
 
 def test_configuration_reaches_the_harness(exp):
-    notebooks = repo_root() / "notebooks"
     custom = InductionExperiment(
         notebook_dir="divisor",
         archetype_tags={"m": "decode"},
@@ -56,58 +52,34 @@ def test_configuration_reaches_the_harness(exp):
         prefix="one_hop_",
         force_seeds=frozenset({100}),
     )
-    for experiment, results, tags, seeds, info_types, prefix, force_seeds in (
-        (
-            exp,
-            "periodic",
-            {"stub-model": "decode"},
-            (0, 1, 2),
-            ("intens", "extens"),
-            "",
-            None,
-        ),
-        (
-            custom,
-            "divisor",
-            {"m": "decode"},
-            (100, 101, 102, 103),
-            tuple(CONDITIONS),
-            "one_hop_",
-            frozenset({100}),
-        ),
+    fields = ("archetype_tags", "seeds", "info_types", "prefix", "force_seeds")
+    default = ({"stub-model": "decode"}, (0, 1, 2), ("intens", "extens"))
+    chosen = ({"m": "decode"}, (100, 101, 102, 103), tuple(CONDITIONS))
+    for experiment, notebook, values in (
+        (exp, "periodic", (*default, "", None)),
+        (custom, "divisor", (*chosen, "one_hop_", frozenset({100}))),
     ):
-        harness = experiment.harness
-        assert experiment.shard is None
-        assert (
-            harness.results_dir
-            == experiment.results_dir
-            == notebooks / results / "results"
-        )
-        assert harness.seeds == experiment.seeds == seeds
-        assert harness.make_quizzes is make_quizzes
-        assert (harness.archetype_tags, harness.info_types) == (
-            tags,
-            info_types,
-        )
-        assert (harness.prefix, harness.force_seeds) == (prefix, force_seeds)
+        results = repo_root() / "notebooks" / notebook / "results"
+        assert (experiment.shard, experiment.results_dir) == (None, results)
+        assert vars(experiment.harness) == {
+            "results_dir": results,
+            "make_quizzes": make_quizzes,
+            **dict(zip(fields, values, strict=True)),
+        }
+        assert experiment.seeds == experiment.harness.seeds
 
 
 @pytest.mark.parametrize(
     "state_file, expected",
     [
         (".ec2_state_divisor.json", ".ec2_state_divisor.json"),
-        (
-            None,
-            ".ec2_state_induction-scaling.json",
-        ),  # derived from the experiment tag
+        (None, ".ec2_state_induction-scaling.json"),  # from the experiment tag
     ],
 )
 def test_the_state_file_replaces_another_experiments(
     monkeypatch, exp, state_file, expected
 ):
-    monkeypatch.setenv(
-        "EC2_STATE_FILE", "/tmp/some_other_experiments_state.json"
-    )
+    monkeypatch.setenv("EC2_STATE_FILE", "/tmp/another_experiments_state.json")
     dataclasses.replace(exp, state_file=state_file)._apply_env()
     assert os.environ["INFERENCE_PROVIDER"] == "ec2"
     assert os.environ["EC2_STATE_FILE"] == str(repo_root() / expected)
@@ -120,27 +92,22 @@ def test_importing_experiment_does_not_import_the_lifecycle_or_boto3():
         "sys.exit(any(m in sys.modules for m in "
         "('smolbench.hosting.lifecycle', 'smolbench.serving.ec2', 'boto3')))"
     )
-    assert (
-        subprocess.run(
-            [sys.executable, "-c", code], cwd=repo_root(), check=False
-        ).returncode
-        == 0
-    )
+    command = [sys.executable, "-c", code]
+    subprocess.run(command, cwd=repo_root(), check=True)
 
 
 def test_replicates_are_built_per_seed_and_stored_per_arm(
     exp, evaluated, tmp_path
 ):
-    del evaluated  # Unused: the fixture is asked for its fake ``evaluate``.
+    del evaluated  # Only its fake ``evaluate`` is needed.
     calls = []
     exp = dataclasses.replace(
         exp,
         make_quizzes=lambda seed, model: calls.append((seed, model))
         or make_quizzes(seed, model),
     )
-    exp.harness.__dict__["store"] = LocalResultsStore(
-        tmp_path
-    )  # a frozen dataclass's cached property
+    # A frozen dataclass's cached property.
+    exp.harness.__dict__["store"] = LocalResultsStore(tmp_path)
     exp.harness.run_replicates("stub-model")
     assert calls == [(seed, "stub-model") for seed in (0, 1, 2)]
     stored = {
@@ -157,61 +124,40 @@ def test_replicates_are_built_per_seed_and_stored_per_arm(
 
 
 @pytest.mark.parametrize(
-    "kwargs, expected",
-    [({}, NO_KWARGS), (SOME_KWARGS, {**NO_KWARGS, **SOME_KWARGS})],
+    "kwargs, outstanding", [({}, True), (SOME_KWARGS, True), ({}, False)]
 )
-def test_run_serves_then_runs_replicates_then_exits(
-    monkeypatch, exp, kwargs, expected
+def test_run_serves_then_runs_replicates_then_exits_only_with_work(
+    monkeypatch, exp, kwargs, outstanding
 ):
     steps = MagicMock()
     monkeypatch.setattr(provider, "serve_model", steps.serve)
     monkeypatch.setattr(
-        ReplicateHarness, "has_outstanding", lambda self, model: True
+        ReplicateHarness, "has_outstanding", lambda self, model: outstanding
     )
     monkeypatch.setattr(ReplicateHarness, "run_replicates", steps.run)
     exp.run("stub-model", **kwargs)
-    assert steps.mock_calls == [
+    assert steps.mock_calls == outstanding * [
         call.serve("stub-model"),
         ("serve().__enter__", (), {}),
-        call.run("stub-model", server_config=ANY, **expected),
+        call.run("stub-model", server_config=ANY, **NO_KWARGS | kwargs),
         ("serve().__exit__", (None, None, None), {}),
     ]
-    assert isinstance(steps.run.call_args.kwargs["server_config"], dict)
-    assert os.environ["INFERENCE_PROVIDER"] == "ec2"
+    if outstanding:
+        assert os.environ["INFERENCE_PROVIDER"] == "ec2"
+        assert isinstance(steps.run.call_args.kwargs["server_config"], dict)
 
 
-def test_run_skips_serving_when_nothing_is_outstanding(monkeypatch, exp):
-    monkeypatch.setattr(
-        provider,
-        "serve_model",
-        lambda m: pytest.fail("must not serve with no work"),
-    )
-    monkeypatch.setattr(
-        ReplicateHarness, "has_outstanding", lambda self, model: False
-    )
-    monkeypatch.setattr(
-        ReplicateHarness,
-        "run_replicates",
-        lambda *a, **k: pytest.fail("must not run"),
-    )
-    exp.run("stub-model")
-
-
-def test_summarize_delegates_to_the_harness(monkeypatch, exp):
-    summarize = Mock()
-    monkeypatch.setattr(ReplicateHarness, "summarize", summarize)
-    exp.summarize("stub-model")
+def test_summarize_delegates_to_the_harness(exp):
+    with patch.object(ReplicateHarness, "summarize") as summarize:
+        exp.summarize("stub-model")
     summarize.assert_called_once_with("stub-model")
 
 
 def test_provision_asks_for_no_machine_without_a_results_store(
     monkeypatch, exp, tmp_path
 ):
-    monkeypatch.setattr(
-        provider,
-        "provision_spot_instance",
-        lambda: pytest.fail("must not launch"),
-    )
+    launch = raiser(AssertionError("must not launch"))
+    monkeypatch.setattr(provider, "provision_spot_instance", launch)
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://some-bucket")
     monkeypatch.setattr(InductionExperiment, "results_dir", tmp_path)
     with pytest.raises(ValueError, match=str(tmp_path)):
@@ -229,10 +175,7 @@ def test_provision_asks_for_no_machine_without_a_results_store(
 def test_the_provider_is_called(
     monkeypatch, exp, capsys, method, ec2_fn, returns
 ):
-    """Apply environment before the provider call.
-
-    ``provision`` also prints its receipt.
-    """
+    """The environment is set; ``provision`` also prints its receipt."""
     fake = Mock(return_value=returns)
     monkeypatch.setattr(provider, ec2_fn, fake)
     assert getattr(exp, method)() is returns
