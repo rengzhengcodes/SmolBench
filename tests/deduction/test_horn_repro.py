@@ -15,7 +15,7 @@ from smolbench.deduction.horn.stats import (
     pass_rate,
 )
 from tests._paths import REPO_ROOT, load_by_path
-from tests.fakes import _argv, horn_row, write_rows
+from tests.fakes import _argv, write_rows
 
 
 def _load(name):
@@ -23,8 +23,9 @@ def _load(name):
 
 
 def _row(seed, rep, arm, verdict, rung="m2"):
-    over = {"model": "zai.glm-4.7", "spec_key": "glm-4.7", "rung": rung}
-    return horn_row(seed, arm, rep, prompt="p", verdict=verdict, **over)
+    # Only the fields that ``stats`` documents: no reader may need another.
+    row = {"model": "zai.glm-4.7", "spec_key": "glm-4.7", "rung": rung}
+    return row | {"arm": arm, "seed": seed, "rep": rep, "verdict": verdict}
 
 
 def test_parse_seeds():
@@ -137,7 +138,8 @@ def test_every_reader_keeps_a_row_with_a_unicode_line_separator(tmp_path, sep):
     """A row cut in two would never count, and every rerun would pay for it."""
     read_rows, path = _load("calibration_pick").read_rows, tmp_path / "a.jsonl"
     row = _row(1, 0, "lem", "success")
-    row |= {"scoring": "default", "content": f"one{sep}two"}
+    row |= dict.fromkeys(("content", "reasoning"), f"one{sep}two")
+    row["scoring"] = "default"
     whole = json.dumps(row, ensure_ascii=False) + "\n"
     assert sep in whole
     cells = {("glm-4.7", "m2"): {"lem": {1: [True]}}}
