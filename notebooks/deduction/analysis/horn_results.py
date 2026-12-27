@@ -408,48 +408,30 @@ def full_table(summary: dict[str, dict]) -> str:
 
 
 def markdown_table(summary: dict[str, dict]) -> str:
-    heads = (
-        ["Family", "Model", "m", "n"]
-        + [f"{a} (n)" for a in ARMS]
-        + [f"{a} − {b}" for a, b in DELTAS]
-    )
+    heads = ["Family", "Model", "m", "n", *(f"{a} (n)" for a in ARMS)]
+    heads += [f"{a} − {b}" for a, b in DELTAS]
     rows = []
-    for family, models in FAMILIES:
-        for model in models:
-            s = summary.get(model)
-            if s is None:
-                rows.append(
-                    [family, DISPLAY[model], "", "0"]
-                    + ["—"] * (len(ARMS) + len(DELTAS))
-                )
+    for family, model in ((f, m) for f, models in FAMILIES for m in models):
+        row = [family, DISPLAY[model]]
+        rows.append(row)
+        if model not in summary:
+            row += ["", "0", *["—"] * (len(ARMS) + len(DELTAS))]
+            continue
+        s = summary[model]
+        row[1] += f" ^{flags(s)}" if flags(s) else ""
+        row += [str(s["m"]), str(s["n"])]
+        best, worst = tables.best_worst(s["arms"])
+        for arm, st in s["arms"].items():
+            if st["mean"] is None:
+                row.append("—")
                 continue
-            name = DISPLAY[model] + (f" ^{flags(s)}" if flags(s) else "")
-            row = [family, name, str(s["m"]), str(s["n"])]
-            best, worst = tables.best_worst(s["arms"])
-            for arm in ARMS:
-                st = s["arms"][arm]
-                if st["mean"] is None:
-                    row.append("—")
-                    continue
-                cell = (
-                    f"{st["mean"]:.3f} ± "
-                    f"{tables.half_width(st, "ci"):.3f} ({st["n"]})"
-                )
-                if arm == best:
-                    cell = f"**{cell}**"
-                elif arm == worst:
-                    cell = f"*{cell}*"
-                row.append(cell)
-            for a, b in DELTAS:
-                d = s["deltas"][f"{a}-{b}"]
-                if d["n_seeds"] == 0:
-                    row.append("—")
-                    continue
-                mark = tables.stars(d["p"]) + ("†" if d.get("holm") else "")
-                row.append(
-                    f"{d["mean"]:+.1f}{mark} [{d["lo"]:+.1f}, {d["hi"]:+.1f}]"
-                )
-            rows.append(row)
+            half = tables.half_width(st, "ci")
+            mark = {best: "**", worst: "*"}.get(arm, "")
+            row.append(f"{mark}{st["mean"]:.3f} ± {half:.3f} ({st["n"]}){mark}")
+        for d in s["deltas"].values():
+            mark = tables.stars(d["p"]) + ("†" if d.get("holm") else "")
+            cell = f"{d["mean"]:+.1f}{mark} [{d["lo"]:+.1f}, {d["hi"]:+.1f}]"
+            row.append(cell if d["n_seeds"] else "—")
     note = (
         "\nPass rate = mean over theory seeds of per-seed pass@1 "
         "(3 replicates); ± = 95% CI half-width over seeds. Bold = best arm, "
