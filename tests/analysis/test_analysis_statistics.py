@@ -51,16 +51,13 @@ def test_design_comes_from_the_study_config() -> None:
     )
     assert study_design.POWER_TARGETS == analysis.power_targets
     assert study_design.EQUIVALENCE_DELTAS == analysis.equivalence_deltas
-    # The contrast counts are the denominators the thresholds are priced at.
     assert len(study_design.build_primary_contrasts()) == N_PRIMARY == 210
     assert (
         len(study_design.build_secondary_contrasts())
         == study_design.N_SECONDARY
         == 63
     )
-    assert study_design.ALPHA_PRIMARY == analysis.alpha / 210
     assert study_design.ALPHA_SECONDARY == analysis.alpha / 63
-    assert study_design.ALPHA_OMNIBUS == analysis.alpha / 7
 
 
 def test_load_marks_rejects_an_extra_seed_and_a_partial_replicate(
@@ -153,7 +150,7 @@ def test_replicates_needed_is_memoized_on_its_rate_vectors() -> None:
 def test_sizing_answers_are_pinned() -> None:
     """R(80%), R(90%), TOST R, Fisher and gate power at the study seed.
 
-    The values are as the procedure was sized with.
+    A row names its alpha; the rest is at the study's uncorrected one.
     """
     pilot_a = power_analysis.shrunk_rates(
         np.array([1, 1, 0, 1, 1, 1, 0, 1, 1.0])
@@ -163,11 +160,11 @@ def test_sizing_answers_are_pinned() -> None:
     )
     flat_a, flat_b = (0.75,) * 9, (0.55,) * 9
     for rates_a, rates_b, alpha, expected in (
-        (flat_a, flat_b, study_design.ALPHA_PRIMARY, (27, 33)),
+        (flat_a, flat_b, study_design.ALPHA, (11, 15)),
         (flat_a, flat_b, study_design.ALPHA_SECONDARY, (24, 29)),
-        (tuple(pilot_a), tuple(pilot_b), study_design.ALPHA_PRIMARY, (9, 10)),
-        ((1.0,) * 9, (0.5,) * 9, study_design.ALPHA_PRIMARY, (4, 4)),
-        ((0.70,) * 9, (0.68,) * 9, study_design.ALPHA_PRIMARY, (None, None)),
+        (tuple(pilot_a), tuple(pilot_b), study_design.ALPHA, (4, 5)),
+        ((1.0,) * 9, (0.5,) * 9, study_design.ALPHA, (2, 2)),
+        ((0.70,) * 9, (0.68,) * 9, study_design.ALPHA, (None, None)),
     ):
         needed = power_analysis.replicates_needed(rates_a, rates_b, alpha)
         assert needed == dict(zip((0.8, 0.9), expected)), (
@@ -182,20 +179,20 @@ def test_sizing_answers_are_pinned() -> None:
     assert [
         [
             power_analysis.equivalence_replicates(
-                np.full(9, a), np.full(9, b), delta, rng(), alpha=0.05 / 3
+                np.full(9, a), np.full(9, b), delta, rng()
             )
             for delta in study_design.EQUIVALENCE_DELTAS
         ]
         for a, b in ((0.9, 0.86), (1.0, 1.0), (0.6, 0.6))
-    ] == [[28, 13, 8], [4, 2, 2], [62, 28, 15]]
-    assert power_analysis.fisher_check(pilot_a, pilot_b, 20, rng()) == 0.9996
+    ] == [[21, 10, 5], [3, 2, 2], [46, 20, 12]]
+    assert power_analysis.fisher_check(pilot_a, pilot_b, 5, rng()) == 0.9136
     family, rungs = next(iter(study_design.FAMILIES.items()))
     rates = {
         (rung, info): np.full(9, 0.6 + 0.1 * i)
         for i, rung in enumerate(rungs)
         for info in INFOS
     }
-    assert power_analysis.omnibus_power(rates, family, 3, rng()) == 0.5968
+    assert power_analysis.omnibus_power(rates, family, 3, rng()) == 0.834
 
 
 def test_replicates_needed_uses_common_random_numbers(
@@ -233,7 +230,7 @@ def test_replicates_needed_uses_common_random_numbers(
         )
     curve = curves[0]
     assert list(curve) == list(range(1, power_analysis.MAX_REPLICATES + 1))
-    crit = chi2.isf(study_design.ALPHA_PRIMARY, df=1)
+    crit = chi2.isf(study_design.ALPHA, df=1)
     for r in (1, 5, N_REPLICATES, power_analysis.MAX_REPLICATES):
         stat = study_design.cmh_stat(
             *(cum[:, r - 1].astype(np.int64) for cum in streams),

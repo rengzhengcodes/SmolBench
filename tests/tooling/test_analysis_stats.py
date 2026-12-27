@@ -1,21 +1,10 @@
 """Statistical contracts of the family-ladder analysis scripts (offline)."""
 
-import itertools
-
 import numpy as np
 import pytest
 
 from tests._paths import NOTEBOOKS
 from tests.analysis._trees import power_analysis, study_design
-
-FLOOR_P = 2 / 2**30  # Sign-flip resolution floor for 30 seeds.
-
-
-def _reject(pvals: np.ndarray, method: str) -> np.ndarray:
-    """One family's rejection mask at the study's familywise level."""
-    return study_design.apply_corrections(pvals[None], study_design.ALPHA)[
-        method
-    ][0]
 
 
 def test_results_dir_is_the_store_mirror() -> None:
@@ -23,33 +12,6 @@ def test_results_dir_is_the_store_mirror() -> None:
         assert (
             module.RESULTS_DIR == NOTEBOOKS / "induction" / "results"
         ), module.__name__
-
-
-# m=3 verdicts differ: Holm stops at the first failure, Hochberg steps up from
-# 0.045.
-@pytest.mark.parametrize(
-    "method, stepped",
-    [("Holm", [True, False, False]), ("Hochberg", [True] * 3)],
-)
-@pytest.mark.parametrize(
-    "pvals",  # ties at the floor, and exact m=6 thresholds
-    [
-        [FLOOR_P] * 3 + [0.02, 0.02, 0.9],
-        [0.05 / 6] * 2 + [0.05 / 4] * 2 + [0.3] * 2,
-    ],
-    ids=["floor-ties", "threshold-ties"],
-)
-def test_tie_order_invariance_and_stepping(
-    method: str, stepped: list[bool], pvals: list[float]
-) -> None:
-    base = np.array(pvals, dtype=float)
-    reject = _reject(base, method)
-    for perm in map(list, itertools.permutations(range(base.size))):
-        assert np.array_equal(_reject(base[perm], method), reject[perm]), perm
-    assert _reject(np.array([0.01, 0.04, 0.045]), method).tolist() == stepped
-    # Exact 0.05/4 ties reject; strict ``<`` would not.
-    tie = np.array([0.0125, 0.0125, 0.0125, 0.9])
-    assert _reject(tie, method).tolist() == [True, True, True, False]
 
 
 @pytest.mark.parametrize(

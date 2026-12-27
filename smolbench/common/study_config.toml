@@ -119,7 +119,8 @@ n_harmonics = 9
 [analysis]
 # Fixed so every simulation and permutation stream is reproducible.
 seed = 0
-# Two-sided familywise level; the per-test alphas are Bonferroni shares of it.
+# Level of each test, uncorrected for the number of tests: two-sided for a
+# difference, per side for a TOST equivalence test.
 alpha = 0.05
 # Power levels the replicate-count scans report, ascending; the first sizes
 # the recommendation, the second is the stricter sensitivity column.

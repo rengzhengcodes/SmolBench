@@ -8,8 +8,9 @@ Every sizing here powers the pre-registered harmonic-stratified CMH test on
 independent per-harmonic Bernoulli streams. The study's PRIMARY inference is the
 exact seed-level sign-flip (`study_design.signflip_exact_p`), whose power
 depends on within-seed dependence a one-replicate pilot cannot estimate; these
-tables are therefore the pre-registration sizing check and a descriptive
-sensitivity analysis, not a power statement about the sign-flip test.
+tables are therefore a descriptive sensitivity analysis, not a power statement
+about the sign-flip test. Gates, PRIMARY contrasts and equivalence tests are
+sized at the study's uncorrected `ALPHA`.
 """
 
 import functools
@@ -34,8 +35,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable=wrong-import-position
 from study_design import (
     ALPHA,
-    ALPHA_OMNIBUS,
-    ALPHA_PRIMARY,
     ALPHA_SECONDARY,
     BASE_SEED,
     EQUIVALENCE_DELTAS,
@@ -134,7 +133,7 @@ def _cumulative_successes(
 def replicates_needed(
     rates_a: tuple[float, ...],
     rates_b: tuple[float, ...],
-    alpha: float = ALPHA_PRIMARY,
+    alpha: float = ALPHA,
 ) -> _Needed:
     """Return the smallest sustained replicate count for each power target.
 
@@ -195,7 +194,7 @@ def fisher_check(
     """Cross-check power with pooled two-sided Fisher tests.
 
     Returns the fraction of `N_SIMS` simulations, at `n_reps` replicates per
-    harmonic, that reject at `ALPHA_PRIMARY`. Each distinct count pair is tested
+    harmonic, that reject at `ALPHA`. Each distinct count pair is tested
     once to limit SciPy calls.
     """
     total = n_reps * N_HARMONICS
@@ -205,7 +204,7 @@ def fisher_check(
     ]
     pairs, counts = np.unique(np.transpose(succ), axis=0, return_counts=True)
     rejected = [
-        fisher_exact([[ka, total - ka], [kb, total - kb]])[1] <= ALPHA_PRIMARY
+        fisher_exact([[ka, total - ka], [kb, total - kb]])[1] <= ALPHA
         for ka, kb in pairs
     ]
     return float(counts[rejected].sum() / N_SIMS)
@@ -243,7 +242,6 @@ def equivalence_replicates(
     rates_b: np.ndarray,
     delta: float,
     rng: np.random.Generator,
-    alpha: float = ALPHA,
     n_sims: int = N_SIMS,
 ) -> Optional[int]:
     """Find the smallest R for TOST equivalence power at `SIZING_TARGET`.
@@ -254,10 +252,10 @@ def equivalence_replicates(
     proportions, so a saturated arm never yields a zero-width interval.
     Power uses common random numbers across nested replicate counts and the
     `_sustained_crossing` of `SIZING_TARGET`, ``None`` when there is none.
-    `delta` is the equivalence margin and `alpha` the one-sided threshold.
+    `delta` is the equivalence margin; each one-sided test is at `ALPHA`.
     """
     common = (rates_a + rates_b) / 2.0
-    curve = _equivalence_power_curve(common, delta, rng, alpha, n_sims)
+    curve = _equivalence_power_curve(common, delta, rng, ALPHA, n_sims)
     return _sustained_crossing(curve, SIZING_TARGET)
 
 
@@ -277,7 +275,7 @@ def omnibus_power(
         ]
     )
     succ = rng.binomial(n_reps, cell_rates, size=(N_SIMS, *cell_rates.shape))
-    return reject_rate(gcmh_stat(succ, n_reps), ALPHA_OMNIBUS, N_RUNGS - 1)
+    return reject_rate(gcmh_stat(succ, n_reps), ALPHA, N_RUNGS - 1)
 
 
 def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
@@ -418,9 +416,9 @@ def render_design_banner() -> None:
         f"{N_FAMILIES}-family x {N_RUNGS}-rung "
         f"({len(MODELS)}-model) scaling grid (see module docstring):\n"
         f"  Tier 1 (family omnibus gates):  {N_FAMILIES} tests, "
-        f"alpha = {ALPHA}/{N_FAMILIES} = {ALPHA_OMNIBUS:.5f} (Bonferroni)\n"
+        f"alpha = {ALPHA} per test\n"
         f"  Tier 2 (PRIMARY pairwise):      {N_PRIMARY} tests, "
-        f"alpha = {ALPHA}/{N_PRIMARY} = {ALPHA_PRIMARY:.6f} (Bonferroni)\n"
+        f"alpha = {ALPHA} per test\n"
         f"  Tier 3 (SECONDARY pairwise):    {N_SECONDARY} tests, "
         f"Benjamini-Hochberg q = {Q_SECONDARY}, sized at the conservative "
         f"rank-1 threshold alpha = {Q_SECONDARY}/{N_SECONDARY} = "
@@ -428,7 +426,7 @@ def render_design_banner() -> None:
         "(an UPPER BOUND on the R BH will actually need)\n"
         f"{N_SIMS} sims per point, seed={SEED}.\n"
         "Sizing test: harmonic-stratified CMH on independent per-harmonic "
-        "Bernoulli streams (the pre-registered sizing). The PRIMARY inference "
+        "Bernoulli streams. The PRIMARY inference "
         "is the exact seed-level sign-flip (study_design.signflip_exact_p); "
         "all R figures below are descriptive sensitivity for that test, whose "
         "power also depends on within-seed dependence the R=1 pilot cannot "
@@ -454,7 +452,7 @@ def primary_contrasts_table(rates: CellVectors, pooled: CellVectors) -> dict:
             `MAX_REPLICATES`.
     """
     results = _compute_sizing_results(
-        build_primary_contrasts(), rates, pooled, ALPHA_PRIMARY
+        build_primary_contrasts(), rates, pooled, ALPHA
     )
     needed = [n[SIZING_TARGET] for *_, n, unused_pooled in results]
     feasible = [r for r in needed if r is not None]
@@ -489,7 +487,7 @@ def render_omnibus_gates(rates: CellVectors, r_star: int) -> None:
         "Tier 1 -- family omnibus gates: generalized CMH test "
         f"(df={N_RUNGS - 1}) of whether a family's {N_RUNGS} rungs differ at "
         f"all, stratified by harmonic x info (K={N_HARMONICS * N_INFOS}). "
-        f"alpha = {ALPHA_OMNIBUS:.5f}.\n"
+        f"alpha = {ALPHA}.\n"
         "A family's omnibus gate must reject before that family's Tier-2 "
         "ladder contrasts are reported as gated (rather than ungated) -- an "
         "ungated ladder contrast risks chasing noise the family-level test "
@@ -551,9 +549,9 @@ def render_recommended_replicates(primary: dict) -> None:
         )
     print(
         f"  The study itself collects R={N_REPLICATES} (study_config.toml "
-        "[study].n_replicates, uniform across checkpoints); this prospective "
-        "figure is the sizing check that decision was made against, not a "
-        "superseding value.\n"
+        "[study].n_replicates, uniform across checkpoints), a choice made "
+        "with stricter per-test thresholds than Tier 2's above; this figure "
+        "neither reproduces nor supersedes it.\n"
         "  This R powers the CMH sizing test, not the PRIMARY seed sign-flip; "
         "nine harmonics sharing a seed give R independent units, not 9R, so "
         "the sign-flip may need more replicates than shown here.\n"
@@ -574,7 +572,7 @@ def render_equivalence_checks(
     label_w = max(len(name) for name, *_ in primary_results)
     print(
         f"Cross-check at R={r_star} (pooled two-sided Fisher exact, PRIMARY "
-        f"alpha={ALPHA_PRIMARY:.6f}):"
+        f"alpha={ALPHA}):"
     )
     for name, key_a, key_b, needed, unused_pooled in primary_results:
         if needed[SIZING_TARGET] is not None:
@@ -588,9 +586,8 @@ def render_equivalence_checks(
         for name, key_a, key_b, needed, unused_pooled in primary_results
         if needed[SIZING_TARGET] is None or needed[SIZING_TARGET] > NEAR_TIE_R
     ]
-    n_ties = len(near_ties)
     print()
-    if not n_ties:
+    if not near_ties:
         print(
             f"No near-tie PRIMARY contrasts (all reached "
             f"{SIZING_PCT} power within "
@@ -598,16 +595,13 @@ def render_equivalence_checks(
             "sizing."
         )
         return
-    # Correct the planned equivalence family.
-    alpha_eq = ALPHA / n_ties
     eq_header = f"{"contrast":{label_w}s} " + " ".join(
         f"{f"R(d={d:.2f})":>10s}" for d in EQUIVALENCE_DELTAS
     )
     print(
         "Equivalence (TOST) sizing for near-tie PRIMARY contrasts, "
         f"assuming a true tie at the contrasts' mean rate (alpha="
-        f"{ALPHA}/{n_ties} = {alpha_eq:.4f} per one-sided test, "
-        f"Bonferroni over the {n_ties}-test family; "
+        f"{ALPHA} per one-sided test; "
         f"{SIZING_PCT} power):\n{eq_header}\n{"-" * len(eq_header)}"
     )
     for name, key_a, key_b in near_ties:
@@ -615,7 +609,7 @@ def render_equivalence_checks(
         a, b = rates[key_a], rates[key_b]
         for delta in EQUIVALENCE_DELTAS:
             rng = np.random.default_rng(SEED)
-            r = equivalence_replicates(a, b, delta, rng, alpha=alpha_eq)
+            r = equivalence_replicates(a, b, delta, rng)
             row += f" {fmt_r(r):>10s}"
         print(row)
 

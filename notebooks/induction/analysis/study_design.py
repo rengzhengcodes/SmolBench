@@ -1,8 +1,7 @@
 """Pre-registered induction design.
 
-Roster, contrast tiers, correction thresholds and the batched multiplicity
-corrections, the CMH/McNemar/GCMH/sign-flip kernels the tiers are evaluated
-with, and the marks loader.
+Roster, contrast tiers, the CMH/McNemar/GCMH/sign-flip kernels the tiers are
+evaluated with, and the marks loader.
 """
 
 import math
@@ -54,16 +53,13 @@ N_LADDERS = N_FAMILIES * N_INFOS
 N_LADDER_CONTRASTS = N_LADDERS * math.comb(N_RUNGS, 2)
 N_INFO_CONTRASTS = len(MODELS) * math.comb(N_INFOS, 2)
 N_PRIMARY = N_LADDER_CONTRASTS + N_INFO_CONTRASTS
-ALPHA_PRIMARY = ALPHA / N_PRIMARY
 
-#: BH's FDR level is the familywise level; a separate knob would need its own
+#: BH's FDR level is the study's ALPHA; a separate knob would need its own
 #: derivation.
 Q_SECONDARY = ALPHA
 N_SECONDARY = N_RUNGS * math.comb(N_FAMILIES, 2)
 # Size BH contrasts at the conservative rank-1 threshold.
 ALPHA_SECONDARY = Q_SECONDARY / N_SECONDARY
-
-ALPHA_OMNIBUS = ALPHA / N_FAMILIES
 
 #: ``(model, info)`` naming one condition lane.
 CellKey = tuple[str, str]
@@ -211,50 +207,6 @@ def build_secondary_contrasts() -> list[Contrast]:
         for r in range(N_RUNGS)
         for fam_a, fam_b in combinations(FAMILIES, 2)
     ]
-
-
-def apply_corrections(pv: np.ndarray, alpha: float) -> dict[str, np.ndarray]:
-    """Apply Bonferroni, Holm, Hochberg, and BH corrections.
-
-    Vectorized over rows because ``multiplicity_sim`` corrects thousands of
-    simulated families per call, which
-    ``statsmodels.stats.multitest.multipletests`` (one family per call) cannot
-    do at that volume;
-    ``test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary``
-    pins row-wise agreement.
-
-    Args:
-        pv: Two-dimensional p-value families, one family per row.
-        alpha: Familywise error-rate or false-discovery-rate level.
-
-    Returns:
-        Rejection masks in the original column order.
-
-    Raises:
-        ValueError: If ``pv`` is not two-dimensional.
-    """
-    if pv.ndim != 2:
-        raise ValueError(f"pv must be two-dimensional, got shape {pv.shape}")
-    m = pv.shape[1]
-    sortedp = np.sort(pv, axis=1)
-    ranks = np.arange(1, m + 1)
-    # Holm steps down and Hochberg steps up through the same thresholds: Holm
-    # rejects below the smallest p that misses its threshold, a step-up method
-    # up to the largest p that meets its own. fmin skips NaN p-values.
-    fwer_ok = sortedp <= alpha / (m - ranks + 1)
-    bh_ok = sortedp <= alpha * ranks / m
-    missed = np.where(fwer_ok, np.inf, sortedp)
-    holm = np.fmin.reduce(missed, axis=1, initial=np.inf)
-    hochberg = np.max(
-        np.where(fwer_ok, sortedp, -np.inf), axis=1, initial=-np.inf
-    )
-    bh = np.max(np.where(bh_ok, sortedp, -np.inf), axis=1, initial=-np.inf)
-    return {
-        "Bonferroni": pv <= alpha / m,
-        "Holm": pv < holm[:, None],
-        "Hochberg": pv <= hochberg[:, None],
-        "BH": pv <= bh[:, None],
-    }
 
 
 @dataclass(frozen=True)

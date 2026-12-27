@@ -8,13 +8,8 @@ import pytest
 from scipy.stats import binomtest, chi2, permutation_test
 from statsmodels.duration.survfunc import survdiff
 from statsmodels.stats.contingency_tables import StratifiedTable
-from statsmodels.stats.multitest import multipletests
 
-from tests.analysis._trees import (
-    N_PRIMARY,
-    N_REPLICATES,
-    study_design,
-)
+from tests.analysis._trees import study_design
 
 
 def test_signflip_exact_p_matches_scipy() -> None:
@@ -90,75 +85,3 @@ def test_mcnemar_exact_p_matches_binomtest() -> None:
         study_design.mcnemar_exact_p(b, c), expected, atol=1e-12
     )
     assert study_design.mcnemar_exact_p(0, 0) == 1.0
-
-
-def test_apply_corrections_matches_statsmodels_with_one_inclusive_boundary():
-    alpha = study_design.ALPHA
-    rng = np.random.default_rng(7)
-    pv = np.vstack(
-        [
-            rng.uniform(0, 1, size=(40, 6)),
-            rng.uniform(0, 0.02, size=(10, 6)),
-            np.array([[0.001, 0.011, 0.021, 0.031, 0.041, 0.9]]),
-        ]
-    )
-    got = study_design.apply_corrections(pv, alpha)
-    methods = {
-        "Bonferroni": "bonferroni",
-        "Holm": "holm",
-        "Hochberg": "simes-hochberg",
-        "BH": "fdr_bh",
-    }
-    for name, method in methods.items():
-        for row, mask in zip(pv, got[name]):
-            expected = multipletests(row, alpha=alpha, method=method)[0]
-            assert list(mask) == list(expected), (name, row.tolist())
-    # A p-value sitting exactly on its threshold is rejected.
-    m = 4
-    pv = np.array(
-        [
-            [alpha / m, alpha / (m - 1), 0.5, 0.9],
-            [alpha * 1 / m, alpha * 2 / m, alpha * 3 / m, alpha * 4 / m],
-        ]
-    )
-    got = study_design.apply_corrections(pv, alpha)
-    assert list(got["Bonferroni"][0]) == [True, False, False, False]
-    assert list(got["Holm"][0]) == [True, True, False, False]
-    assert list(got["Hochberg"][0]) == [True, True, False, False]
-    assert list(got["BH"][1]) == [True, True, True, True]
-
-
-@pytest.mark.parametrize("method", ("Holm", "Hochberg", "BH"))
-def test_rejection_sets_do_not_depend_on_contrast_build_order(
-    method: str,
-) -> None:
-    alpha = study_design.ALPHA
-    rng = np.random.default_rng(7)
-    tie_rng = np.random.default_rng(20260905)
-    # Sign-flip floors at study and half depth, ALPHA, the primary share, and
-    # tie-prone values.
-    pool = np.array(
-        [
-            2 / 2**N_REPLICATES,
-            2 / 2**16,
-            1.0,
-            alpha,
-            alpha / N_PRIMARY,
-            1e-8,
-            0.5,
-            0.02,
-        ]
-    )
-    for i in range(60):
-        m = int(tie_rng.integers(2, 80))
-        pvals = (
-            np.round(tie_rng.random(m), 2)
-            if i % 3 == 0
-            else tie_rng.choice(pool, size=m)
-        )
-        perm = rng.permutation(pvals.size)
-        base, permuted = (
-            study_design.apply_corrections(p[None], alpha)[method][0]
-            for p in (pvals, pvals[perm])
-        )
-        assert np.array_equal(permuted, base[perm]), (pvals, perm)
