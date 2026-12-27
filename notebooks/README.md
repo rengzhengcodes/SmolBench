@@ -36,7 +36,7 @@ mints the short S3 experiment prefix only from a repo-relative path of
 exactly three components shaped `notebooks/<study>/results`; anything else
 takes the full-path fallback and a different prefix. Scripts may sit at any
 depth: the write side takes `<study>` from the literal `notebook_dir="induction"`
-passed to `InductionExperiment`, never from a `__file__`, and readers anchor
+passed to `Experiment`, never from a `__file__`, and readers anchor
 through `study_design.RESULTS_DIR`, built from `repo_root()` and the literal
 study name.
 

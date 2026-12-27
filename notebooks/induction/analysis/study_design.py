@@ -242,7 +242,7 @@ def load_marks(
             raise SystemExit(
                 f"No replicates{wanted} for ({model}, {info}); no "
                 f"rep_{{seed}}.yaml files in\n  {lane}\nCall "
-                "InductionExperiment.harness.sync_down() first."
+                "Experiment.harness.sync_down() first."
             )
         unexpected = sorted(set(seeds) - expected)
         if unexpected:

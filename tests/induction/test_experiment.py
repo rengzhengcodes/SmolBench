@@ -1,4 +1,4 @@
-"""Test ``InductionExperiment`` offline: no AWS, no network."""
+"""Test ``Experiment`` offline: no AWS, no network."""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -15,7 +15,7 @@ from smolbench.experiments.replicates import ReplicateHarness
 from smolbench.common.paths import repo_root
 from smolbench.io.result_files import read_marks
 from smolbench.io.results_store import LocalResultsStore
-from smolbench.induction.experiment import InductionExperiment
+from smolbench.experiments.experiment import Experiment
 from smolbench.induction.periodic import CONDITIONS
 from smolbench.serving import provider
 from tests.fakes import make_quizzes, raiser, stub_study
@@ -34,19 +34,18 @@ RECEIPT = (
 
 
 @pytest.fixture(name="exp")
-def fixture_exp(monkeypatch) -> InductionExperiment:
+def fixture_exp(monkeypatch) -> Experiment:
     """A small periodic experiment, with no provider in the environment."""
     monkeypatch.delenv("INFERENCE_PROVIDER", raising=False)
-    return InductionExperiment(
-        notebook_dir="periodic", n_replicates=3, **stub_study()
-    )
+    return Experiment(notebook_dir="periodic", n_replicates=3, **stub_study())
 
 
 def test_configuration_reaches_the_harness(exp):
-    custom = InductionExperiment(
+    custom = Experiment(
         notebook_dir="divisor",
         archetype_tags={"m": "decode"},
         make_quizzes=make_quizzes,
+        info_types=tuple(CONDITIONS),
         n_replicates=4,
         base_seed=100,
         prefix="one_hop_",
@@ -87,7 +86,7 @@ def test_the_state_file_replaces_another_experiments(
 
 def test_importing_experiment_does_not_import_the_lifecycle_or_boto3():
     code = (
-        "import sys, smolbench.induction.experiment; "
+        "import sys, smolbench.experiments.experiment; "
         "assert 'smolbench.serving.provider' in sys.modules; "
         "sys.exit(any(m in sys.modules for m in "
         "('smolbench.hosting.lifecycle', 'smolbench.serving.ec2', 'boto3')))"
@@ -159,7 +158,7 @@ def test_provision_asks_for_no_machine_without_a_results_store(
     launch = raiser(AssertionError("must not launch"))
     monkeypatch.setattr(provider, "provision_spot_instance", launch)
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://some-bucket")
-    monkeypatch.setattr(InductionExperiment, "results_dir", tmp_path)
+    monkeypatch.setattr(Experiment, "results_dir", tmp_path)
     with pytest.raises(ValueError, match=str(tmp_path)):
         dataclasses.replace(exp, force_seeds=frozenset({0})).provision()
 

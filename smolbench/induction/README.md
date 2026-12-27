@@ -23,7 +23,7 @@ Queries ask membership at a position or a count across one period.
 
 ## The experiment API
 
-`smolbench.induction.experiment.InductionExperiment` is the shared harness.
+`smolbench.experiments.experiment.Experiment` is the shared harness.
 The driver is `notebooks/induction/run_study.py`.
 
 ### keys.env first, then import

@@ -33,6 +33,7 @@ from dotenv import load_dotenv
 
 from smolbench.common import Numeric
 from smolbench.experiments.experiment import (
+    Experiment,
     default_tag,
     validate_experiment_tag,
 )
@@ -46,7 +47,6 @@ from smolbench.common.study_config import (
     thinking_toggle,
 )
 from smolbench.serving.tokenization import for_model
-from smolbench.induction.experiment import InductionExperiment
 from smolbench.induction.periodic import (
     CONDITIONS,
     Condition,
@@ -364,7 +364,7 @@ def request_timeout_seconds(budget: int) -> int:
 
 
 # Separates this study's result-store keys from sibling studies.
-EXPERIMENT = InductionExperiment(
+EXPERIMENT = Experiment(
     notebook_dir="induction",
     archetype_tags=MODELS,
     make_quizzes=make_quizzes,

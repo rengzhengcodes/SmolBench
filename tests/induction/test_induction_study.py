@@ -14,7 +14,7 @@ from smolbench.common import study_config
 from smolbench.serving.provider import get_model_context_length
 from smolbench.experiments.replicates import ReplicateHarness
 from smolbench.io.results_store import experiment_name
-from smolbench.induction.experiment import InductionExperiment
+from smolbench.experiments.experiment import Experiment
 from smolbench.induction.periodic import CONDITIONS, RenderedQuery
 from tests._paths import NOTEBOOKS
 
@@ -173,7 +173,7 @@ def fixture_driver(run_study, monkeypatch):
         lambda self, model: model in driver.outstanding,
     )
     for name in STAGES:
-        monkeypatch.setattr(InductionExperiment, name, getattr(driver, name))
+        monkeypatch.setattr(Experiment, name, getattr(driver, name))
     return driver
 
 
