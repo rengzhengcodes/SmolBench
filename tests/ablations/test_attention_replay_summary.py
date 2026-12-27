@@ -427,8 +427,8 @@ def test_load_capture_carries_version_4_arrays_refuses_ranks_that_disagree():
     s3.objects["p/q0.r1.npz"] = capture_npz(cap, 1, 2, "summary", version=3)
     with pytest.raises(ValueError, match="rank 1"):
         load_stored(s3)
-    s3.objects["p/q0.r0.npz"] = capture_npz(cap, 0, 1, "summary", version=3)
-    v3 = load_stored(s3, tp=1)
+    only_rank = capture_npz(cap, 0, 1, "summary", version=3)
+    v3 = load_stored(FakeAws({"p/q0.r0.npz": only_rank}), tp=1)
     assert BY_CLASS not in v3 and "rows_answer" not in v3
     by_layer = attention_analysis.entropy_by_layer(v3)
     assert "prompt_entropy_by_class" not in by_layer
