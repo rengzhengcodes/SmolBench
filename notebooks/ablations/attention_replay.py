@@ -985,127 +985,70 @@ class Rebuilt:
     notes: tuple[str, ...]
 
 
-def _range_in_prompt(
-    span: tuple[int, int], query: str, located: str, q_start: int
-) -> tuple[int, int]:
-    """Shift a pad range of `query` to prompt coordinates.
+def _pad_tokens(
+    offsets: Sequence[tuple[int, int]],
+    pieces: Sequence[str],
+    spans: Sequence[tuple[int, int]],
+    query: str,
+    located: str,
+    q_start: int,
+    tiled: bool,
+) -> tuple[list[int], int]:
+    """Find the prompt tokens that lie inside pad ranges of the query.
+
+    Decided in prompt coordinates, so the offsets need not tile the prompt:
+    byte-level tokenizers give overlapping ones across a split character.
+
+    Args:
+        offsets: ``(start, end)`` prompt-text character offsets for every prompt
+            token.
+        pieces: Text of each prompt token; empty outside the query.
+        spans: Validated pad ranges in `query` coordinates; they may touch.
+        query: Stored query text.
+        located: Query as found in the prompt (`query`, or its stripped form).
+        q_start: Offset of `located` in the prompt text.
+        tiled: Refuse tokens that do not tile the one non-empty range of
+            `spans`.
+
+    Returns:
+        The indices of the tokens with a non-empty piece inside the union of the
+        ranges, and the number of those that overlap it without lying inside.
 
     Raises:
-        ValueError: When the range reaches into whitespace that the template
-            stripped from the query.
+        ValueError: When a range reaches into whitespace that the template
+            stripped from the query, or, with `tiled`, when the tokens with a
+            non-empty piece leave gaps, overlap or do not cover the range.
     """
     lead = len(query) - len(query.lstrip()) if located != query else 0
-    low, high = span[0] - lead, span[1] - lead
-    if low < 0 or high > len(located):
-        raise ValueError(
-            f"pad range {tuple(span)} reaches into whitespace that the chat "
-            "template stripped from the query; the pad cannot be labelled"
-        )
-    return q_start + low, q_start + high
-
-
-def _pad_span_in_pieces(
-    offsets: Sequence[tuple[int, int]],
-    pieces: Sequence[str],
-    pad_query_span: tuple[int, int],
-    query: str,
-    located: str,
-    q_start: int,
-) -> tuple[tuple[int, int], int]:
-    """Map a pad range of the query to ``token_classes`` coordinates.
-
-    Also counts straddlers. ``rebuild_sequence`` blanks pieces outside the
-    query, so the concatenated pieces start at the first token overlapping the
-    query rather than at prompt offset 0. Shifts the range from query to prompt
-    coordinates, then subtracts the first non-empty piece's start offset after
-    checking that non-empty pieces tile the prompt without gaps or overlaps.
-
-    Args:
-        offsets: ``(start, end)`` prompt-text character offsets for every prompt
-            token.
-        pieces: Per-token pieces built by ``rebuild_sequence`` (empty outside
-            the query).
-        pad_query_span: Validated pad range in `query` coordinates.
-        query: Stored query text.
-        located: Query as found in the prompt (`query`, or its stripped form).
-        q_start: Offset of `located` in the prompt text.
-
-    Returns:
-        ``(piece_span, straddling_count)``, where `straddling_count` is the
-        number of tokens with a non-empty piece containing a span edge strictly
-        inside them.
-
-    Raises:
-        ValueError: When the range reaches into stripped whitespace, or when the
-            non-empty pieces are not adjacent in the prompt text (so no single
-            shift maps between coordinate systems).
-    """
-    low, high = _range_in_prompt(pad_query_span, query, located, q_start)
-
-    # The pieces concatenate to the prompt text from the first overlapping
-    # token on only while those tokens tile it without gaps or overlaps.
-    kept = [
-        (start, end) for (start, end), piece in zip(offsets, pieces) if piece
-    ]
-    if any(
-        a_end != b_start for (_, a_end), (b_start, _) in zip(kept, kept[1:])
-    ):
-        raise ValueError(
-            "the tokens that overlap the query are not adjacent in the prompt "
-            "text; the pad span cannot be mapped to piece coordinates"
-        )
-    origin = kept[0][0] if kept else 0
-    straddling = sum(
-        1 for start, end in kept if start < low < end or start < high < end
-    )
-    return (low - origin, high - origin), straddling
-
-
-def _pad_spans_in_pieces(
-    offsets: Sequence[tuple[int, int]],
-    pieces: Sequence[str],
-    pad_query_spans: Sequence[tuple[int, int]],
-    query: str,
-    located: str,
-    q_start: int,
-) -> tuple[list[tuple[int, int]], frozenset[int], int]:
-    """Map several query pad ranges to ``token_classes`` coordinates.
-
-    The mapping does not require tiling. Membership is decided per token in
-    prompt coordinates (a token with a non-empty piece whose ``[start, end)``
-    lies inside the merged union of the ranges), then each member is mapped via
-    cumulative piece lengths. This avoids single-shift failures on byte-level
-    tokenizers whose offsets overlap across a split character.
-
-    Args:
-        offsets: ``(start, end)`` prompt-text character offsets for every prompt
-            token.
-        pieces: Per-token pieces built by ``rebuild_sequence`` (empty outside
-            the query).
-        pad_query_spans: Validated pad ranges in `query` coordinates; they may
-            touch.
-        query: Stored query text.
-        located: Query as found in the prompt (`query`, or its stripped form).
-        q_start: Offset of `located` in the prompt text.
-
-    Returns:
-        ``(piece_spans, member_indices, straddling_count)``: one span per member
-        token in piece-concatenation coordinates, the member token indices, and
-        the count of non-empty-piece tokens that overlap the union without lying
-        inside it.
-
-    Raises:
-        ValueError: When a range reaches into stripped whitespace.
-    """
-    # Prompt coordinates, joined where they touch, so a token crossing the
-    # shared edge of two adjacent ranges lies inside the union.
+    for span in spans:
+        if span[0] < lead or span[1] - lead > len(located):
+            raise ValueError(
+                f"pad range {tuple(span)} reaches into whitespace that the "
+                "chat template stripped from the query; the pad cannot be "
+                "labelled"
+            )
+    # Joined where they touch, so a token crossing the shared edge of two
+    # adjacent ranges lies inside the union.
+    shift = q_start - lead
     union = attention.union_of_spans(
-        [
-            _range_in_prompt(span, query, located, q_start)
-            for span in pad_query_spans
-        ],
+        [(low + shift, high + shift) for low, high in spans],
         q_start + len(located),
     )
+    if tiled:
+        tokens = [span for span, piece in zip(offsets, pieces) if piece]
+        if any(a[1] != b[0] for a, b in itertools.pairwise(tokens)):
+            raise ValueError(
+                "the tokens that overlap the query are not adjacent in the "
+                "prompt text; the pad span cannot be mapped to piece "
+                "coordinates"
+            )
+        origin, length = tokens[0][0] if tokens else 0, sum(map(len, pieces))
+        low, high = union[0][0] - origin, union[0][1] - origin
+        if low < 0 or high > length:
+            raise ValueError(
+                f"pad_span {(low, high)} must satisfy 0 <= start <= end <= "
+                f"{length} (the length of the prompt text)"
+            )
 
     # Per token, the first range that ends after the token's start, never one
     # before an earlier token's: only it can hold the token, and a token that
@@ -1118,15 +1061,7 @@ def _pad_spans_in_pieces(
     first = np.maximum.accumulate(np.where(kept, first, 0))
     inside = kept & (lows[first] <= starts) & (ends <= highs[first])
     straddling = kept & (lows[first] < ends) & ~inside
-
-    members = np.flatnonzero(inside).tolist()
-    # Piece coordinates: cumulative piece lengths.
-    cum = list(itertools.accumulate(map(len, pieces), initial=0))
-    return (
-        [(cum[index], cum[index + 1]) for index in members],
-        frozenset(members),
-        int(straddling.sum()),
-    )
+    return np.flatnonzero(inside).tolist(), int(straddling.sum())
 
 
 def rebuild_sequence(
@@ -1203,24 +1138,17 @@ def rebuild_sequence(
             tokens differ from the union members for `pad_query_spans`.
     """
     notes: list[str] = []
-    if pad_query_span is not None and not 0 <= pad_query_span[
-        0
-    ] <= pad_query_span[1] <= len(query):
-        raise ValueError(
-            f"pad_query_span {tuple(pad_query_span)} must satisfy "
-            "0 <= start <= end <= "
-            f"{len(query)} (the length of the query)"
-        )
-    if pad_query_spans is not None:
-        if pad_query_span is not None:
+    name, spans = "pad_query_spans element", pad_query_spans
+    if pad_query_span is not None:
+        if pad_query_spans is not None:
             raise ValueError("pass pad_query_span or pad_query_spans, not both")
-        for item in pad_query_spans:
-            if not 0 <= item[0] <= item[1] <= len(query):
-                raise ValueError(
-                    f"pad_query_spans element {tuple(item)} must satisfy "
-                    "0 <= start <= end <= "
-                    f"{len(query)} (the length of the query)"
-                )
+        name, spans = "pad_query_span", [pad_query_span]
+    for span in () if spans is None else spans:
+        if not 0 <= span[0] <= span[1] <= len(query):
+            raise ValueError(
+                f"{name} {tuple(span)} must satisfy 0 <= start <= end <= "
+                f"{len(query)} (the length of the query)"
+            )
 
     # Phase 1: render the prompt and locate the query in it.
     messages: list[dict[str, str]] = [{"role": "user", "content": query}]
@@ -1323,69 +1251,34 @@ def rebuild_sequence(
         prompt_text[start:end] if start < q_end and end > q_start else ""
         for start, end in offsets
     ]
-    pad_span: Optional[tuple[int, int]] = None
-    n_straddle = 0
-    if pad_query_spans is not None:
-        piece_spans, members, n_straddle = _pad_spans_in_pieces(
-            offsets, pieces, pad_query_spans, query, located, q_start
+    # An empty single span labels nothing and must skip the tiling check, which
+    # would refuse the cell of a tokenizer that splits one character into byte
+    # tokens with overlapping offsets (U+2227 in Nemotron).
+    single = pad_query_span is not None
+    if single and spans[0][0] == spans[0][1]:
+        spans = ()
+        notes.append("no pad class (deduction)")
+    classes = attention.token_classes(
+        prompt_ids,
+        completion_ids,
+        lambda ids: pieces,
+        # None: the pad is found by rule.
+        pad_spans=None if spans is None else (),
+        answer_start=answer_start,
+    )
+    if pad_query_spans is not None or spans:
+        members, n_straddle = _pad_tokens(
+            offsets, pieces, spans, query, located, q_start, tiled=single
         )
-        classes = attention.token_classes(
-            prompt_ids,
-            completion_ids,
-            lambda ids: pieces,
-            pad_spans=piece_spans,
-            answer_start=answer_start,
-        )
-        # The member set was decided in prompt coordinates; the classes come
-        # from piece coordinates. They must name the same tokens, or the mapping
-        # went wrong somewhere (non-monotone offsets, say), and the job would
-        # carry a pad it does not have.
-        labelled = frozenset(
-            i for i, c in enumerate(classes[: len(prompt_ids)]) if c == 1
-        )
-        if labelled != members:
-            raise ValueError(
-                f"the class-1 tokens ({len(labelled)}) differ from the "
-                f"tokens inside the pad ranges ({len(members)}); "
-                "the ranges cannot be mapped to piece coordinates"
-            )
+        for index in members:
+            classes[index] = 1
         notes.append(
-            f"pad ranges by construction: {len(members)} tokens class 1 in "
-            f"{len(pad_query_spans)} ranges, "
-            f"{n_straddle} straddle an edge of a range"
+            f"pad span by construction: {len(members)} tokens class 1, "
+            f"{n_straddle} straddle an edge of the span"
+            if single
+            else f"pad ranges by construction: {len(members)} tokens class 1 "
+            f"in {len(spans)} ranges, {n_straddle} straddle an edge of a range"
         )
-    else:
-        if pad_query_span is None:
-            pass
-        elif pad_query_span[0] == pad_query_span[1]:
-            # An empty span labels nothing, so the piece-coordinate mapping is
-            # not needed, and it must be skipped: a tokenizer that splits one
-            # character into byte tokens (U+2227 in Nemotron) gives overlapping
-            # offsets such as (538, 540) then (539, 540), and the mapping's
-            # tiling check would refuse the whole cell. (0, 0) is valid for any
-            # text.
-            pad_span = (0, 0)
-            notes.append("no pad class (deduction)")
-        else:
-            pad_span, n_straddle = _pad_span_in_pieces(
-                offsets, pieces, pad_query_span, query, located, q_start
-            )
-        classes = attention.token_classes(
-            prompt_ids,
-            completion_ids,
-            lambda ids: pieces,
-            pad_span=pad_span,
-            answer_start=answer_start,
-        )
-        if (
-            pad_query_span is not None
-            and pad_query_span[0] != pad_query_span[1]
-        ):
-            n_pad = classes[: len(prompt_ids)].count(1)
-            notes.append(
-                f"pad span by construction: {n_pad} tokens class 1, "
-                f"{n_straddle} straddle an edge of the span"
-            )
     return Rebuilt(
         prompt_ids=prompt_ids,
         completion_ids=completion_ids,
