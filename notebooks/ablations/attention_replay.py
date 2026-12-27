@@ -1667,13 +1667,10 @@ class ReplaySelection:
                 raise ValueError(
                     f"arms must be a sequence of arm names, got {self.arms!r}"
                 )
-            clean["arms"] = tuple(
-                dict.fromkeys(self.arms)
-            )  # drop duplicates, keep the order given
-        clean |= {
-            name: _int_set(getattr(self, name), name)
-            for name in ("reps", "seeds")
-        }
+            # Duplicates drop; the order given stays.
+            clean["arms"] = tuple(dict.fromkeys(self.arms))
+        clean["reps"] = _int_set(self.reps, "reps")
+        clean["seeds"] = _int_set(self.seeds, "seeds")
         if self.job_ids is not None:
             # A generator or a dict view is refused; the adapter would take it.
             if not isinstance(self.job_ids, (Sequence, set, frozenset)):
