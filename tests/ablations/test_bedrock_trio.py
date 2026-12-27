@@ -14,7 +14,9 @@ import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from itertools import chain, repeat
 from types import MappingProxyType, SimpleNamespace
+from unittest.mock import DEFAULT, Mock
 
 import pytest
 import requests
@@ -856,14 +858,11 @@ def test_horn_interrupt_keeps_every_started_cell_and_bills_no_queued_one(
         _proof_response(mantle, tmp_path, reasoning="plan"),
         tmp_path / "rows.jsonl",
     )
-    dump_row, dumps = bt._dump_row, []
-
-    def interrupting_dump(row):
-        dumps.append(row)
-        if len(dumps) == 2:
-            raise KeyboardInterrupt
-        return dump_row(row)
-
+    dump_row = bt._dump_row
+    interrupting_dump = Mock(
+        wraps=dump_row,
+        side_effect=chain([DEFAULT, KeyboardInterrupt], repeat(DEFAULT)),
+    )
     _slow_cells(
         monkeypatch, 0.2
     )  # keeps most of the queue unstarted when the interrupt lands
@@ -1005,14 +1004,11 @@ def test_horn_periodic_push_failure_is_survived_and_the_final_one_is_raised(
     mantle, fake_s3, tmp_path, monkeypatch
 ):
     rung = _proof_response(mantle, tmp_path, reasoning="plan")
-    put, failures = fake_s3.put_object, [2]
-
-    def flaky_put(**kw):
-        if failures[0]:
-            failures[0] -= 1
-            raise client_error("ExpiredToken", "PutObject")
-        put(**kw)
-
+    expired = client_error("ExpiredToken", "PutObject")
+    flaky_put = Mock(
+        wraps=fake_s3.put_object,
+        side_effect=chain([expired] * 2, repeat(DEFAULT)),
+    )
     monkeypatch.setattr(fake_s3, "put_object", flaky_put)
     out = tmp_path / "a.jsonl"
     assert len(_horn_run(rung, out, s3_uri=URI, push_every=3)) == 8
@@ -1025,13 +1021,13 @@ def test_horn_periodic_push_failure_is_survived_and_the_final_one_is_raised(
     # A failing final push raises, with every row already on disk for the next
     # run to push.
     fake_s3.objects.clear()
-    failures[0] = 99
+    flaky_put.side_effect = expired
     other = tmp_path / "b.jsonl"
     other.write_text(out.read_text())
     with pytest.raises(ClientError):
         _horn_run(rung, other, s3_uri=URI, reps=2, push_every=99)
     assert len(other.read_text().splitlines()) == 16 and not fake_s3.objects
-    failures[0] = 0
+    flaky_put.side_effect = None
     assert (
         bt.push_horn_rows(NEMO.key, URI, out=other)
         and len(mantle.requests) == 16

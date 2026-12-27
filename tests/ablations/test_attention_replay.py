@@ -16,9 +16,10 @@ import math
 import os
 import re
 import signal
-from itertools import groupby
+from itertools import chain, groupby, repeat
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import DEFAULT, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import huggingface_hub
@@ -759,14 +760,11 @@ def test_replay_audits_with_its_own_settings_and_sends_the_mode(
     tmp_path, monkeypatch, kw, workers, arrays, mode, version
 ) -> None:
     s3, box = _replay_fakes(tmp_path)
-    seen, real = {}, ar.audit_captures
-    monkeypatch.setattr(
-        ar,
-        "audit_captures",
-        lambda *args, **kwargs: seen.update(kwargs) or real(*args, **kwargs),
-    )
+    audits = Mock(wraps=ar.audit_captures)
+    monkeypatch.setattr(ar, "audit_captures", audits)
     report = replay(tmp_path, box, s3, **kw)
     assert len(report.verified) == 3 and report.plan.mode == mode
+    seen = audits.call_args.kwargs
     assert (
         seen["workers"],
         seen["arrays"],
@@ -2018,19 +2016,17 @@ def test_a_manifest_failure_keeps_the_report_and_the_manifests_written(
     tmp_path, monkeypatch
 ) -> None:
     s3, box = _replay_fakes(tmp_path)
-    real, written = ar.write_manifest, []
-
-    def flaky_write(*args):
-        if written:
-            raise OSError("manifest PUT denied")
-        written.append(real(*args))
-        return written[0]
-
+    # ``wraps`` answers a call whose side effect is DEFAULT.
+    flaky_write = Mock(
+        wraps=ar.write_manifest,
+        side_effect=chain([DEFAULT], repeat(OSError("manifest PUT denied"))),
+    )
     monkeypatch.setattr(ar, "write_manifest", flaky_write)
     report = replay(tmp_path, box, s3)
     assert (
         len(report.verified) == 3
-        and report.manifests == written
+        and report.manifests == [k for k in s3.objects if "manifest--" in k]
+        and len(report.manifests) == 1
         and box.calls[-1] == "shutdown"
     )
     assert (
@@ -2397,14 +2393,10 @@ def test_audit_existing_keeps_finished_folders_and_touches_only_chosen_seeds(
     s3, jobs = FakeAws(), [p.job for p in build_jobs(tmp_path)[0]]
     for job in jobs:
         store_capture(s3, job)
-    real, folders = ar.audit_captures, []
-
-    def second_folder_explodes(*args, **kwargs):
-        folders.append(args)
-        if len(folders) == 2:
-            raise RuntimeError("boom")
-        return real(*args, **kwargs)
-
+    second_folder_explodes = Mock(
+        wraps=ar.audit_captures,
+        side_effect=chain([DEFAULT, RuntimeError("boom")], repeat(DEFAULT)),
+    )
     with monkeypatch.context() as patch:
         patch.setattr(ar, "audit_captures", second_folder_explodes)
         with pytest.raises(RuntimeError, match="boom"):
