@@ -68,14 +68,11 @@ load_dotenv(Path(__file__).resolve().parent / "keys.env", verbose=True)
 
 
 def _parse_shard(var: str) -> Optional[tuple[int, int]]:
-    """Read a shard pair from the environment variable named `var`.
+    """Read a shard pair from variable `var`; ``None`` when unset or empty.
 
     The value is ``"index/count"`` (e.g. ``INDUCTION_SHARD=0/3`` is process 0 of
     3); only the pair is parsed here. The ``-s<index>of<count>`` tag suffix and
     the per-shard state file are derived from it by the ``Experiment`` facade.
-
-    Returns:
-        Shard index and process count, or ``None`` when unset or empty.
 
     Raises:
         SystemExit: On an unparseable value, or when ``count < 1`` or ``index``
@@ -104,8 +101,7 @@ FORCE_RERUN_ALL: str = "all"
 def _parse_force_seeds(raw: str, full_range: range) -> Optional[frozenset[int]]:
     """Parse ``INDUCTION_FORCE_RERUN`` into the set of seeds to re-collect.
 
-    Returns:
-        Seeds to re-collect, or ``None`` when reruns are disabled.
+    An empty value gives ``None``: no reruns.
 
     Raises:
         SystemExit: On an unparseable value or an out-of-range subrange, never a
@@ -148,15 +144,11 @@ else:
 
 
 def base_experiment_tag() -> str:
-    """Resolve and validate the base experiment tag.
+    """Resolve and validate the base tag, before a lane suffix is appended.
 
-    This happens before appending a lane suffix. The facade validates the full
-    tag, but a fleet supervisor that exports only its ``scaling-`` prefix would
-    pass once the lane suffix is appended, so the base is validated on its own
-    before the suffix can hide it.
-
-    Returns:
-        ``EC2_EXPERIMENT_TAG`` if set, else the study's ``standalone_tag``.
+    The facade validates the full tag, but a fleet supervisor that exports only
+    its ``scaling-`` prefix would pass once the lane suffix is appended, so the
+    base is validated on its own before the suffix can hide it.
 
     Raises:
         SystemExit: If the base tag is not itself a valid experiment tag.
@@ -171,9 +163,6 @@ def base_experiment_tag() -> str:
 
 def find_shared_context_limit(lengths: dict[str, int]) -> int:
     """Return the one context-window length shared by every model in `lengths`.
-
-    Args:
-        lengths: Mapping of model keys to served context-window lengths.
 
     Raises:
         SystemExit: If `lengths` is empty or holds more than one distinct value.
@@ -288,10 +277,6 @@ def rendered_queries(
         conditions: Arms to render. ``None`` reads module-level ``CONDITIONS``
             at call time; pass ``{**CONDITIONS, **ABLATION_CONDITIONS}`` to add
             the ablation arm.
-
-    Returns:
-        Queries for every arm of `conditions` (the four ``CONDITIONS`` arms by
-        default).
     """
     # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is
     # honoured.
@@ -314,18 +299,12 @@ def rendered_queries(
 def make_quizzes(
     seed: int, model: str, conditions: Optional[Mapping[str, Condition]] = None
 ) -> dict[str, tuple]:
-    """Generate one replicate's quizzes, one per arm of `conditions`.
+    """Generate one replicate's quizzes, keyed by arm in `conditions` order.
 
-    Args:
-        conditions: Arms to build. ``None`` reads module-level ``CONDITIONS`` at
-            call time; the same mapping goes to rendering and to quiz assembly.
-
-    Returns:
-        Quizzes keyed by arm name (the four ``INFO_TYPES`` in that order by
-        default).
+    `conditions` is as in `rendered_queries`; the same mapping goes to rendering
+    and to quiz assembly.
     """
-    # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is
-    # honoured.
+    # Resolved here for the reason given in ``rendered_queries``.
     conditions = CONDITIONS if conditions is None else conditions
     return quizzes_from_prompts(
         rendered_queries(seed, model, conditions), Numeric, conditions
@@ -333,13 +312,10 @@ def make_quizzes(
 
 
 def probe_seeds(seeds: range) -> list[int]:
-    """Return ``PROBE_SEEDS`` evenly spaced seeds to probe.
+    """Return ``PROBE_SEEDS`` evenly spaced seeds, sorted and deduplicated.
 
-    The seeds are sorted and deduplicated. Includes both endpoints;
-    ``PROBE_SEEDS`` must be at least 2.
-
-    Args:
-        seeds: Non-empty range to sample from.
+    Includes both endpoints of the non-empty `seeds`; ``PROBE_SEEDS`` must be at
+    least 2.
     """
     last, steps = len(seeds) - 1, PROBE_SEEDS - 1
     return sorted({seeds[i * last // steps] for i in range(PROBE_SEEDS)})
@@ -348,11 +324,8 @@ def probe_seeds(seeds: range) -> list[int]:
 def completion_budget(model: str, seeds: range) -> int:
     """Derive the largest completion budget that fits `model`'s context.
 
-    The budget cannot overflow that context. ``TEMPLATE_RESERVE`` covers label
-    variation between seed probes.
-
-    Args:
-        seeds: Range from which prompt-length probes are selected.
+    Prompt lengths are probed at some of `seeds`; ``TEMPLATE_RESERVE`` covers
+    label variation between the probes.
 
     Raises:
         SystemExit: If the budget falls below ``MIN_VIABLE_BUDGET``, which would
@@ -453,11 +426,8 @@ def _report_complete(models: tuple[str, ...]) -> None:
 def main(argv: Optional[list[str]] = None) -> None:
     """Warm tokenizers, derive budgets, provision, run, and summarize.
 
-    Provisions only when selected models have outstanding replicates.
-
-    Args:
-        argv: Command-line words, exposed so tests or notebooks can call without
-            a subprocess.
+    Provisions only when selected models have outstanding replicates. `argv` is
+    exposed so tests or notebooks can call without a subprocess.
     """
     # The run itself has no keys: the environment describes it (see the module
     # docstring).
