@@ -346,10 +346,11 @@ def summarize_rows(
 
     Sums the mass-mode ``[L, P, H(, 4)]`` statistics over the response rows:
     ``prompt_entropy`` (also counted) and the three chain-rule sums where
-    ``prompt_entropy`` is defined (not NaN), the pad ratio (also counted) where
-    its baseline is positive. Version 4 adds the ``_answer`` sums over the
-    answer rows (token class 4) and, given ``prompt_entropy_by_class``
-    (``[L, P, H, 3]``), the class split.
+    ``prompt_entropy`` is defined (not NaN), the pad ratio (also counted; the
+    per-row quantity of ``whitespace_ratio``) where its baseline is positive.
+    Version 4 adds the ``_answer`` sums over the answer rows (token class 4)
+    and, given ``prompt_entropy_by_class`` (``[L, P, H, 3]``, NaN where
+    ``prompt_entropy`` is), the class split.
     """
     mass, entropy, sink, pe = (
         np.asarray(a, np.float64) for a in (mass, entropy, sink, prompt_entropy)
