@@ -79,8 +79,8 @@ _CLIENT = ChatClient(
     retry_backoff_s=int(os.getenv("EC2_RETRY_BACKOFF_SECONDS", "60")),
     # A self-managed spot endpoint can vanish (interruption, watchdog,
     # caller-IP drift), so unlike managed providers this caps connection-level
-    # failures instead of retrying forever against a dead box, and diagnoses
-    # the cause (spot reclaim vs. caller-IP drift) in the raised error.
+    # failures instead of retrying forever against a dead box, and names both
+    # causes (spot reclaim, caller-IP drift) in the raised error.
     max_connection_failures=lifecycle.EC2_MAX_CONNECTION_FAILURES,
     on_unreachable=lifecycle.raise_endpoint_unreachable,
 )

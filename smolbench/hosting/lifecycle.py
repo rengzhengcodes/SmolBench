@@ -492,10 +492,9 @@ def endpoint() -> tuple[str, str]:
 def raise_endpoint_unreachable(err: Exception) -> NoReturn:
     """Raise an actionable error after repeated connection failures.
 
-    Distinguishes, best-effort via lazy boto3, the two common causes: the spot
-    instance was interrupted/terminated, or the caller's public IP changed so
-    the security group blocks them. Works without AWS credentials by degrading
-    any boto3 error to the generic message.
+    Names the two common causes without asking AWS which one it is: the spot
+    instance is gone, or the caller's public IP changed, so that the security
+    group blocks them while the instance is still billed.
 
     Args:
         err: Last connection failure, chained as the exception cause.
@@ -504,34 +503,10 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
     detail = "no state file; EC2_INFERENCE_BASE_URL override in use?"
     if state is not None:
         detail = (
-            f"instance {state.get("instance_id", "?")} state could not be "
-            "checked"
+            f"instance {state.get("instance_id", "?")} may be gone (spot "
+            "interruption or idle watchdog), or still running and billed: "
+            "check it in AWS"
         )
-        try:
-            ec2 = _aws.ec2_client(
-                state.get("region", AWS_REGION)
-            )  # lazy boto3 inside
-            reservations = ec2.describe_instances(
-                InstanceIds=[state["instance_id"]]
-            )["Reservations"]
-            instances = reservations[0]["Instances"] if reservations else []
-            # Not _describe_instance: a raw ClientError must reach
-            # the `except Exception` below and keep the generic detail.
-            inst_state = _state_name(instances[0] if instances else None)
-            if inst_state not in ("pending", "running"):
-                raise RuntimeError(
-                    f"EC2 spot instance {state["instance_id"]} is "
-                    f"{inst_state} -- likely a spot interruption (or the idle "
-                    "watchdog fired). Re-run provision_spot_instance() and "
-                    "re-run this section; results of completed sections are "
-                    "already serialized."
-                ) from err
-            detail = f"instance {state["instance_id"]} is {inst_state}"
-        except RuntimeError:
-            raise
-        # Diagnosis only: it goes into the detail and must not mask ``err``.
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            detail = f"instance-state check failed: {type(exc).__name__}: {exc}"
     raise RuntimeError(
         "Inference endpoint unreachable after "
         f"{EC2_MAX_CONNECTION_FAILURES} consecutive connection failures "

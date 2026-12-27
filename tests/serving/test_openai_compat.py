@@ -273,6 +273,17 @@ def test_an_unreachable_instance_is_diagnosed_from_its_state(
         ec2._CLIENT.max_connection_failures
         == ec2.lifecycle.EC2_MAX_CONNECTION_FAILURES
     )
+    state = tmp_path / "state.json"
+    state.write_text('{"instance_id": "i-1"}', encoding="utf-8")
+    monkeypatch.setenv("EC2_STATE_FILE", str(state))
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            r"(?s)endpoint unreachable.*i-1 may be gone.*still running and "
+            r"billed.*public IP probably changed"
+        ),
+    ):
+        ec2.complete("p", MODEL, max_retries=1, **CALL)
 
 
 @pytest.mark.parametrize(
