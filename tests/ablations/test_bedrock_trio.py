@@ -727,18 +727,27 @@ def test_check_induction_prompts_names_the_arm_and_index_of_a_mismatch(prompts):
     # The added rule lines of related_intens[i] follow its 9 real rules.
     added = [_RULE.findall(q.prompt)[9:] for q in mine["related_intens"]]
     (k0, lab0), (k1, lab1) = added[3][:2]
-    first, second = (
-        f"Every {k0} positions write {lab0}.\n",
-        f"Every {k1} positions write {lab1}.\n",
-    )
+    first = f"Every {k0} positions write {lab0}.\n"
+    second = f"Every {k1} positions write {lab1}.\n"
     real_label = _RULE.findall(mine["intens"][0].prompt)[0][1]
-    last_rule = re.findall(
-        r"Every \d+ positions write \w+\.\n", mine["intens"][5].prompt
-    )[-1]
+    real_rule = f"Every {k0} positions write {real_label}"
+    last_rule = list(_RULE.finditer(mine["intens"][5].prompt))[-1][0]
     # The stream reference is the first question with the most added lines; 3 is
     # not it.
     counts = [len(lines) for lines in added]
     assert counts.index(max(counts)) != 3
+    related = [
+        (_swap("How many", "How  many"), "question"),
+        (_swap(first, f"Every 97 positions write {lab0}.\n"), "period"),
+        (_swap(first, f"{real_rule}.\n"), "label"),
+        (_swap(first, f"{real_rule}q.\n"), "label"),
+        (_swap(first + second, first + first), "repeat"),
+        (_swap(first + second, second + first), "prefix"),
+        (_swap("\nQuestion:", "\x0b\x0b\x0b\nQuestion:"), "token count"),
+        # The whitespace-only control (noise_intens) has the right count but no
+        # related text.
+        (lambda _p: mine["noise_intens"][3].prompt, "leftover"),
+    ]
     cases = [
         ("intens", 3, lambda p: p + " ", ""),
         # A rules block that is not the intens prompt's, cut short (still a
@@ -748,42 +757,8 @@ def test_check_induction_prompts_names_the_arm_and_index_of_a_mismatch(prompts):
         ("extens", 0, lambda _p: released["extens"][0], "rules block"),
         ("extens", 1, _swap("Position 2:", "Position 2 :"), ""),
         ("noise_intens", 4, lambda p: p + "\n\nextra words", ""),
-        ("related_intens", 3, _swap("How many", "How  many"), "question"),
-        (
-            "related_intens",
-            3,
-            _swap(first, f"Every 97 positions write {lab0}.\n"),
-            "period",
-        ),
-        (
-            "related_intens",
-            3,
-            _swap(first, f"Every {k0} positions write {real_label}.\n"),
-            "label",
-        ),
-        (
-            "related_intens",
-            3,
-            _swap(first, f"Every {k0} positions write {real_label}q.\n"),
-            "label",
-        ),
-        ("related_intens", 3, _swap(first + second, first + first), "repeat"),
-        ("related_intens", 3, _swap(first + second, second + first), "prefix"),
-        (
-            "related_intens",
-            3,
-            _swap("\nQuestion:", "\x0b\x0b\x0b\nQuestion:"),
-            "token count",
-        ),
-        # The whitespace-only control (noise_intens) has the right count but no
-        # related text.
-        (
-            "related_intens",
-            3,
-            lambda _p: mine["noise_intens"][3].prompt,
-            "leftover",
-        ),
         ("related_intens", 0, _swap("write ", "write z"), "rules"),
+        *(("related_intens", 3, *case) for case in related),
     ]
     tok = StubTokenizer()
     for arm, i, edit, problem in cases:
@@ -904,16 +879,8 @@ def test_horn_failure_count_resets_on_a_success_and_zero_disables_the_limit(
     rows = _horn_run(
         rung, tmp_path / "a.jsonl", concurrency=1, max_consecutive_failures=3
     )
-    assert [r["verdict"] == "exception" for r in rows] == [
-        True,
-        True,
-        False,
-        True,
-        True,
-        False,
-        True,
-        True,
-    ]
+    failed = [r["verdict"] == "exception" for r in rows]
+    assert failed == [True, True, False] * 2 + [True, True]
     _reject(mantle, monkeypatch)
     rows = _horn_run(
         rung, tmp_path / "b.jsonl", concurrency=1, max_consecutive_failures=0
@@ -991,31 +958,26 @@ def test_horn_survives_a_failed_duplicate_count(
     assert "could not count duplicate rows" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    "kw, word",
-    [
-        *(
-            ({"rep_indices": bad}, "rep_indices")
-            for bad in ([3], [0, -1], [1, 7])
-        ),
-        ({"deadline": datetime(2026, 11, 16, 10, 30)}, "timezone-aware"),
-        ({"max_consecutive_failures": -1}, "max_consecutive_failures"),
-        *(
-            ({"concurrency": 8, "ramp_start": bad}, "ramp_start")
-            for bad in (9, 0, -1)
-        ),
-        *(
-            ({"ramp_start": 2, "ramp_minutes": bad}, "ramp_minutes")
-            for bad in (0, -1.0, float("inf"))
-        ),
+BAD_ARGUMENTS = {
+    "rep_indices": [{"rep_indices": bad} for bad in ([3], [0, -1], [1, 7])],
+    "timezone-aware": [{"deadline": datetime(2026, 11, 16, 10, 30)}],
+    "max_consecutive_failures": [{"max_consecutive_failures": -1}],
+    "ramp_start": [{"concurrency": 8, "ramp_start": bad} for bad in (9, 0, -1)],
+    "ramp_minutes": [
+        {"ramp_start": 2, "ramp_minutes": bad}
+        for bad in (0, -1.0, float("inf"))
     ],
+}
+
+
+@pytest.mark.parametrize(
+    "word, kw",
+    [(word, kw) for word, kws in BAD_ARGUMENTS.items() for kw in kws],
 )
-def test_horn_refuses_bad_arguments_before_sending(
-    mantle, tmp_path, kw, word, rung
-):
+def test_horn_refuses_bad_arguments_before_sending(mantle, word, kw, rung, out):
     with pytest.raises(ValueError, match=word):
-        _horn_run(rung, tmp_path / "a.jsonl", reps=3, **kw)
-    assert mantle.requests == [] and not (tmp_path / "a.jsonl").exists()
+        _horn_run(rung, out, reps=3, **kw)
+    assert mantle.requests == [] and not out.exists()
 
 
 def test_horn_rep_indices_run_only_those_replicates_later_call_sends_rest(
@@ -1199,18 +1161,10 @@ def test_overlapping_processes_report_the_duplicate_rows(
 
 def test_an_exception_row_does_not_make_a_retry_a_duplicate(fake_s3, out):
     del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
-    cell = {
-        "model": "m",
-        "rung": "r",
-        "arm": "lem",
-        "seed": 100,
-        "rep": 0,
-        "provider": "p",
-    }
-    failed, retried = cell | {"verdict": "exception"}, cell | {
-        "verdict": "success",
-        "t": 1,
-    }
+    cell = {"model": "m", "rung": "r", "arm": "lem", "seed": 100, "rep": 0}
+    cell["provider"] = "p"
+    failed = cell | {"verdict": "exception"}
+    retried = cell | {"verdict": "success", "t": 1}
     out.write_text(bt._dump_row(failed) + "\n" + bt._dump_row(retried) + "\n")
     assert bt.push_horn_rows(NEMO.key, URI, out=out)
     assert (
@@ -1337,14 +1291,8 @@ def test_horn_reference_gives_published_rates_and_output_lengths(tmp_path):
     # cards' caps.
     real = bt.horn_reference(list(bt.TRIO))
     assert {k for k, _ in real} == {deep, nemo}
-    assert {arm for _, arm in real} == {
-        "lem",
-        "pad",
-        "disc",
-        "both",
-        "rep",
-        "tjunk",
-    }
+    arms = {"lem", "pad", "disc", "both", "rep", "tjunk"}
+    assert {arm for _, arm in real} == arms
     assert all(v["cells"] == 300 for v in real.values())
     assert round(real[(deep, "lem")]["pass"], 1) == 64.0
     assert round(real[(nemo, "rep")]["pass"], 1) == 61.3
