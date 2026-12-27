@@ -302,6 +302,12 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
         np.asarray(dmatrix(formula, factors))
         for formula in (additive, f"{additive} + {info}:{model}")
     )
+    df_extra = x_full.shape[1] - x_null.shape[1]
+    if df_extra != DF_INTERACTION:
+        raise RuntimeError(
+            f"interaction design gained {df_extra} df, expected "
+            f"DF_INTERACTION={DF_INTERACTION}"
+        )
     cell_rates = np.array([rates[(m, i)][k] for m, i, k in cells])
 
     lr = []
@@ -317,7 +323,7 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
                 for x in (x_null, x_full)
             )
         lr.append(2 * (llf_full - llf_null))
-    return reject_rate(np.array(lr), ALPHA, DF_INTERACTION)
+    return reject_rate(np.array(lr), ALPHA, df_extra)
 
 
 #: A `Contrast` with its R per power target under the shrunk, then the pooled,

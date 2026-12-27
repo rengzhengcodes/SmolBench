@@ -318,3 +318,19 @@ def test_interaction_diagnostic_is_defined_under_separation(
     null_rank, full_rank = map(np.linalg.matrix_rank, designs[:2])
     assert null_rank == len(MODELS) + len(INFOS) + N_HARMONICS - 2
     assert full_rank - null_rank == power_analysis.DF_INTERACTION
+
+
+def test_interaction_diagnostic_has_the_power_of_its_simulations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rates between 0 and 1: the last model does worse at one information."""
+    monkeypatch.setattr(power_analysis, "N_SIMS_OMNIBUS_DIAGNOSTIC", 20)
+    rates = {(m, i): np.full(N_HARMONICS, 0.6) for m in MODELS for i in INFOS}
+    rates[(MODELS[-1], INFOS[-1])] = np.full(N_HARMONICS, 0.1)
+    assert [
+        power_analysis.omnibus_interaction_power(rates, n) for n in (1, 4)
+    ] == [0.25, 0.7]
+    # The table of the test statistic must have the design's own df.
+    monkeypatch.setattr(power_analysis, "DF_INTERACTION", 1)
+    with pytest.raises(RuntimeError, match="DF_INTERACTION=1"):
+        power_analysis.omnibus_interaction_power(rates, 1)
