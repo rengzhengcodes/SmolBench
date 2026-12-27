@@ -55,17 +55,14 @@ OUT = Path(__file__).resolve().parents[1] / "results"
 #: Rows that contain it are scored as written and counted in the notes.
 CORRUPT_TOKEN = "极"
 
-#: The paper table (``horn_table.tex``): three arms, two deltas, full model
-#: names, no m or n.
-PAPER_ARMS = ("lem", "pad", "both")
-PAPER_DELTAS = (("lem", "both"), ("pad", "both"))
-ARM_NAME = {
+#: Column headings of the paper table (``horn_table.tex``): three arms, two
+#: deltas, full model names, no m or n. The figures use the same arm names.
+PAPER_ARM = {
     "lem": "high density",
     "pad": "high density + irrelevant",
     "both": "low density",
-    "disc": "dead trees",
 }
-DELTA_NAME = {
+PAPER_DELTA = {
     ("lem", "both"): "$\\Delta$ (high $-$ low)",
     ("pad", "both"): "$\\Delta$ (irrelevant $-$ low)",
 }
@@ -380,14 +377,12 @@ def flags(s: dict) -> str:
 
 
 def paper_table(summary: dict[str, dict]) -> str:
-    """Return ``horn_table.tex``: ``PAPER_ARMS`` and ``PAPER_DELTAS``.
+    """Return ``horn_table.tex``: ``PAPER_ARM`` and ``PAPER_DELTA``.
 
     The arms are with sd and the deltas are plain point values.
     """
-    arms = {a: ARM_NAME[a] for a in PAPER_ARMS}
-    deltas = {d: DELTA_NAME[d] for d in PAPER_DELTAS}
     return tables.pass_rate_table(
-        summary, FAMILIES, PAPER_NAME, arms, deltas, "sd", plain=True
+        summary, FAMILIES, PAPER_NAME, PAPER_ARM, PAPER_DELTA, "sd", plain=True
     )
 
 

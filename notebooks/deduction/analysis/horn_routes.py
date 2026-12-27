@@ -43,7 +43,6 @@ from smolbench.io.figures import (
 ARMS = hr.ARMS
 NON_LEMMA = {"long", "mixed"}
 ROUTES = (("short", "lemma only"), ("mixed", "mixed"), ("long", "tree only"))
-LENGTH_ARMS = (("lem", "high density (lem)"), ("both", "low density (both)"))
 #: Output cap of the roster runs (tokens).
 OUTPUT_CAP = "131k"
 #: Failure kinds, in table order. ``no_route`` = an invalid or incomplete answer
@@ -425,8 +424,8 @@ def figure(stats: dict[str, dict], out: Path) -> list[Path]:
             [a["pad"]["pass_rate"] if a["pad"]["n"] else np.nan for a in arms],
         ),
         {
-            label: [a[arm]["steps_m"] for a in arms]
-            for arm, label in LENGTH_ARMS
+            f"{hr.PAPER_ARM[arm]} ({arm})": [a[arm]["steps_m"] for a in arms]
+            for arm in ("lem", "both")
         },
         Y_CLIP,
         out,
@@ -446,12 +445,6 @@ SEGMENTS = {
 #: Under each bar of the per-model figure: H = high density, H+I = high
 #: density + irrelevant, L = low density.
 BAR_LABEL = {"lem": "H", "pad": "H+I", "both": "L"}
-#: Arm labels on the outcome figures: the paper's names, never the arm codes.
-OUTCOME_ARM_LABEL = {
-    "lem": "high density",
-    "pad": "high density +\nirrelevant",
-    "both": "low density",
-}
 
 
 def _segments(split: bool) -> dict[str, str]:
@@ -493,7 +486,7 @@ def model_shares(
     for model, s in stats.items():
         per_arm = {
             a: _percentages(s["arms"][a], split)
-            for a in hr.PAPER_ARMS
+            for a in hr.PAPER_ARM
             if s["arms"][a]["n"]
         }
         if per_arm:
@@ -513,7 +506,7 @@ def mean_shares(
     """
     by_model = model_shares(stats, split).values()
     out: dict[str, dict[str, float]] = {}
-    for arm in hr.PAPER_ARMS:
+    for arm in hr.PAPER_ARM:
         rows = [d[arm] for d in by_model if arm in d]
         out[arm] = {
             k: float(np.mean([r[k] for r in rows])) if rows else 0.0
@@ -530,7 +523,7 @@ def _with_mean(
     The group holds per-segment arithmetic means.
     """
     mean = {}
-    for arm in hr.PAPER_ARMS:
+    for arm in hr.PAPER_ARM:
         rows = [d[arm] for d in by_model.values() if arm in d]
         if rows:
             # Summed model by model, unlike mean_shares; the two can differ in
@@ -551,7 +544,7 @@ def figure_outcomes(
     shares = mean_shares(stats, split)
     n_models = sum(1 for s in stats.values() if s["arms"]["both"]["n"])
     return outcome_figure(
-        {OUTCOME_ARM_LABEL[a]: shares[a] for a in hr.PAPER_ARMS},
+        {hr.PAPER_ARM[a].replace("+ ", "+\n"): d for a, d in shares.items()},
         _segments(split),
         f"% of attempts, mean over {n_models} models",
         out,
@@ -583,21 +576,14 @@ def outcomes_markdown(
         if per_model
         else {"mean": mean_shares(stats, split)}
     )
-    heads = (["Model"] if per_model else []) + [
-        "arm",
-        *_segments(split).values(),
-    ]
     rows = [
-        ([name] if per_model else [])
-        + [
-            OUTCOME_ARM_LABEL[arm].replace("\n", " "),
-            *(f"{v:.1f}" for v in d[arm].values()),
-        ]
+        [name, hr.PAPER_ARM[arm], *(f"{v:.1f}" for v in shares.values())]
         for name, d in groups.items()
-        for arm in hr.PAPER_ARMS
-        if arm in d
+        for arm, shares in d.items()
     ]
-    return tables.md_table(heads, rows)
+    heads = ["Model", "arm", *_segments(split).values()]
+    first = 0 if per_model else 1
+    return tables.md_table(heads[first:], [r[first:] for r in rows])
 
 
 def decomposition_markdown(stats: dict[str, dict]) -> str:
