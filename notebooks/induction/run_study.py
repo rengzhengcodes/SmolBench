@@ -341,12 +341,8 @@ def probe_seeds(seeds: range) -> list[int]:
     Args:
         seeds: Non-empty range to sample from.
     """
-    return sorted(
-        {
-            seeds[i * (len(seeds) - 1) // (PROBE_SEEDS - 1)]
-            for i in range(PROBE_SEEDS)
-        }
-    )
+    last, steps = len(seeds) - 1, PROBE_SEEDS - 1
+    return sorted({seeds[i * last // steps] for i in range(PROBE_SEEDS)})
 
 
 def completion_budget(model: str, seeds: range) -> int:
