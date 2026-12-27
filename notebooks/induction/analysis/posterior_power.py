@@ -1,6 +1,9 @@
 """Posterior-power and bootstrap estimators for the family-ladder study.
 
 ``notebooks/statistical_analyses.ipynb`` (section 2) is the caller.
+Throughout, ``a`` and ``b`` are the two arms' outcome marks, ``seed_idx`` and
+``harm_idx`` their aligned replicate-block and harmonic indices, ``mei`` the
+minimum effect of interest and ``alpha``, unless noted, the decision threshold.
 """
 
 from __future__ import annotations
@@ -48,11 +51,7 @@ DRIFT_TOL = 0.0005
 def build_posterior_contrasts(
     models: Sequence[str], infos: Sequence[str]
 ) -> list[Contrast]:
-    """Return label and two condition keys of every posterior-family contrast.
-
-    Args:
-        infos: Information-arm names.
-    """
+    """Return the label and two cell keys of every posterior-family contrast."""
     return [
         (f"[{info}] {model_a} vs {model_b}", (model_a, info), (model_b, info))
         for info in infos
@@ -74,10 +73,7 @@ def classify(
 ) -> str:
     """Return ``DECIDED``, ``EQUIVALENT``, or ``UNDECIDED`` for one contrast.
 
-    Args:
-        mei: Minimum effect of interest.
-        r_min: Smaller arm's replicate count.
-        alpha: Decision threshold.
+    ``r_min`` is the smaller arm's replicate count.
     """
     if p < alpha:
         return "DECIDED"
@@ -87,16 +83,10 @@ def classify(
 
 
 def boot_resamples(alpha: float) -> int:
-    """Derive a bootstrap count from the two-sided interval level.
+    """Derive a bootstrap count from the two-sided interval level ``alpha``.
 
-    Prints a warning once per ``alpha`` value when the derived count exceeds
-    ``BOOT_RESAMPLE_CAP``.
-
-    Args:
-        alpha: Two-sided interval error rate.
-
-    Returns:
-        Derived count, bounded by ``BOOT_RESAMPLE_CAP``.
+    The count is bounded by ``BOOT_RESAMPLE_CAP``; a warning is printed once per
+    ``alpha`` value when the bound applies.
     """
     tail = alpha / 2
     wanted = math.ceil(BOOT_TAIL_TARGET / tail)
@@ -131,9 +121,6 @@ def paired_diff_ci(
     block draw; differencing within a resample cancels the shared draw.
 
     Args:
-        a: First arm's outcome marks.
-        b: Second arm's outcome marks.
-        seed_idx: Replicate-block index aligned with both arms.
         alpha: Two-sided interval error rate.
         n_boot: Resample count, or ``None`` to derive it from ``alpha``.
         seed: Bootstrap random seed.
@@ -190,14 +177,6 @@ def verdict(
 
     The interval is the ``1 - 2 * alpha`` one, the TOST convention.
 
-    Args:
-        a: First arm's outcome marks.
-        b: Second arm's outcome marks.
-        seed_idx: Replicate-block index aligned with both arms.
-        harm_idx: Harmonic index aligned with both arms.
-        mei: Minimum effect of interest.
-        alpha: Decision threshold.
-
     Returns:
         `classify`'s state, the unpaired CMH p-value, and `paired_diff_ci`'s
         interval.
@@ -214,18 +193,13 @@ def synth(
     gen: np.random.Generator,
     cluster_sd: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Draw flat marks and their replicate indices.
-
-    There are `N_HARMONICS` marks per replicate.
+    """Draw flat marks, `N_HARMONICS` per replicate, and their seed indices.
 
     Args:
         rate: Success probability (baseline/median probability on the logit
             scale when ``cluster_sd > 0``).
         n_seeds: Number of replicate blocks.
         cluster_sd: Standard deviation of the replicate-level logit offset.
-
-    Returns:
-        Flat Boolean marks and aligned replicate indices.
 
     Raises:
         ValueError: If ``cluster_sd`` is negative or clustering is requested at
@@ -255,11 +229,7 @@ def resample_sweep(
 ) -> list[dict[str, float | int | None]]:
     """Measure interval-endpoint drift over the `B_GRID` resample counts.
 
-    Args:
-        a: First arm's outcome marks.
-        b: Second arm's outcome marks.
-        seed_idx: Replicate-block index aligned with both arms.
-        alpha: Two-sided interval error rate.
+    ``alpha`` is the two-sided interval error rate.
 
     Returns:
         Dicts per grid point with keys ``B``, ``lo``, ``hi``, ``drift``
@@ -285,19 +255,11 @@ def true_null(
     gen: np.random.Generator,
     mei: float | None = None,
 ) -> dict[str, Any]:
-    """Tally verdicts and the false-DECIDED rate over true-null contrasts.
+    """Tally verdicts and the false-DECIDED rate over simulated true nulls.
 
-    The contrasts are simulated.
-
-    ``DECIDED`` is ``p < alpha`` alone, so without ``mei`` no interval is
-    bootstrapped and every other contrast counts as ``UNDECIDED``.
-
-    Args:
-        cluster_sd: Standard deviation of the replicate-level logit offset.
-        n_sim: Number of simulated contrasts.
-        r: Replicate blocks per arm.
-        alpha: Decision threshold.
-        mei: Minimum effect of interest, or ``None`` to skip the intervals.
+    Each of the ``n_sim`` contrasts is two `synth` arms of ``r`` replicate
+    blocks. ``DECIDED`` is ``p < alpha`` alone, so without ``mei`` no interval
+    is bootstrapped and every other contrast counts as ``UNDECIDED``.
 
     Returns:
         Dict with the inputs, ``verdicts``, ``decided`` count, false-DECIDED
