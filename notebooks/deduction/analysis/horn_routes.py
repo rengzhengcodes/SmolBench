@@ -27,6 +27,7 @@ alternative lemmas.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -86,16 +87,14 @@ def arm_stats(rows: list[dict], m: int, rng: np.random.Generator) -> dict:
     """
     succ = [r for r in rows if r.get("verdict") == "success"]
     fail = [r for r in rows if r.get("verdict") != "success"]
-    steps_m = np.array(
-        [
-            r["steps"] / m
-            for r in succ
-            if isinstance(r.get("steps"), (int, float))
-        ],
-        dtype=float,
-    )
+    steps_m = np.array([s / m for s in hr.numbers(succ, "steps")], dtype=float)
+
+    def stat(fn: Callable, *args: float) -> float | None:
+        return float(fn(steps_m, *args)) if steps_m.size else None
+
     mean, lo, hi = hr.mean_ci(steps_m, rng)
     routes = {k: sum(r.get("route") == k for r in succ) for k, _ in ROUTES}
+    kinds = [_fail_kind(r) for r in fail]
     n_fail_routed = sum(bool(r.get("route")) for r in fail)
     non_lemma_succ = sum(r.get("route") in NON_LEMMA for r in succ)
     non_lemma_fail = sum(r.get("route") in NON_LEMMA for r in fail)
@@ -112,22 +111,16 @@ def arm_stats(rows: list[dict], m: int, rng: np.random.Generator) -> dict:
         "success_routes": routes,
         "n_non_lemma_success": non_lemma_succ,
         "n_non_lemma_fail": non_lemma_fail,
-        "fail_breakdown": {
-            k: sum(_fail_kind(r) == k for r in fail) for k, _ in FAIL_KINDS
-        },
+        "fail_breakdown": {k: kinds.count(k) for k, _ in FAIL_KINDS},
         "success_routes_pct_attempts": {
             k: _pct(v, len(rows)) for k, v in routes.items()
         },
         "steps_m_mean": mean,
         "steps_m_ci": [lo, hi] if steps_m.size else None,
-        "steps_m_median": float(np.median(steps_m)) if steps_m.size else None,
-        "steps_m_p25": (
-            float(np.percentile(steps_m, 25)) if steps_m.size else None
-        ),
-        "steps_m_p75": (
-            float(np.percentile(steps_m, 75)) if steps_m.size else None
-        ),
-        "steps_m_max": float(steps_m.max()) if steps_m.size else None,
+        "steps_m_median": stat(np.median),
+        "steps_m_p25": stat(np.percentile, 25),
+        "steps_m_p75": stat(np.percentile, 75),
+        "steps_m_max": stat(np.max),
         "steps_m": steps_m.tolist(),
     }
 

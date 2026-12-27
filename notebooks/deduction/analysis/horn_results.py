@@ -200,6 +200,11 @@ def load_data(
     return models, anomalies
 
 
+def numbers(rows: list[dict], field: str) -> list[float]:
+    """Return ``field`` of the rows that hold a number there."""
+    return [r[field] for r in rows if isinstance(r.get(field), (int, float))]
+
+
 def cells(
     model: str, arms: dict[str, list[dict]]
 ) -> dict[str, dict[int, list[bool]]]:
@@ -315,16 +320,8 @@ def diagnostics(models: dict[str, ModelRows]) -> dict[str, dict[str, dict]]:
 
     def stats(rows: list[dict]) -> dict:
         counts = collections.Counter(r.get("verdict") for r in rows)
-        out_toks = [
-            r["completion_tokens"]
-            for r in rows
-            if isinstance(r.get("completion_tokens"), (int, float))
-        ]
-        in_toks = [
-            r["prompt_tokens"]
-            for r in rows
-            if r.get("prompt_tokens") is not None
-        ]
+        out_toks = numbers(rows, "completion_tokens")
+        in_toks = [t for r in rows if (t := r.get("prompt_tokens")) is not None]
         return {
             "n": len(rows),
             **{v: counts[v] for v in VERDICTS},
