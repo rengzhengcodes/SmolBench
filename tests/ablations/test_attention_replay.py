@@ -16,7 +16,7 @@ import math
 import os
 import re
 import signal
-from itertools import chain, groupby, repeat
+from itertools import chain, groupby, product, repeat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, Mock
@@ -1274,129 +1274,76 @@ def test_an_unreadable_store_stops_the_audit_instead_of_failing_the_capture(
 # (window, has_sink) per layer; windows 6 and 10 are below the first Gemma
 # job's query_start.
 _SYNTH_LAYERS = ((0, False), (6, False), (0, True), (10, True))
-_IS_GLOBAL = np.asarray([window == 0 for window, _ in _SYNTH_LAYERS])[
-    :, None, None
-]
-_CORRUPTIONS = {  # each keeps the shape, the NaN pattern and the global ceiling
-    "halved": lambda pe: pe * 0.5,
-    "shuffled_across_heads": lambda pe: pe[:, :, ::-1],
-    "constant_on_global_layers": lambda pe: np.where(_IS_GLOBAL, 1.0, pe),
-    "constant_everywhere": lambda pe: np.where(
-        np.isnan(pe), np.nan, 1.0
-    ),  # hits a window ceiling first
-}
+_IS_GLOBAL = np.reshape([w == 0 for w, _ in _SYNTH_LAYERS], (4, 1, 1))
+# Head 1 of layer 0. It is peaked: doubled it stays in range and is too large.
+_PEAKED = np.arange(8).reshape(4, 1, 2) == 1
+_CELL = r"\(layer \d+, row \d+, head \d+\)"
+_BOUND = (
+    f"prompt_entropy fails the chain-rule .* at {_CELL}: m \\* prompt_entropy "
+    "= .* is {} the bound .* derived from entropy"
+)
+_BELOW, _ABOVE, _EITHER = map(
+    _BOUND.format, ("below", "above", "(above|below)")
+)
+_BOTH = (0.0, 3.0)
 
 
-@pytest.mark.parametrize("boost", [0.0, 3.0])
-@pytest.mark.parametrize("name", sorted(_CORRUPTIONS))
-def test_the_audit_rejects_a_well_formed_but_wrong_prompt_entropy(
-    tmp_path, name, boost
+@pytest.mark.parametrize(
+    "edit, boosts, pattern",
+    [
+        # The first four keep the shape, the NaN pattern and the global ceiling.
+        (lambda pe, _: pe * 0.5, _BOTH, _BELOW),
+        (lambda pe, _: pe[:, :, ::-1], _BOTH, _EITHER),
+        (lambda pe, _: np.where(_IS_GLOBAL, 1.0, pe), _BOTH, _EITHER),
+        # Hits a window ceiling first.
+        (lambda pe, _: pe * 0 + 1.0, _BOTH, f"prompt_entropy .*{_CELL}"),
+        (
+            lambda pe, _: np.where(
+                _PEAKED, np.minimum(pe * 2, math.log(30)), pe
+            ),
+            (0.0,),
+            _ABOVE,
+        ),
+        # Row 0 of layer 1 (window 6) sees at most 5 prompt keys, so its ceiling
+        # is ln(5), not ln(30).
+        (
+            lambda pe, _: _with_cell((1, 0), math.log(5) + 0.5)(pe),
+            (0.0,),
+            r"\(layer 1, row 0, head 0\) is above the ceiling .*window 6",
+        ),
+        # The whole-row entropy copied into a global layer: caught where
+        # responses hold much of the mass.
+        (
+            lambda pe, entropy: np.concatenate([entropy[:1], pe[1:]]),
+            (3.0,),
+            "chain-rule .*layer 0",
+        ),
+    ],
+    ids="halved shuffled global constant doubled ceiling copied".split(),
+)
+def test_the_audit_names_the_rule_and_the_cell_of_a_wrong_prompt_entropy(
+    tmp_path, edit, boosts, pattern
 ) -> None:
+    """``edit`` takes a rank's ``prompt_entropy`` and ``entropy``."""
     job = _jobs(tmp_path)[0]
-    edit = _CORRUPTIONS[name]
-    for seed in range(4):
+    assert job.query_start == 30
+
+    def corrupt(blob):
+        arrays = np.load(io.BytesIO(blob))
+        pe = arrays["prompt_entropy"].astype(np.float64)
+        pe = edit(pe, arrays["entropy"]).astype(np.float16)
+        return edit_npz(blob, prompt_entropy=pe)
+
+    for boost, seed in product(boosts, range(4)):
         # Heads alternate between flat and peaked rows, so that they differ
         # clearly.
-        cap = job_capture(
-            job, seed, layers=_SYNTH_LAYERS, boost=boost, scale=(0.3, 4.0)
-        )
-        s3 = FakeAws()
-        store_edited(
-            s3,
-            job,
-            cap,
-            prompt_entropy=lambda pe: edit(pe.astype(np.float64)).astype(
-                np.float16
-            ),
-        )
-        reason = audit(s3, [job], layers=len(_SYNTH_LAYERS))[job.job_id]
-        assert reason and "prompt_entropy" in reason and "(layer " in reason, (
-            name,
-            seed,
-            reason,
-        )
-        if name != "constant_everywhere":
-            assert "chain-rule" in reason and (
-                " above " in reason or " below " in reason
-            ), reason
-
-
-def _audit_edited_prompt_entropy(
-    job: attention.Job, cap: dict, edit
-) -> str | None:
-    """The verdict on ``cap`` after ``edit(rank, float64 prompt_entropy)``."""
-    s3 = FakeAws()
-    store_capture(
-        s3,
-        job,
-        cap,
-        corrupt=lambda rank, blob: edit_npz(
-            blob,
-            prompt_entropy=lambda pe: edit(rank, pe.astype(np.float64)).astype(
-                np.float16
-            ),
-        ),
-    )
-    return audit(s3, [job], layers=len(_SYNTH_LAYERS))[job.job_id]
-
-
-def test_a_prompt_entropy_failure_names_the_rule_the_side_and_the_cell(
-    tmp_path,
-) -> None:
-    job = _jobs(tmp_path)[0]
-    log_q = math.log(int(job.query_start))
-    cap = job_capture(job, 0, layers=_SYNTH_LAYERS, scale=(0.3, 4.0))
-    assert _audit_edited_prompt_entropy(job, cap, lambda _r, pe: pe) is None
-    # Head 1 is the peaked one: doubled on a global layer it stays in range and
-    # is too large.
-    for edit, side in (
-        (lambda _r, pe: pe * 0.5, "below"),
-        (
-            lambda _r, pe: np.where(
-                np.arange(8).reshape(4, 1, 2) == 1,
-                np.minimum(pe * 2, log_q),
-                pe,
-            ),
-            "above",
-        ),
-    ):
-        reason = _audit_edited_prompt_entropy(job, cap, edit)
-        assert reason and f"is {side} the bound" in reason, (side, reason)
-        assert re.search(r"\(layer \d+, row \d+, head \d+\)", reason), reason
-        assert (
-            "m * prompt_entropy = " in reason
-            and "derived from entropy" in reason
-        ), reason
-    # Layer 1 has window 6: row 0 sees at most 5 prompt keys, so its ceiling is
-    # ln(5), not ln(q).
-    assert math.log(5) + 0.5 < log_q
-    row0 = np.zeros((4, job.n_tokens - int(job.query_start), 2), bool)
-    row0[1, 0] = True
-    reason = _audit_edited_prompt_entropy(
-        job, cap, lambda _r, pe: np.where(row0, math.log(5) + 0.5, pe)
-    )
-    assert (
-        reason and "above the ceiling" in reason and "window 6" in reason
-    ), reason
-    assert "(layer 1, row 0, head 0)" in reason, reason
-    # The whole-row entropy copied into a global layer: caught where responses
-    # hold much of the mass.
-    for seed in range(4):
-        cap = job_capture(
-            job, seed, layers=_SYNTH_LAYERS, scale=(0.3, 4.0), boost=3.0
-        )
-        assert _audit_edited_prompt_entropy(job, cap, lambda _r, pe: pe) is None
-        reason = _audit_edited_prompt_entropy(
-            job,
-            cap,
-            lambda rank, pe, cap=cap: np.concatenate(
-                [cap["entropy"][:1, :, 2 * rank : 2 * rank + 2], pe[1:]]
-            ),
-        )
-        assert reason and "chain-rule" in reason and "layer 0" in reason, (
-            seed,
-            reason,
-        )
+        kw = {"layers": _SYNTH_LAYERS, "boost": boost, "scale": (0.3, 4.0)}
+        cap, s3 = job_capture(job, seed, **kw), FakeAws()
+        store_capture(s3, job, cap)
+        assert audit(s3, [job], layers=4) == {job.job_id: None}
+        store_capture(s3, job, cap, corrupt=lambda _, blob: corrupt(blob))
+        reason = audit(s3, [job], layers=4)[job.job_id]
+        assert reason and re.search(pattern, reason), (boost, seed, reason)
 
 
 def _ci_stats(values, seeds):
