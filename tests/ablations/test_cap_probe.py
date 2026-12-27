@@ -145,49 +145,25 @@ def fixture_converse(monkeypatch):
     return runtime
 
 
+# ``str.splitlines`` would cut the last three replies in two.
+@pytest.mark.parametrize(
+    "text", ["no proof", "no\u2028proof", "no\u2029proof", "no\x85proof"]
+)
 def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(
-    probe, argv, converse, tmp_path, capsys
+    probe, argv, converse, tmp_path, capsys, text
 ):
-    converse.text = "no proof"
-    assert probe.main(argv("converse", "us-east-2", arm="pad")) == 0
-    assert converse.sent("fresh_client") == [
-        {"service": "bedrock-runtime", "region": "us-east-2"}
-    ]
-    (call,) = converse.sent("converse_stream")
-    assert (
-        call["modelId"] == "deepseek.v3-v1:0"
-        and call["inferenceConfig"]["maxTokens"] == 9000
-    )
-    assert call["additionalModelRequestFields"] == HIGH
-    (line,) = _lines(
-        tmp_path
-        / "cap_probe"
-        / f"converse--us-east-2--{DSV31.key}--pad--cap9000.jsonl"
-    )
-    assert json.loads(line)["completion_tokens"] == 100
-    assert (
-        "completion_tokens=100 over_card_cap(8192)=False"
-        in capsys.readouterr().out
-    )
-
-
-@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
-def test_the_converse_probe_reads_a_reply_with_a_unicode_line_separator(
-    probe, argv, converse, tmp_path, capsys, sep
-):
-    converse.text = f"no{sep}proof"
-    for _ in range(2):  # the second run finds the cell done
+    converse.text = text
+    client = {"service": "bedrock-runtime", "region": "us-east-2"}
+    for runs in (1, 2):  # the second run finds the cell done
         assert probe.main(argv("converse", "us-east-2", arm="pad")) == 0
-        assert (
-            "completion_tokens=100 over_card_cap(8192)=False"
-            in capsys.readouterr().out
-        )
-    assert len(converse.sent("converse_stream")) == 1
-    out = (
-        tmp_path
-        / "cap_probe"
-        / f"converse--us-east-2--{DSV31.key}--pad--cap9000.jsonl"
-    )
-    assert sep in out.read_text(
-        encoding="utf-8"
-    ), "the sweep writes the reply as it came"
+        printed = capsys.readouterr().out
+        assert "completion_tokens=100 over_card_cap(8192)=False" in printed
+        assert converse.sent("fresh_client") == [client] * runs
+    (call,) = converse.sent("converse_stream")
+    assert call["modelId"] == "deepseek.v3-v1:0"
+    assert call["inferenceConfig"]["maxTokens"] == 9000
+    assert call["additionalModelRequestFields"] == HIGH
+    label = f"converse--us-east-2--{DSV31.key}--pad--cap9000"
+    written = (tmp_path / f"cap_probe/{label}.jsonl").read_text("utf-8")
+    assert json.loads(written)["completion_tokens"] == 100  # its one row
+    assert text in written  # the sweep writes the reply as it came
