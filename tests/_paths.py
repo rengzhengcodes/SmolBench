@@ -13,8 +13,10 @@ test file moves to a different directory depth.
 import importlib.util
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -51,13 +53,8 @@ def load_by_path(
     path = REPO_ROOT / path
     if on_path and str(path.parent) not in sys.path:
         sys.path.insert(0, str(path.parent))
-    saved = dict(os.environ) if snapshot_env else None
-    try:
+    with patch.dict(os.environ) if snapshot_env else nullcontext():
         spec = importlib.util.spec_from_file_location(name, path)
         sys.modules[name] = module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-    finally:
-        if saved is not None:
-            os.environ.clear()
-            os.environ.update(saved)
     return module
