@@ -260,40 +260,33 @@ def test_entropy_by_layer_averages_over_positions_and_heads_skipping_nan() -> (
     np.testing.assert_allclose(old["entropy"], [3.0, 1.0, 2.0])
 
 
+def _both_kinds(cap):
+    """``cap`` read back as a mass capture and as a summary of its rows."""
+    return [
+        load_stored(_stored(cap, kind, summary="summary_f16"))
+        for kind in ("mass", "summary")
+    ]
+
+
 @pytest.mark.parametrize("n_answer", [0, 4])
 def test_entropy_by_layer_gives_the_same_means_and_counts_for_both_kinds(
     n_answer,
 ) -> None:
-    """The kinds agree exactly.
-
-    This is because the summary of the float16 rows holds a mass capture's
-    numbers.
-    """
-    classes = (
-        (0,) * 4
-        + (1,) * 6
-        + (0,) * 3
-        + (2,)
-        + (3,) * (11 - n_answer)
-        + (4,) * n_answer
-    )
+    """Exactly, as the float16 rows' summary holds a mass capture's numbers."""
+    prompt = (0,) * 4 + (1,) * 6 + (0,) * 3 + (2,)
+    classes = prompt + (3,) * (11 - n_answer) + (4,) * n_answer
     cap = synthetic_capture(6, boost=1.0, classes=classes)
-    a = attention_analysis.entropy_by_layer(load_stored(_stored(cap, "mass")))
-    b = attention_analysis.entropy_by_layer(
-        load_stored(_stored(cap, "summary", summary="summary_f16"))
-    )
-    names = {"entropy", "prompt_entropy"} | (
-        {"prompt_entropy_answer"} if n_answer else set()
-    )
+    a, b = map(attention_analysis.entropy_by_layer, _both_kinds(cap))
+    ends = ("", "_answer") if n_answer else ("",)
+    names = {"entropy", *(f"prompt_entropy{end}" for end in ends)}
+    by_class = {f"prompt_entropy_by_class{end}" for end in ends}
     assert set(a) == names | {f"{name}_count" for name in names}
-    by_class = {"prompt_entropy_by_class"} | (
-        {"prompt_entropy_by_class_answer"} if n_answer else set()
-    )
     assert set(b) == set(a) | by_class  # a mass capture stores no class split
     for name in names:
         np.testing.assert_allclose(a[name], b[name], rtol=1e-12, err_msg=name)
-        assert a[f"{name}_count"].dtype == b[f"{name}_count"].dtype == np.int64
-        assert a[f"{name}_count"].tolist() == b[f"{name}_count"].tolist(), name
+        counts = a[f"{name}_count"], b[f"{name}_count"]
+        assert counts[0].dtype == counts[1].dtype == np.int64
+        assert counts[0].tolist() == counts[1].tolist(), name
     assert a["prompt_entropy_count"].tolist() == [44, 16, 44, 32]
     for name in by_class:
         whole = b[name.replace("_by_class", "")]
@@ -324,25 +317,17 @@ def test_entropy_by_layer_of_a_summary_with_no_defined_prompt_entropy_is_nan():
 
 @pytest.mark.parametrize("n_pad", [6, 0])
 def test_pad_ratio_sums_agree_for_both_kinds(n_pad) -> None:
-    cap = synthetic_capture(
-        9,
-        classes=(0,) * 4 + (1,) * n_pad + (0,) * (9 - n_pad) + (2,) + (3,) * 11,
+    classes = (0,) * 4 + (1,) * n_pad + (0,) * (9 - n_pad) + (2,) + (3,) * 11
+    cap = synthetic_capture(9, classes=classes)
+    (sums, counts), (s_sums, s_counts) = map(
+        attention_analysis.pad_ratio_sums, _both_kinds(cap)
     )
-    sums, counts = attention_analysis.pad_ratio_sums(
-        load_stored(_stored(cap, "mass"))
-    )
-    s_sums, s_counts = attention_analysis.pad_ratio_sums(
-        load_stored(_stored(cap, "summary", summary="summary_f16"))
-    )
-    assert (
-        sums.shape == counts.shape == (4, 4)
-        and sums.dtype == s_sums.dtype == np.float64
-    )
+    assert sums.shape == counts.shape == (4, 4)
+    assert sums.dtype == s_sums.dtype == np.float64
     np.testing.assert_array_equal(counts, s_counts)
     np.testing.assert_allclose(sums, s_sums, rtol=1e-6, atol=1e-9)
-    assert (counts == (11 if n_pad else 0)).all() and (
-        sums[0] > 0
-    ).all() == bool(n_pad)
+    assert (counts == (11 if n_pad else 0)).all()
+    assert (sums[0] > 0).all() == bool(n_pad)
     # The mass branch: the float32 ratio, summed in float64.
     ratio = attention_analysis.whitespace_ratio(
         cap["mass"].astype(np.float32), cap["classes"], 14
