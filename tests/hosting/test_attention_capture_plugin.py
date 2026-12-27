@@ -44,10 +44,6 @@ def _bf16(gen, *shape):
     return torch.randn(*shape, generator=gen).to(torch.bfloat16)
 
 
-def _tensor(array):
-    return torch.from_numpy(array.astype(np.float32))
-
-
 # --------------------------------------------------------- eager reference rows
 def _reference_rows(layer, q, k, positions):
     """Eager softmax rows [P, H, T] and the sink column or None.
@@ -1049,6 +1045,8 @@ _GUARD_CASES = {
     "sparse": ("use_sparse", True, "sparse"),
     "sliding-window": ("sliding_window", 3, "sliding-window"),
     "output-dtype": ("out_dtype", torch.float16, "output-dtype"),
+    # The gate would pass 0.38 for 0.37.
+    "scale-disagrees": ("impl.scale", 0.38, "scale"),
 }
 
 
@@ -1070,14 +1068,14 @@ def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
 @pytest.mark.parametrize(
     "scale, error",
     [
-        *((s, "gate failed") for s in (0.5, math.nan, math.inf, 0.0, -0.37)),
+        *((s, "MLA guard scale") for s in (0.5, 0.0, -0.37)),
+        *((s, "gate failed") for s in (math.nan, math.inf)),
         ("abc", "ValueError"),
         (None, "TypeError"),
+        ([0.37], "TypeError"),
     ],
 )
-def test_a_wrong_mla_scale_fails_the_job_without_a_guard(
-    box, scale, error
-) -> None:
+def test_a_wrong_mla_scale_fails_the_job(box, scale, error) -> None:
     layers = [_mla(0), _mla(1)]
     layers[0].impl.scale = scale
     box.arm("g", 16, [15])

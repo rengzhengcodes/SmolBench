@@ -229,7 +229,7 @@ one-hot class matrix, storing:
   positions), `layers`, `has_sink`, `sliding_window`, `kv_shared_from` as
   above. `P = T - query_start`.
 Meta json gains `mode`, `query_start`, `n_classes` and
-`capture_version`. `verify` checks `mass.shape[1] == n_tokens -
+`capture_version`. The caller's audit checks `mass.shape[1] == n_tokens -
 query_start` and `mass.shape[-1] == 4`.
 
 ## Prompt entropy and `capture_version` (added 2026-11-16)
@@ -418,7 +418,8 @@ it is the same FP8 block GEMM the kernel's keys came from.
 
 `logit(p, j) = scale * (q_nope[p,h] . k_nope[j,h] + q_pe[p,h] . k_pe[j])` for
 `j <= p`, `-inf` otherwise. No soft cap, window, sinks or ALiBi. `scale` is
-read from `layer.impl.scale`, never recomputed. For DeepSeek-V3.1 the design derivation is
+read from `layer.impl.scale` (which must equal `layer.scale`), never
+recomputed. For DeepSeek-V3.1 the design derivation is
 `192**-0.5 * mscale**2` with YaRN `mscale = 0.1*ln(40) + 1`, about 0.1352
 (derived, not measured).
 
@@ -449,9 +450,11 @@ other-length forward), in this order, first failure wins:
 | `sparse` | `layer.use_sparse` set | sparse attention does not attend to all causal keys |
 | `sliding-window` | `layer.sliding_window` is not None | the logit formula has no window |
 | `output-dtype` | output dtype is not `torch.bfloat16` | the gate compares against a bf16 output; a quantized output would make it meaningless |
+| `scale` | `layer.scale` differs from `impl.scale` by more than relative 1e-6 | the gate would pass a scale that is wrong by less than its tolerance |
 
-A wrong scale or a tensor of another shape has no guard: the job fails in the
-gate, or with PyTorch's own error in the done file.
+A scale that is not a finite number or a tensor of another shape has no guard:
+the job fails in the gate, or with Python's or PyTorch's own error in the done
+file.
 
 ### Meta
 
