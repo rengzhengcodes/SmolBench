@@ -9,6 +9,7 @@ class 1 and 4 labels they need are covered here too.
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import math
@@ -179,15 +180,13 @@ def test_a_capture_is_certified_only_by_the_audit_of_its_own_mode_and_version(
             assert "capture_version" in _reason(s3, job)
 
 
-def _verdicts(cap, name, edits) -> list[bool]:
-    """Whether the audit passes with rank 0's ``name`` replaced by each edit."""
-    return [_reason(*_stored(cap, **{name: edit})) is None for edit in edits]
-
-
 def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
     None
 ):
-    """Each bound is probed just inside and just outside it."""
+    """Each bound is probed just inside and just outside it.
+
+    ``x`` is the part of the tolerance that a probe uses.
+    """
     row_sum, chain_abs, rel, ceil = tolerances = (2e-2, 0.05, 2e-3, 1e-2)
     assert tolerances == (
         ar._ROW_SUM_TOL,
@@ -195,44 +194,26 @@ def test_the_summary_tolerances_are_the_mass_audits_per_row_ones_summed() -> (
         ar._PE_CHAIN_REL_TOL,
         ar._ENTROPY_CEIL_TOL,
     )
-    cap = synthetic_capture(20)
-    s, p = cap["summary"], RESPONSE
-    # sum_mass + sum_sink may deviate from P by _ROW_SUM_TOL per row.
-    assert _verdicts(
-        cap,
-        "sum_mass",
-        [
-            lambda a, f=f: a + np.array([0, 0, 0, f * row_sum * p])
-            for f in (0.5, 1.5)
-        ],
-    ) == [True, False]
-    # The chain rule: n * (abs + rel) + rel * sum_entropy, over the n rows
-    # that define it.
+    s, p = (cap := synthetic_capture(20))["summary"], RESPONSE
+    low, high = s["sum_chain_lo"][0, 0], s["sum_chain_hi"][0, 0]
+    # The chain rule: n * (abs + rel) + rel * sum_entropy, over the n rows that
+    # define it.
     n = int(s["n_prompt_entropy"][0, 0])
-    tol = n * (chain_abs + rel) + rel * float(s["sum_entropy"][0, 0])
-    for bound, sign in (
-        (s["sum_chain_hi"][0, 0], 1),
-        (s["sum_chain_lo"][0, 0], -1),
-    ):
-        assert _verdicts(
-            cap,
-            "sum_m_hp",
-            [
-                lambda a, v=bound + sign * f * tol: np.where(CELL_00, v, a)
-                for f in (0.5, 1.5)
-            ],
-        ) == [True, False]
+    chain = n * (chain_abs + rel) + rel * float(s["sum_entropy"][0, 0])
     # sum_entropy / P <= mean_i ln(query_start + i + 1 + sink) +
     # _ENTROPY_CEIL_TOL; layer 0 has no sink.
-    ceiling = np.mean(np.log(cap["query_start"] + np.arange(p) + 1)) + ceil
-    assert _verdicts(
-        cap,
-        "sum_entropy",
-        [
-            lambda a, v=(ceiling + excess) * p: np.where(CELL_00, v, a)
-            for excess in (-1e-3, 5e-3)
-        ],
-    ) == [True, False]
+    top = np.log(cap["query_start"] + np.arange(p) + 1).sum()
+    ceil *= p
+    for name, inside, edit in (
+        # sum_mass + sum_sink may deviate from P by _ROW_SUM_TOL per row.
+        ("sum_mass", 0.5, lambda a, x: a + [0, 0, 0, x * row_sum * p]),
+        ("sum_m_hp", 0.5, lambda a, x: np.where(CELL_00, high + x * chain, a)),
+        ("sum_m_hp", 0.5, lambda a, x: np.where(CELL_00, low - x * chain, a)),
+        ("sum_entropy", 0.9, lambda a, x: np.where(CELL_00, top + x * ceil, a)),
+    ):
+        for x, passes in ((inside, True), (1.5, False)):
+            stored = _stored(cap, **{name: functools.partial(edit, x=x)})
+            assert (_reason(*stored) is None) is passes, (name, x)
 
 
 def test_plan_estimates_each_modes_storage_and_audit_existing_reads_the_mode(
