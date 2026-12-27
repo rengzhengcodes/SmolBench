@@ -1,7 +1,4 @@
-"""Offline tests for ``notebooks/ablations/run_protocol.py``.
-
-They run against the shared OpenAI stub.
-"""
+"""Offline tests of ``run_protocol.py`` against the shared OpenAI stub."""
 
 from datetime import datetime, timezone
 from unittest.mock import call, create_autospec
@@ -43,10 +40,7 @@ def fixture_rp(driver):
 
 @pytest.fixture(name="calls")
 def fixture_calls(driver, tmp_path, monkeypatch):
-    """Fake the probe and the bucket check; hold the calls made.
-
-    Results go under ``tmp_path``.
-    """
+    """Results under ``tmp_path``; the calls of the faked probe and bucket."""
     calls = {"mint": driver[1], "probe": 0, "bucket": []}
 
     def pick_reasoning_args(model, region):
@@ -167,15 +161,12 @@ def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
     assert len(_lines(rows)) == 2
     # A smoke run stays out of the protocol folder.
     assert not (tmp_path / "results" / "horn").exists()
-    assert calls == {
-        "mint": ["us-east-1"],
-        "probe": 1,
-        "bucket": [],
-    }, "s3: false skips the bucket check"
+    # ``s3: false`` skips the bucket check.
+    assert calls == {"mint": ["us-east-1"], "probe": 1, "bucket": []}
     posts = _posts(mantle)
-    assert len(posts) == 2 and {
-        r["headers"]["Authorization"] for r in posts
-    } == {"Bearer for us-east-1"}, "not the stale token"
+    # Not the stale token.
+    tokens = [post["headers"]["Authorization"] for post in posts]
+    assert tokens == ["Bearer for us-east-1"] * 2
     assert posts[0]["body"]["reasoning_effort"] == "high"
     assert posts[0]["body"]["model"] == NEMO.bedrock_id
     printed = capsys.readouterr().out
@@ -210,15 +201,11 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
         "ramp_start": None,
         "ramp_minutes": 30,
     }
-    smoke_uri, results = (
-        f"{bt.RESULTS_S3}/{bt.SMOKE_PREFIX}",
-        tmp_path / "results",
-    )
+    smoke_uri = f"{bt.RESULTS_S3}/{bt.SMOKE_PREFIX}"
+    results = tmp_path / "results"
     run(**keys, smoke=True)
-    smoke_out = results / f"{bt.SMOKE_PREFIX}/horn/{NEMO.key}.jsonl"
-    assert run_horn.call_args == call(
-        *args, **want, s3_uri=smoke_uri, out=smoke_out
-    )
+    out = results / f"{bt.SMOKE_PREFIX}/horn/{NEMO.key}.jsonl"
+    assert run_horn.call_args == call(*args, **want, s3_uri=smoke_uri, out=out)
     assert calls["bucket"] == [smoke_uri]
     assert "ramp none" in capsys.readouterr().out
     # Without smoke: the protocol prefix and folder. A label, a filter and a
@@ -236,7 +223,7 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
         ", rep indices 0,2, rows label east-1, "
         "ramp 2 doubling every 0.5 min to 8" in printed
     )
-    assert "ramp none" not in printed
+    assert "seeds 100-101 x 3 reps" in printed and "ramp none" not in printed
 
 
 @pytest.mark.parametrize(
@@ -279,10 +266,9 @@ def test_the_deadline_is_an_aware_instant_and_a_naive_one_is_refused(
 
     # The last one is unquoted in the file.
     offset = "2026-11-16T11:30:00+01:00"
+    instant = datetime(2026, 11, 16, 10, 30, tzinfo=timezone.utc)
     for value in ("2026-11-16T10:30:00Z", offset, yaml_loads(offset)):
-        assert deadline(value) == datetime(
-            2026, 11, 16, 10, 30, tzinfo=timezone.utc
-        )
+        assert deadline(value) == instant
     naive = "2026-11-16T10:30:00"
     for value, problem in (
         (naive, "Input should have timezone info"),
@@ -308,9 +294,8 @@ def test_a_past_deadline_exits_zero_without_authenticating_or_sending(
 def test_induction_checks_the_prompts_unless_told_to_skip(
     run, mantle, tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(
-        bt.load_run_study(), "for_model", lambda _model: StubTokenizer()
-    )
+    run_study = bt.load_run_study()
+    monkeypatch.setattr(run_study, "for_model", lambda _model: StubTokenizer())
     mantle.default_response = _final("280", reasoning="2520 / 9")
     checked = []
 
@@ -361,10 +346,8 @@ BAD_VALUES = {
 )
 def test_bad_values_are_errors_before_any_billed_call(run, calls, mantle, bad):
     horn_only = {} if "study" in bad else {"reps": 3}
-    with pytest.raises(
-        SystemExit,
-        match=rf"config\.yaml:\n  runs\.one\b.*\b{next(iter(bad))}\b",
-    ) as err:
+    problem = rf"config\.yaml:\n  runs\.one\b.*\b{next(iter(bad))}\b"
+    with pytest.raises(SystemExit, match=problem) as err:
         run(**SMOKE_HORN | {"concurrency": 8} | horn_only | bad)
     # A message as the code exits with 1, not 2, which here means "stopped after
     # failures: run again".

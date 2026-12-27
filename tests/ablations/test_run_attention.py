@@ -1,7 +1,4 @@
-"""Offline tests of the driver ``notebooks/ablations/run_attention.py``.
-
-They run against the shared fakes.
-"""
+"""Offline tests of ``run_attention.py`` against the shared fakes."""
 
 import inspect
 import json
@@ -9,6 +6,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from itertools import product
 from unittest.mock import call, create_autospec
 
 import pytest
@@ -37,12 +35,8 @@ from tests.fakes import (
 ar = attention_replay()
 ABLATIONS = REPO_ROOT / "notebooks" / "ablations"
 CLI_PATH = ABLATIONS / "run_attention.py"
-HORN_IDS = [
-    f"horn.m20.{a}.s{s}.rep{r}"
-    for s in (100, 101)
-    for a in HORN_PROMPTS
-    for r in (0, 1)
-]
+HORN_CELLS = list(product((100, 101), HORN_PROMPTS, (0, 1)))
+HORN_IDS = [f"horn.m20.{a}.s{s}.rep{r}" for s, a, r in HORN_CELLS]
 RAN = AssertionError("the capture path was reached")
 
 
@@ -56,10 +50,7 @@ def fixture_cli(monkeypatch):
 
 @pytest.fixture(name="main")
 def fixture_main(cli, tmp_path):
-    """Run a run file whose one entry holds ``keys`` and check the exit code.
-
-    The run is for Gemma unless they name a model.
-    """
+    """Run one entry, for Gemma unless it names a model; check the exit code."""
 
     def main(*switches, code=0, **keys) -> None:
         config = tmp_path / "config.yaml"  # JSON is YAML
@@ -86,20 +77,11 @@ def _wrap(monkeypatch, name, **fakes):
 
 
 def _boxed(monkeypatch, **box_kw):
-    """Run ``replay_model`` on a new box; return (S3, box, the spy)."""
+    """Run ``replay_model`` on a new box; return (box, the spy)."""
     s3 = FakeAws()
     box = CaptureBox(s3, **box_kw)
-    return (
-        s3,
-        box,
-        _wrap(
-            monkeypatch,
-            "replay_model",
-            ec2=box,
-            s3_client_factory=lambda: s3,
-            poll_s=0,
-        ),
-    )
+    fakes = {"ec2": box, "s3_client_factory": lambda: s3, "poll_s": 0}
+    return box, _wrap(monkeypatch, "replay_model", **fakes)
 
 
 def _record(monkeypatch, name, report=None):
@@ -122,20 +104,9 @@ def _root(tmp_path, model=GEMMA):
 
 
 def _horn(tmp_path, torn="") -> dict:
-    """The keys of a deduction run over eight cells.
-
-    The rows of the cells sit at the default place.
-    """
-    write_rows(
-        tmp_path / "results" / "horn" / f"{GEMMA}.jsonl",
-        [
-            horn_row(s, a, r)
-            for s in (100, 101)
-            for a in HORN_PROMPTS
-            for r in (0, 1)
-        ],
-        torn=torn,
-    )
+    """The keys of a deduction run; its eight rows sit at the default place."""
+    rows = [horn_row(s, a, r) for s, a, r in HORN_CELLS]
+    write_rows(tmp_path / f"results/horn/{GEMMA}.jsonl", rows, torn=torn)
     return {
         "study": "horn",
         "results_root": tmp_path / "results" / "induction",
@@ -160,22 +131,17 @@ def _report(tmp_path, kind="report", folder="results") -> dict:
         # What the caller exported wins; only the variable left unset takes the
         # default.
         (
-            {
-                "EC2_S3_MODEL_CACHE": "s3://mine/cache",
-                "EC2_MAX_LIFETIME_MIN": "60",
-            },
-            ["s3://mine/cache", "us-west-2", 60],
+            {"EC2_S3_MODEL_CACHE": "s3://mine", "EC2_MAX_LIFETIME_MIN": "60"},
+            ["s3://mine", "us-west-2", 60],
         ),
     ],
 )
 def test_the_provider_defaults_are_set_before_the_provider_is_imported(
     env, want
 ) -> None:
-    """Only a fresh process shows the order.
+    """Only a fresh process shows it: the provider reads its env on import.
 
-    This is so because the provider reads its environment on import. Network
-    and AWS calls raise there first: the module must import without touching
-    either.
+    Network and AWS calls raise there: the module must import without either.
     """
     script = textwrap.dedent(
         f"""
@@ -250,11 +216,8 @@ AUDIT = {"audit_only": True}
         ("gate_tol", "x", {}),
         ("execute_model_timeout_s", 1.5, {}),
         ("gpu_memory_utilization", "high", {}),
-        (
-            "approved",
-            True,
-            {},
-        ),  # the launch decision is a word of the command line, never a key
+        # The launch decision is a word of the command line, never a key.
+        ("approved", True, {}),
         # Valid values in the wrong place: deduction keys in the induction
         # study, serve keys in an audit.
         ("horn_rows", "x.jsonl", {}),
@@ -285,25 +248,18 @@ def test_a_bad_value_is_an_error_naming_the_key(
 
 
 def test_the_committed_file_holds_the_documented_replays(cli) -> None:
-    path, common = ABLATIONS / "configs" / "attention.yaml", {
-        "model": GEMMA,
-        "mode": None,
+    path = ABLATIONS / "configs" / "attention.yaml"
+    horn = {
+        "seeds": list(range(100, 190)),
+        "arms": ["lem", "pad", "both", "tjunk"],
+        "reps": [0, 1, 2],
     }
-    assert load_run(path, "induction", cli.AttentionRun) == cli.AttentionRun(
-        **common | {"mode": "summary"}
-    )
-    assert load_run(path, "horn", cli.AttentionRun) == cli.AttentionRun(
-        **common,
-        study="horn",
-        seeds=list(range(100, 190)),
-        arms=["lem", "pad", "both", "tjunk"],
-        reps=[0, 1, 2],
-    )
+    for study, keys in (("induction", {"mode": "summary"}), ("horn", horn)):
+        run = cli.AttentionRun(model=GEMMA, study=study, **keys)
+        assert load_run(path, study, cli.AttentionRun) == run
 
 
-def test_the_entropy_plot_reads_the_captures_only_when_asked(
-    monkeypatch,
-) -> None:
+def test_the_entropy_plot_reads_the_captures_only_when_asked(monkeypatch):
     plot = load_by_path(
         ABLATIONS / "plot_entropy.py", "plot_entropy_under_test"
     )
@@ -311,12 +267,8 @@ def test_the_entropy_plot_reads_the_captures_only_when_asked(
     monkeypatch.setattr(plot, "recompute", lambda: calls.append("recompute"))
     monkeypatch.setattr(plot, "plot", lambda: calls.append("plot") or [])
     assert plot.main([]) == 0 and calls == ["plot"]
-    assert (
-        plot.main(
-            [str(ABLATIONS / "configs" / "plot_entropy.yaml"), "recompute"]
-        )
-        == 0
-    )
+    config = str(ABLATIONS / "configs" / "plot_entropy.yaml")
+    assert plot.main([config, "recompute"]) == 0
     assert calls == ["plot", "recompute", "plot"]
 
 
@@ -337,9 +289,8 @@ def test_without_approved_the_plan_is_printed_and_nothing_is_built(
     assert "selected jobs" not in out
     assert "label_added_lines: the extens listing is class 1" in out
     assert "class-4 tokens" in out
-    settings = out[
-        out.index("serve settings") :
-    ]  # the defaults --approved would launch with
+    # The defaults --approved would launch with.
+    settings = out[out.index("serve settings") :]
     assert "3600" in settings and "0.03" in settings
     # The plan got what the run would: seeds, root, labels and the default
     # destination.
@@ -428,21 +379,17 @@ def test_an_approved_run_passes_every_key_and_names_its_report(
         job_ids=[f"@{tmp_path / "ids.txt"}", HORN_IDS[5]],
         report_dir=tmp_path / "out",
     )
-    want = (
-        DEFAULTS
-        | passed
-        | {
-            "engine_log_dir": tmp_path / "out",
-            "horn_rows": results / "horn" / f"{GEMMA}.jsonl",
-            "rungs_dir": tmp_path / "rungs",
-            "reps": [0, 1],
-            "seeds": [100],
-            "job_ids": [HORN_IDS[0], HORN_IDS[3], HORN_IDS[5]],
-        }
-    )
-    assert seen.call_args == call(
-        GEMMA, root, cli.default_locations(True)[1], **want
-    )
+    want = DEFAULTS | passed
+    want |= {
+        "engine_log_dir": tmp_path / "out",
+        "horn_rows": results / "horn" / f"{GEMMA}.jsonl",
+        "rungs_dir": tmp_path / "rungs",
+        "reps": [0, 1],
+        "seeds": [100],
+        "job_ids": [HORN_IDS[0], HORN_IDS[3], HORN_IDS[5]],
+    }
+    s3_uri = cli.default_locations(True)[1]
+    assert seen.call_args == call(GEMMA, root, s3_uri, **want)
     (path,) = _saved(tmp_path, folder="out")
     assert path.name.startswith(f"attention_report--horn--{GEMMA}--")
 
@@ -467,7 +414,7 @@ DENIED = [RuntimeError("TerminateInstances denied")]
 def test_approved_run_prints_saves_its_counts_maps_failures_to_exit_codes(
     main, tmp_path, monkeypatch, capsys, box_kw, code, printed, error, saved
 ) -> None:
-    _, box, _ = _boxed(monkeypatch, **box_kw)
+    box, _ = _boxed(monkeypatch, **box_kw)
     main("--approved", code=code, results_root=_root(tmp_path))
     out, err = capsys.readouterr()
     assert printed in out and error in err
@@ -521,7 +468,7 @@ def test_failed_or_unsent_jobs_and_an_engine_death_are_printed_and_exit_3(
 def test_an_unverified_serve_is_refused_unless_the_key_is_given(
     main, tmp_path, monkeypatch, capsys
 ) -> None:
-    _, box, seen = _boxed(monkeypatch)
+    box, seen = _boxed(monkeypatch)
     keys = {"model": DSV31, "results_root": _root(tmp_path, DSV31)}
     main("--approved", code=1, **keys)
     assert "ServeUnverified" in capsys.readouterr().err
@@ -557,9 +504,8 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
 
     # Three captures under the default destination with no manifest: the audit
     # never ran.
-    jobs = [
-        item.job for item in build_jobs(root, ar.parse_s3_uri(s3_uri)[1])[0]
-    ]
+    items, *_ = build_jobs(root, ar.parse_s3_uri(s3_uri)[1])
+    jobs = [item.job for item in items]
     for job in jobs:
         store_capture(s3, job)
     set_meta(s3, jobs[1], 0, n_tokens=999)
@@ -623,9 +569,8 @@ def test_audit_only_passes_its_options_through_for_both_studies(
     (path,) = _saved(tmp_path, "audit")
     assert path.name.startswith(f"attention_audit--horn--{GEMMA}--")
     path.unlink()
-    monkeypatch.setattr(
-        ar, "audit_existing", raiser(RuntimeError("S3 unreachable"))
-    )
+    unreachable = raiser(RuntimeError("S3 unreachable"))
+    monkeypatch.setattr(ar, "audit_existing", unreachable)
     main(code=1, **keys)
     assert "S3 unreachable" in capsys.readouterr().err
     assert not _saved(tmp_path, "audit")
@@ -638,9 +583,7 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
     monkeypatch.setattr(cli.ar, "replay_model", raiser(RAN))
     keys = _horn(tmp_path, torn="{")
     other = tmp_path / "elsewhere.jsonl"
-    other.write_text(
-        (tmp_path / "results" / "horn" / f"{GEMMA}.jsonl").read_text()
-    )
+    other.write_text((tmp_path / f"results/horn/{GEMMA}.jsonl").read_text())
     want = {"arms": ["lem", "pad"], "horn_rows": other, "mode": "mass"}
     main(**keys, **want, seeds="100", reps="0")
     want |= {"study": "horn", "seeds": [100], "reps": [0]}
@@ -675,8 +618,7 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
         assert (job_id in out) == (job_id in picked), job_id
     assert "selected jobs (2)" in out and "plan only" in out
     assert "  error: " in out and "torn" in out
-    settings = out[
-        out.index("serve settings") :
-    ]  # what --approved would launch with
+    # What --approved would launch with.
+    settings = out[out.index("serve settings") :]
     for needle in ("7200", "0.05", "0.95", "5000", "fill"):
         assert needle in settings, needle

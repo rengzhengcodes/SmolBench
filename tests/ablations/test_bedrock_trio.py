@@ -1,7 +1,4 @@
-"""Offline tests for ``notebooks/ablations/bedrock_trio.py``.
-
-The tests run against the shared OpenAI stub.
-"""
+"""Offline tests of ``bedrock_trio.py`` against the shared OpenAI stub."""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -77,10 +74,7 @@ def _load_driver(monkeypatch, name):
 
 @pytest.fixture(name="rs")
 def fixture_rs(mantle, monkeypatch):
-    """The induction driver under the stub tokenizer.
-
-    Every question gets a reasoned answer.
-    """
+    """The induction driver under the stub tokenizer; answers are reasoned."""
     module = bt.load_run_study()
     monkeypatch.setattr(module, "for_model", lambda _model: StubTokenizer())
     mantle.default_response = _final("280", reasoning="2520 / 9")
@@ -110,10 +104,8 @@ def test_a_probe_is_routed_per_model_and_leaves_no_environment_behind(
     assert not any(name in os.environ for name in ROUTED_ENV)
     # Reasoning can also come inline, before </think>; a bare answer is not
     # reasoned.
-    for content, reasoned in (
-        ("<think>17*20+17*3</think>391", True),
-        ("391", False),
-    ):
+    replies = {"<think>17*20+17*3</think>391": True, "391": False}
+    for content, reasoned in replies.items():
         mantle.queue_response(_final(content))
         assert bt.probe(model, "us-east-1", {})["reasoned"] is reasoned
     assert bt.reasoned("x") and not bt.reasoned("  ")
@@ -124,9 +116,8 @@ def test_pick_reasoning_args_falls_through_then_refuses(mantle):
     mantle.queue_response(_final("391", reasoning="thought"))
     args, tried = bt.pick_reasoning_args(GEMMA, "us-east-1")
     assert args == GEMMA.reasoning_candidates[1] and len(tried) == 2
-    assert mantle.requests[-1]["body"]["chat_template_kwargs"] == {
-        "enable_thinking": True
-    }
+    body = mantle.requests[-1]["body"]
+    assert body["chat_template_kwargs"] == {"enable_thinking": True}
     mantle.queue_response(_final("391"))
     with pytest.raises(RuntimeError, match="no reasoning candidate"):
         bt.pick_reasoning_args(NEMO, "us-east-1")
@@ -150,27 +141,19 @@ def test_a_failed_probe_is_raised_and_a_refused_one_tries_the_next_fields(
 
 
 def test_resolve_ids_warns_about_an_id_missing_from_the_listing(caplog):
-    listing = [
-        "google.gemma-4-31b",
-        "nvidia.nemotron-super-3-120b",
-        "deepseek.v3.1",
-    ]
-    assert bt.resolve_ids(listing) == bt.TRIO and not caplog.records
+    gemma = "google.gemma-4-31b"
+    others = ["nvidia.nemotron-super-3-120b", "deepseek.v3.1"]
+    assert bt.resolve_ids([gemma, *others]) == bt.TRIO and not caplog.records
     # An id missing from the listing is left for the probe to check.
-    assert (
-        bt.resolve_ids(listing[1:])["gemma-4-31b"].bedrock_id
-        == "google.gemma-4-31b"
-    )
-    assert "google.gemma-4-31b" in caplog.text
+    assert bt.resolve_ids(others)["gemma-4-31b"].bedrock_id == gemma
+    assert gemma in caplog.text
     assert "deepseek.v3.1" not in caplog.text
 
 
 def test_arm_names():
     assert bt.INDUCTION_PAPER_ARMS == ("intens", "noise_intens", "extens")
-    assert bt.INDUCTION_ARMS == bt.INDUCTION_PAPER_ARMS + tuple(
-        ABLATION_CONDITIONS
-    )
-    assert bt.INDUCTION_ARMS[-1] == "related_intens"
+    assert bt.INDUCTION_ARMS == bt.INDUCTION_PAPER_ARMS + ("related_intens",)
+    assert tuple(ABLATION_CONDITIONS) == ("related_intens",)
 
 
 def _cells(arms):
@@ -224,13 +207,10 @@ def test_induction_writes_released_layout_sends_only_missing_arms_and_resumes(
     # The ICLR budget: the context limit less the longest prompt and the
     # template reserve.
     budget = bt.induction_budget("deepseek-v3.1")
-    assert (
-        rs.MIN_VIABLE_BUDGET <= budget < rs.CONTEXT_LIMIT - rs.TEMPLATE_RESERVE
-    )
-    assert data["server_config"]["extra_args"] == {
-        "max_completion_tokens": budget,
-        **HIGH,
-    }
+    most = rs.CONTEXT_LIMIT - rs.TEMPLATE_RESERVE
+    assert rs.MIN_VIABLE_BUDGET <= budget < most
+    extra_args = {"max_completion_tokens": budget} | HIGH
+    assert data["server_config"]["extra_args"] == extra_args
     report = bt.induction_reasoning_report(tmp_path)
     assert set(report) == _cells(bt.INDUCTION_ARMS)
     for (_, arm), v in report.items():
@@ -243,11 +223,7 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     mantle, rs, fake_s3, tmp_path, monkeypatch
 ):
     del rs  # Unused: the fixture installs the stub tokenizer in the driver.
-    local, mirror, fresh = (
-        tmp_path / "a",
-        tmp_path / "mirror",
-        tmp_path / "fresh",
-    )
+    local, mirror, fresh = (tmp_path / name for name in ("a", "b", "c"))
     # The bucket as the earlier runner left it: the three paper arms of seed 0.
     with monkeypatch.context() as m:
         m.setattr(bt, "INDUCTION_ARMS", bt.INDUCTION_PAPER_ARMS)
@@ -274,17 +250,14 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
         rf"{PREFIX}/induction/deepseek-v3\.1/seed=0/"
         r"(\w+)--\d{8}T\d{6}\.\d{6}Z\.yaml"
     )
-    new = sorted(set(fake_s3.objects) - set(before))
-    assert (
-        len(new) == 1 and re.fullmatch(key, new[0])[1] == "related_intens"
-    ), new
+    (new,) = set(fake_s3.objects) - set(before)
+    assert re.fullmatch(key, new)[1] == "related_intens"
     # Paper-arm objects untouched.
     assert all(fake_s3.objects[k] == v for k, v in before.items())
     matches = [re.fullmatch(key, k) for k in fake_s3.objects]
     assert sorted(m[1] for m in matches if m) == sorted(bt.INDUCTION_ARMS)
-    assert (
-        len(fake_s3.objects) == 4 and not local.exists()
-    ), "S3 is the only copy written"
+    # S3 is the only copy written.
+    assert len(fake_s3.objects) == 4 and not local.exists()
     assert _clients(fake_s3) == {("s3", "us-west-2")}
     _induce(harness)
     # A finished replicate must not be re-billed.
@@ -320,9 +293,8 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     address = ReplicateAddress(
         tag="ds_v31", info="noise_intens", seed=0, model="deepseek-v3.1"
     )
-    harness.store.supersede(
-        address, harness.store.list_runs(address)[0], "test"
-    )
+    (run,) = harness.store.list_runs(address)
+    harness.store.supersede(address, run, "test")
     assert bt.pull_induction(URI, fresh) == 1
     assert _loaded(fresh) == _cells(("intens", "extens", "related_intens"))
 
@@ -358,66 +330,47 @@ def test_push_and_pull_horn_rows_are_append_only_and_exact(
     assert other.read_text() == '{"n": 2}\n{"n"\n{"n": 1}\n{"n": 3}\n'
     assert bt.pull_horn_rows(key, URI, out=other) == 0
     assert bt.pull_horn_rows(key, URI, results_dir=tmp_path / "fresh") == 3
-    assert (
-        tmp_path / "fresh" / "horn" / f"{key}.jsonl"
-    ).read_text() == '{"n": 1}\n{"n": 2}\n{"n": 3}\n'
-    assert (
-        bt.pull_horn_rows("deepseek-v3.1", URI, out=tmp_path / "none.jsonl")
-        == 0
-    )
-    assert not (tmp_path / "none.jsonl").exists()
-    assert (
-        bt.horn_rows_path(key, tmp_path) == tmp_path / "horn" / f"{key}.jsonl"
-    )
-    assert (
-        bt.horn_rows_path(key, tmp_path, "east-2.v1_x")
-        == tmp_path / "horn" / f"{key}--east-2.v1_x.jsonl"
-    )
+    pulled = (tmp_path / f"fresh/horn/{key}.jsonl").read_text()
+    assert pulled == '{"n": 1}\n{"n": 2}\n{"n": 3}\n'
+    none, folder = tmp_path / "none.jsonl", tmp_path / "horn"
+    assert bt.pull_horn_rows("deepseek-v3.1", URI, out=none) == 0
+    assert not none.exists()
+    assert bt.horn_rows_path(key, tmp_path) == folder / f"{key}.jsonl"
+    labelled = bt.horn_rows_path(key, tmp_path, "east-2.v1_x")
+    assert labelled == folder / f"{key}--east-2.v1_x.jsonl"
     for bad in ("", "a/b", "a b", "é", "../x"):
         with pytest.raises(ValueError, match="label"):
             bt.horn_rows_path(key, tmp_path, bad)
 
 
 def test_a_torn_last_line_is_neither_pushed_nor_counted(fake_s3, out):
-    whole = (
-        '{"spec_key": "k", "arm": "lem", "verdict": "success", '
-        '"reasoning": "r"}\n'
-    )
-    out.write_text(whole + '{"spec_k')
-    assert (
-        fake_s3.objects[bt.push_horn_rows(NEMO.key, URI, out=out)].decode()
-        == whole
-    )
-    with out.open("a") as fh:
-        fh.write(
-            'ey": "k", "arm": "pad", "verdict": "wrong", "reasoning": ""}\n'
-        )
-    second = fake_s3.objects[bt.push_horn_rows(NEMO.key, URI, out=out)]
-    # The completed line goes up whole.
-    assert json.loads(second)["arm"] == "pad"
+    row = {"spec_key": "k", "arm": "lem", "verdict": "success"}
+    first = json.dumps(row | {"reasoning": "r"}) + "\n"
+    second = json.dumps(row | {"arm": "pad", "reasoning": ""}) + "\n"
+
+    def pushed():
+        return fake_s3.objects[bt.push_horn_rows(NEMO.key, URI, out=out)]
+
+    out.write_text(first + second[:8])
+    assert pushed().decode() == first
+    out.write_text(first + second)
+    assert pushed().decode() == second, "the completed line goes up whole"
     out.write_text(out.read_text() + '{"torn')
     assert sum(c["rows"] for c in bt.horn_breakdown([out]).values()) == 2
 
 
-def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(
-    tmp_path,
-):
-    del tmp_path  # Unused: a pytest fixture; the fakes here keep all in memory.
+def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page():
     # The key appears between the existence check and the put. S3 says so by
     # code, by status or both.
-    for error in (
-        client_error("PreconditionFailed", "PutObject", 400),
-        client_error("Conflict", "PutObject", 412),
-    ):
+    for code, status in (("PreconditionFailed", 400), ("Conflict", 412)):
         s3 = FakeAws()
-        s3.put_object = raiser(error)
+        s3.put_object = raiser(client_error(code, "PutObject", status))
         with pytest.raises(FileExistsError, match="append-only"):
             objects.put_new(s3, "b", "k", b"x")
     s3 = FakeAws({f"p/{i}": b"x" * i for i in range(5)})
     s3.page_size = 2
-    assert list(objects.list_objects(s3, "b", "p/")) == [
-        (f"p/{i}", i) for i in range(5)
-    ]
+    listed = list(objects.list_objects(s3, "b", "p/"))
+    assert listed == [(f"p/{i}", i) for i in range(5)]
     assert len(s3.sent("list_objects_v2")) == 3
     # Parts are read in stamp order whatever order an endpoint lists them in:
     # the first row wins.
@@ -426,10 +379,9 @@ def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page(
         "Contents": [{"Key": f"p/rows--{i}.jsonl", "Size": 1} for i in (2, 1)]
     }
     assert list(bt._remote_horn_lines(s3, "b", "p/")) == ["1", "2"]
+    # The first page again and again is an error here.
     pages = iter([{"Contents": [], "IsTruncated": True}] * 3)
-    s3.list_objects_v2 = lambda **_kw: next(
-        pages
-    )  # the first page again and again is an error here
+    s3.list_objects_v2 = lambda **_kw: next(pages)
     with pytest.raises(KeyError, match="NextContinuationToken"):
         list(objects.list_objects(s3, "b", "p/"))
 
@@ -443,17 +395,12 @@ def _parts(fake_s3):
 
 
 def _bucket_lines(fake_s3):
-    return sorted(
-        line
-        for k in _parts(fake_s3)
-        for line in fake_s3.objects[k].decode().splitlines()
-    )
+    parts = [fake_s3.objects[key].decode() for key in _parts(fake_s3)]
+    return sorted(line for part in parts for line in part.splitlines())
 
 
 def _lines(path):
-    return (
-        path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    )
+    return path.read_text("utf-8").splitlines() if path.exists() else []
 
 
 def _reject(mantle, monkeypatch, rejects=lambda n: True):
@@ -512,10 +459,7 @@ def fixture_out(tmp_path):
 
 @pytest.fixture(name="horn")
 def fixture_horn(rung, tmp_path):
-    """Run the cells of ``rung`` with the rows file ``<name>.jsonl``.
-
-    The default file is ``out``.
-    """
+    """Run the cells of ``rung`` into ``<name>.jsonl``, by default ``out``."""
     return lambda name="rows", **kw: _horn_run(
         rung, tmp_path / f"{name}.jsonl", **kw
     )
@@ -533,16 +477,14 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
     # module) gains the rest.
     rung = bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=paper_arms)
     assert not (rung / "s0100" / "fwd").exists()
-    paper = {
-        a: (rung / "s0100" / a / "prompt.md").read_bytes() for a in paper_arms
-    }
+
+    def prompts(arms):
+        folder = rung / "s0100"
+        return {arm: (folder / arm / "prompt.md").read_bytes() for arm in arms}
+
+    paper = prompts(paper_arms)
     assert bt.render_horn_rung(2, [100], rungs_dir=rungs) == rung
-    assert {
-        a for a in ALL_ARMS if (rung / "s0100" / a / "prompt.md").is_file()
-    } == set(ALL_ARMS)
-    assert paper == {
-        a: (rung / "s0100" / a / "prompt.md").read_bytes() for a in paper_arms
-    }
+    assert prompts(ALL_ARMS).items() >= paper.items()
     # An empty list exactly: ``None`` would also be falsy.
     problems = horn_repro.verify_rung(rung, 2, [100])
     assert isinstance(problems, list) and not problems
@@ -550,13 +492,10 @@ def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
         bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=("nope",))
     # A fresh rung asked for one ablation arm also gets the paper arms the
     # digest check reads.
-    fresh = bt.render_horn_rung(
-        2, [100], rungs_dir=tmp_path / "fresh", arms=("tjunk",)
-    )
-    assert {p.name for p in (fresh / "s0100").iterdir() if p.is_dir()} == {
-        "tjunk",
-        *paper_arms,
-    }
+    rungs = tmp_path / "fresh"
+    fresh = bt.render_horn_rung(2, [100], rungs_dir=rungs, arms=("tjunk",))
+    rendered = {p.name for p in (fresh / "s0100").iterdir() if p.is_dir()}
+    assert rendered == {"tjunk", *paper_arms}
 
     assert _proof_response(mantle, tmp_path, reasoning="plan") == rung
     monkeypatch.setenv("HORN_STREAM_COMPLETIONS", "before")
@@ -649,9 +588,8 @@ def test_push_file_refuses_an_existing_key_and_check_bucket_reports_failures(
     bt.check_bucket(URI)
     listed = fake_s3.sent("list_objects_v2")[-1]
     assert (listed["Prefix"], listed["MaxKeys"]) == (f"{PREFIX}/", 1)
-    fake_s3.list_objects_v2 = raiser(
-        client_error("AccessDenied", "ListObjectsV2")
-    )
+    denied = client_error("AccessDenied", "ListObjectsV2")
+    fake_s3.list_objects_v2 = raiser(denied)
     with pytest.raises(RuntimeError, match="cannot list s3://.*AccessDenied"):
         bt.check_bucket(URI)
 
@@ -671,23 +609,17 @@ def _swap(old, new):
 
 @pytest.fixture(name="prompts")
 def fixture_prompts(rs, monkeypatch):
-    """Seed 0 prompts of this branch, and the released ones.
-
-    The released ones' ``extens`` had the listing only.
-    """
+    """Seed 0 prompts: ours, and released (``extens`` was the listing only)."""
     quizzes = bt.induction_quizzes(0, "deepseek-v3.1")
     mine = {
         a: [SimpleNamespace(prompt=q.prompt) for q in quizzes[a]]
         for a in bt.INDUCTION_ARMS
     }
-    listing_only = replace(
-        rs.CONDITIONS["extens"], context=lambda c: c.extensional
+    conditions = dict(rs.CONDITIONS)
+    conditions["extens"] = replace(
+        conditions["extens"], context=lambda c: c.extensional
     )
-    monkeypatch.setattr(
-        rs,
-        "CONDITIONS",
-        MappingProxyType(dict(rs.CONDITIONS) | {"extens": listing_only}),
-    )
+    monkeypatch.setattr(rs, "CONDITIONS", MappingProxyType(conditions))
     old = rs.make_quizzes(0, "deepseek-v3.1")
     return mine, {
         a: [q.prompt for q in old[a]] for a in bt.INDUCTION_PAPER_ARMS
@@ -711,8 +643,8 @@ def test_check_induction_prompts_names_the_arm_and_index_of_a_mismatch(prompts):
     related = [
         (_swap("How many", "How  many"), "question"),
         (_swap(first, f"Every 97 positions write {lab0}.\n"), "period"),
-        (_swap(first, f"{real_rule}.\n"), "label"),
-        (_swap(first, f"{real_rule}q.\n"), "label"),
+        (_swap(first, f"{real_rule}.\n"), "label '"),
+        (_swap(first, f"{real_rule}q.\n"), "label '"),
         (_swap(first + second, first + first), "repeat"),
         (_swap(first + second, second + first), "prefix"),
         (_swap("\nQuestion:", "\x0b\x0b\x0b\nQuestion:"), "token count"),
@@ -729,15 +661,15 @@ def test_check_induction_prompts_names_the_arm_and_index_of_a_mismatch(prompts):
         ("extens", 0, lambda _p: released["extens"][0], "rules block"),
         ("extens", 1, _swap("Position 2:", "Position 2 :"), ""),
         ("noise_intens", 4, lambda p: p + "\n\nextra words", ""),
-        ("related_intens", 0, _swap("write ", "write z"), "rules"),
+        ("related_intens", 0, _swap("write ", "write z"), "does not start"),
         *(("related_intens", 3, *case) for case in related),
     ]
     tok = StubTokenizer()
     for arm, i, edit, problem in cases:
-        with pytest.raises(AssertionError, match=rf"{arm}\[{i}\].*{problem}"):
-            bt.check_induction_prompts(
-                _edited(mine, arm, i, edit), released, tok
-            )
+        edited = _edited(mine, arm, i, edit)
+        problem = rf"^{arm}\[{i}\].*{problem}"
+        with pytest.raises(AssertionError, match=problem):
+            bt.check_induction_prompts(edited, released, tok)
     # The unedited prompts pass, although the two definitions of extens differ.
     assert mine["extens"][0].prompt != released["extens"][0]
     assert mine["intens"][0].prompt == released["intens"][0]

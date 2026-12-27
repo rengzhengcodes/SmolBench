@@ -1,7 +1,4 @@
-"""Offline tests for ``notebooks/ablations/cap_probe.py``.
-
-They use the mantle stub and a fake Converse client.
-"""
+"""Offline tests of ``cap_probe.py`` on the stub and a fake Converse client."""
 
 import json
 import re
@@ -22,10 +19,7 @@ from tests.fakes import FakeAws, _argv
 
 @pytest.fixture(name="probe")
 def fixture_probe(mantle, tmp_path, monkeypatch):
-    """The script on the suite's ``bedrock_trio``.
-
-    It writes under ``tmp_path``.
-    """
+    """The script on the suite's ``bedrock_trio``, writing to ``tmp_path``."""
     del mantle  # Unused: requested to point every mantle URL at the stub.
     module, _ = _load_driver(monkeypatch, "cap_probe")
     monkeypatch.setattr(module, "PROBE_DIR", tmp_path / "cap_probe")
@@ -59,11 +53,8 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
     assert mantle.requests == []
     # The digest check reads the four paper arms, so they are rendered beside
     # the probe's.
-    arms = {
-        p.name
-        for p in (tmp_path / "rungs" / "m2" / "s0100").iterdir()
-        if p.is_dir()
-    }
+    rendered = (tmp_path / "rungs/m2/s0100").iterdir()
+    arms = {path.name for path in rendered if path.is_dir()}
     assert arms == {"tjunk", *bt.HORN_PAPER_ARMS}
     assert not (tmp_path / "cap_probe").exists()
 
@@ -83,16 +74,11 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
     label = f"mantle--us-east-1--{DSV31.key}--tjunk--cap9000"
     out = tmp_path / "cap_probe" / f"{label}.jsonl"
     (key,) = fake_s3.objects
-    assert re.fullmatch(
-        rf"bedrock-trio/probes/cap-probe--{re.escape(label)}--"
-        r"\d{8}T\d{6}\.\d{6}Z\.jsonl",
-        key,
-    )
+    prefix = re.escape(f"bedrock-trio/probes/cap-probe--{label}--")
+    assert re.fullmatch(prefix + r"\d{8}T\d{6}\.\d{6}Z\.jsonl", key)
     assert fake_s3.objects[key] == out.read_bytes()
-    assert (
-        "completion_tokens=8193 over_card_cap(8192)=True"
-        in capsys.readouterr().out
-    )
+    printed = capsys.readouterr().out
+    assert "completion_tokens=8193 over_card_cap(8192)=True" in printed
     assert probe.main(argv("mantle", "us-east-1")) == 0
     # A rerun skips the cell already there.
     assert len(mantle.requests) == 1 == len(_lines(out))
@@ -144,5 +130,6 @@ def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(
     assert call["additionalModelRequestFields"] == HIGH
     label = f"converse--us-east-2--{DSV31.key}--pad--cap9000"
     written = (tmp_path / f"cap_probe/{label}.jsonl").read_text("utf-8")
-    assert json.loads(written)["completion_tokens"] == 100  # its one row
+    row = json.loads(written)  # the only one
+    assert (row["arm"], row["completion_tokens"]) == ("pad", 100)
     assert text in written  # the sweep writes the reply as it came
