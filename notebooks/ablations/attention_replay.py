@@ -901,7 +901,7 @@ def _pad_tokens(
     # adjacent ranges lies inside the union.
     shift = q_start - lead
     union = attention.union_of_spans(
-        [(low + shift, high + shift) for low, high in spans],
+        [(span[0] + shift, span[1] + shift) for span in spans],
         q_start + len(located),
     )
     if tiled:
