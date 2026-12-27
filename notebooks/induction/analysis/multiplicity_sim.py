@@ -758,22 +758,15 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
             f"{N_REDUCED}; PART 5's study-wide alpha would be wrong."
         )
 
+    full, reduced = (apply_corrections(p, ALPHA) for p in (pv, pv_red))
+    # Fixed size isolates test choice from correction size.
+    swap = {f"Bonferroni@{N_PRIMARY}": pv_red <= ALPHA_PRIMARY}
+    swap_name = f"test-swap only (alpha={ALPHA_PRIMARY:.2e})"
     summaries = {}
     for key, name, rejmap, nullmask in (
-        ("full", f"m={N_PRIMARY}", apply_corrections(pv, ALPHA), is_null),
-        (
-            "reduced",
-            f"m={N_REDUCED}",
-            apply_corrections(pv_red, ALPHA),
-            null_red,
-        ),
-        # Fixed size isolates test choice from correction size.
-        (
-            "test_swap_fixed_alpha",
-            f"test-swap only (alpha={ALPHA_PRIMARY:.2e})",
-            {f"Bonferroni@{N_PRIMARY}": pv_red <= ALPHA_PRIMARY},
-            null_red,
-        ),
+        ("full", f"m={N_PRIMARY}", full, is_null),
+        ("reduced", f"m={N_REDUCED}", reduced, null_red),
+        ("test_swap_fixed_alpha", swap_name, swap, null_red),
     ):
         res = {}
         for proc, rej in rejmap.items():
