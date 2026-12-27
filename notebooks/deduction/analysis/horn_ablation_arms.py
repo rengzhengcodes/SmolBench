@@ -27,6 +27,7 @@ from __future__ import annotations
 import csv
 import random
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 
 from smolbench.experiments.run_config import FilePath, RunModel, run_from_argv
@@ -35,16 +36,7 @@ from smolbench.io.tables import md_table
 
 ABLATIONS = Path(__file__).resolve().parents[1] / "ablations"
 BEDROCK_ARMS = ("lem", "pad", "disc", "both", "rep", "tjunk")
-HAIKU_ARMS = (
-    "lem",
-    "pad",
-    "disc",
-    "both",
-    "fwd",
-    "tjunk",
-    "rep",
-    "marked-lemma",
-)
+HAIKU_ARMS = (*BEDROCK_ARMS[:4], "fwd", "tjunk", "rep", "marked-lemma")
 CONTRASTS = (
     ("rep", "lem"),
     ("rep", "pad"),
@@ -54,30 +46,31 @@ CONTRASTS = (
 BELOW_FLOOR = {"ministral-3-8b", "ministral-3-3b"}
 
 
+def _passes(path: Path) -> Iterator[tuple[dict[str, str], bool]]:
+    """Yield each row of a CSV file and whether it passed."""
+    with path.open(newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            yield r, r["verdict"] == "success"
+
+
 def bedrock_table(path: Path, rng: random.Random) -> str:
     """Return the Markdown table of the Bedrock models, in file order."""
     cells: dict[str, dict[str, dict[int, list[bool]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list))
     )
     m_of: dict[str, int] = {}
-    with path.open(newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh):
-            cells[r["model"]][r["arm"]][int(r["seed"])].append(
-                r["verdict"] == "success"
-            )
-            m_of[r["model"]] = int(r["m"])
+    for r, ok in _passes(path):
+        cells[r["model"]][r["arm"]][int(r["seed"])].append(ok)
+        m_of[r["model"]] = int(r["m"])
     heads = ["model", "m", *BEDROCK_ARMS, *(f"{a} − {b}" for a, b in CONTRASTS)]
     rows = []
     for model, arms in cells.items():
-        flag = " †" if model in BELOW_FLOOR else ""
-        rates = [f"{pass_rate(arms[a]):.1f}" for a in BEDROCK_ARMS]
-        deltas = []
+        row = [model + (" †" if model in BELOW_FLOOR else ""), str(m_of[model])]
+        row += [f"{pass_rate(arms[a]):.1f}" for a in BEDROCK_ARMS]
         for a, b in CONTRASTS:
             mean, lo, hi, p, n = contrast(arms[a], arms[b], rng)
-            deltas.append(
-                f"{mean:+.1f} [{lo:+.1f}, {hi:+.1f}] {format_p(p, n)}"
-            )
-        rows.append([model + flag, str(m_of[model]), *rates, *deltas])
+            row.append(f"{mean:+.1f} [{lo:+.1f}, {hi:+.1f}] {format_p(p, n)}")
+        rows.append(row)
     # Joined by hand: md_table writes an empty cell as one space, here two.
     return md_table(heads, []) + "".join(f"| {" | ".join(r)} |\n" for r in rows)
 
@@ -88,17 +81,15 @@ def haiku_tables(cells_path: Path, calib_path: Path) -> str:
     The arms are those at m = 160.
     """
     by_arm: dict[str, list[bool]] = defaultdict(list)
-    with cells_path.open(newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh):
-            by_arm[r["arm"]].append(r["verdict"] == "success")
+    for r, ok in _passes(cells_path):
+        by_arm[r["arm"]].append(ok)
     arms = []
     for a in HAIKU_ARMS:
-        v = by_arm.get(a, [])
+        v = by_arm[a]
         arms.append([a, f"{100 * sum(v) / max(1, len(v)):.1f}", str(len(v))])
     ladder: dict[int, list[bool]] = defaultdict(list)
-    with calib_path.open(newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh):
-            ladder[int(r["m"])].append(r["verdict"] == "success")
+    for r, ok in _passes(calib_path):
+        ladder[int(r["m"])].append(ok)
     steps = [[str(m), f"{sum(v)}/{len(v)}"] for m, v in sorted(ladder.items())]
     return (
         md_table(["arm", "pass", "n"], arms)
