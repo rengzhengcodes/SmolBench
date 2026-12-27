@@ -33,6 +33,7 @@ Example:
 
 from __future__ import annotations
 
+import collections
 import fcntl
 import hashlib
 import json
@@ -398,9 +399,7 @@ def summarize(rows: list[dict]) -> str:
         exc = sum(r["verdict"] == "exception" for r in rs)
         scored = [r for r in rs if r["verdict"] != "exception"]
         tok = sum(r["completion_tokens"] for r in scored) / max(1, len(scored))
-        verdicts: dict[str, int] = {}
-        for r in rs:
-            verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
+        verdicts = dict(collections.Counter(r["verdict"] for r in rs))
         lines.append(
             f"{arm:8s} {len(rs):4d} {100 * ok / len(rs):5.1f}% {length:6d} "
             f"{exc:4d} {tok:12.0f} {verdicts}"
