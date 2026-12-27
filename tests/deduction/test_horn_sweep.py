@@ -18,6 +18,8 @@ from smolbench.serving.bedrock import BedrockClient
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import FakeAws, _argv, horn_row, raiser, write_rows, write_rung
 
+USAGE = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
+
 
 def _load(name: str):
     return load_by_path(f"scripts/deduction/horn/{name}.py", f"horn_{name}")
@@ -56,68 +58,55 @@ def _proof(cell_dir):
     return "\n".join(designed_proof(load_arm(cell_dir)[0]))
 
 
+def _reply(content, finish_reason="stop", **reasoning):
+    reply = chat_completion(content, usage=USAGE, **reasoning)
+    reply["choices"][0]["finish_reason"] = finish_reason
+    return reply
+
+
 def test_sweep_request_reasoning_split_and_cap_hit(rung, stub_server, tmp_path):
     out, proof = tmp_path / "rows.jsonl", _proof(rung / "s0000" / "lem")
     first = proof.splitlines()[0]
-    usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
-    capped = chat_completion(
-        None, reasoning_content="still thinking", usage=usage
-    )
-    capped["choices"][0][
-        "finish_reason"
-    ] = "length"  # the cap hit inside the reasoning: null content
+    # The cap hit inside the reasoning: null content.
+    capped = _reply(None, "length", reasoning_content="still thinking")
     stub_server.queue_response(capped)
     final = (
         f"Draft:\n{first}\n\nFinal proof:\n```\n{proof}\n```\nThat "
         "completes it.\n"
     )
-    stub_server.queue_response(
-        chat_completion(final, reasoning_content=f"try {first}", usage=usage)
-    )
-    stub_server.default_response = chat_completion(
-        f"<think>try {first}</think>\n{final}", usage=usage
+    answer = _reply(final, reasoning_content=f"try {first}")
+    stub_server.queue_response(answer)
+    stub_server.default_response = _reply(
+        f"<think>try {first}</think>\n{final}"
     )
     args = _args(
         stub_server.base_url, rung, out, seeds="0", replicates=2, concurrency=1
     )
-    assert (
-        _load("sweep").main([*args, "--dry-run"]) == 0
-        and not out.exists()
-        and stub_server.requests == []
-    )
+    assert _load("sweep").main([*args, "--dry-run"]) == 0
+    assert not out.exists() and not stub_server.requests
     assert _load("sweep").main(args) == 0
     body = stub_server.requests[0]["body"]
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
-    assert (
-        body["max_tokens"] == 32768
-        and body["temperature"] == 0.7
-        and body["stream"] is True
-    )
+    assert (body["max_tokens"], body["temperature"]) == (32768, 0.7)
+    assert body["stream"] is True
     assert body["chat_template_kwargs"] == {"enable_thinking": True}
     rows = _rows(out)
     assert [(r["finish_reason"], r["verdict"]) for r in rows] == [
         ("length", "length")
     ] + [("stop", "success")] * 3
-    assert rows[0]["content"] == "" and all(
-        r["reasoning_chars"] > 0 for r in rows
-    )
-    assert all(
-        r["sampling"]["max_tokens"] == r["max_tokens_sent"] == 32768
-        for r in rows
-    )
-    assert (
-        _load("sweep").main(args) == 0
-    )  # a cap hit is a scored cell: nothing is left to send
+    assert rows[0]["content"] == ""
+    for r in rows:
+        assert r["reasoning_chars"] > 0
+        assert r["sampling"]["max_tokens"] == r["max_tokens_sent"] == 32768
+    # A cap hit is a scored cell: nothing is left to send.
+    assert _load("sweep").main(args) == 0
     assert len(stub_server.requests) == 4 and _rows(out) == rows
 
 
 def test_concurrent_cells_second_rung_and_torn_tail(
     rung, monkeypatch, tmp_path
 ):
-    """Each response is scored against its own theory.
-
-    A rung of the same seeds is a new set of cells.
-    """
+    """A response is scored on its own theory; a second rung is new cells."""
     proofs = {
         (d / "prompt.md").read_text(): _proof(d) for d in rung.glob("s*/*/")
     }
@@ -133,35 +122,24 @@ def test_concurrent_cells_second_rung_and_torn_tail(
     rung_b, out = tmp_path / "rung_b", tmp_path / "rows.jsonl"
     shutil.copytree(rung, rung_b)
     for n, directory in enumerate((rung, rung_b), 1):
-        assert (
-            _load("sweep").main(
-                _args("http://x", directory, out, replicates=2, concurrency=4)
-            )
-            == 0
-        )
+        args = _args("http://x", directory, out, replicates=2, concurrency=4)
+        assert _load("sweep").main(args) == 0
         rows = _rows(out)
-        assert len(rows) == len(sent) == 8 * n and {
-            r["verdict"] for r in rows
-        } == {"success"}
-        assert (
-            len({(r["rung"], r["arm"], r["seed"], r["rep"]) for r in rows})
-            == 8 * n
-        )
+        assert len(rows) == len(sent) == 8 * n
+        assert {r["verdict"] for r in rows} == {"success"}
+        cells = {(r["rung"], r["arm"], r["seed"], r["rep"]) for r in rows}
+        assert len(cells) == 8 * n
     assert {r["rung"] for r in rows} == {"rung_a", "rung_b"}
+    torn = '{"model": "stub-model", "rung": "x", "arm": "lem", "seed": 0, "re'
     with out.open("a") as fh:
-        fh.write(
-            '{"model": "stub-model", "rung": "x", "arm": "lem", "seed": 0, "re'
-        )
+        fh.write(torn)
     assert _load("sweep").main(_args("http://x", rung, out, replicates=2)) == 0
     assert _rows(out) == rows and len(sent) == 16
 
 
 @pytest.mark.parametrize("finish_reason", ["abort", "", None])
 def test_a_response_that_did_not_finish_is_an_exception_row(finish_reason):
-    """The sweep retries a response that did not finish.
-
-    It does so although ``verdict_fields`` scores a stored row without a reason.
-    """
+    """It is retried, though a stored row without a reason is scored."""
     result = sweep.ChatResult(
         "derive a(c) from b(c)", None, 1, 1, 0, 2, "m", finish_reason
     )
@@ -176,6 +154,9 @@ def test_a_response_that_did_not_finish_is_an_exception_row(finish_reason):
     }
 
 
+NO_ROOM = "{} tokens leaves {} of context_length 131072"
+
+
 @pytest.mark.parametrize(
     "max_tokens,prompt_tokens,cap",
     [
@@ -184,38 +165,22 @@ def test_a_response_that_did_not_finish_is_an_exception_row(finish_reason):
         (131072, 4000, 131072 - 6000 - 1024),
         (32768, 15000, 32768),
         (32768, 86016, 1024),
+        (32768, 86017, NO_ROOM.format(86017, 1023)),
+        (32768, 130000, NO_ROOM.format(130000, -64952)),
     ],
 )
-def test_output_cap_fits_the_context(max_tokens, prompt_tokens, cap):
-    st = sweep.Settings(
-        "m",
-        "k",
-        {"max_tokens": max_tokens, "temperature": 0.7},
-        131072,
-        1,
-        1,
-        None,
-    )
-    assert sweep.output_cap(st, prompt_tokens) == cap
-
-
-@pytest.mark.parametrize(
-    "prompt_tokens,room", [(86017, 1023), (130000, -64952)]
-)
-def test_output_cap_refuses_a_prompt_that_leaves_no_room(prompt_tokens, room):
-    st = sweep.Settings("m", "k", {"max_tokens": 32768}, 131072, 1, 1, None)
-    with pytest.raises(
-        ValueError,
-        match=f"{prompt_tokens} tokens leaves {room} of context_length 131072",
-    ):
-        sweep.output_cap(st, prompt_tokens)
+def test_output_cap_fits_the_context_or_refuses(max_tokens, prompt_tokens, cap):
+    args = {"max_tokens": max_tokens, "temperature": 0.7}
+    st = sweep.Settings("m", "k", args, 131072, 1, 1, None)
+    if isinstance(cap, int):
+        assert sweep.output_cap(st, prompt_tokens) == cap
+    else:
+        with pytest.raises(ValueError, match=cap):
+            sweep.output_cap(st, prompt_tokens)
 
 
 def test_cells_are_replicate_major(tmp_path):
-    """A run cut short leaves paired observations.
-
-    Every seed and arm at replicate 0 comes first.
-    """
+    """A run cut short leaves paired observations."""
     cells = sweep.cells_in(
         write_rung(tmp_path) / "m20", ["lem", "pad"], None, 3
     )
@@ -233,11 +198,8 @@ def test_a_requested_arm_without_a_prompt_is_an_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="m20/s0101/pad/prompt.md"):
         sweep.cells_in(rung, ["lem", "pad"], None, 1)
     # neither the arm nor the seed that is not asked for has to be there
-    assert (
-        len(sweep.cells_in(rung, ["lem"], None, 1))
-        == len(sweep.cells_in(rung, ["lem", "pad"], [100], 1))
-        == 2
-    )
+    for arms, seeds in ((["lem"], None), (["lem", "pad"], [100])):
+        assert len(sweep.cells_in(rung, arms, seeds, 1)) == 2
 
 
 def test_thinking_args():
@@ -254,36 +216,24 @@ def test_thinking_args():
     assert sweep.provider_system_prompt("gemma-4-e2b") is None
 
 
-def test_abort_is_exception_retried_and_nonzero_exit(stub_server, tmp_path):
-    rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
-    _render(rung, seeds="0", arms=["lem", "both"])
-    meta = json.loads((rung / "s0000" / "lem" / "meta.json").read_text())
-    proof = "\n".join(meta["designed_proof"])
-    usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
-    answer = f"<think>hm</think>\nFinal proof:\n```\n{proof}\n```\n"
-    stub_server.default_response = chat_completion(answer, usage=usage)
-    aborted = chat_completion("", usage=usage)
-    aborted["choices"][0]["finish_reason"] = "abort"
-    stub_server.queue_response(aborted)
-    args = _args(
-        stub_server.base_url,
-        rung,
-        out,
-        spec_key="ministral-3-8b",
-        concurrency=1,
-        replicates=1,
+def test_abort_is_exception_retried_and_nonzero_exit(
+    rung, stub_server, tmp_path
+):
+    out, proof = tmp_path / "rows.jsonl", _proof(rung / "s0000" / "lem")
+    stub_server.default_response = _reply(
+        f"<think>hm</think>\nFinal proof:\n```\n{proof}\n```\n"
     )
+    stub_server.queue_response(_reply("", "abort"))
+    keys = {"spec_key": "ministral-3-8b", "concurrency": 1, "replicates": 1}
+    args = _args(stub_server.base_url, rung, out, seeds="0", **keys)
     assert _load("sweep").main(args) == 1
     rows = _rows(out)
     exc = [r for r in rows if r["verdict"] == "exception"]
     assert exc and all("abort" in r["reason"] for r in exc)
     # Ministral's spec carries its own system prompt, sent ahead of the rung's
     sent = stub_server.requests[0]["body"]["messages"]
-    assert [m["role"] for m in sent] == [
-        "system",
-        "system",
-        "user",
-    ] and "[THINK]" in sent[0]["content"]
+    assert [m["role"] for m in sent] == ["system", "system", "user"]
+    assert "[THINK]" in sent[0]["content"]
     assert "chat_template_kwargs" not in stub_server.requests[0]["body"]
     assert all(r["provider_system_prompt"] for r in rows)
     # aborted cells are not done: a rerun sends only them again and, once they
@@ -297,49 +247,40 @@ def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(
     monkeypatch,
 ):
     """The ``.env`` token enters the environment before the client is built."""
-    bedrock, build = bedrock_sweep, Mock()
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "")
+    build, token = Mock(), "AWS_BEARER_TOKEN_BEDROCK"
+    monkeypatch.setenv(token, "")
     monkeypatch.setattr(
         "dotenv.load_dotenv",
-        lambda path: monkeypatch.setenv(
-            "AWS_BEARER_TOKEN_BEDROCK", f"from {path}"
-        ),
+        lambda path: monkeypatch.setenv(token, f"from {path}"),
     )
     # The client is the token that the environment held when it was built.
-    build.side_effect = lambda *_, **__: os.environ["AWS_BEARER_TOKEN_BEDROCK"]
+    build.side_effect = lambda *_, **__: os.environ[token]
     monkeypatch.setattr("boto3.client", build)
-    client = bedrock.connect(
-        "us-west-2", SimpleNamespace(timeout=77, max_retries=3)
-    )
+    settings = SimpleNamespace(timeout=77, max_retries=3)
+    client = bedrock_sweep.connect("us-west-2", settings)
     build.assert_called_once_with(
         "bedrock-runtime", region_name="us-west-2", config=ANY
     )
     config = build.call_args.kwargs["config"]
     assert client.region == "us-west-2"
     assert (config.read_timeout, config.connect_timeout) == (77, 30)
-    assert (
-        config.retries == {"max_attempts": 3, "mode": "adaptive"}
-        and client.client == f"from {REPO_ROOT / ".env"}"
-    )
+    assert config.retries == {"max_attempts": 3, "mode": "adaptive"}
+    assert client.client == f"from {REPO_ROOT / ".env"}"
 
 
 def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
-    bedrock = bedrock_sweep
     rung, out = tmp_path / "rung", tmp_path / "rows.jsonl"
     _render(rung, seeds="0,1", arms=["lem"])
     (rung / "s0001" / "lem" / "meta.json").write_text("{torn")
-    proof = "\n".join(
-        json.loads((rung / "s0000" / "lem" / "meta.json").read_text())[
-            "designed_proof"
-        ]
-    )
     events = [
-        {"contentBlockDelta": {"delta": {"text": proof}}},
+        {"contentBlockDelta": {"delta": {"text": _proof(rung / "s0000/lem")}}},
         {"messageStop": {"stopReason": "end_turn"}},
     ]
     fake = FakeAws(replies={"converse_stream": {"stream": events}})
     monkeypatch.setattr(
-        bedrock, "connect", lambda region, _st: BedrockClient(fake, region)
+        bedrock_sweep,
+        "connect",
+        lambda region, _st: BedrockClient(fake, region),
     )
     keys = {
         "model": "id",
@@ -352,9 +293,8 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
         "extra_fields": {"a": 1},
         "concurrency": 1,
     }
-    assert (
-        _load("bedrock_sweep").main(_argv(tmp_path, **keys)) == 1
-    )  # seed 1 does not load
+    # Seed 1 does not load.
+    assert _load("bedrock_sweep").main(_argv(tmp_path, **keys)) == 1
     ok, bad = _rows(out)
     head = [
         "model",
@@ -384,10 +324,8 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
         "ignored_lines",
         "scoring",
     ]
-    assert (
-        list(bad) == head + ["verdict", "reason", "elapsed_s"]
-        and bad["verdict"] == "exception"
-    )
+    assert list(bad) == head + ["verdict", "reason", "elapsed_s"]
+    assert bad["verdict"] == "exception"
     assert ok["verdict"] == "success" and ok["provider"] == "bedrock:us-east-2"
     assert ok["sampling"] == {
         "max_tokens": 32768,
@@ -395,20 +333,12 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
         "extra_fields": {"a": 1},
         "context_length": 4000,
     }
+    # Cut to fit the context.
+    cap = 4000 - int(1.5 * ok["n_prompt_tokens_rendered"]) - 1024
     sent = fake.sent("converse_stream")
-    cap = (
-        4000 - int(1.5 * ok["n_prompt_tokens_rendered"]) - 1024
-    )  # cut to fit the context
-    assert [request["inferenceConfig"]["maxTokens"] for request in sent] == [
-        cap
-    ]
-    assert (
-        load_run(
-            *_argv(tmp_path, **keys | {"extra_fields": None}),
-            bedrock.BedrockRun,
-        ).extra_fields
-        is None
-    )
+    assert [r["inferenceConfig"]["maxTokens"] for r in sent] == [cap]
+    argv = _argv(tmp_path, **keys | {"extra_fields": None})
+    assert load_run(*argv, bedrock_sweep.BedrockRun).extra_fields is None
 
 
 def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
