@@ -69,7 +69,7 @@ increasing counter so a re-written file with the same job id is a new job.
 with another or no `mode`, a `classes` that is absent, has a value outside 0..4
 or not exactly `n_tokens` entries, or a `query_start` or a gate position outside
 `0 .. n_tokens - 1`: it records the error for that job at once and sends no
-request. The plugin does not check them again. It cannot report a job file that
+request. The plugin checks only the mode again. It cannot report a job file that
 it cannot read, and the agent would wait 1,800 s for that report.
 
 ## What each rank captures and uploads
@@ -469,7 +469,7 @@ fails with Python's or PyTorch's own error in the done file.
   `head_size = 576`).
 * In a `"mixed"` job the head counts and `head_size` describe the last
   captured layer (the plugin reads them from that layer's view).
-* `capture_version` is not changed by MLA: the new fields are additive (2 for mass, 3 for summary).
+* `capture_version` is not changed by MLA: the new fields are additive (2 for mass, 4 for summary).
 
 ### Limits
 
@@ -483,11 +483,9 @@ fewer layers than the model has.)
 
 ### Not verified live
 
-* The MLA path has only run against a CPU stub of vLLM; nothing has run on
-  the pinned vLLM image.
-* DeepSeek-V3.1 failed at engine start on that image on 2026-09-19 with a
-  tokenizer error (cause undiagnosed).
-* That FA3 prefill against the float32 recompute stays within the 3e-2 gate.
+DeepSeek-V3.1 was captured on EC2 in November 2026, and every job passed the
+gate (`notebooks/ablations/README.md`). Still not checked on their own:
+
 * That repeated `kv_b_proj` calls are bit-identical.
 * That `prefill.q_data_type` equals the bf16 query dtype in the default
   config.

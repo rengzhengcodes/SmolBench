@@ -8,7 +8,7 @@ gate positions -- the very rows the kernel used, because causal attention at a
 position depends only on the prefix and this is the same checkpoint in the
 same serving stack that generated the sequence.
 
-Contract: ``smolbench/evals/payloads/ATTENTION_CAPTURE_CONTRACT.md``. In short:
+Contract: ``smolbench/hosting/payloads/ATTENTION_CAPTURE_CONTRACT.md``. In short:
 the box's agent writes ``$SMOLBENCH_ATTN_DIR/current.json`` (job id, seq,
 n_tokens, positions, mode, query_start, classes, per-rank presigned PUT URLs) and then sends ONE
 completions request whose prompt is the stored token ids with
@@ -133,8 +133,8 @@ def _log(msg):
 def _read_job():
     """Return the armed job (re-read when current.json changed), else None.
 
-    Its mode, classes, query start and positions are trusted: the agent checked
-    them before it wrote the file. A job refused here gets no done file.
+    Its classes, query start and positions are trusted: the agent checked them
+    before it wrote the file. A job refused here gets no done file.
     """
     path = os.path.join(_attn_dir(), "current.json")
     try:

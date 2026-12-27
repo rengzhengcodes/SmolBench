@@ -1478,12 +1478,8 @@ def test_job_seed_reads_the_label_of_either_study() -> None:
 
 def test_write_manifest_never_replaces_a_key(monkeypatch) -> None:
     monkeypatch.setattr(ar, "format_run_ts", lambda _now: "fixed")
-    # The listing shows the key: refused before any put. Then it does not (a
-    # racing writer): S3 answers 412.
+    # Nothing lists the key first: S3 answers the put with 412.
     s3 = FakeAws({"p/run/manifest--fixed.json": b"{}"})
-    with pytest.raises(FileExistsError):
-        ar.write_manifest(s3, "b", "p/run/", {"jobs": []})
-    monkeypatch.setattr(s3, "list_objects_v2", lambda **_: {"Contents": []})
     with pytest.raises(FileExistsError):
         ar.write_manifest(s3, "b", "p/run/", {"jobs": []})
     assert not s3.puts
