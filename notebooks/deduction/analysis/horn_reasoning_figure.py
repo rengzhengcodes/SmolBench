@@ -68,17 +68,11 @@ def combined_ratios(
     is mean output tokens over those of lem; in deduction, over the seeds both
     arms have. Entries follow ladder order.
     """
-    tokens = {
-        model: [seed_tokens(mr.arms[arm]) for arm in ("lem", "pad", "both")]
-        for model, mr in models.items()
-    }
     out = {}
-    for model in hr.MODELS:
-        if model not in tokens:
-            continue
+    for model, mr in models.items():
         out[hr.PAPER_NAME[model]] = ratios = {}
         high, *others = INDUCTION[model]
-        lem, *arms = tokens[model]
+        lem, *arms = (seed_tokens(mr.arms[a]) for a in ("lem", "pad", "both"))
         for arm, thousands, by_seed in zip(("pad", "both"), others, arms):
             # Sorted, because the order of the float sums sets their last bits.
             if seeds := sorted(lem.keys() & by_seed.keys()):
@@ -94,12 +88,9 @@ def figure(
 ) -> None:
     """Save the figure of the combined ratios under out."""
     ratios = {}
-    for arm, label in (
-        ("pad", "high density + irrelevant"),
-        ("both", "low density"),
-    ):
+    for arm in ("pad", "both"):
         ys = [v[arm][2] if arm in v else np.nan for v in detail.values()]
-        ratios[label] = [*ys, float(np.exp(np.nanmean(np.log(ys))))]
+        ratios[hr.PAPER_ARM[arm]] = [*ys, float(np.exp(np.nanmean(np.log(ys))))]
     ratio_figure(
         [*detail, "geomean"],
         ratios,
@@ -115,15 +106,9 @@ def run(data: Path, scoring: str, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     detail = combined_ratios(hr.run_pipeline(data, scoring)[0])
     figure(detail, out)
-    heads = [
-        "Model",
-        "+ irrelevant: induction",
-        "deduction",
-        "average",
-        "low density: induction",
-        "deduction",
-        "average",
-    ]
+    heads = ["Model"]
+    for label in ("+ irrelevant", "low density"):
+        heads += [f"{label}: induction", "deduction", "average"]
     rows = [
         [
             name,
