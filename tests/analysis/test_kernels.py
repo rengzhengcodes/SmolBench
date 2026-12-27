@@ -3,11 +3,9 @@
 They are pinned against brute force and reference libraries.
 """
 
-from itertools import product
-
 import numpy as np
 import pytest
-from scipy.stats import binomtest, chi2
+from scipy.stats import binomtest, chi2, permutation_test
 from statsmodels.duration.survfunc import survdiff
 from statsmodels.stats.contingency_tables import StratifiedTable
 from statsmodels.stats.multitest import multipletests
@@ -20,14 +18,13 @@ from tests.analysis._trees import (
 )
 
 
-def test_signflip_exact_p_matches_enumeration() -> None:
+def test_signflip_exact_p_matches_scipy() -> None:
     rng = np.random.default_rng(101)
-    signs = np.array(list(product((-1, 1), repeat=8)))
     for _ in range(20):
         diffs = rng.integers(-6, 7, size=8)
-        expected = np.count_nonzero(
-            np.abs(signs @ diffs) >= abs(diffs.sum())
-        ) / len(signs)
+        expected = permutation_test(
+            (diffs,), np.sum, permutation_type="samples", n_resamples=np.inf
+        ).pvalue
         assert study_design.signflip_exact_p(diffs) == expected
 
 
