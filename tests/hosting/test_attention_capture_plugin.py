@@ -545,19 +545,20 @@ def test_a_malformed_class_vector_never_arms_the_job(box, capsys) -> None:
     box.ok("c4")
 
 
-@pytest.mark.parametrize("ref_scale", [4.0, float("nan")])
-@pytest.mark.parametrize("mode", ["rows", "summary"])
 def test_the_gate_fails_the_job_when_the_layer_lies_about_its_scale(
-    box, mode, ref_scale
+    box,
 ) -> None:
-    """A NaN error is not within tolerance either."""
+    """A NaN error fails it too, and a failed job stops no later one."""
     layers = [_attn(0, d=16), _attn(1, d=16)]
-    # The plugin reads the first; the "kernel" output uses the second.
-    layers[1].impl.scale, layers[1].ref_scale = 0.01, ref_scale
-    box.arm_reduced("bad", mode, [0] * 10 + [3] * 14)
-    _run(layers, 24)
-    error = box.failed("bad", "gate failed")["gate_max_rel"]
-    assert error > 3e-2 or math.isnan(ref_scale)
+    # The plugin reads this scale; the "kernel" output uses ref_scale.
+    layers[1].impl.scale = 0.01
+    cases = itertools.product(("rows", "summary"), (4.0, math.nan))
+    for seq, (mode, ref_scale) in enumerate(cases, 1):
+        layers[1].ref_scale = ref_scale
+        box.arm_reduced(f"bad{seq}", mode, [0] * 10 + [3] * 14, seq=seq)
+        _run(layers, 24)
+        error = box.failed(f"bad{seq}", "gate failed")["gate_max_rel"]
+        assert error > 3e-2 or math.isnan(ref_scale)
 
 
 # ------------------------------------------------------- mass and summary modes
