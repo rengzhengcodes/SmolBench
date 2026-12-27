@@ -350,9 +350,8 @@ def _row_chunks(layer, q3, k3, query_start, classes, by_class=False):
 
     n = q3.shape[0]
     heads = layer.num_heads
-    onehot = torch.zeros(n, N_CLASSES, device=q3.device, dtype=torch.float32)
     # Class 4 (answer) is a response key like class 3: the key masses are unchanged by it.
-    onehot[torch.arange(n, device=q3.device), classes.clamp(max=N_CLASSES - 1)] = 1.0
+    onehot = torch.nn.functional.one_hot(classes.clamp(max=N_CLASSES - 1), N_CLASSES).float()
     # The prompt keys' class one-hot, [query_start, 3]: the class split's only reduce matrix.
     # Built once per layer (it is small), contiguous so the einsum reads it without a copy.
     prompt_onehot = onehot[:query_start, :N_PROMPT_CLASSES].contiguous() if by_class else None
@@ -719,11 +718,10 @@ def _mla_kv(layer, kv_c_normed, k_pe, n):
     p, r, v_dim = int(layer.qk_nope_head_dim), int(layer.qk_rope_head_dim), int(layer.v_head_dim)
     kv = layer.kv_b_proj(kv_c_normed[:n])[0].view(n, heads, p + v_dim)
     k_nope, v = kv.split([p, v_dim], dim=-1)
-    k = torch.empty(n, heads, p + r, dtype=k_nope.dtype, device=k_nope.device)
-    k[..., :p] = k_nope
     # reshape, not view: k_pe may be a non-contiguous slice; it is a view when it can be.
-    k[..., p:] = k_pe[:n].reshape(n, 1, r)
-    return k, v
+    # .to: cat would promote a k_pe of another dtype, not round it to the keys' own.
+    k_pe = k_pe[:n].reshape(n, 1, r).to(k_nope).expand(n, heads, r)
+    return torch.cat([k_nope, k_pe], dim=-1), v
 
 
 def _mla_layer_metadata(name):
