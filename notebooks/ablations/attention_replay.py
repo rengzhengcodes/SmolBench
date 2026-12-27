@@ -1888,10 +1888,9 @@ def _horn_cell_inputs(
     digest = hashlib.sha256(paths["prompt.md"].read_bytes()).hexdigest()[:16]
     if digest != row.get("prompt_sha256"):
         raise ValueError(
-            f"prompt_sha256 {row.get("prompt_sha256")!r} of the row is not "
-            f"the digest {digest} of "
-            f"{paths["prompt.md"]}; the rung was rendered again since the "
-            "collection"
+            f"prompt_sha256 {row.get("prompt_sha256")!r} of the row is not the "
+            f"digest {digest} of {paths["prompt.md"]}; the rung was rendered "
+            "again since the collection"
         )
     text = {name: row[name] for name in ("content", "reasoning")}
     for name, value in text.items():
@@ -2028,10 +2027,9 @@ def _horn_added_line_spans(
         end = head + 1 + n_lemmas
         if len(lines) <= end or lines[end][1] != "":
             raise ValueError(
-                f"{lem_path}: the theory has {n_lemmas} lemmas, but the "
-                "lem arm's library is not "
-                f"{n_lemmas} lines followed by a blank line; the prompt and "
-                "the theory disagree"
+                f"{lem_path}: the theory has {n_lemmas} lemmas, but the lem "
+                f"arm's library is not {n_lemmas} lines followed by a blank "
+                "line; the prompt and the theory disagree"
             )
         cache[key] = theory, [line for _, line in lines[head + 1 : end]]
     theory, lem_lines = cache[key]
@@ -2048,10 +2046,8 @@ def _horn_added_line_spans(
     if len(lines) < after + 2 or tail[0] != "" or not tail[1].startswith("## "):
         raise ValueError(
             f"{where}: the theory shows {len(shown)} library lines for arm "
-            f"{arm!r}, but line "
-            f"{after + 1} of the prompt is not the blank line before the "
-            "next heading; the "
-            "prompt and the theory disagree"
+            f"{arm!r}, but line {after + 1} of the prompt is not the blank "
+            "line before the next heading; the prompt and the theory disagree"
         )
     keyed = list(zip(shown, lines[head + 1 : after]))
     tag = horn_render.LEMMA_TAG if arm == "marked-lemma" else ""
@@ -2064,10 +2060,8 @@ def _horn_added_line_spans(
         )
         raise ValueError(
             f"{where}: {len(kept)} lemma lines, the lem arm has "
-            f"{len(lem_lines)}; first "
-            f"difference at lemma line {mismatch + 1}; the lemma lines are "
-            "not where the theory "
-            "puts them"
+            f"{len(lem_lines)}; first difference at lemma line {mismatch + 1}; "
+            "the lemma lines are not where the theory puts them"
         )
     spans = [
         (offset, offset + len(line) + 1)
@@ -2277,8 +2271,7 @@ class ReplayPlan:
             f"  capture mode: {self.mode}",
             f"  tokens: total {self.total_tokens}, longest {self.max_tokens}; "
             f"{self.over_context} job(s) over the "
-            f"{self.capture_max_model_len}-token capture "
-            "context (excluded)",
+            f"{self.capture_max_model_len}-token capture context (excluded)",
         ]
         if self.label_added_lines:
             lines.append(
@@ -2287,33 +2280,29 @@ class ReplayPlan:
                 "(lem has none); the pad ratio is defined for those arms"
                 if horn
                 else "  label_added_lines: the extens listing is class 1 "
-                "(intens, noise_intens and "
-                "related_intens keep their classes); the pad ratio is defined "
-                "for extens"
+                "(intens, noise_intens and related_intens keep their classes); "
+                "the pad ratio is defined for extens"
             )
         if self.label_answer_tokens:
             lines.append(
                 "  label_answer_tokens: the completion tokens of the stored "
-                "response (after the "
-                "reasoning) are class 4"
+                "response (after the reasoning) are class 4"
             )
         for arm, stats in self.per_arm.items():
             line = (
-                f"  arm {arm}: {stats["marks"]} jobs, "
-                f"{stats["total_tokens"]} tokens, "
-                f"longest {stats["max_tokens"]}, "
+                f"  arm {arm}: {stats["marks"]} jobs, {stats["total_tokens"]} "
+                f"tokens, longest {stats["max_tokens"]}, "
                 f"{stats["over_context"]} over the "
                 f"{self.capture_max_model_len}-token capture context"
             )
             if horn:
                 line += (
-                    f"; {stats["errors"]} error(s), "
-                    f"{stats["exception_rows"]} exception row(s); "
-                    f"prompt tokens {stats["prompt_tokens"]} rebuilt vs "
-                    f"{stats["bedrock_prompt_tokens"]} "
-                    "counted by the service, completion tokens "
-                    f"{stats["bedrock_completion_tokens"]} "
-                    "counted by the service"
+                    f"; {stats["errors"]} error(s), {stats["exception_rows"]} "
+                    f"exception row(s); prompt tokens {stats["prompt_tokens"]} "
+                    f"rebuilt vs {stats["bedrock_prompt_tokens"]} counted by "
+                    "the service, completion tokens "
+                    f"{stats["bedrock_completion_tokens"]} counted by the "
+                    "service"
                 )
             for class_id in (1, 4):
                 if f"class{class_id}_tokens" in stats:
@@ -2707,9 +2696,8 @@ def plan_replay(
     model_list = list(models) if models is not None else list(bt.TRIO)
     if sel.job_ids is not None and len(model_list) > 1:
         raise ValueError(
-            "job_ids selects the jobs of one model, but "
-            f"{len(model_list)} models were given: "
-            "plan each model with its own list"
+            f"job_ids selects the jobs of one model, but {len(model_list)} "
+            "models were given: plan each model with its own list"
         )
     if sel.horn_rows is not None and model_list:
         # Looked at here, so that a bad path fails the call whole.
@@ -2896,12 +2884,10 @@ def _prompt_entropy_checks(
     ):
         yield bad, lambda cell, side=side, bound=bound: (
             "prompt_entropy fails the chain-rule cross-check at "
-            f"{_row_text(cell)}: "
-            f"m * prompt_entropy = {float(m_hp[cell]):.4g} is {side} the bound "
-            f"{float(bound[cell]):.4g} derived from entropy "
-            f"{float(h64[cell]):.4g}, "
-            f"mass {float(prompt_mass[cell]):.4g} (prompt) / "
-            f"{float(r64[cell]):.4g} "
+            f"{_row_text(cell)}: m * prompt_entropy = {float(m_hp[cell]):.4g} "
+            f"is {side} the bound {float(bound[cell]):.4g} derived from "
+            f"entropy {float(h64[cell]):.4g}, mass "
+            f"{float(prompt_mass[cell]):.4g} (prompt) / {float(r64[cell]):.4g} "
             f"(response) / {float(s64[cell]):.4g} (sink)"
         )
 
@@ -3157,9 +3143,8 @@ def _summary_checks(
     expected_pe = np.where(window > 0, np.minimum(defined, window - 1), defined)
     yield n_pe != expected_pe[:, None], lambda cell: (
         f"n_prompt_entropy {n_pe[cell].item()} at {_cell_text(cell)} != "
-        f"{int(expected_pe[cell[0]])} given by the geometry "
-        f"(window {int(window[cell[0]])}, "
-        f"query_start {query_start}, P {p})"
+        f"{int(expected_pe[cell[0]])} given by the geometry (window "
+        f"{int(window[cell[0]])}, query_start {query_start}, P {p})"
     )
     # The pad ratio is defined on a row once its causal prefix holds a class-1
     # token, which holds for every row from the first pad token on (the prefix
@@ -3278,13 +3263,12 @@ def _summary_checks(
         values["sum_prompt_entropy"] / np.maximum(expected_pe, 1)[:, None]
     )
     yield mean_prompt > prompt_ceiling[:, None], lambda cell: (
-        "sum_prompt_entropy "
-        f"{float(values["sum_prompt_entropy"][cell]):.6g} at "
-        f"{_cell_text(cell)} gives a mean {float(mean_prompt[cell]):.4g} over "
-        f"its {int(expected_pe[cell[0]])} defined rows above the mean ceiling "
-        f"ln(attendable prompt keys) + {_ENTROPY_CEIL_TOL} = "
-        f"{float(prompt_ceiling[cell[0]]):.4g} (window "
-        f"{int(window[cell[0]])}, query_start {query_start})"
+        f"sum_prompt_entropy {float(values["sum_prompt_entropy"][cell]):.6g} "
+        f"at {_cell_text(cell)} gives a mean {float(mean_prompt[cell]):.4g} "
+        f"over its {int(expected_pe[cell[0]])} defined rows above the mean "
+        f"ceiling ln(attendable prompt keys) + {_ENTROPY_CEIL_TOL} = "
+        f"{float(prompt_ceiling[cell[0]]):.4g} (window {int(window[cell[0]])}, "
+        f"query_start {query_start})"
     )
 
     # Phase 8: chain rule. The mass audit requires, per row where the prompt
@@ -3313,10 +3297,9 @@ def _summary_checks(
         yield bad, lambda cell, side=side, array=array, bound=bound: (
             f"sum_m_hp fails the chain-rule cross-check at {_cell_text(cell)}: "
             f"sum_m_hp = {float(m_hp[cell]):.6g} is {side} the bound "
-            f"{float(bound[cell]):.6g} "
-            f"derived from {array} {float(values[array][cell]):.6g} with "
-            f"tolerance {float(tolerance[cell]):.4g} "
-            f"(n_prompt_entropy {int(n_pe[cell])})"
+            f"{float(bound[cell]):.6g} derived from {array} "
+            f"{float(values[array][cell]):.6g} with tolerance "
+            f"{float(tolerance[cell]):.4g} (n_prompt_entropy {int(n_pe[cell])})"
         )
 
 
@@ -3357,9 +3340,8 @@ def _by_class_identity(
     )
     return np.abs(split_total - total) > allowed, lambda cell: (
         f"{split_name} sums to {float(split_total[cell]):.8g} at "
-        f"{_cell_text(cell)}, but "
-        f"{total_name} is {float(total[cell]):.8g} (allowed difference "
-        f"{float(allowed[cell]):.3g}{detail})"
+        f"{_cell_text(cell)}, but {total_name} is {float(total[cell]):.8g} "
+        f"(allowed difference {float(allowed[cell]):.3g}{detail})"
     )
 
 
