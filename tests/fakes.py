@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import huggingface_hub
 import numpy as np
@@ -53,11 +54,7 @@ GEMMA, NEMO, DSV31 = (
 
 def raiser(exc: BaseException) -> Callable[..., Any]:
     """A function that raises ``exc`` whatever it is called with."""
-
-    def fail(*_args: Any, **_kwargs: Any) -> Any:
-        raise exc
-
-    return fail
+    return Mock(spec=(), side_effect=exc)
 
 
 def _argv(folder: Path, **keys: Any) -> list[str]:
