@@ -283,12 +283,8 @@ def test_lane_env_and_commands() -> None:
     )
     job = laneenv.lane_job(laneenv.LANES["gemma-4-e2b"])
     assert job.env == laneenv.lane_env(laneenv.LANES["gemma-4-e2b"])
-    assert (job.key, job.label, job.tier, job.budget_hours) == (
-        "gemma-4-e2b",
-        "induction",
-        "A",
-        9,
-    )
+    assert (job.key, job.label) == ("gemma-4-e2b", "induction")
+    assert (job.tier, job.budget_hours) == ("A", 9)
     assert job.argv == [
         str(REPO_ROOT / ".venv" / "bin" / "python"),
         str(NOTEBOOKS / "induction" / "run_study.py"),
@@ -367,11 +363,8 @@ def test_fleet_settings_come_from_the_study_config_and_name_no_bucket() -> None:
 def test_tier_table(name: str) -> None:
     types, pin, budget, *members = _TIERS[name].split()
     tier = next(tier for tier in laneenv.TIERS if tier.name == name)
-    assert (tier.instance_types, tier.require_gpu, tier.budget_hours) == (
-        types,
-        pin,
-        int(budget),
-    )
+    assert (tier.instance_types, tier.require_gpu) == (types, pin)
+    assert tier.budget_hours == int(budget)
     assert sorted(tier.members) == sorted(members)
     for key in members:
         assert laneenv.LANES[key].tier is tier
@@ -424,18 +417,14 @@ def test_a_tier_that_disagrees_with_ec2s_hardware_table_fails_at_import(
 
 
 def test_lane_overrides_and_image_precedence() -> None:
-    images, timeouts = (
-        laneenv.LANE_IMAGE_OVERRIDES,
-        laneenv.LANE_REQUEST_TIMEOUT_OVERRIDES,
-    )
+    images = laneenv.LANE_IMAGE_OVERRIDES
+    timeouts = laneenv.LANE_REQUEST_TIMEOUT_OVERRIDES
     v4_image = (
         "vllm/vllm-openai@sha256:"
         "0e1ee52750c67718a596ba63176034aa18b439c4a69896ac5a0a8393919aa4df"
     )
-    assert images == {
-        "deepseek-v4-flash": v4_image,
-        "deepseek-v4-pro": v4_image,
-    }
+    v4 = ("deepseek-v4-flash", "deepseek-v4-pro")
+    assert images == dict.fromkeys(v4, v4_image)
     assert timeouts == {"deepseek-v4-pro": "14400"}
     assert laneenv.FLEET_IMAGE is ec2.EC2_VLLM_IMAGE
     for key, lane in laneenv.LANES.items():
@@ -729,41 +718,20 @@ def test_run_fleet_launches_the_named_lanes_and_gates_unless_told_not_to(
     monkeypatch.setattr(
         laneruns.LaneFleet,
         "run",
-        lambda self, *, gate: seen.append(
-            (
-                list(self.runs),
-                self.state_path,
-                gate,
-                self.first_tiers,
-                self.gated_tiers,
-                self.gate_keys,
-                self.check,
-            )
-        ),
+        lambda self, *, gate: seen.append((self, gate)),
     )
-    argv = _argv(
-        tmp_path,
-        lanes=["glm-4.7", "gemma-4-e2b"],
-        log_dir=str(tmp_path / "logs"),
-    )
+    named, logs = ["glm-4.7", "gemma-4-e2b"], tmp_path / "logs"
+    argv = _argv(tmp_path, lanes=named, log_dir=logs)
     assert fleet.main([*argv, *given]) == 0
-    roster_order = [
-        key for key in laneenv.LANES if key in ("glm-4.7", "gemma-4-e2b")
-    ]
+    roster_order = [key for key in laneenv.LANES if key in named]
+    lanes, gated = seen[1]
     # The supervisor gets only the selected lanes: one more would bill a box
     # nobody asked for.
-    assert seen == [
-        roster_order,
-        (
-            roster_order,
-            tmp_path / "logs" / "fleet_state.json",
-            gate,
-            ("D", "A"),
-            ("B", "C"),
-            fleet.GATE_MODELS,
-            fleet.check_cot,
-        ),
-    ]
+    assert seen[0] == list(lanes.runs) == roster_order
+    assert (lanes.state_path, gated) == (logs / "fleet_state.json", gate)
+    assert (lanes.first_tiers, lanes.gated_tiers) == (("D", "A"), ("B", "C"))
+    assert lanes.gate_keys == fleet.GATE_MODELS
+    assert lanes.check == fleet.check_cot
     for bad in (
         {"lanes": ["glm-9"]},
         {"lanes": []},
