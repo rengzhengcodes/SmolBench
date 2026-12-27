@@ -11,7 +11,7 @@ import random
 import string
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from math import gcd, lcm
+from math import lcm, prod
 from types import MappingProxyType
 from typing import Any, Optional
 
@@ -224,10 +224,7 @@ class PeriodicConfig:
             )
         elif self.periods is not None:
             check(
-                all(
-                    gcd(a, b) == 1
-                    for a, b in itertools.combinations(periods, 2)
-                ),
+                lcm(*periods) == prod(periods),
                 f"Periods must be pairwise coprime, got {periods}. "
                 "Pass expect_seq_len=<length> to use a non-coprime "
                 "set on purpose (the divisor pathway).",
