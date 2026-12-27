@@ -514,38 +514,18 @@ def test_an_unreachable_agent_stays_a_crash_for_a_listed_box(
     assert policy.classify_exit(str(raised.value), True) == "crash"
 
 
+_NO_TRACE = (None, "1")
+_PROSE = "Alright, let's tackle this step by step. " * 12
+
+
 @pytest.mark.parametrize(
     "contents,expected",
     [
         ({}, None),
         ({"intens": [("let me count...", "1"), ("thinking", "1")]}, 1.0),
-        (
-            {
-                "intens": [
-                    ("thought", "1"),
-                    (None, "1"),
-                    ("", "1"),
-                    ("thought", "1"),
-                ]
-            },
-            0.5,
-        ),
-        (
-            {
-                "intens": [("a", "1"), ("b", "1")],
-                "extens": [(None, "1"), (None, "1")],
-            },
-            1.0,
-        ),
-        (
-            {
-                "intens": [
-                    (None, "Alright, let's tackle this step by step. " * 12),
-                    (None, "1260"),
-                ]
-            },
-            0.5,
-        ),
+        ({"intens": [(t, "1") for t in ("thought", None, "", "thought")]}, 0.5),
+        ({"intens": [("a", "1"), ("b", "1")], "extens": [_NO_TRACE] * 2}, 1.0),
+        ({"intens": [(None, _PROSE), (None, "1260")]}, 0.5),
     ],
 )
 def test_reasoning_fraction(
@@ -562,10 +542,8 @@ def test_reasoning_fraction(
         exists=lambda addr: addr.info in landed,
         load_marks=lambda addr: landed[addr.info],
     )
-    assert (
-        fleet.reasoning_fraction(store, laneenv.LANES["gemma-4-e2b"])
-        == expected
-    )
+    lane = laneenv.LANES["gemma-4-e2b"]
+    assert fleet.reasoning_fraction(store, lane) == expected
 
 
 def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
