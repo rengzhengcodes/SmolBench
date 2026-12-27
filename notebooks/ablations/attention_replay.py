@@ -3391,7 +3391,8 @@ def _audit_job(
     meta keys are checked against ``None``.
 
     With `mode` ``None``, each rank is audited by its own meta mode (``"mass"``
-    or ``"summary"``); otherwise every rank must match `mode`.
+    or ``"summary"``); otherwise every rank must match `mode`. All ranks of a
+    job must agree on the mode.
     """
     if n_heads % tp != 0:
         return (
@@ -3561,9 +3562,10 @@ def audit_captures(
     Read-only. Every job fails when the head count is not divisible by `tp`.
     Otherwise ``_audit_job`` goes through a job rank by rank. The first failed
     check of a meta JSON ends the job's audit, in this order: ``job_id``,
-    ``rank``, ``tp``, ``model``, ``n_tokens``, ``mode``, ``capture_version``,
-    ``query_start``, layer count, ``num_heads_local``, ``rows_shape``, the
-    self-consistency gate, ``gate_tol`` against ``MAX_GATE_TOL``, npz size.
+    ``rank``, ``tp``, ``model``, ``n_tokens``, ``mode``, ``capture_version``
+    (against the mode, then against `capture_version`), ``query_start``, layer
+    count, ``num_heads_local``, ``rows_shape``, the self-consistency gate,
+    ``gate_tol`` against ``MAX_GATE_TOL``, npz size.
 
     For the jobs `arrays` selects it then downloads the rank's npz (up to a few
     GB and float32 copies per worker, so peak memory scales with `workers`).
