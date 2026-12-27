@@ -472,16 +472,6 @@ def test_the_replay_captures_summaries_under_the_deduction_layout_and_resumes(
     )
 
 
-def test_the_approval_gate_comes_first_for_the_deduction_replay_too(
-    run,
-) -> None:
-    box = CaptureBox(FakeAws())
-    for kw in ({}, {"mode": "mass"}):
-        with pytest.raises(ar.ApprovalRequired):
-            run(box, approved=False, s3_client_factory=refuse_s3_client, **kw)
-    assert not box.calls
-
-
 def test_the_capture_context_override_reaches_the_serve(horn, run) -> None:
     longest = max(p.job.n_tokens for p in build_jobs(UNUSED, **horn)[0])
     box = CaptureBox(FakeAws())
@@ -616,39 +606,37 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
         ar.read_captures(GEMMA, mirror, study="horn", config=CONFIG)
 
 
-def test_unknown_job_ids_are_an_error_naming_them(horn, run) -> None:
-    with pytest.raises(
-        ValueError, match=r"horn\.m20\.lem\.s999\.rep0"
-    ) as caught:
-        horn_plan(
-            horn, job_ids=["horn.m20.lem.s100.rep0", "horn.m20.lem.s999.rep0"]
-        )
-    assert "horn.m20.lem.s100.rep0" not in str(caught.value)
-    with pytest.raises(ValueError, match=r"horn\.m20\.lem\.s100\.rep0"):
-        horn_plan(horn, job_ids=["horn.m20.lem.s100.rep0"], seeds=[101])
+def test_unknown_job_ids_are_an_error_naming_them(horn) -> None:
+    unknown = A.replace("s100", "s999")
+    with pytest.raises(ValueError, match=re.escape(unknown)) as caught:
+        horn_plan(horn, job_ids=[A, unknown])
+    assert A not in str(caught.value)
+    with pytest.raises(ValueError, match=re.escape(A)):
+        horn_plan(horn, job_ids=[A], seeds=[101])
     with pytest.raises(ValueError, match="job_ids"):
         horn_plan(horn, job_ids=[])
-    box = CaptureBox(FakeAws())
-    with pytest.raises(ValueError, match="nope"):
-        run(box, job_ids=["nope"])
-    assert not box.calls
     with pytest.raises(ValueError, match="nope"):
         audit_existing(UNUSED, FakeAws(), **horn, job_ids=["nope"])
 
 
 @pytest.mark.parametrize(
-    "kw",
+    "kw, error, match",
     [
-        {"gate_tol": 0.051},
-        {"gate_tol": 0},
-        {"execute_model_timeout_s": 299},
-        {"gpu_memory_utilization": 1.0},
-        {"fill": 1, "job_ids": [B]},
+        ({"approved": False}, ar.ApprovalRequired, None),
+        ({"approved": False, "mode": "mass"}, ar.ApprovalRequired, None),
+        ({"job_ids": ["nope"]}, ValueError, "nope"),
+        ({"gate_tol": 0.051}, ValueError, None),
+        ({"gate_tol": 0}, ValueError, None),
+        ({"execute_model_timeout_s": 299}, ValueError, None),
+        ({"gpu_memory_utilization": 1.0}, ValueError, None),
+        ({"fill": 1, "job_ids": [B]}, ValueError, None),
     ],
 )
-def test_bad_serve_settings_are_refused_before_any_aws_call(run, kw) -> None:
+def test_a_refused_replay_reaches_neither_s3_nor_a_box(
+    run, kw, error, match
+) -> None:
     box = CaptureBox(FakeAws())
-    with pytest.raises(ValueError):
+    with pytest.raises(error, match=match):
         run(box, s3_client_factory=refuse_s3_client, **kw)
     assert not box.calls
 
@@ -765,10 +753,9 @@ def test_an_earlier_failed_job_completed_by_fill_is_read_as_verified(
     ].startswith("failed")
     out = _pull_and_read(s3, tmp_path / "mirror1")[1]
     assert out["lem"]["jobs"] == 1  # recorded only as failed, so left out
-    done = "horn.m20.lem.s100.rep0"
-    report = run(CaptureBox(s3), job_ids=[B, done], fill=True)
+    report = run(CaptureBox(s3), job_ids=[B, A], fill=True)
     assert report.verified == [B], report.audit_failures
-    assert list(report.skipped_existing) == [done]
+    assert list(report.skipped_existing) == [A]
     out = _pull_and_read(s3, tmp_path / "mirror2")[1]
     assert out["lem"]["jobs"] == 2 and out["pad"]["jobs"] == 2
 
