@@ -69,7 +69,6 @@ from tests.fakes import (
 )
 
 ar = attention_replay()
-_MIRROR_CONFIG = {"num_hidden_layers": 3, "num_attention_heads": 4}
 _DENIED = (RuntimeError("TerminateInstances denied"),)
 no_s3 = raiser(AssertionError("an S3 client was built"))
 
@@ -741,119 +740,89 @@ def _record_status(
 
 def _mirror_job(
     run_dir: Path,
-    ranks,
+    idx: int = 0,
     *,
-    idx=0,
     status: str | None = "verified",
-    local_heads=2,
-    pad_scale=1.0,
-    with_prompt_entropy=True,
+    ranks=range(2),
+    heads: int = 2,
+    rows: int = 2,
+    pad: float | None = 1.0,
+    entropy=(0.0, 0.0, 0.0),
+    prompt_entropy=(0.5, 0.5, 0.5),
+    windows=(0, 0, 0),
 ) -> None:
-    """Write job ``q<idx>``: one npz per rank, and a manifest.
+    """Write job ``q<idx>`` of 3 layers: one npz per rank, and a manifest.
 
-    There is no manifest if ``status`` is None.
+    There is no manifest if ``status`` is None. Four of the seven prompt tokens
+    are pads that hold ``pad`` times the uniform mass; None is a prompt without
+    pads. The entropies are constant per layer, and ``prompt_entropy`` is NaN
+    where the layer's window has slid past the prompt, as stored. None leaves
+    ``prompt_entropy`` (a version-1 capture) or ``sliding_window`` out.
     """
     run_dir.mkdir(parents=True, exist_ok=True)
     if status is not None:
         _record_status(run_dir, idx, status)
-    shape = (3, 2, local_heads)
+    shape = (3, rows, heads)
+
+    def per_layer(values) -> np.ndarray:
+        cells = np.reshape(values, (3, 1, 1))
+        return np.broadcast_to(cells, shape).astype(np.float16)
+
     mass = np.zeros((*shape, 4), np.float32)
-    mass[..., 1] = (
-        np.asarray([[4 / 8], [4 / 9]]) * pad_scale
-    )  # at scale 1, the uniform pad mass
+    mass[..., 1] = (pad or 0.0) * 4 / np.arange(8, 8 + rows)[:, None]
     mass[..., 0] = 1 - mass[..., 1]
-    classes = np.asarray(
-        [2, 0, 1, 1, 1, 1, 0, 3, 3], np.uint8
-    )  # 4 pads, query_start 7
+    prompt = [0] * 7 if pad is None else [2, 0, 1, 1, 1, 1, 0]
     arrays = {
         "mass": mass.astype(np.float16),
-        "entropy": np.zeros(shape, np.float16),
+        "entropy": per_layer(entropy),
         "sink": np.zeros(shape, np.float16),
-        "classes": classes,
-        "query_start": np.asarray(7, np.int32),
+        "classes": np.asarray(prompt + [3] * rows, np.uint8),
+        "query_start": np.int32(7),
         "layers": np.arange(3, dtype=np.int32),
-        "positions": np.asarray([8], np.int32),
+        "positions": np.asarray([6 + rows], np.int32),
     }
-    if with_prompt_entropy:
-        arrays |= {
-            "prompt_entropy": np.full(shape, 0.5, np.float16),
-            "sliding_window": np.zeros(3, np.int32),
-        }
+    if windows is not None:
+        arrays["sliding_window"] = np.asarray(windows, np.int32)
+    if prompt_entropy is not None:
+        arrays["prompt_entropy"] = pe = per_layer(prompt_entropy)
+        for layer, window in enumerate(windows):
+            if window:
+                pe[layer, window - 1 :] = np.nan
     for rank in ranks:
         np.savez(run_dir / f"q{idx}.r{rank}.npz", **arrays)
 
 
-def _constant_job(
-    run_dir: Path,
-    idx: int,
-    rows: int,
-    pe_layers,
-    ent_layers,
-    windows=(0, 0, 0),
-    *,
-    v1=False,
-) -> None:
-    """Write a verified two-rank job whose entropies are constant per layer.
-
-    ``prompt_entropy`` is NaN where the layer's window has slid past the prompt,
-    as stored.
-    """
-    run_dir.mkdir(parents=True, exist_ok=True)
-    _record_status(run_dir, idx, "verified")
-    shape = (3, rows, 2)
-    pe, ent = (
-        np.broadcast_to(np.reshape(v, (3, 1, 1)), shape).astype(np.float16)
-        for v in (pe_layers, ent_layers)
-    )
-    for layer, window in enumerate(windows):
-        if window:
-            pe[layer, window - 1 :] = np.nan
-    mass = np.zeros((*shape, 4), np.float16)
-    mass[..., 0] = 1.0
-    arrays = {
-        "mass": mass,
-        "entropy": ent,
-        "sink": np.zeros(shape, np.float16),
-        "query_start": np.int32(7),
-        "classes": np.asarray([0] * 7 + [3] * rows, np.uint8),
-        "layers": np.arange(3, dtype=np.int32),
-        "positions": np.asarray([6 + rows], np.int32),
-        "sliding_window": np.asarray(windows, np.int32),
-    }
-    for rank in range(2):
-        np.savez(
-            run_dir / f"q{idx}.r{rank}.npz",
-            **arrays,
-            **({} if v1 else {"prompt_entropy": pe}),
-        )
+def _read(root: Path, heads: int = 4, **kw) -> dict:
+    config = {"num_hidden_layers": 3, "num_attention_heads": heads}
+    return ar.read_captures(GEMMA, root, config=config, **kw)
 
 
-def _read(root: Path, **kw) -> dict:
-    return ar.read_captures(GEMMA, root, config=_MIRROR_CONFIG, **kw)
+def _check_stats(stats: dict, prefix: str = "", **expected) -> None:
+    """Compare values and shapes under ``<prefix><name>``; NaN equals NaN."""
+    for name, value in expected.items():
+        assert np.shape(stats[prefix + name]) == np.shape(value), name
+        np.testing.assert_allclose(stats[prefix + name], value, err_msg=name)
 
 
 def test_read_captures_reads_only_jobs_a_manifest_records_as_verified(
     tmp_path, caplog
 ) -> None:
     run = _run_dir(tmp_path, "intens")
-    _mirror_job(run, range(2), status=None)
-    _mirror_job(run, range(2), idx=1, status=None, pad_scale=0.0)
+    _mirror_job(run, status=None)
+    _mirror_job(run, 1, status=None, pad=0.0)
     with caplog.at_level(logging.WARNING):
         assert _read(tmp_path) == {}
     assert "skipping 2 job(s)" in caplog.text and str(run) in caplog.text
-    _record_status(
-        run, 0, "failed: ranks ['1'] of 2 did not report", "2026-11-01"
-    )
+    failed = "failed: ranks ['1'] of 2 did not report"
+    _record_status(run, 0, failed, "2026-11-01")
     _record_status(run, 1, "audit_failed: bad")
     assert _read(tmp_path) == {}
-    _record_status(
-        run, 0, "verified", "2026-11-18"
-    )  # a later fill run completed it
+    # A later fill run completed it.
+    _record_status(run, 0, "verified", "2026-11-18")
     out = _read(tmp_path)["intens"]
     assert out["jobs"] == 1 and out["skipped_unverified"] == 1
-    assert out["ratio_mean"] == pytest.approx(
-        1.0, abs=2e-3
-    )  # the rejected job, at ratio 0, is absent
+    # The rejected job, at ratio 0, is absent.
+    assert out["ratio_mean"] == pytest.approx(1.0, abs=2e-3)
     out = _read(tmp_path, require_verified=False)["intens"]
     assert out["jobs"] == 2 and out["skipped_unverified"] == 0
 
@@ -866,139 +835,85 @@ def test_read_captures_weights_every_job_equally_and_labels_its_mean(
     The captures are a long job and a short one.
     """
     run = _run_dir(tmp_path, "intens", seed=7)
-    _constant_job(run, 0, 8, [1.0] * 3, [2.0] * 3)
-    _constant_job(run, 1, 2, [3.0] * 3, [4.0] * 3)
+    for idx, rows, pe, entropy in ((0, 8, 1.0, 2.0), (1, 2, 3.0, 4.0)):
+        kw = {"prompt_entropy": [pe] * 3, "entropy": [entropy] * 3}
+        _mirror_job(run, idx, rows=rows, pad=None, **kw)
     out = _read(tmp_path)["intens"]
     for stat, per_job in (
-        ("prompt_entropy", [1.0, 3.0]),
-        ("entropy", [2.0, 4.0]),
+        ("prompt_entropy_", [1.0, 3.0]),
+        ("entropy_", [2.0, 4.0]),
     ):
         mean = sum(per_job) / 2  # pooled over rows: 1.4 and 2.4
-        assert (
-            out[f"{stat}_per_job"]
-            == out[f"{stat}_global_per_job"]
-            == pytest.approx(per_job)
-        )
-        assert (
-            out[f"{stat}_mean"]
-            == out[f"{stat}_global_mean"]
-            == pytest.approx(mean)
-            and out[f"{stat}_jobs"] == 2
-        )
-        assert out[f"{stat}_sd"] == pytest.approx(
-            math.sqrt(2.0)
-        )  # ddof=1 over the job means
-        np.testing.assert_allclose(out[f"{stat}_layer"], [mean] * 3)
-        assert math.isnan(out[f"{stat}_window_mean"])  # no sliding-window layer
-    assert out["job_labels"] == [f"{run}/q0", f"{run}/q1"] and [
-        ar.job_seed(x) for x in out["job_labels"]
-    ] == [7, 7]
+        _check_stats(out, stat, per_job=per_job, global_per_job=per_job)
+        _check_stats(out, stat, mean=mean, global_mean=mean, layer=[mean] * 3)
+        # ddof=1 over the job means; there is no sliding-window layer.
+        _check_stats(out, stat, jobs=2, sd=math.sqrt(2.0), window_mean=math.nan)
+    assert out["job_labels"] == [f"{run}/q0", f"{run}/q1"]
+    assert [ar.job_seed(label) for label in out["job_labels"]] == [7, 7]
     # A version-1 job counts for the whole-row entropy only.
-    _constant_job(run, 2, 3, [9.0] * 3, [6.0] * 3, v1=True)
+    kw = {"prompt_entropy": None, "entropy": [6.0] * 3}
+    _mirror_job(run, 2, rows=3, pad=None, **kw)
     out = _read(tmp_path)["intens"]
-    assert (
-        out["jobs"],
-        out["prompt_entropy_v1_jobs"],
-        out["prompt_entropy_jobs"],
-        out["entropy_jobs"],
-    ) == (3, 1, 2, 3)
-    assert out["prompt_entropy_mean"] == pytest.approx(2.0) and out[
-        "entropy_mean"
-    ] == pytest.approx(4.0)
+    assert out["jobs"] == 3
+    _check_stats(out, "prompt_entropy_", v1_jobs=1, jobs=2, mean=2.0)
+    _check_stats(out, "entropy_", jobs=3, mean=4.0)
 
 
 def test_read_captures_splits_global_and_sliding_window_layers(
     tmp_path,
 ) -> None:
     # Layer 1 has a window of 4: rows 3 and 4 of 5 see no prompt key (NaN).
-    _constant_job(
-        _run_dir(tmp_path, "intens"),
-        0,
-        5,
-        [1.0, 4.0, 2.0],
-        [2.0, 5.0, 3.0],
-        (0, 4, 0),
-    )
+    pe, entropy = [1.0, 4.0, 2.0], [2.0, 5.0, 3.0]
+    kw = {"prompt_entropy": pe, "entropy": entropy, "windows": (0, 4, 0)}
+    _mirror_job(_run_dir(tmp_path, "intens"), rows=5, pad=None, **kw)
     out = _read(tmp_path)["intens"]
     # The job's own mean pools its defined values: 20 x 1.0 + 12 x 4.0 +
     # 20 x 2.0 over 52.
-    assert out["prompt_entropy_mean"] == pytest.approx(108 / 52) and out[
-        "entropy_mean"
-    ] == pytest.approx(10 / 3)
-    assert (
-        out["prompt_entropy_global_mean"],
-        out["prompt_entropy_window_mean"],
-    ) == pytest.approx((1.5, 4.0))
-    assert (
-        out["entropy_global_mean"],
-        out["entropy_window_mean"],
-    ) == pytest.approx((2.5, 5.0))
-    np.testing.assert_allclose(out["prompt_entropy_layer"], [1.0, 4.0, 2.0])
-    assert out["prompt_entropy_jobs"] == 1 and math.isnan(
-        out["prompt_entropy_sd"]
-    )  # one job
+    means = {"mean": 108 / 52, "global_mean": 1.5, "window_mean": 4.0}
+    _check_stats(out, "prompt_entropy_", **means, layer=pe)
+    _check_stats(out, "prompt_entropy_", jobs=1, sd=math.nan)  # one job
+    _check_stats(out, "entropy_", mean=10 / 3, global_mean=2.5, window_mean=5.0)
 
 
 def test_read_captures_returns_the_per_arm_pad_ratio(tmp_path) -> None:
-    _mirror_job(
-        _run_dir(tmp_path, "noise_intens"), range(2), with_prompt_entropy=False
-    )
-    out = ar.read_captures(GEMMA, tmp_path, config=_MIRROR_CONFIG)
+    run = _run_dir(tmp_path, "noise_intens")
+    _mirror_job(run, prompt_entropy=None, windows=None)
     with pytest.raises(ValueError, match="sequence of arm names"):
-        ar.read_captures(GEMMA, tmp_path, arms="intens", config=_MIRROR_CONFIG)
+        _read(tmp_path, arms="intens")
+    out = _read(tmp_path)
     assert set(out) == {"noise_intens"}
-    summary = out["noise_intens"]
-    assert summary["jobs"] == 1
-    assert summary["ratio_layer_head"].shape == (3, 4)
-    assert summary["ratio_mean"] == pytest.approx(1.0, abs=2e-3)
+    stats = out["noise_intens"]
+    assert stats["jobs"] == 1 and stats["ratio_layer_head"].shape == (3, 4)
+    assert stats["ratio_mean"] == pytest.approx(1.0, abs=2e-3)
     # A version-1 capture: NaN prompt-entropy fields and a count, never an
     # exception.
-    assert (
-        summary["prompt_entropy_v1_jobs"] == 1
-        and summary["prompt_entropy_jobs"] == 0
-    )
-    assert math.isnan(summary["prompt_entropy_mean"]) and math.isnan(
-        summary["prompt_entropy_sd"]
-    )
-    assert np.isnan(summary["prompt_entropy_layer"]).all()
-    assert summary["entropy_mean"] == 0.0 and summary["entropy_jobs"] == 1
+    nan = math.nan
+    _check_stats(stats, "prompt_entropy_", v1_jobs=1, jobs=0)
+    _check_stats(stats, "prompt_entropy_", mean=nan, sd=nan, layer=[nan] * 3)
+    _check_stats(stats, "entropy_", mean=0.0, jobs=1)
 
 
 def test_read_captures_refuses_a_job_missing_its_top_rank(tmp_path) -> None:
-    """Counting heads tells ranks 0..6 of an 8-way job from a tp=7 job.
-
-    Unless heads are counted, those ranks look like a complete tp=7 job.
-    """
-    _mirror_job(_run_dir(tmp_path, "intens"), range(7), local_heads=1)
+    """Counting heads tells ranks 0..6 of an 8-way job from a tp=7 job."""
+    _mirror_job(_run_dir(tmp_path, "intens"), ranks=range(7), heads=1)
     with pytest.raises(ValueError, match="q0"):
-        ar.read_captures(
-            GEMMA,
-            tmp_path,
-            config={"num_hidden_layers": 3, "num_attention_heads": 8},
-        )
+        _read(tmp_path, heads=8)
 
 
 def test_read_captures_reads_only_the_earliest_run_per_seed_and_arm(
     tmp_path,
 ) -> None:
-    _mirror_job(_run_dir(tmp_path, "noise_intens"), range(2))  # ratio 1
-    _mirror_job(
-        _run_dir(tmp_path, "noise_intens", STAMP_B), range(2), pad_scale=0.0
-    )  # later: ratio 0
-    _mirror_job(_run_dir(tmp_path, "noise_intens", STAMP_B, seed=1), range(2))
-    out = ar.read_captures(GEMMA, tmp_path, config=_MIRROR_CONFIG)
-    assert (
-        out["noise_intens"]["jobs"] == 2
-    )  # seed 0's earliest run + seed 1's only run
-    assert out["noise_intens"]["ratio_mean"] == pytest.approx(1.0, abs=2e-3)
+    # Seed 0's later run, at ratio 0, is not read.
+    for stamp, seed, pad in ((STAMP_A, 0, 1), (STAMP_B, 0, 0), (STAMP_B, 1, 1)):
+        _mirror_job(_run_dir(tmp_path, "noise_intens", stamp, seed), pad=pad)
+    out = _read(tmp_path)["noise_intens"]
+    assert out["jobs"] == 2
+    assert out["ratio_mean"] == pytest.approx(1.0, abs=2e-3)
 
 
 def _files(root: Path) -> dict[str, bytes]:
-    return {
-        p.relative_to(root).as_posix(): p.read_bytes()
-        for p in root.rglob("*")
-        if p.is_file()
-    }
+    files = (path for path in root.rglob("*") if path.is_file())
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in files}
 
 
 def _bucket_of(
@@ -1010,19 +925,14 @@ def _bucket_of(
     """
     source = tmp_path / "source"
     for model in models:
-        run_dir = (
-            source / "induction" / model / "seed=0" / f"noise_intens--{STAMP_A}"
-        )
-        _mirror_job(run_dir, [0, 1])
+        run_dir = source / f"induction/{model}/seed=0/noise_intens--{STAMP_A}"
+        _mirror_job(run_dir)
         for rank in (0, 1):
-            (run_dir / f"q0.r{rank}.json").write_text(
-                json.dumps({"rank": rank})
-            )
+            meta = json.dumps({"rank": rank})
+            (run_dir / f"q0.r{rank}.json").write_text(meta)
     files = _files(source)
-    return (
-        FakeAws({f"{S3_PREFIX}/{name}": body for name, body in files.items()}),
-        files,
-    )
+    objects_ = {f"{S3_PREFIX}/{name}": body for name, body in files.items()}
+    return FakeAws(objects_), files
 
 
 def _pull(s3: FakeAws, mirror: Path, models=(GEMMA,), uri: str = S3_URI) -> int:
@@ -1043,12 +953,9 @@ def test_pull_captures_mirrors_what_read_captures_reads_and_only_reads_bucket(
         s3.objects[f"{S3_PREFIX}/{stray}"] = b"x"
     before, mirror, s3.page_size = dict(s3.objects), tmp_path / "mirror", 2
     mine = {name: body for name, body in source.items() if GEMMA in name}
-    assert (
-        _pull(s3, mirror) == 5 == len(mine)
-    )  # 2 ranks x (npz, json) + one manifest
-    assert (
-        _files(mirror) == mine and len(s3.sent("list_objects_v2")) == 4
-    )  # 7 keys below the model
+    # 2 ranks x (npz, json) + one manifest, of 7 keys below the model.
+    assert _pull(s3, mirror) == len(mine) == 5
+    assert _files(mirror) == mine and len(s3.sent("list_objects_v2")) == 4
     assert _read(mirror)["noise_intens"]["jobs"] == 1
     # A second pull fetches nothing; a truncated file is replaced; a same-size
     # one is kept.
@@ -1056,20 +963,15 @@ def test_pull_captures_mirrors_what_read_captures_reads_and_only_reads_bucket(
     assert _pull(s3, mirror) == 0 and not s3.sent("get_object")
     victim, bystander = mirror / run / "q0.r1.npz", mirror / run / "q0.r0.npz"
     victim.write_bytes(victim.read_bytes()[:10])
-    bystander.write_bytes(b"\0" * bystander.stat().st_size)
+    zeros = b"\0" * bystander.stat().st_size
+    bystander.write_bytes(zeros)
     assert _pull(s3, mirror) == 1
-    assert _files(mirror) == mine | {
-        f"{run}/q0.r0.npz": bystander.read_bytes()
-    } and not any(bystander.read_bytes())
+    assert _files(mirror) == mine | {f"{run}/q0.r0.npz": zeros}
     # models=None pulls every model found.
-    assert (
-        _pull(s3, tmp_path / "all", None) == 10
-        and _files(tmp_path / "all") == source
-    )
-    assert {name for name, _ in s3.calls} == {
-        "list_objects_v2",
-        "get_object",
-    } and s3.objects == before
+    assert _pull(s3, tmp_path / "all", None) == 10
+    assert _files(tmp_path / "all") == source
+    assert {name for name, _ in s3.calls} == {"list_objects_v2", "get_object"}
+    assert s3.objects == before
     for uri in ("bucket/prefix", "s3://"):
         with pytest.raises(ValueError):
             _pull(s3, tmp_path, uri=uri)
@@ -1082,24 +984,19 @@ def test_pull_captures_never_leaves_a_partial_file_under_a_final_name(
     tmp_path: Path, monkeypatch
 ) -> None:
     s3, _ = _bucket_of(tmp_path, GEMMA)
-    get = s3.get_object
+    get, reset = s3.get_object, raiser(ConnectionError("connection reset"))
 
     def dies(**kw):
         if kw["Key"].endswith("q0.r1.npz"):
-            return {
-                "Body": SimpleNamespace(
-                    read=raiser(ConnectionError("connection reset"))
-                )
-            }
+            return {"Body": SimpleNamespace(read=reset)}
         return get(**kw)
 
     monkeypatch.setattr(s3, "get_object", dies)
     with pytest.raises(ConnectionError):
         _pull(s3, tmp_path / "mirror")
     left = list(_files(tmp_path / "mirror"))
-    assert left and not any(
-        name.endswith((".part", "q0.r1.npz")) for name in left
-    )
+    assert left
+    assert not any(name.endswith((".part", "q0.r1.npz")) for name in left)
 
 
 def _jobs(tmp_path: Path, write=write_results, **kw) -> list[attention.Job]:
