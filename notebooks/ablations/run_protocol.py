@@ -100,9 +100,7 @@ class _Run(RunModel):
     @classmethod
     def _fill(cls, data: dict[str, Any]) -> dict[str, Any]:
         """Apply ``SMOKE`` to a smoke run."""
-        return (cls.SMOKE if data.get("smoke") is True else {}) | dict(
-            data.items()
-        )
+        return (cls.SMOKE if data.get("smoke") is True else {}) | dict(data)
 
 
 class InductionRun(_Run):
@@ -246,10 +244,8 @@ def _run_induction(
         )
         added = sorted({(r["added_lines"], r["pad_tokens"]) for r in related})
         LOG.info(
-            (
-                "prompts consistent with the released ICLR prompts; "
-                "related_intens (added lines, pad tokens): %s"
-            ),
+            "prompts consistent with the released ICLR prompts; "
+            "related_intens (added lines, pad tokens): %s",
             added,
         )
     harness = bt.induction_harness(
