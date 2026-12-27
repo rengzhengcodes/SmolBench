@@ -1,20 +1,19 @@
 """The replicate results store: local tree, S3 log, resolution, sync_down."""
 
 import dataclasses
+import functools
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from scripts.results import sync_results
-from smolbench.common import Marks, study_config
+from smolbench.common import study_config
 from smolbench.common.paths import parse_s3_uri
 from smolbench.experiments import replicates
 from smolbench.experiments.run_config import load_run
-from smolbench.serving import provider
 from smolbench.io import results_store as rs
 from smolbench.io.result_files import marks_to_yaml, read_marks, write_marks
 from smolbench.io.results_store import (
@@ -35,6 +34,7 @@ from tests.fakes import (
     attention_replay,
     graded_marks,
     make_quizzes,
+    stub_study,
 )
 
 BUCKET = "smolbench-results-414266451290"
@@ -52,6 +52,9 @@ RIGHT, WRONG = (
     dataclasses.replace(graded_marks(QUIZ, "stub-model", right=r), date=TS1)
     for r in (True, False)
 )
+BODY, RERUN = (marks_to_yaml(marks).encode() for marks in (RIGHT, WRONG))
+#: ``ADDR`` with other fields.
+at = functools.partial(dataclasses.replace, ADDR)
 
 
 def log_key(
@@ -64,13 +67,12 @@ def log_key(
     return f"{experiment}/{model}/seed={seed}/{info}--{format_run_ts(ts)}.yaml"
 
 
+moe_key = functools.partial(log_key, "stub-model", experiment="periodic_moe")
+
+
 @pytest.fixture(autouse=True)
 def _no_ambient_store_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for var in (
-        "SMOLBENCH_RESULTS_S3",
-        "SMOLBENCH_RESULTS_S3_REGION",
-        "AWS_REGION",
-    ):
+    for var in ("SMOLBENCH_RESULTS_S3_REGION", "AWS_REGION"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -96,31 +98,22 @@ def test_local_layout_is_the_unchanged_analysis_tree(
     store = LocalResultsStore(tmp_path)
     assert not store.exists(ADDR)
     store.dump_marks(RIGHT, ADDR, TS1)
-    cell = tmp_path / "decode_intens"
-    write_marks(RIGHT, tmp_path / "reference.yaml")
-    assert (cell / "rep_1776.yaml").read_bytes() == (
-        tmp_path / "reference.yaml"
-    ).read_bytes()
+    cell, reference = tmp_path / "decode_intens", tmp_path / "reference.yaml"
+    write_marks(RIGHT, reference)
+    assert (cell / "rep_1776.yaml").read_bytes() == reference.read_bytes()
     assert store.exists(ADDR) and store.load_marks(ADDR) == RIGHT
     LocalResultsStore(tmp_path, "one_hop_").dump_marks(RIGHT, ADDR, TS1)
     assert (tmp_path / "one_hop_decode_intens" / "rep_1776.yaml").is_file()
-    store.dump_marks(WRONG, dataclasses.replace(ADDR, model="model-b"), TS2)
+    store.dump_marks(WRONG, at(model="model-b"), TS2)
     assert sorted(p.name for p in cell.glob("*")) == ["rep_1776.yaml"]
     assert store.load_marks(ADDR).marks[0].score == 0
     # Only direct replicate seeds are listed.
     (cell / "nested").mkdir()
-    for name in (
-        "rep_2.yaml",
-        "rep_10.yaml",
-        "summary.yaml",
-        "rep_abc.yaml",
-        "nested/rep_9.yaml",
-    ):
-        (cell / name).write_text("x")
+    for name in ("rep_2", "rep_10", "summary", "rep_abc", "nested/rep_9"):
+        (cell / f"{name}.yaml").write_text("x")
     assert store.list_seeds(None, "decode", "intens") == [2, 10, 1776]
     assert store.list_seeds(None, "never_ran", "intens") == []
-    # Nothing to retire.
-    assert store.supersede_all(dataclasses.replace(ADDR, seed=999), "gone") == 0
+    assert store.supersede_all(at(seed=999), "gone") == 0  # nothing to retire
     # Retiring renames the file and keeps its bytes.
     monkeypatch.setattr(rs, "utcnow", lambda: TS1)
     live = (cell / "rep_1776.yaml").read_bytes()
@@ -139,9 +132,7 @@ def test_s3_log_is_append_only_and_earliest_wins(fake_s3: FakeAws) -> None:
     store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
     with pytest.raises(FileNotFoundError):
         store.load_marks(ADDR)
-    moe = ReplicateAddress(
-        tag="moe", info="extens", seed=1776, model="gpt-oss-120b"
-    )
+    moe = at(tag="moe", info="extens", model="gpt-oss-120b")
     store.dump_marks(RIGHT, moe, TS1)
     store.dump_marks(WRONG, moe, TS2)
     assert sorted(fake_s3.objects) == [
@@ -150,54 +141,58 @@ def test_s3_log_is_append_only_and_earliest_wins(fake_s3: FakeAws) -> None:
     ]
     assert store.load_marks(moe).marks[0].score == 1
     store.dump_marks(RIGHT, ADDR, TS1)
-    other = dataclasses.replace(ADDR, seed=1777)
+    other = at(seed=1777)
     store.dump_marks(WRONG, other, TS2)  # newer, written first
     store.dump_marks(RIGHT, other, TS1)
     assert store.load_marks(other).marks[0].score == 1
-    store.dump_marks(
-        RIGHT, dataclasses.replace(ADDR, seed=1778, info="extens"), TS1
-    )
+    store.dump_marks(RIGHT, at(seed=1778, info="extens"), TS1)
     assert store.list_seeds("stub-model", "decode", "intens") == [1776, 1777]
     assert store.list_seeds("stub-model", "decode", "extens") == [1778]
     assert store.list_seeds("never-served", "decode", "intens") == []
     based = S3ResultsStore(BUCKET, "team/base", "periodic_moe", "us-west-2")
-    based.dump_marks(RIGHT, dataclasses.replace(ADDR, seed=1), TS1)
+    based.dump_marks(RIGHT, at(seed=1), TS1)
     assert (
         f"team/base/periodic_moe/stub-model/seed=1/intens--{STAMP1}.yaml"
         in fake_s3.objects
     )
     assert store.exists(ADDR)
-    assert (
-        fake_s3.sent("list_objects_v2")[-1]["Prefix"]
-        == "periodic_moe/stub-model/"
-    )  # one model only
+    # A probe lists one model only.
+    listed = fake_s3.sent("list_objects_v2")[-1]["Prefix"]
+    assert listed == "periodic_moe/stub-model/"
     assert {
         (c["service"], c["region"]) for c in fake_s3.sent("fresh_client")
     } == {("s3", "us-west-2")}
-    noise = dataclasses.replace(ADDR, info="noise_intens")
+    noise = at(info="noise_intens")
     store.dump_marks(RIGHT, noise, TS1)
     assert store.exists(noise)
     # "--" stops a prefix-of-info match.
-    assert not store.exists(dataclasses.replace(ADDR, info="int"))
-    # A model-less address is for local storage only.
-    logged = len(fake_s3.objects)
-    with pytest.raises(ValueError):
-        store.dump_marks(RIGHT, dataclasses.replace(ADDR, model=None), TS1)
-    assert (
-        len(fake_s3.objects) == logged
-    ), "a refused write must leave no object behind"
-    with pytest.raises(ValueError, match="S3ResultsStore.exists: .*model=None"):
-        store.exists(dataclasses.replace(ADDR, model=None))
+    assert not store.exists(at(info="int"))
 
 
-def test_a_seed_listing_without_a_model_is_refused(fake_s3: FakeAws) -> None:
-    with pytest.raises(
-        ValueError, match="list_seeds: no model given for decode/intens"
-    ):
-        S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2").list_seeds(
-            None, "decode", "intens"
-        )
-    assert fake_s3.calls == []
+@pytest.mark.parametrize(
+    "method, args, message",
+    [
+        (
+            "dump_marks",
+            (RIGHT, at(model=None), TS1),
+            "dump_marks: .*model=None",
+        ),
+        ("exists", (at(model=None),), "exists: .*model=None"),
+        (
+            "list_seeds",
+            (None, "decode", "intens"),
+            "list_seeds: no model given for decode/intens",
+        ),
+    ],
+)
+def test_the_s3_log_refuses_an_address_without_a_model(
+    fake_s3: FakeAws, method: str, args: tuple, message: str
+) -> None:
+    """Such an address is for local storage only, so nothing is sent."""
+    store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
+    with pytest.raises(ValueError, match=f"S3ResultsStore.{message}"):
+        getattr(store, method)(*args)
+    assert not fake_s3.calls
 
 
 def test_resolve_store(
@@ -253,24 +248,20 @@ def test_resolve_store(
     assert resolve_store(results).region == "us-west-2"
     assert parse_s3_uri(f"s3://{BUCKET}/") == (BUCKET, "")
     assert parse_s3_uri(f"s3://{BUCKET}/team/base/") == (BUCKET, "team/base")
-    for bad in (
-        "bucket",
-        "https://bucket/x",
-        "s3://",
-        "s3://buck//base",
-        "s3://bu ck",
+    for bad, message in (
+        ("bucket", "must start with"),
+        ("https://bucket/x", "must start with"),
+        ("s3://", "empty bucket name"),
+        ("s3://buck//base", "empty prefix segment"),
+        (f"{URI}/team//", "empty prefix segment"),
+        ("s3://bu ck", "contains whitespace"),
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=message):
             parse_s3_uri(bad)
     # A typo fails loudly even outside the repository.
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://")
     with pytest.raises(ValueError):
         resolve_store(tmp_path / "somewhere-else")
-
-
-def test_a_uri_with_two_trailing_slashes_is_malformed() -> None:
-    with pytest.raises(ValueError, match="empty prefix segment"):
-        parse_s3_uri(f"s3://{BUCKET}/team//")
 
 
 @pytest.mark.usefixtures("s3_env")
@@ -282,45 +273,40 @@ def test_sync_down_translates_and_guards(
 ) -> None:
     """Earliest run only, to ``{prefix}{tag}_{info}/rep_{seed}.yaml``."""
     results = fake_repo / "notebooks/periodic/results"
-    body, rerun = marks_to_yaml(RIGHT).encode(), marks_to_yaml(WRONG).encode()
-    fake_s3.objects[log_key("gpt-oss-120b", 1776, "extens")] = body
-    fake_s3.objects[log_key("stub-model", 1777, "intens")] = body
-    fake_s3.objects[log_key("stub-model", 1777, "intens", TS2)] = rerun
+    fake_s3.objects[log_key("gpt-oss-120b", 1776, "extens")] = BODY
+    fake_s3.objects[log_key("stub-model", 1777, "intens")] = BODY
+    fake_s3.objects[log_key("stub-model", 1777, "intens", TS2)] = RERUN
     assert sync_down(results, TAGS) == 2
-    assert (results / "moe_extens" / "rep_1776.yaml").read_bytes() == body
-    assert (results / "decode_intens" / "rep_1777.yaml").read_bytes() == body
+    assert (results / "moe_extens" / "rep_1776.yaml").read_bytes() == BODY
+    assert (results / "decode_intens" / "rep_1777.yaml").read_bytes() == BODY
     divisor = fake_repo / "notebooks/divisor/results"
     for model, info in (("stub-model", "intens"), ("gpt-oss-120b", "extens")):
-        fake_s3.objects[
-            log_key(model, 1776, info, experiment="divisor/one_hop")
-        ] = body
+        key = log_key(model, 1776, info, experiment="divisor/one_hop")
+        fake_s3.objects[key] = BODY
     keys = {"results_dir": str(divisor), "tags": TAGS, "prefix": "one_hop_"}
     assert sync_results.main(_argv(tmp_path, **keys)) == 0
-    assert (
-        divisor / "one_hop_decode_intens" / "rep_1776.yaml"
-    ).read_bytes() == body
-    assert (
-        divisor / "one_hop_moe_extens" / "rep_1776.yaml"
-    ).read_bytes() == body
+    for cell in ("decode_intens", "moe_extens"):
+        path = divisor / f"one_hop_{cell}" / "rep_1776.yaml"
+        assert path.read_bytes() == BODY
     argv = _argv(tmp_path, **keys | {"tags": ["stub-model"]})
     with pytest.raises(SystemExit, match="runs.one.tags"):
         sync_results.main(argv)
     # Refetch on unverifiable ETags or changed same-length regrades.
-    assert len(rerun) == len(body) and rerun != body, "premise"
+    assert len(RERUN) == len(BODY) and RERUN != BODY, "premise"
     for seed, local, suffix, downloads in [
-        (1, body, "", 0),
-        (2, rerun, "", 1),
-        (3, body, "-2", 1),
+        (1, BODY, "", 0),
+        (2, RERUN, "", 1),
+        (3, BODY, "-2", 1),
     ]:
         fake_s3.objects.clear()
         key = log_key("stub-model", seed, "intens")
-        fake_s3.objects[key] = body
+        fake_s3.objects[key] = BODY
         if suffix:
-            fake_s3.etags[key] = f'"{hashlib.md5(body).hexdigest()}{suffix}"'
+            fake_s3.etags[key] = f'"{hashlib.md5(BODY).hexdigest()}{suffix}"'
         rep = results / "decode_intens" / f"rep_{seed}.yaml"
         rep.write_bytes(local)
         assert sync_down(results, TAGS) == downloads, seed
-        assert rep.read_bytes() == body
+        assert rep.read_bytes() == BODY
     fake_s3.objects.clear()
     # Path traversal, folders outside the repository and empty log prefixes are
     # refused.
@@ -362,36 +348,25 @@ def test_the_committed_sync_run_names_real_models_and_the_study_folder():
 def test_harness_runs_summarizes_and_syncs_down(
     fake_repo: Path,
     fake_s3: FakeAws,
+    evaluated: list,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A run logs only to S3, once; sync_down lands it."""
-    evaluated: list[tuple[int, int]] = []
-
-    def evaluate(quiz: Any, model: str, seed: int, **_kwargs: Any) -> Marks:
-        evaluated.append((seed, len(quiz)))
-        return graded_marks(quiz, model)
-
-    monkeypatch.setattr(provider, "evaluate", evaluate)
     harness = replicates.ReplicateHarness(
         results_dir=fake_repo / "notebooks/periodic_moe/results",
         seeds=(1, 2),
-        archetype_tags={"stub-model": "decode"},
-        info_types=("intens", "extens"),
-        make_quizzes=make_quizzes,
+        **stub_study(),
     )
     assert isinstance(harness.store, S3ResultsStore)
     assert harness.store.experiment == "periodic_moe"
     assert harness.store is harness.store  # cached_property
     monkeypatch.setattr(replicates, "utcnow", lambda: TS1)
     assert harness.has_outstanding("stub-model")
-    body = marks_to_yaml(RIGHT).encode()
     for info in ("intens", "extens"):
-        fake_s3.objects[
-            log_key("stub-model", 1, info, experiment="periodic_moe")
-        ] = body
+        fake_s3.objects[moe_key(1, info)] = BODY
     harness.run_replicates("stub-model")
-    assert evaluated == [(2, 3)]  # seed 1 skipped, seed 2 pooled
+    assert evaluated == [(2, 3, {})]  # seed 1 skipped, seed 2 pooled
     assert sorted(fake_s3.objects) == [
         f"periodic_moe/stub-model/seed={seed}/{info}--{STAMP1}.yaml"
         for seed in (1, 2)
@@ -399,18 +374,14 @@ def test_harness_runs_summarizes_and_syncs_down(
     ]
     assert not harness.has_outstanding("stub-model")
     assert not harness.results_dir.exists()
-    fake_s3.objects[
-        log_key("stub-model", 1776, "extens", experiment="periodic_moe")
-    ] = body
+    fake_s3.objects[moe_key(1776, "extens")] = BODY
     assert harness.sync_down() == 5
-    assert (
-        harness.results_dir / "decode_extens" / "rep_1776.yaml"
-    ).read_bytes() == body
+    landed = harness.results_dir / "decode_extens" / "rep_1776.yaml"
+    assert landed.read_bytes() == BODY
     fake_s3.objects.clear()
     for seed in (1, 2):
-        for ts, marks in ((TS1, RIGHT), (TS2, WRONG)):
-            key = log_key("stub-model", seed, "intens", ts, "periodic_moe")
-            fake_s3.objects[key] = marks_to_yaml(marks).encode()
+        for ts, body in ((TS1, BODY), (TS2, RERUN)):
+            fake_s3.objects[moe_key(seed, "intens", ts)] = body
     harness.summarize("stub-model")
     out = capsys.readouterr().out
     assert (
@@ -426,17 +397,11 @@ def test_harness_runs_summarizes_and_syncs_down(
     stamps = iter([TS1, TS2])
     monkeypatch.setattr(replicates, "utcnow", lambda: next(stamps))
     harness.run_replicates("stub-model")
-    keys = {
-        seed: [k for k in fake_s3.objects if f"seed={seed}/" in k]
-        for seed in (1, 2)
-    }
-    # Both infos are logged, per seed.
-    assert [len(v) for v in keys.values()] == [2, 2]
-    stamps_of = {
-        seed: {k.rsplit("--", 1)[1] for k in v} for seed, v in keys.items()
-    }
-    assert len(stamps_of[1]) == len(stamps_of[2]) == 1
-    assert stamps_of[1] != stamps_of[2]
+    assert sorted(fake_s3.objects) == [
+        moe_key(seed, info, ts)
+        for seed, ts in ((1, TS1), (2, TS2))
+        for info in ("extens", "intens")
+    ]
 
 
 @pytest.mark.usefixtures("s3_env")
@@ -452,15 +417,15 @@ def test_a_marker_retires_one_run_for_every_reader(
     separator and its namesake never read each other's runs.
     """
     results = fake_repo / "notebooks/periodic_moe/results"
-    store, addr = resolve_store(results), dataclasses.replace(ADDR, info=info)
+    store, addr = resolve_store(results), at(info=info)
     lane, why = "periodic_moe/stub-model", "re-collected"
     early, late = (TS1.replace(microsecond=n) for n in (100_000, 900_000))
     assert store.supersede_all(addr, why) == 0  # nothing logged yet
     store.dump_marks(WRONG, addr, late)
     store.dump_marks(RIGHT, addr, early)
     # A wholly retired sibling seed is never listed.
-    store.dump_marks(RIGHT, dataclasses.replace(addr, seed=1777), TS1)
-    store.supersede(dataclasses.replace(addr, seed=1777), STAMP1, why)
+    store.dump_marks(RIGHT, at(info=info, seed=1777), TS1)
+    store.supersede(at(info=info, seed=1777), STAMP1, why)
     # A marker without a run retires nothing, so that cell's local file stays.
     fake_s3.objects[f"{lane}/seed=2/{info}--x.superseded"] = b"{}"
     stray, synced = (results / f"decode_{info}/rep_{n}.yaml" for n in (2, 1776))
@@ -484,14 +449,14 @@ def test_a_marker_retires_one_run_for_every_reader(
     assert store.list_seeds("stub-model", "decode", info) == []
     for arm, reason in ((info, "superseded"), (other, "no logged run")):
         with pytest.raises(FileNotFoundError, match=reason) as exc:
-            store.load_marks(dataclasses.replace(ADDR, info=arm))
+            store.load_marks(at(info=arm))
         assert f"{lane}/seed=1776/{arm}--" in str(exc.value)
     # Once every run of a cell is retired, its local copy goes.
     assert sync_down(results, TAGS) == 0 and not synced.exists()
     assert stray.read_bytes() == b"local"
     # Presence probes stay marker-blind for resume skipping.
     assert store.exists(addr)
-    assert store.exists(dataclasses.replace(addr, seed=2))
+    assert store.exists(at(info=info, seed=2))
     # Replacement runs restore the seed until they are retired together.
     for ts in (TS2, TS2 + timedelta(days=1)):
         store.dump_marks(RIGHT, addr, ts)
@@ -587,9 +552,8 @@ def test_a_malformed_seed_key_in_the_log_is_skipped(fake_s3: FakeAws) -> None:
     store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
     store.dump_marks(RIGHT, ADDR, TS1)
     for folder in ("seed=x", "seed=", "1776", "seed=1776/nested"):
-        fake_s3.objects[f"periodic_moe/stub-model/{folder}/intens--0.yaml"] = (
-            b"x"
-        )
+        key = f"periodic_moe/stub-model/{folder}/intens--0.yaml"
+        fake_s3.objects[key] = b"x"
     assert store.list_seeds("stub-model", "decode", "intens") == [1776]
     assert store.list_seeds("stub-model", "decode", "nested/intens") == []
     assert store.exists(ADDR) and store.load_marks(ADDR) == RIGHT
