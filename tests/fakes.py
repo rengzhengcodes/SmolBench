@@ -1048,15 +1048,20 @@ def replay(
     """``replay_model`` against the fakes, approved unless told otherwise."""
     if s3 is not None:
         s3.bucket = "bucket"  # the one S3_URI names
-    kw = {"approved": True, "s3_client_factory": lambda: s3, **stubs(), **kw}
+    kw = {
+        "approved": True,
+        "s3_client_factory": lambda: s3,
+        "batch_timeout_s": 10,
+        "url_ttl_s": 99,
+        **stubs(),
+        **kw,
+    }
     return attention_replay().replay_model(
         model,
         root,
         S3_URI,
         ec2=box,
         poll_s=0,
-        batch_timeout_s=10,
-        url_ttl_s=99,
         **kw,
     )
 
