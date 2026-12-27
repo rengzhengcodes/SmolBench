@@ -1,4 +1,5 @@
 """Induction benchmarks package.
 
-``periodic`` is the benchmark, ``repro`` the reproduction of the published table.
+``periodic`` is the benchmark and ``repro`` the reproduction of the published
+table.
 """
