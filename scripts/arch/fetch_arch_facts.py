@@ -478,9 +478,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         + "\n"
     )
 
-    # walk_up: tests put the two files outside the repository.
-    facts_display = _FACTS_PATH.relative_to(_REPO_ROOT, walk_up=True)
-    raw_display = _RAW_PATH.relative_to(_REPO_ROOT, walk_up=True)
+    # Accept temporary paths outside the repository in tests.
+    try:
+        facts_display = _FACTS_PATH.relative_to(_REPO_ROOT)
+        raw_display = _RAW_PATH.relative_to(_REPO_ROOT)
+    except ValueError:
+        facts_display, raw_display = _FACTS_PATH, _RAW_PATH
     print(
         f"\nwrote {facts_display} and {raw_display} "
         f"({len(bundle["facts"])}/{len(bundle["facts"])} ok)"
