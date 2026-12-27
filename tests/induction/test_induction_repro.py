@@ -72,6 +72,7 @@ def _mod():
 def test_protocol_record_is_complete():
     proto = repro.load_protocol()
     assert proto["arms"] == list(ARMS)
+    assert proto["seeds"] == "0-29"
     assert parse_seeds(proto["seeds"]) == list(range(30))
     assert len(proto["models"]) == 16
     assert list(proto["seed_digests"]) == list(proto["models"])
