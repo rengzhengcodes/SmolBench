@@ -8,23 +8,18 @@ from __future__ import annotations
 import functools
 import json
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
-import boto3
-from botocore.config import Config
 import numpy as np
 import pytest
 
 from smolbench.experiments import attention
 from smolbench.hosting import payloads
-from smolbench.io import objects
 from tests.fakes import (
     CaptureBox,
     FakeAws,
     edit_npz,
     npz_bytes,
     raiser,
-    set_fake_key,
     set_meta,
     store_capture,
     store_edited,
@@ -270,43 +265,6 @@ def test_token_classes_refuses_spans_and_offsets_outside_the_sequence(
 def test_token_classes_needs_one_piece_per_token() -> None:
     with pytest.raises(ValueError, match="one piece per token"):
         attention.token_classes((1, 2), (), lambda _ids: ["x"])
-
-
-# --------------------------------------------------- no-overwrite presigned PUT
-
-
-def offline_boto3_s3(monkeypatch, **kw: Any) -> Any:
-    """A real boto3 S3 client that can only sign.
-
-    It has fake static credentials and no user config.
-    """
-    set_fake_key(monkeypatch)
-    return boto3.session.Session().client("s3", region_name="us-west-2", **kw)
-
-
-def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it(
-    monkeypatch,
-) -> None:
-    """Signed, S3 refuses a PUT onto an existing key.
-
-    A default client's SigV2 URL drops the condition.
-    """
-    target = (
-        "smolbench-rebuttals-414266451290",
-        "bedrock-trio/attention/q0.r0.npz",
-        "application/octet-stream",
-        60,
-    )
-    sigv4 = offline_boto3_s3(
-        monkeypatch, config=Config(signature_version="s3v4")
-    )
-    query = parse_qs(urlsplit(objects.presign_put(sigv4, *target)).query)
-    assert {"if-none-match", "content-type"} <= set(
-        query["X-Amz-SignedHeaders"][0].split(";")
-    )
-    assert query["X-Amz-Expires"] == ["60"]
-    with pytest.raises(ValueError, match="(?i)if-none-match"):
-        objects.presign_put(offline_boto3_s3(monkeypatch), *target)
 
 
 # ----------------------------------------------------------------- batch runner

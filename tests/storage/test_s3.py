@@ -3,6 +3,8 @@
 Clients, error codes and the access-failure rule.
 """
 
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 from botocore import UNSIGNED
 from botocore.exceptions import EndpointConnectionError
@@ -12,8 +14,8 @@ from smolbench.storage import s3
 from tests.fakes import FakeAws, client_error, raiser, set_fake_key
 
 
-@pytest.fixture(name="fake_key")
-def fixture_fake_key(monkeypatch):
+@pytest.fixture(autouse=True)
+def _fake_key(monkeypatch):
     """Credentials that let boto3 build a client without a lookup.
 
     They reach nothing.
@@ -25,9 +27,8 @@ def fixture_fake_key(monkeypatch):
     "anonymous,signature", [(True, UNSIGNED), (False, "s3v4")]
 )
 def test_a_bulk_client_is_unsigned_only_for_a_public_bucket(
-    fake_key, anonymous, signature
+    anonymous, signature
 ):
-    del fake_key  # Unused: requested for the credentials it sets.
     client = objects.bulk_client("us-west-2", 32, anonymous)
     assert client.meta.region_name == "us-west-2"
     assert (
@@ -36,18 +37,32 @@ def test_a_bulk_client_is_unsigned_only_for_a_public_bucket(
     ) == (signature, 32)
 
 
-def test_the_clients_are_built_for_their_region(fake_key):
-    del fake_key  # Unused: requested for the credentials it sets.
-    assert (
-        objects.fresh_client("eu-central-1").meta.region_name == "eu-central-1"
+def test_the_clients_are_built_for_their_region():
+    east, west = map(objects.fresh_client, ("eu-central-1", "us-west-2"))
+    assert east.meta.region_name == "eu-central-1"
+    assert west is not objects.fresh_client("us-west-2")
+    signing = objects.signing_client("us-west-2")
+    assert signing.meta.config.signature_version == "s3v4"
+
+
+def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it():
+    """Signed, S3 refuses a PUT onto an existing key.
+
+    A default client's SigV2 URL drops the condition.
+    """
+    target = (
+        "smolbench-rebuttals-414266451290",
+        "bedrock-trio/attention/q0.r0.npz",
+        "application/octet-stream",
+        60,
     )
-    assert (
-        objects.signing_client("us-west-2").meta.config.signature_version
-        == "s3v4"
-    )
-    assert objects.fresh_client("us-west-2") is not objects.fresh_client(
-        "us-west-2"
-    )
+    url = objects.presign_put(objects.signing_client("us-west-2"), *target)
+    query = parse_qs(urlsplit(url).query)
+    signed = query["X-Amz-SignedHeaders"][0].split(";")
+    assert {"if-none-match", "content-type"} <= set(signed)
+    assert query["X-Amz-Expires"] == ["60"]
+    with pytest.raises(ValueError, match="(?i)if-none-match"):
+        objects.presign_put(objects.fresh_client("us-west-2"), *target)
 
 
 def test_error_code_degrades_instead_of_raising():
