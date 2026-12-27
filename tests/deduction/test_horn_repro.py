@@ -18,7 +18,7 @@ from smolbench.deduction.horn.stats import (
     pass_rate,
 )
 from tests._paths import REPO_ROOT, load_by_path
-from tests.fakes import write_rows
+from tests.fakes import _argv, write_rows
 
 
 def _load(name):
@@ -279,8 +279,7 @@ def test_demo_runs_end_to_end(tmp_path, capsys):
         "seeds": "0-1",
         "style": "interleaved",
     }
-    (tmp_path / "config.yaml").write_text(json.dumps({"runs": {"one": keys}}))
-    assert _load("demo").main([str(tmp_path / "config.yaml"), "one"]) == 0
+    assert _load("demo").main(_argv(tmp_path, **keys)) == 0
     verdicts = {}
     for mode in ("iclr", "default"):
         lines = (

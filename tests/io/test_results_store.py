@@ -23,7 +23,6 @@ from smolbench.io.result_files import (
     marks_to_yaml,
     read_marks,
     write_marks,
-    yaml_dumps,
 )
 from smolbench.io.results_store import (
     LocalResultsStore,
@@ -39,6 +38,7 @@ from tests._paths import REPO_ROOT, SCRIPTS
 from tests.fakes import (
     GEMMA,
     FakeAws,
+    _argv,
     attention_replay,
     graded_marks,
     make_quizzes,
@@ -318,21 +318,17 @@ def test_sync_down_translates_and_guards(
         fake_s3.objects[
             log_key(model, 1776, info, experiment="divisor/one_hop")
         ] = body
-    config = tmp_path / "config.yaml"
     keys = {"results_dir": str(divisor), "tags": TAGS, "prefix": "one_hop_"}
-    config.write_text(yaml_dumps({"runs": {"one": keys}}))
-    assert sync_results.main([str(config), "one"]) == 0
+    assert sync_results.main(_argv(tmp_path, **keys)) == 0
     assert (
         divisor / "one_hop_decode_intens" / "rep_1776.yaml"
     ).read_bytes() == body
     assert (
         divisor / "one_hop_moe_extens" / "rep_1776.yaml"
     ).read_bytes() == body
-    config.write_text(
-        yaml_dumps({"runs": {"one": keys | {"tags": ["stub-model"]}}})
-    )
+    argv = _argv(tmp_path, **keys | {"tags": ["stub-model"]})
     with pytest.raises(SystemExit, match="runs.one.tags"):
-        sync_results.main([str(config), "one"])
+        sync_results.main(argv)
     # Refetch on unverifiable ETags or changed same-length regrades.
     assert len(rerun) == len(body) and rerun != body, "premise"
     for seed, local, suffix, downloads in [
@@ -368,10 +364,9 @@ def test_sync_down_translates_and_guards(
 
 
 def test_a_sync_run_without_tags_is_refused(tmp_path: Path) -> None:
-    config = tmp_path / "config.yaml"
-    config.write_text("runs: {one: {results_dir: notebooks/periodic/results}}")
+    argv = _argv(tmp_path, results_dir="notebooks/periodic/results")
     with pytest.raises(SystemExit, match="runs.one.tags: Field required"):
-        sync_results.main([str(config), "one"])
+        sync_results.main(argv)
 
 
 def test_the_committed_sync_run_names_real_models_and_the_study_folder() -> (

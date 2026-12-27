@@ -16,7 +16,7 @@ from smolbench.deduction.horn.cli import RenderRun, cmd_render
 from smolbench.deduction.horn.render import load_arm
 from smolbench.serving.bedrock import BedrockClient
 from tests._paths import REPO_ROOT, load_by_path
-from tests.fakes import FakeAws, horn_row, raiser, write_rows, write_rung
+from tests.fakes import FakeAws, _argv, horn_row, raiser, write_rows, write_rung
 
 
 def _load(name: str):
@@ -25,17 +25,6 @@ def _load(name: str):
 
 def _render(out, **keys):
     cmd_render(RenderRun(command="render", m=3, out=str(out), **keys))
-
-
-def _argv(folder, **keys):
-    """The command line of a run file whose one entry holds ``keys``.
-
-    JSON is YAML.
-    """
-    (folder / "config.yaml").write_text(
-        json.dumps({"runs": {"one": keys}}, default=str)
-    )
-    return [str(folder / "config.yaml"), "one"]
 
 
 @pytest.fixture(name="sweep", scope="module")

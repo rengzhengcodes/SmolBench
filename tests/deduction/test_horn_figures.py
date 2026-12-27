@@ -15,7 +15,7 @@ from smolbench.deduction.horn.cli import build_theory, write_seed
 from smolbench.deduction.horn.render import ARMS, Tokenizer
 from smolbench.deduction.horn.repro import check_data, seed_digest
 from tests._paths import REPO_ROOT, load_by_path
-from tests.fakes import write_rows
+from tests.fakes import _argv, write_rows
 
 MODEL = "gemma-4-e2b"
 MAKE_FIGURES = "notebooks/deduction/analysis/make_figures.py"
@@ -101,13 +101,6 @@ def test_check_data_catches_a_changed_file(data):
     assert check_data(folder)[1:] == [
         "horn/prompts/m6/s0100: meta.json missing"
     ]
-
-
-def _argv(tmp_path, **keys):
-    """The command line of a run file whose one entry holds ``keys``."""
-    config = tmp_path / "config.yaml"
-    config.write_text(json.dumps({"runs": {"one": keys}}))
-    return [str(config), "one"]
 
 
 def test_make_figures_writes_both_scorings(data, tmp_path):

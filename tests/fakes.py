@@ -58,8 +58,12 @@ def raiser(exc: BaseException) -> Callable[..., Any]:
 
 
 def _argv(folder: Path, **keys: Any) -> list[str]:
-    """Write ``keys`` as the one run of a run file; return its command line."""
+    """Write ``keys`` as the one run of a run file; return its command line.
+
+    A path is written as its text.
+    """
     config = folder / "config.yaml"
+    keys = {k: str(v) if isinstance(v, Path) else v for k, v in keys.items()}
     config.write_text(yaml_dumps({"runs": {"one": keys}}))
     return [str(config), "one"]
 
