@@ -137,7 +137,7 @@ def run_from_argv(
 
     The command line is ``[<config.yaml> [<run-name>]]`` and nothing else: with
     no file the run is the schema's defaults. ``switches`` are the only options
-    a driver may take (``--approved``, ``--dry-run``, ``--terminate``): words
+    a driver may take (``--approved``, ``--dry-run``, ``--teardown``): words
     that authorize or withhold an action for this launch alone, which a copied
     run file must not carry.
 

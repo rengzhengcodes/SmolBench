@@ -1524,7 +1524,9 @@ def test_the_teardown_command_builds_an_ec2_client_per_region(
 
 
 def test_the_teardown_script_acts_through_provider_only_when_told_to(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     ec2_client = FakeAws(replies={"terminate_instances": None})
     monkeypatch.setattr(status, "fleet_rows", lambda: [_ROW])
@@ -1533,10 +1535,17 @@ def test_the_teardown_script_acts_through_provider_only_when_told_to(
     assert teardown_cli.main(["--yes"]) == teardown_cli.main([]) == 0
     assert capsys.readouterr().out.count("i-ours") == 2
     assert teardown_cli.main(["--terminate"]) == 1
-    for argv in (["--terminat"], ["--terminate", "--yes", "glm-4.7"]):
-        with pytest.raises(SystemExit):
+    assert "Terminated" not in capsys.readouterr().out
+    run_file = tmp_path / "run.yaml"
+    run_file.write_text("runs:\n  one: {}\n", encoding="utf-8")
+    for argv in (
+        ["--terminat"],
+        ["--terminate", "--yes", "glm-4.7"],
+        [str(run_file), "one"],  # it takes no run file
+    ):
+        with pytest.raises(SystemExit, match=r"^usage: teardown\.py \[--term"):
             teardown_cli.main(argv)
-    assert "Terminated" not in capsys.readouterr().out and not ec2_client.calls
+    assert not capsys.readouterr().out and not ec2_client.calls
     assert teardown_cli.main(["--terminate", "--yes"]) == 0
     assert "Terminated 1 instance(s)" in capsys.readouterr().out
     monkeypatch.setattr("builtins.input", lambda _prompt: "Y")

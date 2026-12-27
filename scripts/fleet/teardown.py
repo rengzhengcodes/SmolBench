@@ -7,8 +7,9 @@ the tag prefix. Deleting local state cannot stop billing, because the provider
 recovers boxes from their tags; only termination reclaims them.
 """
 
+import sys
 from collections.abc import Sequence
-from smolbench.experiments.run_config import RunModel, run_from_argv
+
 from smolbench.serving import provider
 
 
@@ -19,8 +20,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Returns:
         1 if confirmation is declined; otherwise 0.
+
+    Raises:
+        SystemExit: On any other word; nothing is listed or terminated.
     """
-    _, given = run_from_argv(RunModel, argv, switches=("--terminate", "--yes"))
+    given = set(sys.argv[1:] if argv is None else argv)
+    if given - {"--terminate", "--yes"}:
+        sys.exit("usage: teardown.py [--terminate [--yes]]")
 
     rows = provider.fleet_status()
     print(provider.format_fleet_status(rows))
