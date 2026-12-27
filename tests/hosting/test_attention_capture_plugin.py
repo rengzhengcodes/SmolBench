@@ -1049,21 +1049,13 @@ def test_a_model_mixing_both_layer_classes_finalizes_once_after_all_of_them(
 def test_register_lowers_the_mla_decode_threshold_only_with_mla_layers(
     monkeypatch, tmp_path, threshold, with_mla, after
 ) -> None:
-    builder = type(
-        "FlashAttnMLAMetadataBuilder",
-        (),
-        {"reorder_batch_threshold": threshold},
-    )
-    for name in (
-        "vllm.v1",
-        "vllm.v1.attention",
-        "vllm.v1.attention.backends",
-        "vllm.v1.attention.backends.mla",
-        "vllm.v1.attention.backends.mla.flashattn_mla",
-    ):
-        module = types.ModuleType(name)
-        module.FlashAttnMLAMetadataBuilder = builder
-        monkeypatch.setitem(sys.modules, name, module)
+    builder = type("Builder", (), {"reorder_batch_threshold": threshold})
+    backends = "vllm.v1.attention.backends"
+    packages = ("vllm.v1", "vllm.v1.attention", backends, f"{backends}.mla")
+    modules = dict.fromkeys(packages, {})
+    members = {"FlashAttnMLAMetadataBuilder": builder}
+    modules[f"{backends}.mla.flashattn_mla"] = members
+    _install(monkeypatch, modules)
     Box(monkeypatch, tmp_path, with_mla)
     assert builder.reorder_batch_threshold == after
 
@@ -1072,65 +1064,54 @@ def test_register_lowers_the_mla_decode_threshold_only_with_mla_layers(
 def test_register_logs_the_execute_model_timeout(
     monkeypatch, tmp_path, capsys, timeout
 ) -> None:
-    if timeout is None:
-        monkeypatch.delenv("VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS", raising=False)
-    else:
-        monkeypatch.setenv("VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS", timeout)
+    name = "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"
+    monkeypatch.delenv(name, raising=False)
+    if timeout:
+        monkeypatch.setenv(name, timeout)
     Box(monkeypatch, tmp_path)
-    lines = [
-        line
-        for line in capsys.readouterr().out.splitlines()
-        if "registered" in line
-    ]
-    assert (
-        lines
-        and f"VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS={timeout or "unset"},"
-        in lines[-1]
-    )
+    log = capsys.readouterr().out.splitlines()
+    *_, line = (line for line in log if "registered" in line)
+    assert f"{name}={timeout or "unset"}," in line
 
 
 # -------------------------------------------------- no-overwrite PUT, fill mode
-def _expected_status(plugin, status):
-    """A status is an HTTP code or the name of one of the plugin's constants."""
-    return getattr(plugin, status) if isinstance(status, str) else status
+_RESET = ConnectionError("reset")
+#: The names of two status constants of the plugin.
+_LANDED, _EXISTS = "PUT_LANDED_EARLIER", "PUT_EXISTS"
+
+
+def _script_puts(box, monkeypatch, fill, script):
+    """Script the answers to the PUTs, and set the fill variable if given."""
+    if fill is not None:
+        # Read at call time, after register.
+        monkeypatch.setenv("SMOLBENCH_ATTN_FILL", fill)
+    box.script = list(script)
 
 
 @pytest.mark.parametrize(
     "fill, script, status, attempts",
     [
         (None, [200], 200, 1),
-        (
-            None,
-            [412, 200, 200],
-            412,
-            1,
-        ),  # the key existed before this upload: no retry
-        (None, [ConnectionError("reset"), 412], "PUT_LANDED_EARLIER", 2),
-        (None, [503, 412], "PUT_LANDED_EARLIER", 2),
-        (
-            None,
-            [403, 412],
-            412,
-            2,
-        ),  # a 403 stored nothing: someone else's object
+        # The key existed before this upload: no retry.
+        (None, [412, 200, 200], 412, 1),
+        (None, [_RESET, 412], _LANDED, 2),
+        (None, [503, 412], _LANDED, 2),
+        # A 403 stored nothing: someone else's object.
+        (None, [403, 412], 412, 2),
         ("0", [412, 200], 412, 1),
         ("", [412, 200], 412, 1),
         ("true", [412, 200], 412, 1),
-        ("1", [412, 200, 200], "PUT_EXISTS", 1),
-        ("1", [ConnectionError("reset"), 412], "PUT_LANDED_EARLIER", 2),
+        ("1", [412, 200, 200], _EXISTS, 1),
+        ("1", [_RESET, 412], _LANDED, 2),
         ("1", [403, 412], 412, 2),
     ],
 )
 def test_put_never_overwrites_and_reads_412_by_history_and_fill_mode(
     box, monkeypatch, fill, script, status, attempts
 ) -> None:
-    if fill is not None:
-        monkeypatch.setenv(
-            "SMOLBENCH_ATTN_FILL", fill
-        )  # read at call time, after register
-    box.script = list(script)
+    _script_puts(box, monkeypatch, fill, script)
     got = box.plugin._put("put://x", b"blob", "application/octet-stream")
-    assert got == _expected_status(box.plugin, status)
+    assert got == getattr(box.plugin, str(status), status)
     assert box.plugin._landed(got) is (status != 412)
     assert len(box.sent) == attempts
     for _, _, headers in box.sent:
@@ -1139,56 +1120,37 @@ def test_put_never_overwrites_and_reads_412_by_history_and_fill_mode(
 
 
 @pytest.mark.parametrize(
-    "fill, script, statuses, attempts, npz_existed",
+    "fill, script, statuses, attempts",
     [
-        (
-            None,
-            [ConnectionError("reset"), 412, 200],
-            ["PUT_LANDED_EARLIER", 200],
-            3,
-            False,
-        ),
-        (None, [412, 200], [412], 1, False),
-        (
-            None,
-            [403, 403, 403, 200],
-            [403],
-            3,
-            False,
-        ),  # no meta without its npz
-        (None, [200, 200], [200, 200], 2, False),
-        ("1", [412, 200], ["PUT_EXISTS", 200], 2, True),
-        ("1", [412, 412], ["PUT_EXISTS", "PUT_EXISTS"], 2, True),
-        ("1", [200, 200], [200, 200], 2, False),
-        ("1", [200, 412], [200, "PUT_EXISTS"], 2, False),
+        (None, [_RESET, 412, 200], [_LANDED, 200], 3),
+        (None, [412, 200], [412], 1),
+        # No meta without its npz.
+        (None, [403, 403, 403, 200], [403], 3),
+        (None, [200, 200], [200, 200], 2),
+        ("1", [412, 200], [_EXISTS, 200], 2),
+        ("1", [412, 412], [_EXISTS, _EXISTS], 2),
+        ("1", [200, 200], [200, 200], 2),
+        ("1", [200, 412], [200, _EXISTS], 2),
     ],
 )
 def test_done_file_and_meta_record_how_each_object_was_stored(
-    box, monkeypatch, fill, script, statuses, attempts, npz_existed
+    box, monkeypatch, fill, script, statuses, attempts
 ) -> None:
-    if fill is not None:
-        monkeypatch.setenv("SMOLBENCH_ATTN_FILL", fill)
-    box.script = list(script)
+    _script_puts(box, monkeypatch, fill, script)
     box.arm("put", 12, [11])
     _run([_attn(0)], 12)
     done = box.done("put")
-    stored = (
-        len(statuses) == 2
-    )  # the meta PUT is attempted only after the npz is stored
+    # The meta PUT is attempted only after the npz is stored.
+    stored = len(statuses) == 2
     assert done["ok"] is stored and done["uploaded"] is stored, done
-    assert done["http_status"] == [
-        _expected_status(box.plugin, s) for s in statuses
-    ]
+    want = [getattr(box.plugin, str(s), s) for s in statuses]
+    assert done["http_status"] == want
     assert len(box.sent) == attempts
-    if not stored:
-        assert "upload failed" in done["error"]
-    metas = [
-        json.loads(body) for url, body, _ in box.sent if url.endswith(".json")
-    ]
+    assert stored or "upload failed" in done["error"]
+    metas = [json.loads(body) for url, body, _ in box.sent if "json" in url]
     assert len(metas) == len(statuses) - 1
     for meta in metas:
-        assert ("npz_put" in meta) is npz_existed
-        if npz_existed:  # bytes is still the size of the npz this run built
-            assert meta["npz_put"] == "existing" and meta["bytes"] == len(
-                box.sent[0][1]
-            )
+        # Bytes is the size of the npz this run built, stored or not.
+        assert meta["bytes"] == len(box.sent[0][1])
+        assert ("npz_put" in meta) is (statuses[0] == _EXISTS)
+        assert meta.get("npz_put", "existing") == "existing"
