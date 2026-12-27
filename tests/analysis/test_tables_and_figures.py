@@ -12,6 +12,17 @@ from smolbench.io import figures, tables
 from tests._paths import NOTEBOOKS, load_by_path
 
 
+@pytest.fixture(name="saved")
+def fixture_saved(monkeypatch):
+    """The ``(path, figure)`` of every figure a test saves."""
+    figure = pytest.importorskip("matplotlib.figure").Figure
+    out = []
+    monkeypatch.setattr(
+        figure, "savefig", lambda fig, path, **_: out.append((path, fig))
+    )
+    return out
+
+
 def _cell(mean, half=0.1):
     return {
         "mean": mean,
@@ -146,14 +157,8 @@ def test_markdown_helpers():
 
 
 def test_ladder_figure_names_every_series_and_refuses_an_eighth_panel(
-    tmp_path, monkeypatch
+    tmp_path, saved
 ):
-    mpl_figure = pytest.importorskip("matplotlib.figure")
-
-    saved = []
-    monkeypatch.setattr(
-        mpl_figure.Figure, "savefig", lambda fig, *_, **__: saved.append(fig)
-    )
     words = {"legend_title": "t", "ylabel": "y", "title": "T"}
     point = [(0, 0.5, 0.4, 0.6)]
     split = {
@@ -162,7 +167,7 @@ def test_ladder_figure_names_every_series_and_refuses_an_eighth_panel(
     }
     for bands in (False, True):
         figures.ladder_figure(split, tmp_path, "s", bands=bands, **words)
-        legend = saved[-1].axes[-1].get_legend()
+        legend = saved[-1][1].axes[-1].get_legend()
         assert [t.get_text() for t in legend.get_texts()] == ["y", "x"]
     seven = {f"F{i}": split["F"] for i in range(7)}
     figures.ladder_figure(seven, tmp_path, "s", bands=False, **words)
@@ -186,10 +191,8 @@ def test_an_outcome_bar_without_a_segment_is_refused(tmp_path):
 
 
 def test_entropy_plot_draws_one_labelled_bar_per_condition(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, saved
 ):
-    mpl_figure = pytest.importorskip("matplotlib.figure")
-
     plot = load_by_path(
         NOTEBOOKS / "ablations" / "plot_entropy.py", "plot_entropy_under_test"
     )
@@ -210,12 +213,6 @@ def test_entropy_plot_draws_one_labelled_bar_per_condition(
                 }
             want[key, study] = [value - 3, value - 2, value - 1, value]
         (tmp_path / f"attention_ci--{key}.json").write_text(json.dumps(cells))
-    saved = []
-    monkeypatch.setattr(
-        mpl_figure.Figure,
-        "savefig",
-        lambda fig, path, **_: saved.append((path, fig)),
-    )
     paths = plot.plot(tmp_path / "figures")
     assert (
         [p.name for p in paths]
