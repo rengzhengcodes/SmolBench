@@ -358,7 +358,7 @@ def test_fleet_settings_come_from_the_study_config_and_name_no_bucket() -> None:
 def test_tier_table(name: str) -> None:
     types, pin, budget, *members = _TIERS[name].split()
     tier = next(tier for tier in laneenv.TIERS if tier.name == name)
-    assert (tier.instance_types, tier.require_gpu) == (types, pin)
+    assert (tier.instance_types, laneenv.GPU_PINS[name]) == (types, pin)
     assert tier.budget_hours == int(budget)
     assert sorted(tier.members) == sorted(members)
     for key in members:
@@ -383,11 +383,6 @@ def test_tier_table(name: str) -> None:
             r"'C' hunts instance type\(s\) \['p5e.48xlarge'\]",
         ),
         ("g6e.8xlarge", ("L40S 48GB", 4), r"'A'.* spans GPU counts \[1, 4\]"),
-        (
-            "p6-b200.48xlarge",
-            ("H100 80GB", 8),
-            "'D' pins 'B200:8', but .* carry 'H100:8'",
-        ),
     ],
 )
 def test_a_tier_that_disagrees_with_ec2s_hardware_table_fails_at_import(

@@ -67,15 +67,12 @@ class Tier:
     `vllm.derive_tp` = gcd(attention heads, GPU count) across reclaims.
 
     Attributes:
-        require_gpu: `EC2_REQUIRE_GPU` pin `"<name>:<count>"`; an empty name
-            accepts any silicon.
         budget_hours: Expected wall clock hours; the monitor alerts past twice
             that.
     """
 
     name: str
     instance_types: str
-    require_gpu: str
     budget_hours: int
     members: tuple[str, ...]
 
@@ -85,7 +82,6 @@ TIERS = (
     Tier(
         "A",
         "g6e.4xlarge,g6e.8xlarge",
-        "L40S:1",
         9,
         ("nemotron-3-nano-4b", "gemma-4-e2b", "ministral-3-3b"),
     ),
@@ -93,7 +89,6 @@ TIERS = (
     Tier(
         "B",
         "g6e.12xlarge,g6e.24xlarge",
-        "L40S:4",
         9,
         (
             "qwen3.5-27b",
@@ -107,12 +102,11 @@ TIERS = (
             "exaone-4.5-33b",
         ),
     ),
-    # H100 and H200 both qualify, so this pin blocks TP changes but cannot catch
+    # H100 and H200 both qualify, so the pin blocks TP changes but cannot catch
     # numeric-changing silicon substitutions.
     Tier(
         "C",
         "p5.48xlarge,p5e.48xlarge",
-        ":8",
         10,
         (
             "qwen3.5-122b-a10b",
@@ -126,7 +120,6 @@ TIERS = (
     Tier(
         "D",
         "p6-b200.48xlarge",
-        "B200:8",
         14,
         ("glm-4.7", "deepseek-v3.1", "deepseek-v4-pro", "deepseek-v4-flash"),
     ),
@@ -161,39 +154,33 @@ class Lane:
         return f".ec2_state_scaling_{self.key}.json"
 
 
-def _gpu_pin_guard() -> None:
-    """Reject a tier whose GPU pin is not the one the GPU table gives its types.
+def _gpu_pin(tier: Tier) -> str:
+    """Return the tier's `EC2_REQUIRE_GPU` pin, `"<name>:<count>"`.
 
-    The GPU table is that of hosting/instances.py. A pin names the silicon only
-    where every type shares it. Raises SystemExit instead of asserting because
-    `python -O` strips assertions.
+    The GPU table of hosting/instances.py gives it. The name is empty, which
+    accepts any silicon, unless every type of the tier shares it. Raises
+    SystemExit instead of asserting because `python -O` strips assertions.
     """
-    for tier in TIERS:
-        types = tier.instance_types.split(",")
-        gpus = {itype: provider.gpu_info(itype) for itype in types}
-        unmapped = [itype for itype, gpu in gpus.items() if gpu is None]
-        if unmapped:
-            raise SystemExit(
-                f"run_fleet: tier {tier.name!r} hunts instance type(s) "
-                f"{unmapped} that hosting/instances.py's _INSTANCE_GPUS cannot "
-                "map, so it cannot be pinned. Add them "
-                "there, or drop them from TIERS in lane_env.py."
-            )
-        counts = {count for _, count in gpus.values()}
-        if len(counts) != 1:
-            raise SystemExit(
-                f"run_fleet: tier {tier.name!r}'s hunt list {types} spans "
-                f"GPU counts {sorted(counts)}, so a capacity reclaim would "
-                "change tp. Narrow it "
-                "in lane_env.py until every type shares one GPU count."
-            )
-        names = {name.split()[0] for name, _ in gpus.values()}
-        pin = f"{names.pop() if len(names) == 1 else ""}:{counts.pop()}"
-        if tier.require_gpu != pin:
-            raise SystemExit(
-                f"run_fleet: tier {tier.name!r} pins {tier.require_gpu!r}, "
-                f"but {types} carry {pin!r}. Fix require_gpu in lane_env.py."
-            )
+    types = tier.instance_types.split(",")
+    gpus = {itype: provider.gpu_info(itype) for itype in types}
+    unmapped = [itype for itype, gpu in gpus.items() if gpu is None]
+    if unmapped:
+        raise SystemExit(
+            f"run_fleet: tier {tier.name!r} hunts instance type(s) "
+            f"{unmapped} that hosting/instances.py's _INSTANCE_GPUS cannot "
+            "map, so it cannot be pinned. Add them "
+            "there, or drop them from TIERS in lane_env.py."
+        )
+    counts = {count for _, count in gpus.values()}
+    if len(counts) != 1:
+        raise SystemExit(
+            f"run_fleet: tier {tier.name!r}'s hunt list {types} spans "
+            f"GPU counts {sorted(counts)}, so a capacity reclaim would "
+            "change tp. Narrow it "
+            "in lane_env.py until every type shares one GPU count."
+        )
+    names = {name.split()[0] for name, _ in gpus.values()}
+    return f"{names.pop() if len(names) == 1 else ""}:{counts.pop()}"
 
 
 def _drift_guard() -> None:
@@ -220,8 +207,9 @@ def _drift_guard() -> None:
             )
 
 
-# Validate the tiers before building LANES from the roster tags.
-_gpu_pin_guard()
+# Pin and validate the tiers before building LANES from the roster tags.
+#: Tier name to the GPU pin of its lanes.
+GPU_PINS: dict[str, str] = {tier.name: _gpu_pin(tier) for tier in TIERS}
 _drift_guard()
 
 #: Spec key to validated lane.
@@ -289,7 +277,7 @@ def lane_env(
         "INDUCTION_MODELS": lane.key,
         "EC2_INSTANCE_TYPES": lane.tier.instance_types,
         "EC2_REGIONS": DEFAULT_REGIONS,
-        "EC2_REQUIRE_GPU": lane.tier.require_gpu,
+        "EC2_REQUIRE_GPU": GPU_PINS[lane.tier.name],
         # vLLM serves one sequence, so client fan-out only increases latency.
         "EC2_MAX_PARALLEL_REQUESTS": "1",
         "EC2_MAX_LIFETIME_MIN": MAX_LIFETIME_MIN,
