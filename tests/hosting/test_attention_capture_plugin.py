@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import functools
 import io
+import itertools
 import json
+import math
 import os
 import sys
 import time
@@ -421,59 +423,51 @@ def _rank_boxes(monkeypatch, tmp_path):
 
 
 # -------------------------------------------------- rows mode, arming, the gate
+def _assert_rows_match(npz, layers, refs, positions):
+    """Rows equal the eager ones, and are exactly 0 where a key is masked."""
+    t = npz["rows"].shape[-1]
+    shape = (len(layers), len(positions), layers[0].num_heads, t)
+    assert npz["rows"].shape == shape and npz["rows"].dtype == np.float16
+    assert list(npz["positions"]) == positions
+    keys = torch.arange(t)
+    for li, (layer, ref) in enumerate(zip(layers, refs)):
+        ref_rows, ref_sink = ref(positions)
+        got, sink = _tensor(npz["rows"][li]), _tensor(npz["sink"][li])
+        assert torch.allclose(got, ref_rows, atol=2e-3), layer.layer_name
+        # The sink column restores the mass it took from the row.
+        total = got.sum(-1) + sink
+        assert torch.allclose(total, torch.ones_like(total), atol=5e-3)
+        if ref_sink is not None:
+            assert torch.allclose(sink, ref_sink, atol=2e-3)
+        for pi, p in enumerate(positions):
+            masked = (keys > p) | (keys <= p - (layer.sliding_window or t))
+            assert not got[pi][:, masked].any(), layer.layer_name
+
+
 def test_rows_match_eager_reference_across_window_gqa_sink_softcap_kv_sharing(
     box,
 ) -> None:
     t, d, positions = 40, 16, [33, 39]
     layers = [
-        _attn(0, 8, 4, d),  # plain GQA
-        _attn(1, 8, 4, d, window=7),  # sliding
-        _attn(2, 8, 8, d, sinks=torch.randn(8)),  # gpt-oss sink
-        _attn(3, 8, 4, d, soft_cap=5.0),  # softcap
-        _attn(4, 8, 4, d, kv_target=_name(1), window=7),  # Gemma-4 KV share
+        _attn(0, 8, 4, d),
+        _attn(1, 8, 4, d, window=7),
+        # The gpt-oss sink.
+        _attn(2, 8, 8, d, sinks=torch.randn(8)),
+        _attn(3, 8, 4, d, soft_cap=5.0),
+        # The Gemma-4 KV share.
+        _attn(4, 8, 4, d, kv_target=_name(1), window=7),
     ]
     box.arm("q7", t, positions)
     refs = _run(layers, t)
-
     assert box.ok("q7")["gate_max_rel"] < 3e-2
-    npz, meta = box.npz("q7"), box.meta("q7")
-    assert list(npz["layers"]) == [0, 1, 2, 3, 4] and meta["layers"] == [
-        0,
-        1,
-        2,
-        3,
-        4,
-    ]
-    assert npz["rows"].shape == (5, 2, 8, t) and npz["rows"].dtype == np.float16
+    npz = box.npz("q7")
+    _assert_rows_match(npz, layers, refs, positions)
+    assert list(npz["layers"]) == [0, 1, 2, 3, 4]
     assert list(npz["has_sink"]) == [False, False, True, False, False]
     assert list(npz["sliding_window"]) == [0, 7, 0, 0, 7]
     assert list(npz["kv_shared_from"]) == [-1, -1, -1, -1, 1]
-    assert list(npz["positions"]) == positions
-    for li, (layer, ref) in enumerate(zip(layers, refs)):
-        ref_rows, ref_sink = ref(positions)
-        got, sink = _tensor(npz["rows"][li]), _tensor(npz["sink"][li])
-        assert torch.allclose(got, ref_rows, atol=2e-3), layer.layer_name
-        total = (
-            got.sum(-1) + sink
-        )  # the sink column restores the mass it took from the row
-        assert torch.allclose(total, torch.ones_like(total), atol=5e-3)
-        if ref_sink is not None:
-            assert torch.allclose(sink, ref_sink, atol=2e-3)
-        for pi, p in enumerate(
-            positions
-        ):  # causality and the window are exact zeros
-            if p + 1 < t:
-                assert float(got[pi, :, p + 1 :].abs().max()) == 0.0
-            if layer.sliding_window and p - (layer.sliding_window - 1) > 0:
-                assert (
-                    float(
-                        got[pi, :, : p - (layer.sliding_window - 1)].abs().max()
-                    )
-                    == 0.0
-                )
-    assert (
-        meta["n_tokens"] == t and meta["rank"] == 0 and meta["gate_tol"] == 3e-2
-    )
+    want = {"layers": [0, 1, 2, 3, 4], "n_tokens": t, "rank": 0}
+    meta = box.meta("q7", gate_tol=3e-2, **want)
     assert set(meta["gate"]) == {layer.layer_name for layer in layers}
 
 
@@ -488,12 +482,11 @@ def test_plain_attention_meta_says_mha_with_or_without_the_mla_module(
     box.arm("pa", 10, [9])
     _run([_attn(0, 4, 2)], 10)
     box.ok("pa")
-    meta = box.meta("pa")
-    assert meta["attention"] == "mha"
-    assert meta["num_kv_heads_local"] == 2 and meta["head_size"] == 8
+    want = {"attention": "mha", "num_kv_heads_local": 2, "head_size": 8}
+    meta = box.meta("pa", capture_version=2, **want)
     assert not {"qk_head_dim", "v_head_dim", "kv_lora_rank"} & set(meta)
-    assert meta["capture_version"] == 2
-    assert "prompt_entropy" not in box.npz("pa").files  # mass mode only
+    # Mass mode only.
+    assert "prompt_entropy" not in box.npz("pa").files
 
 
 def test_only_the_armed_forward_is_captured_and_only_once_per_seq(box) -> None:
@@ -535,64 +528,36 @@ def test_register_wraps_once_and_a_broken_job_file_never_breaks_serving(
 def test_a_malformed_class_vector_never_arms_the_job(box, capsys) -> None:
     layer = _attn(0)
     above_4 = [0] * 5 + [3, 3, 4, 4, 5]
-    short, above = (
-        "classes has 9 entries for 10 tokens",
-        "classes [5] outside 0..4",
+    bad = (
+        ([0] * 9, "classes has 9 entries for 10 tokens"),
+        (above_4, "classes [5] outside 0..4"),
     )
-    bad = [
-        ("mass", [0] * 9, short),
-        ("summary", [0] * 9, short),
-        ("summary", above_4, above),
-        ("mass", above_4, above),
-    ]
-    for seq, (mode, classes, reason) in enumerate(bad, 1):
-        box.arm(
-            f"bad{seq}",
-            10,
-            [9],
-            seq=seq,
-            mode=mode,
-            query_start=5,
-            classes=classes,
-        )
+    cases = itertools.product(("mass", "summary"), bad)
+    for seq, (mode, (classes, reason)) in enumerate(cases, 1):
+        fields = {"mode": mode, "query_start": 5, "classes": classes}
+        box.arm(f"bad{seq}", 10, [9], seq=seq, **fields)
         _run([layer], 10)
-        assert (
-            reason in capsys.readouterr().out
-        )  # this very job was read, and refused
+        # This very job was read, and refused.
+        assert reason in capsys.readouterr().out
     assert not box.uploads and not (box.root / "done").exists()
     box.arm_reduced("c4", "summary", [0] * 5 + [3, 3, 4, 4, 4], seq=5)
     _run([layer], 10)
     box.ok("c4")
 
 
+@pytest.mark.parametrize("ref_scale", [4.0, float("nan")])
+@pytest.mark.parametrize("mode", ["rows", "summary"])
 def test_the_gate_fails_the_job_when_the_layer_lies_about_its_scale(
-    box,
+    box, mode, ref_scale
 ) -> None:
-    """A NaN error is not within tolerance either.
-
-    Summary mode runs the same gate.
-    """
+    """A NaN error is not within tolerance either."""
     layers = [_attn(0, d=16), _attn(1, d=16)]
-    layers[1].impl.scale = (
-        0.01  # reported to the plugin; the "kernel" output uses ref_scale
-    )
-    summary = {
-        "mode": "summary",
-        "query_start": 10,
-        "classes": [0] * 10 + [3] * 14,
-    }
-    jobs = [
-        ("bad", 4.0, {}),
-        ("nan", float("nan"), {}),
-        ("badsum", 4.0, summary),
-    ]
-    for seq, (job_id, ref_scale, fields) in enumerate(jobs, 1):
-        layers[1].ref_scale = ref_scale
-        box.arm(job_id, 24, [23], seq=seq, **fields)
-        _run(layers, 24)
-        done = box.failed(job_id, "gate failed")
-        if job_id == "bad":
-            assert done["gate_max_rel"] > 3e-2
+    # The plugin reads the first; the "kernel" output uses the second.
+    layers[1].impl.scale, layers[1].ref_scale = 0.01, ref_scale
+    box.arm_reduced("bad", mode, [0] * 10 + [3] * 14)
+    _run(layers, 24)
+    error = box.failed("bad", "gate failed")["gate_max_rel"]
+    assert error > 3e-2 or math.isnan(ref_scale)
 
 
 # ------------------------------------------------------- mass and summary modes
