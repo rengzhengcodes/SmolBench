@@ -561,287 +561,172 @@ def test_the_gate_fails_the_job_when_the_layer_lies_about_its_scale(
 
 
 # ------------------------------------------------------- mass and summary modes
-T, QS = 40, 24
-CLASSES = (
-    [0] * 10 + [1] * 12 + [2] * 2 + [3] * 16
-)  # informative, pad run, template, completion
-MLA_T, MLA_QS = 30, 18
-MLA_CLASSES = [0] * 8 + [1] * 8 + [2] * 2 + [3] * 12
+_MLA_CLASSES = [0] * 8 + [1] * 8 + [2] * 2 + [3] * 12
 
 
-def _scenario(box, monkeypatch, kind, chunk_rows=5):
-    """Layers, sizes and forward of one reduced-mode job.
+def _scenario(kind):
+    """The layers, classes and gate positions of one reduced-mode job.
 
-    The job is run in chunks of ``chunk_rows`` queries.
+    The classes are informative, a pad run, template and completion.
     """
-    if kind == "mha":
-        sinks = torch.full(
-            (8,), 3.0
-        )  # a large sink share keeps H far from the prompt entropy
-        # Another logit per head, of both signs: a sink of the wrong head or
-        # sign changes the rows.
-        signed = torch.randn(8, generator=torch.Generator().manual_seed(1))
-        assert signed.min() < -0.5 and signed.max() > 0.5
-        layers = [
-            _attn(0, 8, 4, 16, window=9),
-            _attn(1, 8, 8, 16, sinks=sinks),
-            _attn(2, 8, 4, 16, soft_cap=4.0, kv_target=_name(0), window=9),
-            _attn(3, 8, 4, 16),
-            _attn(4, 8, 4, 16, sinks=signed),
-            _attn(5, 8, 4, 16, soft_cap=4.0),
-        ]
-        t, qs, classes, positions = T, QS, CLASSES, [T - 1, 30]
-        run = functools.partial(_run, layers, t, seed=3)
-    else:
-        layers = [_mla(0), _mla(1)]
-        t, qs, classes, positions = MLA_T, MLA_QS, MLA_CLASSES, [MLA_T - 1, 20]
-        run = functools.partial(_run, layers, t, seed=8)
-    monkeypatch.setattr(
-        box.plugin, "MASS_CHUNK_ELEMENTS", layers[0].num_heads * t * chunk_rows
-    )
-    return layers, t, qs, classes, positions, run
+    if kind == "mla":
+        return [_mla(0), _mla(1)], _MLA_CLASSES, [29, 20]
+    # A large sink share keeps H far from the prompt entropy.
+    sinks = torch.full((8,), 3.0)
+    # Another logit per head, of both signs: a sink of the wrong head or sign
+    # changes the rows.
+    signed = torch.randn(8, generator=torch.Generator().manual_seed(1))
+    assert signed.min() < -0.5 and signed.max() > 0.5
+    layers = [
+        _attn(0, 8, 4, 16, window=9),
+        _attn(1, 8, 8, 16, sinks=sinks),
+        _attn(2, 8, 4, 16, soft_cap=4.0, kv_target=_name(0), window=9),
+        _attn(3, 8, 4, 16),
+        _attn(4, 8, 4, 16, sinks=signed),
+        _attn(5, 8, 4, 16, soft_cap=4.0),
+    ]
+    return layers, [0] * 10 + [1] * 12 + [2] * 2 + [3] * 16, [39, 30]
 
 
-def _eager_row_stats(ref, query_start, classes):
-    """Eager float64 ``pe``, its split, entropy, mass.
+def _run_chunked(box, layers, classes, chunk_rows, seed):
+    """One forward of the armed job, in chunks of ``chunk_rows`` queries."""
+    t = len(classes)
+    box.plugin.MASS_CHUNK_ELEMENTS = layers[0].num_heads * t * chunk_rows
+    return _run(layers, t, seed)
 
-    ``pe`` is ``[P, H]`` (NaN without prompt mass), its split ``[P, H, 3]``.
+
+def _eager_rows(refs, classes):
+    """Eager float64 statistics of every response row, ``[L, P, H, ...]``.
+
+    They are the mass per class, entropy, sink mass, prompt entropy (NaN without
+    prompt mass) and its split into the three prompt classes. Class 4 counts as
+    3.
     """
-    rows, sink = ref(list(range(query_start, len(classes))))
-    rows = rows.double()
-    cls = torch.tensor(classes)
-    prompt = rows[..., :query_start]
-    total = prompt.sum(-1, keepdim=True)
-    # entr(x) is -x ln x, and 0 at 0.
-    terms = torch.special.entr(prompt / torch.where(total > 0, total, 1.0))
-    pe_c = torch.stack(
-        [terms[..., cls[:query_start] == c].sum(-1) for c in range(3)], dim=-1
-    )
-    pe = torch.where(total[..., 0] > 0, terms.sum(-1), float("nan"))
-    full = (
-        rows
-        if sink is None
-        else torch.cat([rows, sink.double()[..., None]], dim=-1)
-    )
-    ent = torch.special.entr(full).sum(-1)
-    # Class 4 counts as 3.
-    onehot = torch.nn.functional.one_hot(cls.clamp(max=3), 4).double()
-    return pe, pe_c, ent, torch.einsum("phn,nc->phc", rows, onehot)
+    cls = torch.tensor(classes).clamp(max=3)
+    query_start = int((cls < 3).sum())
+    onehot = torch.nn.functional.one_hot(cls, 4).double()
+    stats = []
+    for ref in refs:
+        rows, sink = ref(list(range(query_start, len(classes))))
+        rows, prompt = rows.double(), rows[..., :query_start].double()
+        sink = torch.zeros(rows.shape[:2]) if sink is None else sink
+        sink, total = sink.double(), prompt.sum(-1, keepdim=True)
+        # entr(x) is -x ln x, and 0 at 0.
+        terms = torch.special.entr(prompt / torch.where(total > 0, total, 1.0))
+        pe = torch.where(total[..., 0] > 0, terms.sum(-1), float("nan"))
+        entropy = torch.special.entr(rows).sum(-1) + torch.special.entr(sink)
+        split = terms @ onehot[:query_start, :3]
+        stats.append((rows @ onehot, entropy, sink, pe, split))
+    return [torch.stack(values).numpy() for values in zip(*stats)]
 
 
 @pytest.mark.parametrize(
     "kind, chunk_rows", [("mha", 7), ("mha", 8), ("mla", 5), ("mla", 4)]
 )
 def test_mass_mode_reduces_every_response_row_like_the_eager_reference(
-    box, monkeypatch, kind, chunk_rows
+    box, kind, chunk_rows
 ):
     """Per-class mass, entropy, sink and prompt entropy.
 
     8 and 4 divide the 16 and 12 rows exactly.
     """
-    layers, t, qs, classes, positions, run = _scenario(
-        box, monkeypatch, kind, chunk_rows
-    )
+    layers, classes, positions = _scenario(kind)
+    qs, heads = sum(c < 3 for c in classes), layers[0].num_heads
     box.arm_reduced("m1", "mass", classes, positions)
-    refs = run()
-
+    seed = {"mha": 3, "mla": 8}[kind]
+    refs = _run_chunked(box, layers, classes, chunk_rows, seed)
     box.ok("m1")
-    npz, meta = box.npz("m1"), box.meta("m1")
-    n_layers, heads = len(layers), layers[0].num_heads
+    npz = box.npz("m1")
+    shape = [len(layers), len(classes) - qs, heads, 4]
+    want = {"mode": "mass", "query_start": qs, "n_classes": 4}
+    box.meta("m1", rows_shape=shape, capture_version=2, attention=kind, **want)
     assert "rows" not in npz.files
-    assert (
-        npz["mass"].shape == (n_layers, t - qs, heads, 4)
-        and npz["mass"].dtype == np.float16
-    )
-    assert (
-        npz["entropy"].shape == npz["sink"].shape == (n_layers, t - qs, heads)
-    )
-    pe = npz["prompt_entropy"]
-    assert pe.dtype == np.float16 and pe.shape == npz["entropy"].shape
     assert list(npz["classes"]) == classes and int(npz["query_start"]) == qs
-    assert (
-        meta["mode"] == "mass"
-        and meta["query_start"] == qs
-        and meta["n_classes"] == 4
-    )
-    assert meta["rows_shape"] == [n_layers, t - qs, heads, 4]
-    assert meta["capture_version"] == 2 and meta["attention"] == kind
-    rows_at = list(range(qs, t))
-    for li, (layer, ref) in enumerate(zip(layers, refs)):
-        _, ref_sink = ref(rows_at)
-        ref_pe, _, ref_ent, ref_mass = (
-            x.float() for x in _eager_row_stats(ref, qs, classes)
+    names = ("mass", "entropy", "sink", "prompt_entropy")
+    tolerances = ((3e-3, 1e-5), (2e-2, 1e-5), (3e-3, 1e-5), (1e-2, 2e-3))
+    *eager, _ = _eager_rows(refs, classes)
+    for name, ref, (atol, rtol) in zip(names, eager, tolerances):
+        assert npz[name].dtype == np.float16, name
+        assert npz[name].shape == tuple(shape if name == "mass" else shape[:3])
+        np.testing.assert_allclose(
+            npz[name].astype(float), ref, rtol, atol, err_msg=name
         )
-        got_mass, got_sink = _tensor(npz["mass"][li]), _tensor(npz["sink"][li])
-        assert torch.allclose(got_mass, ref_mass, atol=3e-3), layer.layer_name
-        assert torch.allclose(
-            _tensor(npz["entropy"][li]), ref_ent, atol=2e-2
-        ), layer.layer_name
-        if ref_sink is None:
-            assert float(got_sink.abs().max()) == 0.0
-        else:
-            assert torch.allclose(got_sink, ref_sink, atol=3e-3)
-        total = got_mass.sum(-1) + got_sink
-        assert torch.allclose(total, torch.ones_like(total), atol=5e-3)
-        got_pe = _tensor(pe[li])
-        assert torch.equal(
-            torch.isnan(got_pe), torch.isnan(ref_pe)
-        ), layer.layer_name
-        finite = ~torch.isnan(ref_pe)
-        assert torch.allclose(
-            got_pe[finite], ref_pe[finite], atol=1e-2, rtol=2e-3
-        ), layer.layer_name
-        if kind == "mla":
-            assert finite.all()
-        else:  # the prompt-only entropy is not the whole-row entropy
-            whole = _tensor(npz["entropy"][li])
-            assert (
-                float((whole[finite] - got_pe[finite]).abs().max()) > 0.1
-            ), layer.layer_name
-        if (
-            layer.sliding_window
-        ):  # pad mass is exactly zero once the window has slid past the pad run
-            far = [
-                p - qs for p in rows_at if p - (layer.sliding_window - 1) > 21
-            ]
-            assert float(got_mass[far, :, 1].abs().max()) == 0.0
+    mass, entropy, sink, pe = (npz[name].astype(float) for name in names)
+    assert not sink[eager[2] == 0].any()
+    np.testing.assert_allclose(mass.sum(-1) + sink, 1, atol=5e-3)
+    for li, layer in enumerate(layers):
+        if kind == "mha":  # the prompt-only entropy is not the whole-row one
+            assert np.nanmax(np.abs(entropy[li] - pe[li])) > 0.1
+        if not (w := layer.sliding_window):
+            assert (pe[li] > 0).all()
+            continue
+        # Window w admits keys j >= p - (w - 1): row i = p - query_start sees a
+        # prompt key iff i < w - 1, and row w - 2 exactly one, a point mass.
+        assert (pe[li, : w - 2] > 0).all() and (pe[li, w - 2] == 0).all()
+        assert np.isnan(pe[li, w - 1 :]).all()
+        assert not mass[li, w - 1 :, :, :3].any()
+        # The window has slid past the pad run, which ends at key 21.
+        assert not mass[li, 21 + w - qs :, :, 1].any()
 
 
-def test_prompt_entropy_is_nan_once_the_window_has_slid_past_the_prompt(
-    box,
-) -> None:
-    """Row i = p - query_start sees a prompt key iff i < w - 1.
-
-    Window w admits keys j >= p - (w - 1).
-    """
-    w = 9
-    layers = [_attn(0, d=16, window=w), _attn(1, d=16)]
-    box.arm_reduced("pe2", "mass", [0] * QS + [3] * (T - QS))
-    _run(layers, T, seed=7)
-    npz = box.npz("pe2")
-    windowed, glob = (
-        npz["prompt_entropy"][i].astype(np.float32) for i in (0, 1)
-    )  # [P, H]
-    assert np.isfinite(windowed[: w - 1]).all()
-    assert np.isnan(windowed[w - 1 :]).all()
-    assert (
-        windowed[w - 2] == 0.0
-    ).all()  # exactly one prompt key left: a point mass
-    assert (windowed[: w - 2] > 0.0).all()
-    assert np.isfinite(glob).all() and (glob > 0).all()
-    prompt_mass = npz["mass"][0, :, :, :3].astype(np.float32).sum(-1)
-    assert (prompt_mass[w - 1 :] == 0.0).all()
+_SUMMARY_COUNTS = ("n_prompt_entropy", "n_pad_ratio")
+_CHAIN_SUMS = ("sum_m_hp", "sum_chain_hi", "sum_chain_lo")
 
 
 def test_without_a_prompt_prompt_entropy_is_nan_in_mass_and_zero_in_summary(
     box,
 ) -> None:
-    layer = _attn(0)
     for seq, mode in enumerate(("mass", "summary"), 1):
         box.arm_reduced(mode, mode, [3] * 12, seq=seq)
-        _run([layer], 12, seed=2)
+        _run([_attn(0)], 12, seed=2)
     pe = box.npz("mass")["prompt_entropy"]
     assert pe.shape == (1, 12, 4) and np.isnan(pe).all()
     npz = box.npz("summary")
     assert int(npz["rows"]) == 12
-    for name in (
-        "n_prompt_entropy",
-        "n_pad_ratio",
-        "sum_prompt_entropy",
-        "sum_pad_ratio",
-        "sum_m_hp",
-        "sum_chain_hi",
-        "sum_chain_lo",
-    ):
-        assert (npz[name] == 0).all(), name
-    assert (
-        np.isfinite(npz["sum_entropy"]).all() and (npz["sum_entropy"] > 0).all()
-    )
+    for name in (*_SUMMARY_COUNTS, *_CHAIN_SUMS):
+        assert not npz[name].any(), name
+    assert not npz["sum_prompt_entropy"].any()
+    assert not npz["sum_pad_ratio"].any()
+    assert np.isfinite(npz["sum_entropy"]).all()
+    assert (npz["sum_entropy"] > 0).all()
 
 
-#: Per-(layer, head) arrays of a summary npz (float64 sums and int64 counts).
-_SUMMARY_SUMS = (
-    "sum_entropy",
-    "sum_prompt_entropy",
-    "sum_mass",
-    "sum_sink",
-    "sum_pad_ratio",
-    "sum_m_hp",
-    "sum_chain_hi",
-    "sum_chain_lo",
-)
-_SUMMARY_COUNTS = ("n_prompt_entropy", "n_pad_ratio")
-
-
-def _assert_summary_matches_mass(mass, summary, classes, query_start):
-    """Summary sums equal float64 sums of the mass-mode values.
-
-    The summary sums are of unrounded rows; the mass-mode values are the same
-    rows' float16 values.
-    """
-    p = mass["mass"].shape[1]
-    ref = summarize_rows(
-        mass["mass"],
-        mass["entropy"],
-        mass["sink"],
-        mass["prompt_entropy"],
-        classes,
-        query_start,
-    )
-    assert int(summary["rows"]) == p
-    for name in _SUMMARY_COUNTS:
-        np.testing.assert_array_equal(summary[name], ref[name], err_msg=name)
-    for (
-        name
-    ) in (
-        _SUMMARY_SUMS
-    ):  # the chain-rule sums carry float16 errors scaled by several nats
-        atol = (
-            5e-3
-            if name in ("sum_m_hp", "sum_chain_hi", "sum_chain_lo")
-            else 1e-4
-        )
-        np.testing.assert_allclose(
-            summary[name], ref[name], rtol=1e-3, atol=atol * p, err_msg=name
-        )
+def _assert_sums(npz, rows, classes, rtol, atol, chain_atol):
+    """A summary's counts and sums are those of the float64 per-row ``rows``."""
+    *values, by_class = rows
+    query_start = sum(c < 3 for c in classes)
+    want = summarize_rows(*values, classes, query_start, by_class)
+    for name, ref in want.items():
+        tolerance = rtol, chain_atol if name in _CHAIN_SUMS else atol
+        if name.startswith(("n_", "rows")):
+            tolerance = 0, 0
+        np.testing.assert_allclose(npz[name], ref, *tolerance, err_msg=name)
 
 
 @pytest.mark.parametrize("kind", ["mha", "mla"])
 def test_summary_mode_equals_the_float64_sums_of_the_mass_mode_rows(
-    box, monkeypatch, kind
+    box, kind
 ) -> None:
-    _, _, qs, classes, positions, run = _scenario(box, monkeypatch, kind)
+    layers, classes, positions = _scenario(kind)
     for seq, mode in enumerate(("mass", "summary"), 1):
         box.arm_reduced(mode, mode, classes, positions, seq=seq)
-        run()
+        _run_chunked(box, layers, classes, 5, {"mha": 3, "mla": 8}[kind])
         box.ok(mode)
-    summary = box.npz("summary")
-    _assert_summary_matches_mass(box.npz("mass"), summary, classes, qs)
-    if (
-        kind == "mha"
-    ):  # window 9: rows i < 8 see a prompt key, the global layers all 16 rows
-        assert summary["n_prompt_entropy"][:, 0].tolist() == [
-            8,
-            16,
-            8,
-            16,
-            16,
-            16,
-        ]
-        assert (summary["n_pad_ratio"] == 16).all()
-        assert (
-            float(
-                np.abs(
-                    summary["sum_entropy"] - summary["sum_prompt_entropy"]
-                ).max()
-            )
-            > 1.0
-        )
-    else:
-        assert (
-            box.meta("summary")["attention"] == "mla"
-            and (summary["n_prompt_entropy"] == 12).all()
-        )
+    mass, summary = box.npz("mass"), box.npz("summary")
+    rows = [mass[n] for n in ("mass", "entropy", "sink", "prompt_entropy")]
+    # The mass rows are the same rows rounded to float16; the chain-rule sums
+    # carry those errors scaled by several nats.
+    p = rows[0].shape[1]
+    _assert_sums(summary, [*rows, None], classes, 1e-3, 1e-4 * p, 5e-3 * p)
+    box.meta("summary", attention=kind)
+    if kind == "mla":
+        assert (summary["n_prompt_entropy"] == 12).all()
+        return
+    # Window 9: rows i < 8 see a prompt key, the global layers all 16 rows.
+    assert summary["n_prompt_entropy"][:, 0].tolist() == [8, 16, 8, 16, 16, 16]
+    assert (summary["n_pad_ratio"] == 16).all()
+    gap = summary["sum_entropy"] - summary["sum_prompt_entropy"]
+    assert np.abs(gap).max() > 1.0
 
 
 def test_summary_npz_holds_sums_not_rows_and_the_meta_names_the_mode(
@@ -851,248 +736,134 @@ def test_summary_npz_holds_sums_not_rows_and_the_meta_names_the_mode(
     box.arm_reduced("s", "summary", classes)
     _run([_attn(0, 4, 2), _attn(1, 4, 2, window=5)], t, seed=1)
     assert box.ok("s")["gate_max_rel"] < 3e-2
-    npz, meta = box.npz("s"), box.meta("s")
-    assert meta["mode"] == "summary" and meta["capture_version"] == 4
-    assert meta["rows_shape"] == [2, t - qs, 4, 4] and meta["query_start"] == qs
-    assert meta["n_classes"] == 4 and meta["bytes"] == len(
-        box.uploads["put://s/r0.npz"]
-    )
-    assert not {"mass", "entropy", "prompt_entropy", "sink"} & set(npz.files)
-    assert int(npz["rows"]) == t - qs and npz["rows"].shape == ()
+    npz = box.npz("s")
+    want = {"mode": "summary", "query_start": qs, "n_classes": 4}
+    want["bytes"] = len(box.uploads["put://s/r0.npz"])
+    box.meta("s", capture_version=4, rows_shape=[2, t - qs, 4, 4], **want)
     assert int(npz["capture_version"]) == 4
-    for name in _SUMMARY_SUMS:
-        assert npz[name].dtype == np.float64, name
-        assert npz[name].shape == (
-            (2, 4, 4) if name == "sum_mass" else (2, 4)
-        ), name
-    for (
-        name,
-        tail,
-    ) in (
-        client.SUMMARY_V4_ARRAYS.items()
-    ):  # version 4: class split and answer sums
+    assert not {"mass", "entropy", "prompt_entropy", "sink"} & set(npz.files)
+    assert npz["rows"].shape == npz["rows_answer"].shape == ()
+    assert (int(npz["rows"]), int(npz["rows_answer"])) == (t - qs, 0)
+    # float64 sums and int64 counts per (layer, head), some with a class axis.
+    sums = ("sum_entropy", "sum_prompt_entropy", "sum_sink", "sum_pad_ratio")
+    tails = dict.fromkeys([*sums, *_CHAIN_SUMS, *_SUMMARY_COUNTS], ())
+    tails |= {"sum_mass": (4,)} | client.SUMMARY_V4_ARRAYS
+    for name, tail in tails.items():
         assert npz[name].shape == (2, 4) + tail, name
-        assert npz[name].dtype == (
-            np.int64 if name.startswith("n_") else np.float64
-        ), name
-    assert npz["rows_answer"].shape == () and int(npz["rows_answer"]) == 0
-    assert (npz["sum_entropy_answer"] == 0).all() and (
-        npz["n_prompt_entropy_answer"] == 0
-    ).all()
-    for name in _SUMMARY_COUNTS:
-        assert np.issubdtype(npz[name].dtype, np.integer) and npz[
-            name
-        ].shape == (
-            2,
-            4,
-        ), name
-    for name in (
-        "classes",
-        "query_start",
-        "layers",
-        "positions",
-        "has_sink",
-        "sliding_window",
-        "kv_shared_from",
-    ):
-        assert name in npz.files, name
-    assert (
-        list(npz["sliding_window"]) == [0, 5]
-        and list(npz["classes"]) == classes
-    )
-    assert set(client.SUMMARY_ARRAYS) <= set(npz.files)
+        dtype = np.int64 if name.startswith("n_") else np.float64
+        assert npz[name].dtype == dtype, name
+    assert not npz["sum_entropy_answer"].any()
+    assert not npz["n_prompt_entropy_answer"].any()
+    described = {"layers", "positions", "has_sink", "kv_shared_from"}
+    assert described | set(client.SUMMARY_ARRAYS) <= set(npz.files)
+    assert int(npz["query_start"]) == qs and list(npz["classes"]) == classes
+    assert list(npz["sliding_window"]) == [0, 5]
 
 
 # ---------------------------------------------- version 4: class split, class 4
-def _assert_by_class_matches_eager(
-    npz, li, ref, query_start, classes, atol=None
-):
-    pe, pe_c, ent, mass = _eager_row_stats(ref, query_start, classes)
-    defined = ~torch.isnan(pe)
-    want = torch.where(defined[..., None], pe_c, 0.0).sum(0).numpy()
-    got = npz["sum_prompt_entropy_by_class"][li]
-    n = defined.sum(0).numpy()
-    np.testing.assert_array_equal(npz["n_prompt_entropy"][li], n)
-    atol = atol or 1e-5 * max(int(n.max()), 1)
-    np.testing.assert_allclose(
-        got, want, rtol=1e-4, atol=atol, err_msg=f"layer {li}"
+def _four_kinds():
+    return [
+        _attn(0, 8, 4, 16),
+        _attn(1, 8, 8, 16, sinks=torch.full((8,), 2.0)),
+        _attn(2, 8, 4, 16, soft_cap=4.0),
+        _attn(3, 8, 4, 16, window=6),
+    ]
+
+
+def _answer_kinds():
+    sinks = torch.linspace(-1.5, 3.0, 4)
+    return [_attn(0, 4, 2), _attn(1, sinks=sinks), _attn(2, 4, 2, window=12)]
+
+
+#: case -> (layers, classes, rows per chunk, seed, how many rows of the last
+#: layer see a prompt key).
+_SPLIT_CASES = {
+    f"mha-{qs}": (
+        _four_kinds,
+        ([0, 1, 1, 2] * 10)[:qs] + [3] * (40 - qs),
+        3,
+        qs,
+        min(5, 40 - qs),
     )
-    total = npz["sum_prompt_entropy"][
-        li
-    ]  # the split sums to the total up to float32 summation order
-    assert (
-        np.abs(got.sum(-1) - total) <= 1e-6 * np.abs(total) + 1e-7 * n
-    ).all(), li
-    assert (got >= 0).all() and ((n > 0) | (got.sum(-1) == 0)).all()
-    return pe, pe_c, ent, mass
+    for qs in (1, 9, 24, 33)
+} | {
+    "mla": (lambda: [_mla(0), _mla(1)], _MLA_CLASSES, 4, 8, 12),
+    "no-class-1": (
+        lambda: [_attn(0, 4, 2), _attn(1, 4, 2, window=4)],
+        [0] * 12 + [2] * 2 + [3] * 10,
+        10,
+        4,
+        3,
+    ),
+    # The answer straddles chunks, and the window hides the prompt from it.
+    "answer": (
+        _answer_kinds,
+        [0] * 9 + [1] * 7 + [2] * 2 + [3] * 11 + [4] * 7,
+        5,
+        21,
+        11,
+    ),
+}
 
 
-@pytest.mark.parametrize(
-    "kind, query_start",
-    [("mha", 1), ("mha", 9), ("mha", 24), ("mha", 33), ("mla", MLA_QS)],
-)
-def test_summary_class_split_equals_a_direct_eager_computation(
-    box, monkeypatch, kind, query_start
-):
-    """Global, GQA, sink, soft cap, window and MLA layers.
+@pytest.mark.parametrize("case", _SPLIT_CASES)
+def test_summary_sums_equal_a_direct_eager_computation(box, case):
+    """All-rows and answer-row sums, with the class split.
 
-    Several query chunks.
+    Over global, GQA, sink, soft cap, window and MLA layers.
     """
-    if kind == "mha":
-        t, chunk_rows = T, 3
-        layers = [
-            _attn(0, 8, 4, 16),
-            _attn(1, 8, 8, 16, sinks=torch.full((8,), 2.0)),
-            _attn(2, 8, 4, 16, soft_cap=4.0),
-            _attn(3, 8, 4, 16, window=6),
-        ]
-        classes = ([0, 1, 1, 2] * 10)[:query_start] + [3] * (t - query_start)
-        run = functools.partial(_run, layers, t, seed=query_start)
-    else:
-        t, chunk_rows, classes = MLA_T, 4, MLA_CLASSES
-        layers = [_mla(0), _mla(1)]
-        run = functools.partial(_run, layers, t, seed=8)
-    heads = layers[0].num_heads
-    monkeypatch.setattr(
-        box.plugin, "MASS_CHUNK_ELEMENTS", heads * t * chunk_rows
-    )
-    box.arm_reduced("bc", "summary", classes)
-    refs = run()
-    box.ok("bc")
-    npz = box.npz("bc")
-    assert npz["sum_prompt_entropy_by_class"].shape == (len(layers), heads, 3)
-    for li, ref in enumerate(refs):
-        _assert_by_class_matches_eager(
-            npz,
-            li,
-            ref,
-            query_start,
-            classes,
-            atol=1e-4 if kind == "mla" else None,
-        )
-    if kind == "mha":  # window 6: only rows i < 5 see a prompt key
-        assert (npz["n_prompt_entropy"][3] == min(5, t - query_start)).all()
-    else:
-        assert box.meta("bc")["attention"] == "mla"
+    build, classes, chunk_rows, seed, seen = _SPLIT_CASES[case]
+    layers, answer, t = build(), classes.count(4), len(classes)
+    box.arm_reduced("s", "summary", classes, [t - 1, t - 11])
+    refs = _run_chunked(box, layers, classes, chunk_rows, seed)
+    box.ok("s")
+    box.meta("s", attention="mla" if case == "mla" else "mha")
+    npz = box.npz("s")
+    atol = 1e-4 if case == "mla" else 1e-5
+    _assert_sums(npz, _eager_rows(refs, classes), classes, 1e-4, atol, atol)
+    assert int(npz["rows_answer"]) == answer
+    for tail in ("", "_answer"):
+        total = npz[f"sum_prompt_entropy{tail}"]
+        n = npz[f"n_prompt_entropy{tail}"]
+        split = npz[f"sum_prompt_entropy_by_class{tail}"]
+        # The split sums to the total up to float32 summation order.
+        gap = np.abs(split.sum(-1) - total)
+        assert (gap <= 1e-6 * np.abs(total) + 1e-7 * n).all()
+        assert (split >= 0).all() and not split[n == 0].any()
+    assert (npz["n_prompt_entropy"][-1] == seen).all()
+    n = npz["n_prompt_entropy_answer"]
+    assert (n[:-1] == answer).all() and (n[-1] == 0).all()
+    for name in client.SUMMARY_ANSWER_ARRAYS:
+        assert (npz[name] <= npz[name.removesuffix("_answer")]).all(), name
+    if case == "no-class-1":
+        split = npz["sum_prompt_entropy_by_class"]
+        assert not split[..., 1].any() and (split[..., 0] > 0).all()
 
 
-def test_summary_class_split_of_job_with_no_class_1_token_zero_class_1_column(
-    box,
-) -> None:
-    t, qs = 24, 14
-    classes = [0] * 12 + [2] * 2 + [3] * 10
-    box.arm_reduced("n1", "summary", classes)
-    refs = _run([_attn(0, 4, 2), _attn(1, 4, 2, window=4)], t, seed=4)
-    npz = box.npz("n1")
-    assert (npz["sum_prompt_entropy_by_class"][..., 1] == 0.0).all()
-    assert (npz["sum_prompt_entropy_by_class"][..., 0] > 0).all()
-    for li, ref in enumerate(refs):
-        _assert_by_class_matches_eager(npz, li, ref, qs, classes)
-
-
+@pytest.mark.parametrize("mode, version", [("mass", 2), ("summary", 4)])
 def test_class_4_labels_leave_every_existing_array_identical(
-    box, monkeypatch
+    box, mode, version
 ) -> None:
-    """Only ``classes`` and the ``*_answer`` arrays may differ.
-
-    The comparison is with and without class-4 labels.
-    """
-    t, qs = 30, 16
-    monkeypatch.setattr(box.plugin, "MASS_CHUNK_ELEMENTS", 4 * 30 * 4)
+    """Only ``classes`` and the ``*_answer`` arrays may differ."""
     layers = [_attn(0, 4, 2, window=7), _attn(1, sinks=torch.full((4,), 1.0))]
     plain = [0] * 8 + [1] * 6 + [2] * 2 + [3] * 14
-    labelled = plain[: qs + 9] + [4] * 5
-    jobs = [
-        ("m3", "mass", plain),
-        ("m4", "mass", labelled),
-        ("s3", "summary", plain),
-        ("s4", "summary", labelled),
-    ]
-    for seq, (job_id, mode, classes) in enumerate(jobs, 1):
+    labelled = plain[:25] + [4] * 5
+    for seq, (job_id, classes) in enumerate((("3", plain), ("4", labelled)), 1):
         box.arm_reduced(job_id, mode, classes, seq=seq)
-        _run(layers, t, seed=12)
+        _run_chunked(box, layers, classes, 4, 12)
         box.ok(job_id)
-    for a, b, version in (("m3", "m4", 2), ("s3", "s4", 4)):
-        x, y = box.npz(a), box.npz(b)
-        assert set(x.files) == set(y.files)
-        for name in x.files:
-            if name != "classes" and not name.endswith("_answer"):
-                np.testing.assert_array_equal(
-                    x[name], y[name], err_msg=f"{a}/{b} {name}"
-                )
-        assert list(y["classes"]) == labelled
-        assert box.meta(a)["n_classes"] == box.meta(b)["n_classes"] == 4
-        assert (
-            box.meta(a)["capture_version"]
-            == box.meta(b)["capture_version"]
-            == version
-        )
-    m = box.npz("m4")
-    assert m["mass"].shape[-1] == 4 and not {
-        f for f in m.files if "answer" in f or "by_class" in f
-    }
-    s = box.npz("s3")
-    assert int(s["rows_answer"]) == 0 and all(
-        (s[n] == 0).all() for n in s.files if n.endswith("_answer")
-    )
-
-
-def test_answer_sums_equal_the_all_rows_computation_restricted_to_class_4_rows(
-    box, monkeypatch
-) -> None:
-    t, qs, n_answer = 36, 18, 7
-    monkeypatch.setattr(
-        box.plugin, "MASS_CHUNK_ELEMENTS", 4 * 36 * 5
-    )  # the answer straddles chunks
-    layers = [
-        _attn(0, 4, 2),
-        _attn(1, sinks=torch.linspace(-1.5, 3.0, 4)),
-        _attn(2, 4, 2, window=12),
-    ]
-    classes = (
-        [0] * 9 + [1] * 7 + [2] * 2 + [3] * (t - qs - n_answer) + [4] * n_answer
-    )
-    box.arm_reduced("ans", "summary", classes, [t - 1, 25])
-    refs = _run(layers, t, seed=21)
-    box.ok("ans")
-    npz = box.npz("ans")
-    assert int(npz["rows_answer"]) == n_answer and int(npz["rows"]) == t - qs
-    answer = torch.tensor(classes[qs:]) == 4
-    for li, ref in enumerate(refs):
-        pe, pe_c, ent, mass = _assert_by_class_matches_eager(
-            npz, li, ref, qs, classes
-        )
-        ad = (~torch.isnan(pe)) & answer[:, None]
-        np.testing.assert_array_equal(
-            npz["n_prompt_entropy_answer"][li], ad.sum(0).numpy()
-        )
-        wants = {
-            "sum_prompt_entropy": torch.where(ad, pe, torch.zeros_like(pe)).sum(
-                0
-            ),
-            "sum_prompt_entropy_by_class": torch.where(
-                ad[..., None], pe_c, torch.zeros_like(pe_c)
-            ).sum(0),
-            "sum_entropy": ent[answer].sum(0),
-            "sum_mass": mass[answer].sum(0),
-        }
-        for whole, want in wants.items():
-            name = f"{whole}_answer"
-            np.testing.assert_allclose(
-                npz[name][li], want.numpy(), rtol=1e-4, atol=1e-4, err_msg=name
-            )
-            assert (npz[name][li] <= npz[whole][li]).all(), name
-        total = npz["sum_prompt_entropy_answer"][li]
-        split = npz["sum_prompt_entropy_by_class_answer"][li].sum(-1)
-        assert (
-            np.abs(split - total) <= 1e-6 * np.abs(total) + 1e-7 * n_answer
-        ).all()
-    # Window 12: rows i < 11 see a prompt key, and the answer rows (i >= 11)
-    # none of them.
-    assert (npz["n_prompt_entropy_answer"][2] == 0).all() and (
-        npz["sum_prompt_entropy_answer"][2] == 0
-    ).all()
-    assert (npz["n_prompt_entropy_answer"][:2] == n_answer).all()
+        box.meta(job_id, n_classes=4, capture_version=version)
+    x, y = box.npz("3"), box.npz("4")
+    assert set(x.files) == set(y.files) and list(y["classes"]) == labelled
+    answers = {n for n in x.files if "answer" in n}
+    for name in set(x.files) - answers - {"classes"}:
+        np.testing.assert_array_equal(x[name], y[name], err_msg=name)
+    if mode == "mass":
+        assert y["mass"].shape[-1] == 4
+        assert not answers | {n for n in y.files if "by_class" in n}
+    else:
+        assert answers == {"rows_answer", *client.SUMMARY_ANSWER_ARRAYS}
+        assert not any(x[name].any() for name in answers)
 
 
 # ---------------------------------------------------------- MLA (DeepSeek-V3.1)
@@ -1186,7 +957,7 @@ def test_mla_two_rank_split_concatenates_to_the_full_model(
 def test_summary_class_split_of_two_ranks_concatenates_to_the_full_model(
     monkeypatch, tmp_path
 ) -> None:
-    t, d, qs = 26, 8, 15
+    t, d = 26, 8
     gen = torch.Generator().manual_seed(31)
     q, k, v = (_bf16(gen, t, 4 * d) for _ in range(3))
     classes = [0] * 6 + [1] * 7 + [2] * 2 + [3] * 11
@@ -1203,10 +974,10 @@ def test_summary_class_split_of_two_ranks_concatenates_to_the_full_model(
         )
         box.ok("tp2s", rank)
         per_rank.append(box.npz("tp2s", rank)["sum_prompt_entropy_by_class"][0])
-    _, pe_c, _, _ = _eager_row_stats(ref, qs, classes)
+    *_, split = _eager_rows([ref], classes)
     np.testing.assert_allclose(
         np.concatenate(per_rank, axis=0),
-        pe_c.sum(0).numpy(),
+        split[0].sum(0),
         rtol=1e-4,
         atol=1e-4,
     )
