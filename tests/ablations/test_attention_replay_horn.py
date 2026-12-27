@@ -93,6 +93,10 @@ def fixture_run(tmp_path, horn, monkeypatch):
     )
 
 
+def _manifests(s3: FakeAws, report) -> list[dict]:
+    return [json.loads(s3.objects[key]) for key in report.manifests]
+
+
 def _pull_and_read(s3: FakeAws, mirror: Path) -> tuple[int, dict]:
     written = ar.pull_captures(
         S3_URI, mirror, [GEMMA], study="horn", s3_client_factory=lambda: s3
@@ -522,18 +526,14 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
         and lem["prompt_entropy_jobs"] == 2
     )
     # Mean per response, then over responses, from each job's stored sums.
-    per_job = []
+    folder, per_job = mirror / f"deduction/horn/{GEMMA}/m20/lem", []
     for seed in (100, 101):
-        sums = [
-            np.load(
-                mirror / f"deduction/horn/{GEMMA}/m20/lem/s{seed}.rep0.r{r}.npz"
-            )
-            for r in range(2)
-        ]
-        per_job.append(
-            sum(float(z["sum_prompt_entropy"].sum()) for z in sums)
-            / sum(int(z["n_prompt_entropy"].sum()) for z in sums)
+        ranks = [np.load(folder / f"s{seed}.rep0.r{r}.npz") for r in range(2)]
+        total, count = (
+            sum(rank[name].sum() for rank in ranks)
+            for name in ("sum_prompt_entropy", "n_prompt_entropy")
         )
+        per_job.append(total / count)
     assert lem["prompt_entropy_mean"] == pytest.approx(
         np.mean(per_job), rel=1e-12
     )
@@ -655,7 +655,7 @@ def test_fill_completes_partial_jobs_under_its_settings_plain_run_leaves_them(
     assert all(len(line["put_urls"]) == 2 for line in box.sent.values())
     assert {key: s3.objects[key] for key in before} == before
     assert box.serve_kwargs == [settings | {"max_model_len": 4096}]
-    manifests = [json.loads(s3.objects[key]) for key in report.manifests]
+    manifests = _manifests(s3, report)
     assert (
         [m["serve"] for m in manifests]
         == [settings | {"max_model_len": 4096}] * 2
@@ -677,7 +677,7 @@ def test_fill_completes_partial_jobs_under_its_settings_plain_run_leaves_them(
         and report.partial == [B]
         and box.serve_kwargs == [{"max_model_len": None}]
     )
-    serve = json.loads(s3.objects[report.manifests[0]])["serve"]
+    serve = _manifests(s3, report)[0]["serve"]
     assert (
         serve["fill"],
         serve["execute_model_timeout_s"],
@@ -717,10 +717,8 @@ def test_an_earlier_failed_job_completed_by_fill_is_read_as_verified(
     s3 = FakeAws()
     report = run(CaptureBox(s3, lost={B: [1]}))
     assert B in report.failed and len(report.verified) == 3
-    lem_manifest = [k for k in report.manifests if "/lem/" in k]
-    assert json.loads(s3.objects[lem_manifest[0]])["jobs"][1][
-        "status"
-    ].startswith("failed")
+    lem = next(m for m in _manifests(s3, report) if m["run"]["arm"] == "lem")
+    assert lem["jobs"][1]["status"].startswith("failed")
     out = _pull_and_read(s3, tmp_path / "mirror1")[1]
     assert out["lem"]["jobs"] == 1  # recorded only as failed, so left out
     report = run(CaptureBox(s3), job_ids=[B, A], fill=True)
@@ -765,8 +763,8 @@ def test_engine_death_shuts_down_saves_the_log_tail_and_reports_unsent_jobs(
     )
     entries = {
         e["job_id"]: e["status"]
-        for k in report.manifests
-        for e in json.loads(s3.objects[k])["jobs"]
+        for manifest in _manifests(s3, report)
+        for e in manifest["jobs"]
     }
     assert entries[first[0]] == "verified"
     assert all(
@@ -1097,10 +1095,8 @@ def test_the_labels_change_only_the_added_lines_and_the_plan_counts_them(
     tmp_path: Path, rungs
 ) -> None:
     horn = _horn(tmp_path, rungs, CELLS[::2], ARMS)
-    default, errors = build_jobs(Path("unused"), **horn)
-    labelled, label_errors = build_jobs(
-        Path("unused"), **horn, label_added_lines=True
-    )
+    default, errors = build_jobs(UNUSED, **horn)
+    labelled, label_errors = build_jobs(UNUSED, **horn, label_added_lines=True)
     assert errors == label_errors == [] and len(default) == len(labelled) == 8
     counts = dict.fromkeys(ARMS, 0)
     for before, item in zip(default, labelled):
@@ -1298,59 +1294,46 @@ def test_every_manifest_of_a_labelled_run_records_the_flag(
 ) -> None:
     rungs = _rendered(tmp_path)
     horn = _horn(tmp_path, rungs, [("m20", 100)], ("lem", "pad"))
-    s3 = FakeAws()
+    s3, plain_s3 = FakeAws(), FakeAws()
     box = CaptureBox(s3)
     report = horn_replay(
         tmp_path, horn, box, s3, monkeypatch, label_added_lines=True
     )
-    assert (
-        len(report.verified) == 2
-        and len(report.manifests) == 2
-        and report.plan.label_added_lines
-    )
-    assert 1 not in box.sent["horn.m20.lem.s100.rep0"]["classes"]
-    assert 1 in box.sent["horn.m20.pad.s100.rep0"]["classes"]
-    for key in report.manifests:
-        assert json.loads(s3.objects[key])["label_added_lines"] is True
+    assert len(report.verified) == 2 and len(report.manifests) == 2
+    assert report.plan.label_added_lines
+    assert 1 not in box.sent[A]["classes"] and 1 in box.sent[C]["classes"]
+    for manifest in _manifests(s3, report):
+        assert manifest["label_added_lines"] is True
     # The default run under another bucket writes no such key.
-    s3b = FakeAws()
-    plain = horn_replay(tmp_path, horn, CaptureBox(s3b), s3b, monkeypatch)
-    assert plain.manifests
-    assert all(
-        "label_added_lines" not in json.loads(s3b.objects[k])
-        for k in plain.manifests
+    plain = horn_replay(
+        tmp_path, horn, CaptureBox(plain_s3), plain_s3, monkeypatch
     )
+    assert plain.manifests
+    for manifest in _manifests(plain_s3, plain):
+        assert "label_added_lines" not in manifest
     # The post-hoc audit of the labelled captures passes, and its manifests
     # carry the flag too.
-    s3.objects = {k: v for k, v in s3.objects.items() if "manifest--" not in k}
-    audit = audit_existing(Path("unused"), s3, **horn, label_added_lines=True)
-    assert len(audit.verified) == 2 and not audit.audit_failures
-    assert all(
-        json.loads(s3.objects[k])["label_added_lines"] is True
-        for k in audit.manifests
-    )
+    captures = {k: v for k, v in s3.objects.items() if "manifest--" not in k}
+    s3.objects = dict(captures)
+    report = audit_existing(UNUSED, s3, **horn, label_added_lines=True)
+    assert len(report.verified) == 2 and not report.audit_failures
+    for manifest in _manifests(s3, report):
+        assert manifest["label_added_lines"] is True
     # Audited against the default classes, the labelled pad capture does not
     # match.
-    s3.objects = {k: v for k, v in s3.objects.items() if "manifest--" not in k}
-    mismatch = audit_existing(Path("unused"), s3, **horn)
-    assert list(mismatch.audit_failures) == ["horn.m20.pad.s100.rep0"]
+    s3.objects = captures
+    assert list(audit_existing(UNUSED, s3, **horn).audit_failures) == [C]
     # A padded arm whose added lines label no token is a plan error, never
     # planned unlabelled.
     with monkeypatch.context() as patch:
         patch.setattr(ar, "_horn_added_line_spans", lambda *_args: [])
         plan = horn_plan(horn, label_added_lines=True)
-    assert (
-        plan.jobs == 1
-        and len(plan.errors) == 1
-        and "no class-1 token" in plan.errors[0]
-    )
+    assert plan.jobs == 1 and len(plan.errors) == 1
+    assert "no class-1 token" in plan.errors[0]
     # Without theory.json no cell can be labelled; the default plan does not
     # read it at all.
     (rungs / "m20" / "s0100" / "theory.json").unlink()
     plan = horn_plan(horn, label_added_lines=True)
-    assert (
-        plan.jobs == 0
-        and plan.per_arm["pad"]["errors"] == 1
-        and all("theory.json" in e for e in plan.errors)
-    )
+    assert plan.jobs == 0 and plan.per_arm["pad"]["errors"] == 1
+    assert all("theory.json" in e for e in plan.errors)
     assert horn_plan(horn).errors == []
