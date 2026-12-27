@@ -277,21 +277,19 @@ def test_read_captures_gives_same_statistics_for_mass_summary_and_mixed_arms(
     first = synthetic_capture(300)
     second = synthetic_capture(301, boost=1.0, classes=longer)
     mass, summary, mixed, plugin = _arms(tmp_path, [first, second])
-    parts = "mean global_mean window_mean sd layer per_job jobs".split()
-    others = "ratio_mean ratio_layer_head mass_mean mass_global_mean"
+    parts = "mean global_mean window_mean sd per_job jobs".split()
+    others = "ratio_mean mass_mean mass_global_mean"
     rtol = dict.fromkeys(f"{others} pad_tokens_mean jobs".split(), 1e-6)
     for stat in ("prompt_entropy", "entropy"):
         rtol |= dict.fromkeys((f"{stat}_{part}" for part in parts), 1e-9)
         # Float16 precision.
         mean = f"{stat}_mean"
         assert plugin[mean] == pytest.approx(mass[mean], rel=1e-3)
-    for out, summaries in ((summary, 2), (mixed, 1), (mass, 0)):
+    for out in (summary, mixed, mass):
         for name, tol in rtol.items():
             np.testing.assert_allclose(
                 out[name], mass[name], rtol=tol, err_msg=name
             )
-        assert out["summary_jobs"] == summaries
-        assert out["prompt_entropy_v1_jobs"] == 0
 
 
 def test_read_captures_weights_every_summary_job_equally(tmp_path) -> None:

@@ -4931,8 +4931,8 @@ def _job_stats(
     The record also holds what ``_arm_stats`` sums. A mean's key is a statistic
     with a layer suffix: ``""`` (all layers), ``"_global"`` (global layers), or
     ``"_window"`` (sliding-window layers). Every ``_POOLED_STATS`` entry has all
-    three and ``<stat>_layer`` (one row per layer); ``mass`` (``[4]``, by key
-    class) and ``ratio`` (pad ratio over defined rows) have the first two.
+    three; ``mass`` (``[4]``, by key class) and ``ratio`` (pad ratio over
+    defined rows) have the first two.
     Missing statistics are NaN; ``has_split`` (version-4 summary) and
     ``has_answer`` (answer rows labelled) record availability.
 
@@ -4963,8 +4963,6 @@ def _job_stats(
         "pad_tokens": int(
             (np.asarray(job["classes"]) == attention_analysis.PAD_CLASS).sum()
         ),
-        "is_summary": job["kind"] == "summary",
-        "is_v1": job["kind"] == "mass" and job.get("prompt_entropy") is None,
         "has_split": by_class is not None,
         "has_answer": "prompt_entropy_answer" in by_layer,
     }
@@ -4981,7 +4979,6 @@ def _job_stats(
             # The stored sums themselves: mean * count can differ from them in
             # the last bit.
             total = np.asarray(by_class, dtype=np.float64).sum(axis=1)
-        record[f"{stat}_layer"] = mean
         for name, select in layers.items():
             record[stat + name] = _pool(total, count, select)
 
@@ -5002,9 +4999,7 @@ def _job_stats(
 
 
 def _arm_stats(
-    records: Sequence[Mapping[str, Any]],
-    totals: Sequence[np.ndarray],
-    n_skipped: int,
+    records: Sequence[Mapping[str, Any]], totals: Sequence[np.ndarray]
 ) -> dict[str, Any]:
     """Return the ``read_captures`` entry of an arm, for both studies.
 
@@ -5012,7 +5007,6 @@ def _arm_stats(
         records: The ``_job_stats`` record of every job read, at least one.
         totals: The ``[L, H]`` pad-ratio sums and defined-row counts, each added
             over those jobs.
-        n_skipped: Number of jobs skipped because no manifest verified them.
     """
 
     def column(name: str) -> list[Any]:
@@ -5026,10 +5020,6 @@ def _arm_stats(
         # nan, not 0, where no query had a defined baseline (no pad token
         # anywhere).
         "ratio_mean": float(sums.sum() / total) if total else float("nan"),
-        "ratio_layer_head": attention_analysis.safe_divide(sums, counts),
-        "skipped_unverified": n_skipped,
-        "prompt_entropy_v1_jobs": sum(column("is_v1")),
-        "summary_jobs": sum(column("is_summary")),
         # One label per job, in the order of the ``<stat>_per_job`` lists below.
         "job_labels": column("label"),
     }
@@ -5052,7 +5042,6 @@ def _arm_stats(
             out[f"{stat}_window_mean"] = _mean_sd_over_jobs(
                 column(f"{stat}_window")
             )[0]
-            out[f"{stat}_layer"] = _nanmean_columns(column(f"{stat}_layer"))
     # Per key class: each job's own mean first, then the mean over the jobs
     # defined there.
     splits = [
@@ -5120,15 +5109,14 @@ def job_seed(label: str) -> int:
 def entropy_ci(
     stats: Mapping[str, Any],
     *,
-    stat: str = "prompt_entropy",
     layers: str = "all",
     n_boot: int = 10_000,
     level: float = 0.95,
     seed: int = 0,
 ) -> tuple[float, float, float, int, int]:
-    """Bootstrap a percentile confidence interval for one arm's mean entropy.
+    """Bootstrap a percentile interval for one arm's mean prompt entropy.
 
-    The point estimate is the mean over responses (``<stat>_mean`` of
+    The point estimate is the mean over responses (``prompt_entropy_mean`` of
     ``read_captures``). Because responses sharing a seed share context
     (induction: the 9 questions of a replicate; deduction: the replicates of a
     theory), each bootstrap draw resamples whole seeds with replacement and
@@ -5136,7 +5124,6 @@ def entropy_ci(
 
     Args:
         stats: One arm's entry from ``read_captures`` or ``read_entropy_table``.
-        stat: ``"prompt_entropy"`` or ``"entropy"``.
         layers: ``"all"`` for every attention layer, or ``"global"`` for
             global-attention layers.
         n_boot: Number of bootstrap draws.
@@ -5148,11 +5135,9 @@ def entropy_ci(
         are NaN when no response has a defined value.
 
     Raises:
-        ValueError: If `stat` or `layers` is unknown, ``n_boot < 1``, or `level`
-            is not strictly between 0 and 1.
+        ValueError: If `layers` is unknown, ``n_boot < 1``, or `level` is not
+            strictly between 0 and 1.
     """
-    if stat not in _ENTROPY_STATS:
-        raise ValueError(f"stat={stat!r}: expected one of {_ENTROPY_STATS}")
     if layers not in ("all", "global"):
         raise ValueError(f"layers={layers!r}: expected 'all' or 'global'")
     if n_boot < 1 or not 0.0 < level < 1.0:
@@ -5160,8 +5145,10 @@ def entropy_ci(
             f"n_boot={n_boot}, level={level}: "
             "need n_boot >= 1 and 0 < level < 1"
         )
-    column = stat if layers == "all" else f"{stat}_global"
-    values = np.asarray(stats[f"{column}_per_job"], dtype=np.float64)
+    column = "" if layers == "all" else "_global"
+    values = np.asarray(
+        stats[f"prompt_entropy{column}_per_job"], dtype=np.float64
+    )
     seeds = np.asarray([*map(job_seed, stats["job_labels"])], dtype=np.int64)
     keep = ~np.isnan(values)
     values, seeds = values[keep], seeds[keep]
@@ -5213,17 +5200,13 @@ def _read_folder(
     mirror_root: Path,
     run_dir: Path,
     study: str,
-    require_verified: bool,
     expected_heads: int,
-) -> int:
+) -> None:
     """Add each verified job in `run_dir` to its arm's `records` and `totals`.
 
-    ``_arm_stats`` explains the two. With `require_verified`, a job that no
-    ``manifest--*.json`` in `run_dir` lists with ``status == "verified"`` is
-    skipped, with one WARNING per folder.
-
-    Returns:
-        Number of skipped jobs.
+    ``_arm_stats`` explains the two. A job that no ``manifest--*.json`` in
+    `run_dir` lists with ``status == "verified"`` is skipped, with one WARNING
+    per folder.
 
     Raises:
         ValueError: If a manifest is invalid JSON, lacks expected entries or
@@ -5241,23 +5224,18 @@ def _read_folder(
             unit = ranks.setdefault(tuple(map(int, order)), (stem, set()))
             unit[1].add(int(rank))
     verified: set = set()
-    if require_verified:
-        for path in sorted(run_dir.glob("manifest--*.json")):
-            try:
-                entries = json.loads(path.read_text())["jobs"]
-                verified |= {
-                    files.stem_of(e, run_dir)
-                    for e in entries
-                    if e["status"] == "verified"
-                }
-            except (ValueError, KeyError, TypeError) as exc:
-                raise ValueError(
-                    f"{path}: unreadable manifest: {exc!r}"
-                ) from exc
+    for path in sorted(run_dir.glob("manifest--*.json")):
+        try:
+            entries = json.loads(path.read_text())["jobs"]
+            verified |= {
+                files.stem_of(e, run_dir)
+                for e in entries
+                if e["status"] == "verified"
+            }
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"{path}: unreadable manifest: {exc!r}") from exc
     units = [ranks[order] for order in sorted(ranks)]
-    unverified = [
-        stem for stem, _ in units if require_verified and stem not in verified
-    ]
+    unverified = [stem for stem, _ in units if stem not in verified]
     if unverified:
         logging.warning(
             "attention_replay: %s: skipping %s job(s) no manifest records as "
@@ -5297,7 +5275,6 @@ def _read_folder(
         totals[0] += sums
         totals[1] += counts
         records.append(_job_stats(job, f"{run_dir}/{stem}", sums, counts))
-    return len(unverified)
 
 
 def read_captures(
@@ -5308,7 +5285,6 @@ def read_captures(
     arms: Optional[Sequence[str]] = None,
     rung: Optional[str] = None,
     config: Optional[Mapping[str, Any]] = None,
-    require_verified: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """Compute pad-mass ratios and attention entropies per arm.
 
@@ -5321,9 +5297,11 @@ def read_captures(
 
     A job's ranks must be exactly ``0..tp-1``, where ``tp`` is the number of
     its rank files, and its joined head count the config's, so a missing top
-    rank is caught. Mass and summary jobs may be mixed within one arm. Of
-    several induction stamps of an arm and seed only the earliest is read (see
-    ``_earliest_run_dirs``).
+    rank is caught. A job that no manifest in its folder lists as ``"verified"``
+    (matched by ``mark_index`` for induction, ``job_id`` for deduction) is
+    skipped, with one WARNING per folder. Mass and summary jobs may be mixed
+    within one arm. Of several induction stamps of an arm and seed only the
+    earliest is read (see ``_earliest_run_dirs``).
 
     Args:
         model_key: Roster key.
@@ -5338,9 +5316,6 @@ def read_captures(
         config: Parsed ``config.json`` for the expected head count. Defaults to
             ``load_model_config(model_key)[0]``, which may download when
             unvendored.
-        require_verified: Whether to skip a job that no manifest in its folder
-            lists as ``"verified"`` (matched by ``mark_index`` for induction,
-            ``job_id`` for deduction), with one WARNING per folder.
 
     Returns:
         Mapping of arm name to statistics dict (arms with no read jobs are
@@ -5353,9 +5328,8 @@ def read_captures(
           (``sliding_window == 0``) or ``_window`` (``sliding_window > 0``).
         * ``<reduction>``: ``_mean`` (over jobs), ``_per_job`` (one value per
           job in ``job_labels`` order, for resampling as in ``entropy_ci``), and
-          over all layers only ``_jobs`` (jobs with a defined value), ``_sd``
-          (sample sd over jobs, NaN for fewer than 2) and ``_layer`` (``[L]``
-          mean over jobs).
+          over all layers only ``_jobs`` (jobs with a defined value) and
+          ``_sd`` (sample sd over jobs, NaN for fewer than 2).
 
         The statistics:
 
@@ -5366,10 +5340,9 @@ def read_captures(
           pad, 2 template/whitespace, 3 response); ``_mean`` only, all and
           global layers.
         * ``ratio``: Pad-mass ratio; ``_per_job`` for all and global layers.
-          ``ratio_mean`` and ``ratio_layer_head`` (``[L, H]``) instead pool all
-          defined rows of the arm (longer completions weigh more; NaN when no
-          pad token exists, such as default deduction classes without
-          ``label_added_lines``).
+          ``ratio_mean`` instead pools all defined rows of the arm (longer
+          completions weigh more; NaN when no pad token exists, such as default
+          deduction classes without ``label_added_lines``).
         * ``prompt_entropy_answer``: Prompt entropy of the answer rows (class
           4); ``_mean`` and ``_per_job`` for all and global layers, and
           ``_jobs``. Only if a job has answer rows (a version-4 summary with
@@ -5384,10 +5357,9 @@ def read_captures(
         and ``ratio``, and gives NaN for the global and window values of the
         others.
 
-        Per arm: ``jobs`` (read), ``pad_tokens_mean`` (class-1 tokens per job),
-        ``skipped_unverified``, ``prompt_entropy_v1_jobs`` (version-1 mass jobs:
-        no ``prompt_entropy``, but they count for ``entropy``), ``summary_jobs``
-        and ``job_labels`` (``<folder>/<stem>``).
+        Per arm: ``jobs`` (read), ``pad_tokens_mean`` (class-1 tokens per job)
+        and ``job_labels`` (``<folder>/<stem>``). A version-1 mass job has no
+        ``prompt_entropy`` but counts for ``entropy``.
 
     Raises:
         ValueError: If ranks are not ``0..tp-1``, head count differs from
@@ -5459,19 +5431,12 @@ def read_captures(
     for arm, folders in run_dirs.items():
         records: list[dict[str, Any]] = []
         totals: list[np.ndarray] = []
-        n_skipped = 0
         for run_dir in folders:
-            n_skipped += _read_folder(
-                records,
-                totals,
-                mirror,
-                run_dir,
-                study,
-                require_verified,
-                expected_heads,
+            _read_folder(
+                records, totals, mirror, run_dir, study, expected_heads
             )
         if records:  # any skips were already logged per folder
-            out[arm] = _arm_stats(records, totals, n_skipped)
+            out[arm] = _arm_stats(records, totals)
     return out
 
 

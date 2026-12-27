@@ -483,7 +483,6 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
     assert sorted(out) == ["lem", "pad"]
     lem = out["lem"]
     assert lem["jobs"] == 2
-    assert lem["summary_jobs"] == 2
     assert lem["pad_tokens_mean"] == 0
     assert np.isnan(lem["ratio_mean"])  # no class-1 token anywhere
     assert np.isfinite(lem["prompt_entropy_mean"])

@@ -883,12 +883,11 @@ def test_read_captures_reads_only_jobs_a_manifest_records_as_verified(
     assert _read(tmp_path) == {}
     # A later fill run completed it.
     _record_status(run, 0, "verified", "2026-11-18")
+    caplog.clear()
     out = _read(tmp_path)["intens"]
-    assert out["jobs"] == 1 and out["skipped_unverified"] == 1
+    assert out["jobs"] == 1 and "skipping 1 job(s)" in caplog.text
     # The rejected job, at ratio 0, is absent.
     assert out["ratio_mean"] == pytest.approx(1.0, abs=2e-3)
-    out = _read(tmp_path, require_verified=False)["intens"]
-    assert out["jobs"] == 2 and out["skipped_unverified"] == 0
 
 
 def test_read_captures_weights_every_job_equally_and_labels_its_mean(
@@ -911,7 +910,7 @@ def test_read_captures_weights_every_job_equally_and_labels_its_mean(
     ):
         mean = sum(per_job) / 2  # pooled over rows: 1.4 and 2.4
         _check_stats(out, stat, per_job=per_job, global_per_job=per_job)
-        _check_stats(out, stat, mean=mean, global_mean=mean, layer=[mean] * 3)
+        _check_stats(out, stat, mean=mean, global_mean=mean)
         for name in ("per_job", "mean"):  # every layer is global
             assert out[f"{stat}{name}"] == out[f"{stat}global_{name}"]
         # ddof=1 over the job means; there is no sliding-window layer.
@@ -923,7 +922,7 @@ def test_read_captures_weights_every_job_equally_and_labels_its_mean(
     _mirror_job(run, 2, rows=3, pad=None, **kw)
     out = _read(tmp_path)["intens"]
     assert out["jobs"] == 3
-    _check_stats(out, "prompt_entropy_", v1_jobs=1, jobs=2, mean=2.0)
+    _check_stats(out, "prompt_entropy_", jobs=2, mean=2.0)
     _check_stats(out, "entropy_", jobs=3, mean=4.0)
 
 
@@ -947,7 +946,7 @@ def test_read_captures_splits_global_and_sliding_window_layers(
     # The job's own mean pools its defined values: 20 x 1.0 + 12 x 4.0 +
     # 20 x 2.0 over 52.
     means = {"mean": 108 / 52, "global_mean": 1.5, "window_mean": 4.0}
-    _check_stats(out, "prompt_entropy_", **means, layer=pe)
+    _check_stats(out, "prompt_entropy_", **means)
     _check_stats(out, "prompt_entropy_", jobs=1, sd=math.nan)  # one job
     _check_stats(out, "entropy_", mean=10 / 3, global_mean=2.5, window_mean=5.0)
 
@@ -960,13 +959,11 @@ def test_read_captures_returns_the_per_arm_pad_ratio(tmp_path) -> None:
     out = _read(tmp_path)
     assert set(out) == {"noise_intens"}
     stats = out["noise_intens"]
-    assert stats["jobs"] == 1 and stats["ratio_layer_head"].shape == (3, 4)
+    assert stats["jobs"] == 1
     assert stats["ratio_mean"] == pytest.approx(1.0, abs=2e-3)
-    # A version-1 capture: NaN prompt-entropy fields and a count, never an
-    # exception.
+    # A version-1 capture: NaN prompt-entropy fields, never an exception.
     nan = math.nan
-    _check_stats(stats, "prompt_entropy_", v1_jobs=1, jobs=0)
-    _check_stats(stats, "prompt_entropy_", mean=nan, sd=nan, layer=[nan] * 3)
+    _check_stats(stats, "prompt_entropy_", jobs=0, mean=nan, sd=nan)
     _check_stats(stats, "entropy_", mean=0.0, jobs=1)
 
 
@@ -1451,12 +1448,7 @@ def test_entropy_ci_is_reproducible_weights_responses_refuses_bad_arguments():
     same = _ci_stats([2.5] * 6, [1, 1, 2, 2, 3, 3])
     interval = ar.entropy_ci(same, layers="global", n_boot=200)[:3]
     assert interval == (2.5, 2.5, 2.5)
-    for name, bad in (
-        ("stat", "mass"),
-        ("layers", "window"),
-        ("n_boot", 0),
-        ("level", 1.0),
-    ):
+    for name, bad in (("layers", "window"), ("n_boot", 0), ("level", 1.0)):
         with pytest.raises(ValueError):
             ar.entropy_ci(same, **{name: bad})
 
@@ -1810,9 +1802,10 @@ def test_audit_existing_audits_and_records_captures_that_were_never_audited(
     # The plan guessed tp=8; the capture's own meta says 2, and the log says the
     # meta won.
     assert "capture meta says tp=2" in caplog.text
+    caplog.clear()
     after = _mirror_and_read(s3, tmp_path / "after")
     assert after["intens"]["jobs"] == after["noise_intens"]["jobs"] == 1
-    assert after["intens"]["skipped_unverified"] == 1
+    assert "skipping 1 job(s)" in caplog.text
 
 
 @pytest.mark.usefixtures("no_ec2")
