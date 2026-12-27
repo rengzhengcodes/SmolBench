@@ -3530,19 +3530,19 @@ def _audit_job(
             "local heads are undefined"
         )
     heads_local = n_heads // tp
-    expected_p = job.n_tokens - int(job.query_start)  # type: ignore[arg-type]
+    rows_expected = [
+        n_layers,
+        job.n_tokens - int(job.query_start),  # type: ignore[arg-type]
+        heads_local,
+        attention.N_TOKEN_CLASSES,
+    ]
     array_failure: Optional[str] = None
     # Digest of each rank's mass bytes, for the duplicate-rank check below.
     digests: dict[str, int] = {}
     duplicate: Optional[str] = None
-    job_mode: Optional[str] = None
-    for rank in range(tp):
-        npz_key, meta_key = attention.rank_keys(job.key, rank)
-        meta = json.loads(
-            client.get_object(Bucket=bucket, Key=meta_key)["Body"]
-            .read()
-            .decode()
-        )
+    job_mode: Optional[str] = None  # rank 0's, once its meta has passed
+
+    def meta_checks(rank: int, meta: Mapping[str, Any]) -> Iterator[str]:
         for name, want, whose in (
             ("job_id", job.job_id, "job's "),
             ("rank", rank, ""),
@@ -3550,104 +3550,80 @@ def _audit_job(
             ("model", model, ""),
         ):
             if meta.get(name) != want:
-                return (
-                    f"rank {rank}: meta {name} {meta.get(name)!r} != "
-                    f"{whose}{want!r}"
-                )
+                yield f"meta {name} {meta.get(name)!r} != {whose}{want!r}"
         if int(meta["n_tokens"]) != job.n_tokens:
-            return (
-                f"rank {rank}: meta n_tokens {meta["n_tokens"]} != "
-                f"job's {job.n_tokens}"
-            )
+            yield f"meta n_tokens {meta["n_tokens"]} != job's {job.n_tokens}"
         rank_mode = meta.get("mode")
         if mode is not None and rank_mode != mode:
-            return f"rank {rank}: meta mode {rank_mode!r} is not {mode!r}"
+            yield f"meta mode {rank_mode!r} is not {mode!r}"
         if rank_mode not in MODES:
-            return f"rank {rank}: meta mode {rank_mode!r} is not one of {MODES}"
+            yield f"meta mode {rank_mode!r} is not one of {MODES}"
         # NOTE: a job whose ranks mix modes cannot be read back (the reader
         # refuses it), so it is refused here instead of being certified rank by
         # rank.
-        job_mode = job_mode or rank_mode
-        if rank_mode != job_mode:
-            return (
-                f"rank {rank}: meta mode {rank_mode!r} differs from "
-                f"rank 0's {job_mode!r}"
-            )
+        if job_mode is not None and rank_mode != job_mode:
+            yield f"meta mode {rank_mode!r} differs from rank 0's {job_mode!r}"
         # A meta without the field is a version-1 capture (written before the
         # field existed).
         rank_version = int(meta.get("capture_version", 1))
+        stated = f"meta capture_version {meta.get("capture_version")!r}"
         # The mode and the version must agree whatever the caller asked for: the
         # version is what tells a summary npz from a mass npz, so a disagreement
         # means the meta cannot be trusted to say which arrays the npz holds.
         accepted = ACCEPTED_VERSIONS[rank_mode]
         if rank_version not in accepted:
             needs = " or ".join(map(str, accepted))
-            return (
-                f"rank {rank}: meta capture_version "
-                f"{meta.get("capture_version")!r} does not "
-                f"fit mode {rank_mode!r} (needs {needs})"
-            )
+            yield f"{stated} does not fit mode {rank_mode!r} (needs {needs})"
         if capture_version is not None and rank_version != capture_version:
-            return (
-                f"rank {rank}: meta capture_version "
-                f"{meta.get("capture_version")!r} != {capture_version}"
-            )
+            yield f"{stated} != {capture_version}"
         if int(meta["query_start"]) != job.query_start:
-            return (
-                f"rank {rank}: meta query_start {meta["query_start"]} != "
-                f"job's {job.query_start}"
+            yield (
+                f"meta query_start {meta["query_start"]} != job's "
+                f"{job.query_start}"
             )
-        layers_meta = meta.get("layers")
-        if not isinstance(layers_meta, list) or len(layers_meta) != n_layers:
-            count = (
-                len(layers_meta)
-                if isinstance(layers_meta, list)
-                else layers_meta
-            )
-            return (
-                f"rank {rank}: meta has {count} layers, the config has "
-                f"{n_layers} attention layers"
+        layers = meta.get("layers")
+        count = len(layers) if isinstance(layers, list) else layers
+        if not isinstance(layers, list) or count != n_layers:
+            yield (
+                f"meta has {count} layers, the config has {n_layers} attention "
+                "layers"
             )
         if meta.get("num_heads_local") != heads_local:
-            return (
-                f"rank {rank}: meta num_heads_local "
-                f"{meta.get("num_heads_local")!r} != "
+            yield (
+                f"meta num_heads_local {meta.get("num_heads_local")!r} != "
                 f"{heads_local} (config heads {n_heads} / tp {tp})"
             )
-        expected_shape = [
-            n_layers,
-            expected_p,
-            heads_local,
-            attention.N_TOKEN_CLASSES,
-        ]
-        rows_shape = meta.get("rows_shape")
-        if not isinstance(rows_shape, list) or rows_shape != expected_shape:
-            return (
-                f"rank {rank}: meta rows_shape {rows_shape!r} != "
-                f"{expected_shape}"
-            )
+        shape = meta.get("rows_shape")
+        if shape != rows_expected:
+            yield f"meta rows_shape {shape!r} != {rows_expected}"
         gate, tol = meta.get("gate_max_rel"), meta.get("gate_tol")
-        within_tol = (
-            gate is not None and tol is not None and float(gate) <= float(tol)
-        )
         # Not written as ``gate > tol``: a NaN gate figure or tolerance must be
         # refused too.
-        if not within_tol:
-            return (
-                f"rank {rank}: self-consistency gate {gate} exceeds "
-                f"tolerance {tol}"
-            )
+        if not (
+            gate is not None and tol is not None and float(gate) <= float(tol)
+        ):
+            yield f"self-consistency gate {gate} exceeds tolerance {tol}"
         # The gate compares the figure with the tolerance the meta itself
         # declares, so a capture could certify itself by declaring a loose one.
         # The cap closes that. Ranks of one job may declare different tolerances
         # (a fill run mixes the plugin default and the cap), so the ranks are
         # not required to agree.
         if float(tol) > MAX_GATE_TOL:
-            return (
-                f"rank {rank}: meta gate_tol {tol} exceeds the cap "
-                f"{MAX_GATE_TOL} "
-                "(no capture may certify itself with a looser tolerance)"
+            yield (
+                f"meta gate_tol {tol} exceeds the cap {MAX_GATE_TOL} (no "
+                "capture may certify itself with a looser tolerance)"
             )
+
+    for rank in range(tp):
+        npz_key, meta_key = attention.rank_keys(job.key, rank)
+        meta = json.loads(
+            client.get_object(Bucket=bucket, Key=meta_key)["Body"]
+            .read()
+            .decode()
+        )
+        if failure := _first_failure(meta_checks(rank, meta)):
+            return f"rank {rank}: {failure}"
+        job_mode = meta["mode"]
         size = int(
             client.head_object(Bucket=bucket, Key=npz_key)["ContentLength"]
         )
@@ -3666,11 +3642,12 @@ def _audit_job(
             loaded = np.load(io.BytesIO(body))
             checks_of, mass_name = (
                 (_summary_checks, "sum_mass")
-                if rank_mode == "summary"
+                if job_mode == "summary"
                 else (_mass_checks, "mass")
             )
+            version = int(meta.get("capture_version", 1))
             failure = _first_failure(
-                checks_of(loaded, job, n_layers, heads_local, rank_version)
+                checks_of(loaded, job, n_layers, heads_local, version)
             )
             if failure:
                 # Deferred, not returned: every rank's arrays are examined, so a
