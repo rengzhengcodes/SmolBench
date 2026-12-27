@@ -1844,13 +1844,6 @@ def _check_answer_labelled(rebuilt: Rebuilt, label_answer_tokens: bool) -> None:
         )
 
 
-class _HornRowError(ValueError):
-    """A selected deduction row cannot be rebuilt faithfully.
-
-    The message says why.
-    """
-
-
 def _horn_cell_inputs(
     model: str,
     row: Mapping[str, Any],
@@ -1873,18 +1866,14 @@ def _horn_cell_inputs(
     arm except ``lem`` must produce at least one class-1 token.
 
     Raises:
-        ValueError: With the failure reason when any check above fails
-            (``_HornRowError`` for row/cell checks, ``ValueError`` for
-            mis-decoded text).
+        ValueError: With the failure reason when any check above fails.
         KeyError: When the row has no ``content`` or ``reasoning``.
     """
     rung, arm, seed, rep = _horn_cell_key(row)
     if row.get("spec_key") != model:
-        raise _HornRowError(
-            f"spec_key {row.get("spec_key")!r} is not {model!r}"
-        )
+        raise ValueError(f"spec_key {row.get("spec_key")!r} is not {model!r}")
     if row.get("provider_system_prompt"):
-        raise _HornRowError(
+        raise ValueError(
             "the collection added a provider system prompt "
             "(provider_system_prompt is true); "
             "its text is not stored, so the prompt cannot be rebuilt"
@@ -1895,10 +1884,10 @@ def _horn_cell_inputs(
     paths = {name: cell_dir / name for name in ("prompt.md", "system.md")}
     for name, path in paths.items():
         if not path.is_file():
-            raise _HornRowError(f"{name} not found at {path}")
+            raise ValueError(f"{name} not found at {path}")
     digest = hashlib.sha256(paths["prompt.md"].read_bytes()).hexdigest()[:16]
     if digest != row.get("prompt_sha256"):
-        raise _HornRowError(
+        raise ValueError(
             f"prompt_sha256 {row.get("prompt_sha256")!r} of the row is not "
             f"the digest {digest} of "
             f"{paths["prompt.md"]}; the rung was rendered again since the "
@@ -1907,14 +1896,14 @@ def _horn_cell_inputs(
     text = {name: row[name] for name in ("content", "reasoning")}
     for name, value in text.items():
         if value is not None and not isinstance(value, str):
-            raise _HornRowError(f"{name} is {type(value).__name__}, not text")
+            raise ValueError(f"{name} is {type(value).__name__}, not text")
     _refuse_misdecoded(**text)
     counts = {
         name: row.get(name) for name in ("prompt_tokens", "completion_tokens")
     }
     for name, value in counts.items():
         if isinstance(value, bool) or not isinstance(value, int):
-            raise _HornRowError(
+            raise ValueError(
                 f"{name} {value!r} is not an integer "
                 "(the usage the collection counted)"
             )
@@ -1960,13 +1949,13 @@ def _library_lines(text: str, where: Path) -> tuple[int, list[tuple[int, str]]]:
     only (``str.splitlines`` also splits on U+2028).
 
     Raises:
-        _HornRowError: When ``LIBRARY_HEADING`` occurs zero or more than one
+        ValueError: When ``LIBRARY_HEADING`` occurs zero or more than one
             time (`where` names the file in the message).
     """
     lines = text.split("\n")
     heading = horn_render.LIBRARY_HEADING
     if lines.count(heading) != 1:
-        raise _HornRowError(
+        raise ValueError(
             f"{where}: {lines.count(heading)} '{heading}' lines, expected "
             "exactly one; the added lines cannot be located"
         )
@@ -2011,7 +2000,7 @@ def _horn_added_line_spans(
         ``lem``.
 
     Raises:
-        _HornRowError: When ``theory.json`` or ``lem/prompt.md`` is missing or
+        ValueError: When ``theory.json`` or ``lem/prompt.md`` is missing or
             unreadable, `arm` is unknown to the renderer, or any check above
             fails.
     """
@@ -2022,14 +2011,14 @@ def _horn_added_line_spans(
         lem_path = seed_dir / "lem" / "prompt.md"
         for path in (theory_path, lem_path):
             if not path.is_file():
-                raise _HornRowError(
+                raise ValueError(
                     f"{path.name} not found at {path}; "
                     "the added lines cannot be located"
                 )
         try:
             theory = Theory.from_json(theory_path.read_text(encoding="utf-8"))
         except (ValueError, KeyError, TypeError) as exc:
-            raise _HornRowError(
+            raise ValueError(
                 f"{theory_path}: cannot read the theory: "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
@@ -2038,7 +2027,7 @@ def _horn_added_line_spans(
         n_lemmas = len(theory.lemmas())
         end = head + 1 + n_lemmas
         if len(lines) <= end or lines[end][1] != "":
-            raise _HornRowError(
+            raise ValueError(
                 f"{lem_path}: the theory has {n_lemmas} lemmas, but the "
                 "lem arm's library is not "
                 f"{n_lemmas} lines followed by a blank line; the prompt and "
@@ -2049,7 +2038,7 @@ def _horn_added_line_spans(
     try:
         shown, _ = horn_render.arm_keys(theory, arm)
     except ValueError as exc:
-        raise _HornRowError(f"arm {arm!r}: {exc}") from exc
+        raise ValueError(f"arm {arm!r}: {exc}") from exc
     lemma_keys = {rule.key for rule in theory.lemmas()}
 
     where = seed_dir / arm / "prompt.md"
@@ -2057,7 +2046,7 @@ def _horn_added_line_spans(
     after = head + 1 + len(shown)
     tail = [line for _, line in lines[after : after + 2]]
     if len(lines) < after + 2 or tail[0] != "" or not tail[1].startswith("## "):
-        raise _HornRowError(
+        raise ValueError(
             f"{where}: the theory shows {len(shown)} library lines for arm "
             f"{arm!r}, but line "
             f"{after + 1} of the prompt is not the blank line before the "
@@ -2073,7 +2062,7 @@ def _horn_added_line_spans(
             (i for i, (a, b) in enumerate(zip(kept, wanted)) if a != b),
             min(len(kept), len(wanted)),
         )
-        raise _HornRowError(
+        raise ValueError(
             f"{where}: {len(kept)} lemma lines, the lem arm has "
             f"{len(lem_lines)}; first "
             f"difference at lemma line {mismatch + 1}; the lemma lines are "
@@ -2087,7 +2076,7 @@ def _horn_added_line_spans(
     ]
     expected = 0 if arm == "lem" else len(theory.tree_keys())
     if len(spans) != expected:
-        raise _HornRowError(
+        raise ValueError(
             f"{where}: {len(spans)} added lines, the theory has {expected} "
             f"tree slots for arm {arm!r}"
         )

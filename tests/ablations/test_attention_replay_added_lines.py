@@ -543,7 +543,7 @@ def test_cells_whose_added_lines_cannot_be_located_are_refused(
     added = {lo for lo, _ in locate(query)}
     assert added
     with pytest.raises(
-        ar._HornRowError, match="disagree"
+        ValueError, match="disagree"
     ):  # one library line more than the theory shows
         locate(query.replace("## Library\n", "## Library\nextra\n"))
     # A lemma line that differs from the lem arm's line in the same position.
@@ -553,12 +553,12 @@ def test_cells_whose_added_lines_cannot_be_located_are_refused(
     lines[
         next(i for i in range(head + 1, len(lines)) if starts[i] not in added)
     ] = "zzz(x) → yyy(x)"
-    with pytest.raises(ar._HornRowError, match="lemma lines"):
+    with pytest.raises(ValueError, match="lemma lines"):
         locate("\n".join(lines))
-    with pytest.raises(ar._HornRowError, match="arm 'nope'"):
+    with pytest.raises(ValueError, match="^arm 'nope': "):
         locate(query, "nope")
     (seed_dir / "theory.json").unlink()
-    with pytest.raises(ar._HornRowError, match="theory.json not found"):
+    with pytest.raises(ValueError, match="theory.json not found"):
         locate(query)
 
 
@@ -573,9 +573,7 @@ def test_a_marked_lemma_prompt_with_an_untagged_lemma_line_is_refused(
         rungs, "m20", 100, "marked-lemma", query, {}
     )
     head, _, rest = query.partition("\n" + horn_render.LEMMA_TAG)
-    with pytest.raises(
-        ar._HornRowError, match="first difference at lemma line 1;"
-    ):
+    with pytest.raises(ValueError, match="first difference at lemma line 1;"):
         ar._horn_added_line_spans(
             rungs, "m20", 100, "marked-lemma", head + "\n" + rest, {}
         )
