@@ -453,11 +453,10 @@ other-length forward), in this order, first failure wins:
 | `sparse` | `layer.use_sparse` set | sparse attention does not attend to all causal keys |
 | `sliding-window` | `layer.sliding_window` is not None | the logit formula has no window |
 | `output-dtype` | output dtype is not `torch.bfloat16` | the gate compares against a bf16 output; a quantized output would make it meaningless |
-| `scale` | `layer.scale` differs from `impl.scale` by more than relative 1e-6 | the gate would pass a scale that is wrong by less than its tolerance |
+| `scale` | `impl.scale` not a finite positive number, or `layer.scale` differs from it by more than relative 1e-6 | the gate would pass a scale that is wrong by less than its tolerance, and any scale that the kernel used too |
 
-A scale that is not a finite number or a tensor of another shape has no guard:
-the job fails in the gate, or with Python's or PyTorch's own error in the done
-file.
+A scale that is not a number or a tensor of another shape has no guard: the job
+fails with Python's or PyTorch's own error in the done file.
 
 ### Meta
 

@@ -808,9 +808,12 @@ def _mla_guard(layer, q, output):
         return "sliding-window", "sliding_window=%r" % (layer.sliding_window,)
     if output.dtype != torch.bfloat16:
         return "output-dtype", "output is %s, expected torch.bfloat16" % (output.dtype,)
-    # The gate alone would pass a scale that is wrong by less than its tolerance.
+    # The gate alone would pass a scale that is wrong by less than its tolerance, and
+    # any scale that the kernel used too.
     scale, layer_scale = float(layer.impl.scale), getattr(layer, "scale", None)
-    if layer_scale is not None and abs(float(layer_scale) - scale) > 1e-6 * abs(scale):
+    if not 0 < scale < float("inf"):
+        return "scale", "impl.scale=%r is not a finite positive number" % (scale,)
+    if layer_scale is not None and abs(float(layer_scale) - scale) > 1e-6 * scale:
         return "scale", "layer.scale=%r differs from impl.scale=%r" % (layer_scale, scale)
     return None
 

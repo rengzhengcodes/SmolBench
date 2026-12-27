@@ -1068,8 +1068,7 @@ def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
 @pytest.mark.parametrize(
     "scale, error",
     [
-        *((s, "MLA guard scale") for s in (0.5, 0.0, -0.37)),
-        *((s, "gate failed") for s in (math.nan, math.inf)),
+        (0.5, "MLA guard scale"),
         ("abc", "ValueError"),
         (None, "TypeError"),
         ([0.37], "TypeError"),
@@ -1081,6 +1080,20 @@ def test_a_wrong_mla_scale_fails_the_job(box, scale, error) -> None:
     box.arm("g", 16, [15])
     _run(layers, 16, seed=6)
     box.failed("g", error)
+
+
+@pytest.mark.parametrize("scale", [0.0, -0.37, math.nan, math.inf])
+@pytest.mark.parametrize("agree", [True, False], ids=["same", "unset"])
+def test_a_scale_that_no_attention_can_have_fails_the_job(
+    box, scale, agree
+) -> None:
+    """The gate passes 0 and -0.37 here, because the kernel used them too."""
+    layer = _mla(0)
+    layer.impl.scale = layer.ref_scale = scale
+    layer.scale = scale if agree else None
+    box.arm("g", 16, [15])
+    _run([layer], 16, seed=6)
+    box.failed("g", "MLA guard scale", "not a finite positive number")
 
 
 def test_mla_keys_keep_their_dtype_when_k_pe_has_another(box) -> None:
