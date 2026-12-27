@@ -191,11 +191,12 @@ def test_attn_helpers_post_and_poll_the_agent(calls, monkeypatch):
     [(n, bad) for n, values in _BAD_SETTINGS.items() for bad in values],
 )
 def test_a_bad_capture_serve_is_refused_before_serving(calls, name, bad):
-    given = {"capture": {name: bad}}
-    error = f"1 validation error for CaptureSettings\n{name}\n"
-    if name == "max_model_len":
-        given, error = {"capture": {}, name: bad}, f"{name} must be"
-    with pytest.raises(ValueError, match=f"^'{MODEL}': {error}"):
+    given = (
+        {"capture": {}, name: bad}
+        if name == "max_model_len"
+        else {"capture": {name: bad}}
+    )
+    with pytest.raises(ValueError, match=f"^'{MODEL}': {name} must be"):
         _serve(**given)
     assert calls == []
 

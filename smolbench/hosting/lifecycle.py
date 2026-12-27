@@ -13,6 +13,7 @@ the model roster and the chat client know, which this layer must not import.
 
 import base64
 import contextlib
+import dataclasses
 import functools
 import gzip
 import json
@@ -28,8 +29,7 @@ from typing import Annotated, Any, NamedTuple, NoReturn, Optional, TypeVar
 
 import requests
 import tenacity
-from pydantic import Field, InstanceOf
-from pydantic.dataclasses import dataclass
+from pydantic import Field, InstanceOf, TypeAdapter, ValidationError
 
 from smolbench.hosting import aws as _aws
 from smolbench.hosting import payloads
@@ -1627,15 +1627,15 @@ MIN_CAPTURE_EXECUTE_TIMEOUT_S: int = 300
 _Share = Annotated[InstanceOf[numbers.Real], Field(gt=0, lt=1)]
 
 
-@dataclass(frozen=True, config={"extra": "forbid"})
+@dataclasses.dataclass(frozen=True)
 class CaptureSettings:
     """Optional settings of one capture serve.
 
     Every default leaves the serve's own value.
 
     Raises:
-        ValueError: A field is unknown, or has an invalid type or value (a
-            ``bool`` is never a number here).
+        ValueError: A field has an invalid type or value (a ``bool`` is never a
+            number here).
     """
 
     #: ``VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS``, the seconds vLLM allows one model
@@ -1652,6 +1652,17 @@ class CaptureSettings:
     fill: InstanceOf[bool] = False
     #: Replaces the spec's ``--gpu-memory-utilization``, in (0, 1).
     gpu_memory_utilization: Optional[_Share] = None
+
+    def __post_init__(self) -> None:
+        for field in dataclasses.fields(self):
+            value = getattr(self, field.name)
+            try:
+                TypeAdapter(field.type).validate_python(value)
+            except ValidationError as err:
+                raise ValueError(
+                    f"{field.name} must be valid, got {value!r}: "
+                    f"{err.errors()[0]["msg"]}"
+                ) from None
 
     def apply(
         self, payload: dict[str, Any], context_overridden: bool = False
@@ -1855,11 +1866,11 @@ def serve_model(
         KeyError: ``model`` has no ``EC2_DEPLOY_SPECS`` entry.
         FileNotFoundError: The plugin asset of a capture serve is missing;
             raised before ``/serve`` is posted.
-        ValueError: ``max_model_len`` is invalid, or a capture setting is
-            invalid or unknown; raised before any state or agent access. Or the
-            spec's args do not fit a capture (see ``CaptureSettings.apply``);
-            raised before ``/serve`` is posted.
-        TypeError: ``capture`` is not a mapping with text keys.
+        ValueError: ``max_model_len`` or a capture setting is invalid; raised
+            before any state or agent access. Or the spec's args do not fit a
+            capture (see ``CaptureSettings.apply``); raised before ``/serve``
+            is posted.
+        TypeError: ``capture`` is not a mapping of ``CaptureSettings`` fields.
         RuntimeError: The instance became healthy serving something else.
     """
     if spec is None:
