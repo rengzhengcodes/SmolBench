@@ -3,6 +3,7 @@
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
 
+import itertools
 import operator
 import shutil
 from dataclasses import replace
@@ -23,36 +24,29 @@ FIRST_CELL = (MODELS[0], INFOS[0])
 
 
 def test_design_comes_from_the_study_config() -> None:
-    config = study_config.load_study_config()
+    config, tag = study_config.load_study_config(), study_config.tag_for
     study, analysis = config.study, config.analysis
-    assert study_design.MODELS == tuple(
-        study_config.tag_for(key) for key in study_config.roster_keys()
-    )
-    assert study_design.FAMILIES == {
-        family: tuple(study_config.tag_for(key) for key in rungs)
-        for family, rungs in config.roster.families.items()
+    design = {
+        "MODELS": tuple(map(tag, study_config.roster_keys())),
+        "FAMILIES": {
+            family: tuple(map(tag, rungs))
+            for family, rungs in config.roster.families.items()
+        },
+        "N_REPLICATES": study.n_replicates,
+        "BASE_SEED": study.base_seed,
+        "N_HARMONICS": study.n_harmonics,
+        "N_RUNGS": config.roster.n_rungs,
+        "SEED": analysis.seed,
+        "ALPHA": analysis.alpha,
+        "POWER_TARGETS": analysis.power_targets,
+        "EQUIVALENCE_DELTAS": analysis.equivalence_deltas,
+        "N_PRIMARY": 210,
+        "N_SECONDARY": 63,
+        "ALPHA_SECONDARY": analysis.alpha / 63,
     }
-    assert (N_REPLICATES, study_design.BASE_SEED) == (
-        study.n_replicates,
-        study.base_seed,
-    )
-    assert (N_HARMONICS, study_design.N_RUNGS) == (
-        study.n_harmonics,
-        config.roster.n_rungs,
-    )
-    assert (study_design.SEED, study_design.ALPHA) == (
-        analysis.seed,
-        analysis.alpha,
-    )
-    assert study_design.POWER_TARGETS == analysis.power_targets
-    assert study_design.EQUIVALENCE_DELTAS == analysis.equivalence_deltas
-    assert len(study_design.build_primary_contrasts()) == N_PRIMARY == 210
-    assert (
-        len(study_design.build_secondary_contrasts())
-        == study_design.N_SECONDARY
-        == 63
-    )
-    assert study_design.ALPHA_SECONDARY == analysis.alpha / 63
+    assert {name: getattr(study_design, name) for name in design} == design
+    assert len(study_design.build_primary_contrasts()) == 210
+    assert len(study_design.build_secondary_contrasts()) == 63
 
 
 def test_load_marks_rejects_an_extra_seed_and_a_partial_replicate(
@@ -63,10 +57,8 @@ def test_load_marks_rejects_an_extra_seed_and_a_partial_replicate(
     path = cell_dir / "rep_0.yaml"
     # An unparsable filename is skipped.
     shutil.copyfile(path, cell_dir / "rep_bogus.yaml")
-    assert sorted(study_design.load_marks(tmp_path).correct[FIRST_CELL]) == [
-        0,
-        1,
-    ]
+    seeds = study_design.load_marks(tmp_path).correct[FIRST_CELL]
+    assert sorted(seeds) == [0, 1]
     extra = path.rename(cell_dir / f"rep_{N_REPLICATES}.yaml")
     with pytest.raises(SystemExit, match=str(N_REPLICATES)):
         study_design.load_marks(tmp_path)
@@ -83,13 +75,9 @@ def test_the_pilot_loader_reads_only_the_base_seed(tmp_path: Path) -> None:
     # Beyond the pilot: never opened.
     (cell_dir / "rep_1.yaml").write_text("not a replicate")
     outcomes = power_analysis.load_outcomes(tmp_path)
-    assert list(outcomes) == [
-        (model, info) for model in MODELS for info in INFOS
-    ]
-    expected = [
-        float(mark.score == 1)
-        for mark in read_marks(cell_dir / "rep_0.yaml").marks
-    ]
+    assert list(outcomes) == list(itertools.product(MODELS, INFOS))
+    pilot = read_marks(cell_dir / "rep_0.yaml").marks
+    expected = [float(mark.score == 1) for mark in pilot]
     assert outcomes[FIRST_CELL].tolist() == expected
     assert outcomes[FIRST_CELL].dtype == float
     (cell_dir / "rep_0.yaml").unlink()
@@ -115,11 +103,8 @@ def test_aligned_pairs_cells_on_their_common_seeds() -> None:
     assert seed_idx.tolist() == [0] * N_HARMONICS + [1] * N_HARMONICS
     assert harm_idx.tolist() == [*range(N_HARMONICS)] * 2
     row = study_design.labeled_rows(marks, [("x", key_a, key_b)])[0]
-    assert (row["seeds"], row["n"], row["de"]) == (
-        [1, 2],
-        2 * N_HARMONICS,
-        None,
-    )  # two seeds: unmeasurable
+    assert (row["seeds"], row["n"]) == ([1, 2], 2 * N_HARMONICS)
+    assert row["de"] is None  # two seeds: unmeasurable
     with pytest.raises(SystemExit, match="No common seeds"):
         study_design.aligned(marks, key_a, key_c)
 
@@ -128,10 +113,8 @@ def test_replicates_needed_is_memoized_on_its_rate_vectors() -> None:
     power_analysis.replicates_needed.cache_clear()
     a, b = np.full(N_HARMONICS, 0.9), np.full(N_HARMONICS, 0.5)
     first = power_analysis.replicates_needed(tuple(a), tuple(b))
-    assert (
-        power_analysis.replicates_needed(tuple(a.copy()), tuple(b.copy()))
-        == first
-    )
+    again = power_analysis.replicates_needed(tuple(a.copy()), tuple(b.copy()))
+    assert again == first
     # methodcaller: pylint takes a direct cache_info() for a call of the
     # function.
     info = operator.methodcaller("cache_info")(power_analysis.replicates_needed)
@@ -140,26 +123,20 @@ def test_replicates_needed_is_memoized_on_its_rate_vectors() -> None:
 
 def test_sizing_answers_are_pinned() -> None:
     """At the study seed, and its uncorrected alpha where a row names none."""
-    pilot_a = power_analysis.shrunk_rates(
-        np.array([1, 1, 0, 1, 1, 1, 0, 1, 1.0])
-    )
-    pilot_b = power_analysis.shrunk_rates(
-        np.array([1, 0, 0, 1, 0, 1, 0, 1, 0.0])
+    pilot_a, pilot_b = (
+        power_analysis.shrunk_rates(np.array(marks, float))
+        for marks in ([1, 1, 0, 1, 1, 1, 0, 1, 1], [1, 0, 0, 1, 0, 1, 0, 1, 0])
     )
     flat_a, flat_b = (0.75,) * 9, (0.55,) * 9
-    for rates_a, rates_b, alpha, expected in (
+    for *case, expected in (
         (flat_a, flat_b, study_design.ALPHA, (11, 15)),
         (flat_a, flat_b, study_design.ALPHA_SECONDARY, (24, 29)),
         (tuple(pilot_a), tuple(pilot_b), study_design.ALPHA, (4, 5)),
         ((1.0,) * 9, (0.5,) * 9, study_design.ALPHA, (2, 2)),
         ((0.70,) * 9, (0.68,) * 9, study_design.ALPHA, (None, None)),
     ):
-        needed = power_analysis.replicates_needed(rates_a, rates_b, alpha)
-        assert needed == dict(zip((0.8, 0.9), expected)), (
-            rates_a,
-            rates_b,
-            alpha,
-        )
+        needed = power_analysis.replicates_needed(*case)
+        assert needed == dict(zip((0.8, 0.9), expected)), case
 
     def rng() -> np.random.Generator:
         return np.random.default_rng(study_design.SEED)
@@ -188,10 +165,8 @@ def test_replicates_needed_uses_common_random_numbers(
 ) -> None:
     """Every R reads a prefix of the same two Bernoulli streams, one per arm."""
     streams, curves = [], []
-    draw, cross = (
-        power_analysis._cumulative_successes,
-        power_analysis._sustained_crossing,
-    )
+    draw = power_analysis._cumulative_successes
+    cross = power_analysis._sustained_crossing
     monkeypatch.setattr(
         power_analysis,
         "_cumulative_successes",
@@ -252,23 +227,16 @@ def test_sizing_crossings_are_sustained_not_first_hits(
     monkeypatch.setattr(
         power_analysis, "_equivalence_power_curve", lambda *_a: curve
     )
-    assert (
-        power_analysis.equivalence_replicates(
-            rates, rates, 0.5, np.random.default_rng(0)
-        )
-        == 8
-    )
+    rng = np.random.default_rng(0)
+    assert power_analysis.equivalence_replicates(rates, rates, 0.5, rng) == 8
 
 
 def test_equivalence_sizing_pools_successes_and_sizes_true_ties() -> None:
     # Pooled, the Agresti-Caffo half-width at R=10 is ~0.025 < 0.05; unpooled
     # counts give ~0.08.
+    ones, rng = np.ones(N_HARMONICS), np.random.default_rng(0)
     curve = power_analysis._equivalence_power_curve(
-        np.ones(N_HARMONICS),
-        0.05,
-        np.random.default_rng(0),
-        study_design.ALPHA,
-        200,
+        ones, 0.05, rng, study_design.ALPHA, 200
     )
     assert curve[10] == 1.0
     # A true tie needs more than one replicate: saturated arms still have a
@@ -304,22 +272,14 @@ def test_censored_contrasts_are_counted_and_rendered(
     assert data["n_censored"] == 1
     assert data["r_star"] == 14
 
-    def render(n_censored: int) -> str:
-        primary = {
-            "results": [()] * N_PRIMARY,
-            "r_star": 40,
-            "n_censored": n_censored,
-        }
-        power_analysis.render_recommended_replicates(primary)
-        return capsys.readouterr().out
-
-    out = render(3)
-    assert (
-        "CENSORED" in out
-        and f"3 of {N_PRIMARY}" in out
-        and f"{N_PRIMARY - 3} of {N_PRIMARY}" in out
-    ), out
-    assert "fully powered" in render(0)
+    counts = f"3 of {N_PRIMARY}", f"{N_PRIMARY - 3} of {N_PRIMARY}"
+    for n, words in ((3, ("CENSORED", *counts)), (0, ("fully powered",))):
+        power_analysis.render_recommended_replicates(
+            {"results": [()] * N_PRIMARY, "r_star": 40, "n_censored": n}
+        )
+        out = capsys.readouterr().out
+        for text in words:
+            assert text in out
 
 
 # Separation makes statsmodels warn per IRLS step; none may escape.
