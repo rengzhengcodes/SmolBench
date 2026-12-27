@@ -127,9 +127,7 @@ def random_labels(
         len(charset) ** length, size=count, replace=False
     )
     # Decode each index as ``length`` base-``len(charset)`` digits.
-    digits = np.empty((count, length), dtype=np.int64)
-    for idx in range(length - 1, -1, -1):
-        indices, digits[:, idx] = np.divmod(indices, len(charset))
+    digits = np.transpose(np.unravel_index(indices, (len(charset),) * length))
     return tuple("".join(row) for row in np.asarray(tuple(charset))[digits])
 
 
