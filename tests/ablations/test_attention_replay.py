@@ -58,6 +58,7 @@ from tests.fakes import (
     job_capture,
     raiser,
     replay,
+    set_fake_key,
     set_meta,
     store_capture,
     store_edited,
@@ -2116,12 +2117,7 @@ def test_the_default_s3_client_signs_the_no_overwrite_condition(
 
     boto3 presigns S3 with SigV2 unless told otherwise.
     """
-    for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-    for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
-        monkeypatch.setenv(name, "/dev/null")
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x" * 40)
+    set_fake_key(monkeypatch)
     url = objects.presign_put(
         ar._default_s3_factory(),
         ar.BUCKET,
