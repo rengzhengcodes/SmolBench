@@ -670,6 +670,22 @@ def test_mass_mode_reduces_every_response_row_like_the_eager_reference(
         assert not mass[li, 21 + w - qs :, :, 1].any()
 
 
+def test_prompt_entropy_is_nan_once_the_window_has_slid_past_the_prompt(
+    box,
+) -> None:
+    """The same edges for a prompt of one class, beside a global layer."""
+    w = 9
+    box.arm_reduced("pe2", "mass", [0] * 24 + [3] * 16)
+    _run([_attn(0, d=16, window=w), _attn(1, d=16)], 40, seed=7)
+    npz = box.npz("pe2")
+    windowed, whole = npz["prompt_entropy"]
+    assert (windowed[: w - 2] > 0).all() and (windowed[w - 2] == 0).all()
+    assert np.isnan(windowed[w - 1 :]).all()
+    assert np.isfinite(npz["prompt_entropy"][:, : w - 1]).all()
+    assert np.isfinite(whole).all() and (whole > 0).all()
+    assert not npz["mass"][0, w - 1 :, :, :3].any()
+
+
 _SUMMARY_COUNTS = ("n_prompt_entropy", "n_pad_ratio")
 _CHAIN_SUMS = ("sum_m_hp", "sum_chain_hi", "sum_chain_lo")
 
