@@ -26,18 +26,11 @@ import numpy as np
 import pytest
 
 from smolbench.experiments import attention as client
-from tests._paths import REPO_ROOT, load_by_path
+from smolbench.hosting.payloads import attention_capture_plugin_py
+from tests._paths import load_by_path
 from tests.fakes import summarize_rows
 
 torch = pytest.importorskip("torch")
-
-PLUGIN = (
-    REPO_ROOT
-    / "smolbench"
-    / "hosting"
-    / "payloads"
-    / "attention_capture_plugin.py.txt"
-)
 
 
 def _name(i):
@@ -59,18 +52,12 @@ def _reference_rows(layer, q, k, positions):
     The rows are causal, with window, soft cap and sinks.
     """
     t, heads, kv_heads = q.shape[0], layer.num_heads, layer.num_kv_heads
-    grouped = q.view(t, kv_heads, heads // kv_heads, layer.head_size)[
-        positions
-    ].float()
+    grouped = q.view(t, kv_heads, heads // kv_heads, -1)[positions].float()
     keys = k.view(t, kv_heads, layer.head_size).float()
-    logits = torch.einsum("pkgd,nkd->pkgn", grouped, keys).reshape(
-        len(positions), heads, t
-    )
-    logits = logits * layer.impl.scale
-    if layer.impl.logits_soft_cap:
-        logits = layer.impl.logits_soft_cap * torch.tanh(
-            logits / layer.impl.logits_soft_cap
-        )
+    logits = torch.einsum("pkgd,nkd->pkgn", grouped, keys)
+    logits = logits.reshape(-1, heads, t) * layer.impl.scale
+    if cap := layer.impl.logits_soft_cap:
+        logits = cap * torch.tanh(logits / cap)
     p, j = torch.tensor(positions)[:, None], torch.arange(t)
     mask = j > p
     if layer.sliding_window:
@@ -78,11 +65,7 @@ def _reference_rows(layer, q, k, positions):
     logits = logits.masked_fill(mask[:, None, :], float("-inf"))
     if layer.impl.sinks is None:
         return torch.softmax(logits, dim=-1), None
-    sink = (
-        layer.impl.sinks.float()
-        .view(1, heads, 1)
-        .expand(len(positions), heads, 1)
-    )
+    sink = layer.impl.sinks.float().view(1, heads, 1).expand(len(p), heads, 1)
     probs = torch.softmax(torch.cat([logits, sink], dim=-1), dim=-1)
     return probs[..., :t], probs[..., t]
 
@@ -90,28 +73,18 @@ def _reference_rows(layer, q, k, positions):
 def _mla_reference_rows(layer, q, kv_c, k_pe, positions):
     """Causal rows [P, H, T] of scale * (q_nope.k_nope + q_pe.k_pe); no sink."""
     t, p = q.shape[0], layer.qk_nope_head_dim
-    kv = (kv_c @ layer.kv_b_proj.weight.T).view(
-        t, layer.num_heads, p + layer.v_head_dim
-    )
-    qp = q[positions].float()
-    logits = torch.einsum(
-        "phd,nhd->phn", qp[..., :p], kv[..., :p].float()
-    ) + torch.einsum("phd,nd->phn", qp[..., p:], k_pe.view(t, -1).float())
-    logits = logits * layer.scale
+    kv = (kv_c @ layer.kv_b_proj.weight.T).view(t, layer.num_heads, -1).float()
+    qp, kr = q[positions].float(), k_pe.view(t, -1).float()
+    nope = torch.einsum("phd,nhd->phn", qp[..., :p], kv[..., :p])
+    logits = (nope + torch.einsum("phd,nd->phn", qp[..., p:], kr)) * layer.scale
     mask = torch.arange(t)[None, :] > torch.tensor(positions)[:, None]
-    return (
-        torch.softmax(
-            logits.masked_fill(mask[:, None, :], float("-inf")), dim=-1
-        ),
-        None,
-    )
+    logits = logits.masked_fill(mask[:, None, :], float("-inf"))
+    return torch.softmax(logits, dim=-1), None
 
 
 # -------------------------------------------------------------------- stub vLLM
 class StubAttention:
-    """What the plugin reads off vLLM's Attention.
-
-    The stub has its own copy of the kernel's arithmetic.
+    """What the plugin reads off vLLM's Attention, with a kernel of its own.
 
     Written another way than ``_reference_rows``: the KV heads are repeated
     instead of the query heads grouped, the mask is a band matrix, and the sink
@@ -132,34 +105,25 @@ class StubAttention:
         soft_cap=0.0,
         kv_target=None,
     ):
-        self.layer_name, self.num_heads, self.num_kv_heads = (
-            name,
-            heads,
-            kv_heads,
-        )
+        self.layer_name = name
+        self.num_heads, self.num_kv_heads = heads, kv_heads
         self.head_size = self.head_size_v = head_size
         self.sliding_window, self.has_sink = window, sinks is not None
         self.kv_sharing_target_layer_name = kv_target
         self.impl = types.SimpleNamespace(
             scale=head_size**-0.5, logits_soft_cap=soft_cap, sinks=sinks
         )
-        self.last_kv = None
+        #: The kernel's own scale; a layer whose ``impl`` differs lies.
+        self.ref_scale, self.last_kv = self.impl.scale, None
         StubAttention.registry[name] = self
 
     def kernel(self, q3, k3, v3):
-        """The output ``[T, H, D]`` from per-head q and per-KV-head k, v.
-
-        The per-head q is ``[T, H, D]``.
-        """
+        """The output ``[T, H, D]`` from q ``[T, H, D]``, per-KV-head k, v."""
         t, group = q3.shape[0], self.num_heads // self.num_kv_heads
         k, v = (x.float().repeat_interleave(group, dim=1) for x in (k3, v3))
-        logits = torch.einsum("thd,nhd->htn", q3.float(), k) * getattr(
-            self, "ref_scale", self.impl.scale
-        )
-        if self.impl.logits_soft_cap:
-            logits = self.impl.logits_soft_cap * torch.tanh(
-                logits / self.impl.logits_soft_cap
-            )
+        logits = torch.einsum("thd,nhd->htn", q3.float(), k) * self.ref_scale
+        if cap := self.impl.logits_soft_cap:
+            logits = cap * torch.tanh(logits / cap)
         band = torch.ones(t, t, dtype=torch.bool).tril()
         if self.sliding_window:
             band = band.triu(1 - self.sliding_window)
@@ -173,24 +137,17 @@ class StubAttention:
         del output_shape, output_dtype  # Unused: vLLM's signature.
         t = query.shape[0]
         if key is None:
-            k3, v3 = StubAttention.registry[
-                self.kv_sharing_target_layer_name
-            ].last_kv
+            target = StubAttention.registry[self.kv_sharing_target_layer_name]
+            kv = target.last_kv
         else:
-            k3, v3 = (
-                x.view(t, self.num_kv_heads, self.head_size)
-                for x in (key, value)
-            )
-            self.last_kv = (k3, v3)
-        out = self.kernel(query.view(t, self.num_heads, self.head_size), k3, v3)
+            shape = t, self.num_kv_heads, self.head_size
+            kv = self.last_kv = key.view(shape), value.view(shape)
+        out = self.kernel(query.view(t, self.num_heads, self.head_size), *kv)
         return out.reshape(t, -1).to(torch.bfloat16)
 
 
 class _KVBProj:
-    """vLLM's ``ColumnParallelLinear``: ``(x @ W.T, None)``.
-
-    Each head's rows are ``[k_nope P | v V]``.
-    """
+    """vLLM's ``ColumnParallelLinear``; a head's rows are ``[k_nope | v]``."""
 
     def __init__(self, weight):
         self.weight = weight
@@ -200,94 +157,69 @@ class _KVBProj:
 
 
 class StubMLAAttention:
-    """vLLM's ``MLAAttention``, with its trap.
+    """vLLM's ``MLAAttention``: rotary size 2, latent rank 5, scale 0.37.
 
-    The trap: the latent cache's ``num_kv_heads`` and ``head_size``.
-
-    The forward follows vLLM's prefill path (``forward_mha``): whole per-head
+    Its trap: ``num_kv_heads`` and ``head_size`` are the latent cache's. The
+    forward follows vLLM's prefill path (``forward_mha``): whole per-head
     keys, the shared rotated ``k_pe`` broadcast to every head.
     ``_mla_reference_rows`` never builds those keys.
     """
 
-    registry: dict = (
-        StubAttention.registry
-    )  # one no_compile_layers registry for both classes
     metadata: dict = {}  # the forward context's attn_metadata, by layer name
 
     def __init__(
-        self,
-        name,
-        heads=2,
-        qk_nope=4,
-        qk_rope=2,
-        v_head_dim=3,
-        kv_lora_rank=5,
-        scale=0.37,
-        weight=None,
-        seed=0,
+        self, name, heads=2, qk_nope=4, v_head_dim=3, weight=None, seed=0
     ):
         self.layer_name, self.num_heads = name, heads
-        self.qk_nope_head_dim, self.qk_rope_head_dim = qk_nope, qk_rope
-        self.qk_head_dim, self.v_head_dim = qk_nope + qk_rope, v_head_dim
-        self.kv_lora_rank, self.scale = kv_lora_rank, scale
-        self.num_kv_heads, self.head_size = 1, kv_lora_rank + qk_rope
+        self.qk_nope_head_dim, self.qk_rope_head_dim = qk_nope, 2
+        self.qk_head_dim, self.v_head_dim = qk_nope + 2, v_head_dim
+        self.kv_lora_rank, self.scale = 5, 0.37
+        self.num_kv_heads, self.head_size = 1, 5 + 2
         self.sliding_window, self.kv_cache_dtype = None, "auto"
         self.dcp_q_replicate = self.use_pcp = self.use_sparse = False
-        self.impl = types.SimpleNamespace(scale=scale, dcp_world_size=1)
+        self.impl = types.SimpleNamespace(scale=self.scale, dcp_world_size=1)
         if weight is None:
             gen = torch.Generator().manual_seed(1000 + seed)
             weight = torch.randn(
-                heads * (qk_nope + v_head_dim), kv_lora_rank, generator=gen
+                heads * (qk_nope + v_head_dim), 5, generator=gen
             )
-            weight = (weight * kv_lora_rank**-0.5).to(torch.bfloat16)
+            weight = (weight * 5**-0.5).to(torch.bfloat16)
         self.kv_b_proj = _KVBProj(weight)
         self.out_dtype = torch.bfloat16
-        StubMLAAttention.registry[name] = self
+        #: The kernel's own scale and order of the value heads.
+        self.ref_scale, self.ref_v_perm = self.scale, slice(None)
+        #: Set for malformed inputs: a zero output of this size, no real math.
+        self.forced_output_numel = None
+        # One no_compile_layers registry for both classes.
+        StubAttention.registry[name] = self
         prefill = types.SimpleNamespace(
             chunked_context=None, q_data_type=torch.bfloat16
         )
-        StubMLAAttention.metadata[name] = types.SimpleNamespace(
+        self.meta = StubMLAAttention.metadata[name] = types.SimpleNamespace(
             num_decode_tokens=0, prefill=prefill
         )
 
     def keys_values(self, kv_c_normed, k_pe):
-        """Per-head (k, v) as the prefill path builds them.
-
-        k is ``[T, H, P+R]``, v is ``[T, H, V]``.
-        """
+        """Per-head k ``[T, H, P+R]`` and v ``[T, H, V]``, as in the prefill."""
         t, h = kv_c_normed.shape[0], self.num_heads
-        kv = self.kv_b_proj(kv_c_normed)[0].view(
-            t, h, self.qk_nope_head_dim + self.v_head_dim
-        )
+        kv = self.kv_b_proj(kv_c_normed)[0].view(t, h, -1)
         k_nope, v = kv.split([self.qk_nope_head_dim, self.v_head_dim], dim=-1)
-        return (
-            torch.cat(
-                [k_nope, k_pe.expand(t, h, self.qk_rope_head_dim)], dim=-1
-            ),
-            v,
-        )
+        return torch.cat([k_nope, k_pe.expand(t, h, -1)], dim=-1), v
 
     def forward(
         self, q, kv_c_normed, k_pe, output_shape=None, q_dcp_replicated=None
     ):
         del output_shape, q_dcp_replicated  # Unused: vLLM's signature.
-        if (
-            getattr(self, "forced_output_numel", None) is not None
-        ):  # malformed inputs: no real math
+        if self.forced_output_numel is not None:
             return torch.zeros(self.forced_output_numel, dtype=self.out_dtype)
-        t, h = q.shape[0], self.num_heads
+        t = q.shape[0]
         k, v = self.keys_values(kv_c_normed, k_pe)
-        if (
-            getattr(self, "ref_v_perm", None) is not None
-        ):  # a kernel that mixed up value heads
-            v = v[:, list(self.ref_v_perm)]
-        logits = torch.einsum("thd,nhd->htn", q.float(), k.float()) * getattr(
-            self, "ref_scale", self.scale
-        )
+        logits = torch.einsum("thd,nhd->htn", q.float(), k.float())
         future = torch.ones(t, t, dtype=torch.bool).triu(1)
-        probs = torch.softmax(logits.masked_fill(future, float("-inf")), dim=-1)
-        out = torch.einsum("htn,nhd->thd", probs, v.float())
-        return out.reshape(t, h * self.v_head_dim).to(self.out_dtype)
+        logits = (logits * self.ref_scale).masked_fill(future, float("-inf"))
+        probs, v = torch.softmax(logits, dim=-1), v[:, self.ref_v_perm].float()
+        out = torch.einsum("htn,nhd->thd", probs, v)
+        return out.reshape(t, -1).to(self.out_dtype)
 
 
 #: The unwrapped forwards: ``register()`` patches the classes in place, so each
@@ -304,55 +236,52 @@ def _mla(i, **kw):
     return StubMLAAttention(_name(i), seed=i, **kw)
 
 
-def _run_forward(layers, t, d=8, seed=0):
-    """One prefill of random q/k/v through every layer.
+def _call_mla(layer, q, kv_c, k_pe):
+    """Call a layer as vLLM's MLA wrapper calls it."""
+    shape = (q.shape[0], layer.num_heads * layer.v_head_dim)
+    layer.forward(q, kv_c, k_pe, output_shape=shape, q_dcp_replicated=None)
+
+
+def _run(layers, t, seed=0):
+    """One prefill of random inputs through every layer.
 
     Returns each layer's eager ``rows(positions)``.
     """
     gen = torch.Generator().manual_seed(seed)
     refs, keys = [], {}
     for layer in layers:
-        q = _bf16(gen, t, layer.num_heads * d)
-        k = v = None
-        if not layer.kv_sharing_target_layer_name:
-            keys[layer.layer_name] = k = _bf16(gen, t, layer.num_kv_heads * d)
-            v = _bf16(gen, t, layer.num_kv_heads * d)
+        heads, kv_heads, d = (
+            layer.num_heads,
+            layer.num_kv_heads,
+            layer.head_size,
+        )
+        if isinstance(layer, StubMLAAttention):
+            q = _bf16(gen, t, heads, layer.qk_head_dim)
+            latent = _bf16(gen, t, 5), _bf16(gen, t, 1, 2)
+            _call_mla(layer, q, *latent)
+            refs.append(
+                functools.partial(_mla_reference_rows, layer, q, *latent)
+            )
+            continue
+        q, k, v = _bf16(gen, t, heads * d), None, None
+        source = layer.kv_sharing_target_layer_name
+        if not source:
+            source = layer.layer_name
+            keys[source] = k = _bf16(gen, t, kv_heads * d)
+            v = _bf16(gen, t, kv_heads * d)
         layer.forward(q, k, v)
         # A sharing layer's keys are its target's INPUT, not what the stub
         # cached.
-        refs.append(
-            functools.partial(
-                _reference_rows,
-                layer,
-                q,
-                keys[layer.kv_sharing_target_layer_name or layer.layer_name],
-            )
-        )
+        refs.append(functools.partial(_reference_rows, layer, q, keys[source]))
     return refs
 
 
-def _run_mla_forward(layers, t, seed=0):
-    """Calls each layer as vLLM's MLA wrapper calls it.
-
-    Returns each layer's eager ``rows(positions)``.
-    """
-    gen = torch.Generator().manual_seed(seed)
-    refs = []
-    for layer in layers:
-        q = _bf16(gen, t, layer.num_heads, layer.qk_head_dim)
-        kv_c = _bf16(gen, t, layer.kv_lora_rank)
-        k_pe = _bf16(gen, t, 1, layer.qk_rope_head_dim)
-        layer.forward(
-            q,
-            kv_c,
-            k_pe,
-            output_shape=(t, layer.num_heads * layer.v_head_dim),
-            q_dcp_replicated=None,
-        )
-        refs.append(
-            functools.partial(_mla_reference_rows, layer, q, kv_c, k_pe)
-        )
-    return refs
+def _install(monkeypatch, modules):
+    """Put fake modules, name -> members, into ``sys.modules``."""
+    for name, members in modules.items():
+        module = types.ModuleType(name)
+        module.__dict__.update(members)
+        monkeypatch.setitem(sys.modules, name, module)
 
 
 def _install_stub_vllm(monkeypatch, with_mla):
@@ -360,38 +289,23 @@ def _install_stub_vllm(monkeypatch, with_mla):
         no_compile_layers=StubAttention.registry,
         attn_metadata=StubMLAAttention.metadata,
     )
-    package = "vllm.model_executor.layers.attention"
-    contents = {
-        "vllm": {},
-        "vllm.model_executor": {},
-        "vllm.model_executor.layers": {},
-        package: {},
-        f"{package}.attention": {"Attention": StubAttention},
+    layers = "vllm.model_executor.layers"
+    packages = ("vllm", "vllm.model_executor", layers, "vllm.distributed")
+    modules = dict.fromkeys([*packages, f"{layers}.attention"], {}) | {
+        f"{layers}.attention.attention": {"Attention": StubAttention},
         "vllm.forward_context": {"get_forward_context": lambda: context},
-        "vllm.distributed": {},
         "vllm.distributed.parallel_state": {
             "get_tensor_model_parallel_rank": lambda: 0
         },
     }
     if with_mla:
-        contents[f"{package}.mla_attention"] = {
-            "MLAAttention": StubMLAAttention
-        }
-    else:
-        monkeypatch.delitem(
-            sys.modules, f"{package}.mla_attention", raising=False
-        )
-    for name, members in contents.items():
-        module = types.ModuleType(name)
-        module.__dict__.update(members)
-        monkeypatch.setitem(sys.modules, name, module)
+        members = {"MLAAttention": StubMLAAttention}
+        modules[f"{layers}.attention.mla_attention"] = members
+    _install(monkeypatch, modules)
 
 
 class Box:
-    """One freshly loaded, registered plugin over the stub vLLM.
-
-    With it come its job directory and its PUTs.
-    """
+    """A freshly loaded, registered plugin over the stub vLLM, and its PUTs."""
 
     def __init__(self, monkeypatch, root, with_mla=True):
         _install_stub_vllm(monkeypatch, with_mla)
@@ -409,7 +323,7 @@ class Box:
         self.job_mtime_ns = time.time_ns()
         # Loaded from a .py copy: the asset's .txt name has no import loader.
         source = root / "smolbench_attn.py"
-        source.write_text(PLUGIN.read_text(encoding="utf-8"), encoding="utf-8")
+        source.write_text(attention_capture_plugin_py(), encoding="utf-8")
         # load_by_path registers the module; monkeypatch takes the entry out at
         # teardown.
         monkeypatch.setitem(sys.modules, "smolbench_attn", None)
@@ -419,18 +333,12 @@ class Box:
         self.plugin.register()
 
     def _put(self, url, data=None, headers=None, timeout=None):
-        """``requests.put``: record the attempt, then answer a status.
-
-        The answer is the next scripted status (default 200).
-        """
+        """``requests.put``: answer the next scripted status (default 200)."""
         del timeout  # Unused: the plugin passes requests.put's timeout.
         self.sent.append((url, bytes(data), dict(headers or {})))
-        status = 200
-        if self.script:
-            step = self.script.pop(0)
-            if isinstance(step, BaseException):
-                raise step
-            status = step
+        if self.script and isinstance(self.script[0], BaseException):
+            raise self.script.pop(0)
+        status = self.script.pop(0) if self.script else 200
         if status == 200:
             self.uploads[url] = bytes(data)
         return types.SimpleNamespace(status_code=status)
@@ -471,9 +379,8 @@ class Box:
         )
 
     def done(self, job_id, rank=0):
-        return json.loads(
-            (self.root / "done" / f"{job_id}.r{rank}.json").read_text()
-        )
+        path = self.root / "done" / f"{job_id}.r{rank}.json"
+        return json.loads(path.read_text())
 
     def ok(self, job_id, rank=0):
         done = self.done(job_id, rank)
@@ -481,10 +388,7 @@ class Box:
         return done
 
     def failed(self, job_id, *reasons):
-        """The done file of a job that failed cleanly.
-
-        Every reason is in its error, and nothing was uploaded.
-        """
+        """A failed job's done file: every reason is in it, nothing uploaded."""
         done = self.done(job_id)
         assert done["ok"] is False and not self.uploads, done
         for reason in reasons:
@@ -494,8 +398,11 @@ class Box:
     def npz(self, job_id, rank=0):
         return np.load(io.BytesIO(self.uploads[f"put://{job_id}/r{rank}.npz"]))
 
-    def meta(self, job_id, rank=0):
-        return json.loads(self.uploads[f"put://{job_id}/r{rank}.json"])
+    def meta(self, job_id, at_rank=0, /, **want):
+        """The uploaded meta, which must hold every ``want`` field."""
+        meta = json.loads(self.uploads[f"put://{job_id}/r{at_rank}.json"])
+        assert meta == meta | want
+        return meta
 
 
 @pytest.fixture(name="box")
@@ -504,10 +411,7 @@ def fixture_box(monkeypatch, tmp_path):
 
 
 def _rank_boxes(monkeypatch, tmp_path):
-    """One freshly loaded plugin per tensor-parallel rank.
-
-    Each rank has its own, as with one process per rank.
-    """
+    """A freshly loaded plugin per rank, as with one process per rank."""
     for rank in range(2):
         rank_dir = tmp_path / f"r{rank}"
         rank_dir.mkdir()
@@ -529,7 +433,7 @@ def test_rows_match_eager_reference_across_window_gqa_sink_softcap_kv_sharing(
         _attn(4, 8, 4, d, kv_target=_name(1), window=7),  # Gemma-4 KV share
     ]
     box.arm("q7", t, positions)
-    refs = _run_forward(layers, t, d)
+    refs = _run(layers, t)
 
     assert box.ok("q7")["gate_max_rel"] < 3e-2
     npz, meta = box.npz("q7"), box.meta("q7")
@@ -582,7 +486,7 @@ def test_plain_attention_meta_says_mha_with_or_without_the_mla_module(
     box = Box(monkeypatch, tmp_path, with_mla)
     assert (StubMLAAttention.forward is _STUB_MLA_FORWARD) is not with_mla
     box.arm("pa", 10, [9])
-    _run_forward([_attn(0, 4, 2)], 10)
+    _run([_attn(0, 4, 2)], 10)
     box.ok("pa")
     meta = box.meta("pa")
     assert meta["attention"] == "mha"
@@ -594,23 +498,23 @@ def test_plain_attention_meta_says_mha_with_or_without_the_mla_module(
 
 def test_only_the_armed_forward_is_captured_and_only_once_per_seq(box) -> None:
     layer = _attn(0)
-    _run_forward([layer], 12)  # warm-up: no current.json
+    _run([layer], 12)  # warm-up: no current.json
     box.arm("q1", 20, [19], seq=5)
-    _run_forward([layer], 12)  # wrong length
+    _run([layer], 12)  # wrong length
     assert not (box.root / "done").exists() and not box.uploads
-    _run_forward([layer], 20)
+    _run([layer], 20)
     box.ok("q1")
     box.uploads.clear()
-    _run_forward([layer], 20)  # same seq again
+    _run([layer], 20)  # same seq again
     assert not box.uploads
     box.arm("q1", 20, [19], seq=6)
-    _run_forward([layer], 20)
+    _run([layer], 20)
     assert "put://q1/r0.npz" in box.uploads
 
 
 def test_bad_positions_fail_without_touching_the_kernel_output(box) -> None:
     box.arm("oob", 10, [10])
-    _run_forward([_attn(0)], 10)
+    _run([_attn(0)], 10)
     box.failed("oob", "outside sequence")
 
 
@@ -624,7 +528,7 @@ def test_register_wraps_once_and_a_broken_job_file_never_breaks_serving(
     (box.root / "current.json").write_text(
         json.dumps({"job_id": "x", "seq": 1, "n_tokens": 10, "positions": None})
     )
-    out = _run_forward([_attn(0)], 10)
+    out = _run([_attn(0)], 10)
     assert out and not box.uploads
 
 
@@ -651,13 +555,13 @@ def test_a_malformed_class_vector_never_arms_the_job(box, capsys) -> None:
             query_start=5,
             classes=classes,
         )
-        _run_forward([layer], 10)
+        _run([layer], 10)
         assert (
             reason in capsys.readouterr().out
         )  # this very job was read, and refused
     assert not box.uploads and not (box.root / "done").exists()
     box.arm_reduced("c4", "summary", [0] * 5 + [3, 3, 4, 4, 4], seq=5)
-    _run_forward([layer], 10)
+    _run([layer], 10)
     box.ok("c4")
 
 
@@ -685,7 +589,7 @@ def test_the_gate_fails_the_job_when_the_layer_lies_about_its_scale(
     for seq, (job_id, ref_scale, fields) in enumerate(jobs, 1):
         layers[1].ref_scale = ref_scale
         box.arm(job_id, 24, [23], seq=seq, **fields)
-        _run_forward(layers, 24, 16)
+        _run(layers, 24)
         done = box.failed(job_id, "gate failed")
         if job_id == "bad":
             assert done["gate_max_rel"] > 3e-2
@@ -722,11 +626,11 @@ def _scenario(box, monkeypatch, kind, chunk_rows=5):
             _attn(5, 8, 4, 16, soft_cap=4.0),
         ]
         t, qs, classes, positions = T, QS, CLASSES, [T - 1, 30]
-        run = functools.partial(_run_forward, layers, t, 16, seed=3)
+        run = functools.partial(_run, layers, t, seed=3)
     else:
         layers = [_mla(0), _mla(1)]
         t, qs, classes, positions = MLA_T, MLA_QS, MLA_CLASSES, [MLA_T - 1, 20]
-        run = functools.partial(_run_mla_forward, layers, t, seed=8)
+        run = functools.partial(_run, layers, t, seed=8)
     monkeypatch.setattr(
         box.plugin, "MASS_CHUNK_ELEMENTS", layers[0].num_heads * t * chunk_rows
     )
@@ -848,7 +752,7 @@ def test_prompt_entropy_is_nan_once_the_window_has_slid_past_the_prompt(
     w = 9
     layers = [_attn(0, d=16, window=w), _attn(1, d=16)]
     box.arm_reduced("pe2", "mass", [0] * QS + [3] * (T - QS))
-    _run_forward(layers, T, 16, seed=7)
+    _run(layers, T, seed=7)
     npz = box.npz("pe2")
     windowed, glob = (
         npz["prompt_entropy"][i].astype(np.float32) for i in (0, 1)
@@ -870,7 +774,7 @@ def test_without_a_prompt_prompt_entropy_is_nan_in_mass_and_zero_in_summary(
     layer = _attn(0)
     for seq, mode in enumerate(("mass", "summary"), 1):
         box.arm_reduced(mode, mode, [3] * 12, seq=seq)
-        _run_forward([layer], 12, seed=2)
+        _run([layer], 12, seed=2)
     pe = box.npz("mass")["prompt_entropy"]
     assert pe.shape == (1, 12, 4) and np.isnan(pe).all()
     npz = box.npz("summary")
@@ -980,7 +884,7 @@ def test_summary_npz_holds_sums_not_rows_and_the_meta_names_the_mode(
 ) -> None:
     t, qs, classes = 20, 12, [0] * 12 + [3] * 8
     box.arm_reduced("s", "summary", classes)
-    _run_forward([_attn(0, 4, 2), _attn(1, 4, 2, window=5)], t, seed=1)
+    _run([_attn(0, 4, 2), _attn(1, 4, 2, window=5)], t, seed=1)
     assert box.ok("s")["gate_max_rel"] < 3e-2
     npz, meta = box.npz("s"), box.meta("s")
     assert meta["mode"] == "summary" and meta["capture_version"] == 4
@@ -1013,7 +917,10 @@ def test_summary_npz_holds_sums_not_rows_and_the_meta_names_the_mode(
     for name in _SUMMARY_COUNTS:
         assert np.issubdtype(npz[name].dtype, np.integer) and npz[
             name
-        ].shape == (2, 4), name
+        ].shape == (
+            2,
+            4,
+        ), name
     for name in (
         "classes",
         "query_start",
@@ -1075,11 +982,11 @@ def test_summary_class_split_equals_a_direct_eager_computation(
             _attn(3, 8, 4, 16, window=6),
         ]
         classes = ([0, 1, 1, 2] * 10)[:query_start] + [3] * (t - query_start)
-        run = functools.partial(_run_forward, layers, t, 16, seed=query_start)
+        run = functools.partial(_run, layers, t, seed=query_start)
     else:
         t, chunk_rows, classes = MLA_T, 4, MLA_CLASSES
         layers = [_mla(0), _mla(1)]
-        run = functools.partial(_run_mla_forward, layers, t, seed=8)
+        run = functools.partial(_run, layers, t, seed=8)
     heads = layers[0].num_heads
     monkeypatch.setattr(
         box.plugin, "MASS_CHUNK_ELEMENTS", heads * t * chunk_rows
@@ -1110,7 +1017,7 @@ def test_summary_class_split_of_job_with_no_class_1_token_zero_class_1_column(
     t, qs = 24, 14
     classes = [0] * 12 + [2] * 2 + [3] * 10
     box.arm_reduced("n1", "summary", classes)
-    refs = _run_forward([_attn(0, 4, 2), _attn(1, 4, 2, window=4)], t, seed=4)
+    refs = _run([_attn(0, 4, 2), _attn(1, 4, 2, window=4)], t, seed=4)
     npz = box.npz("n1")
     assert (npz["sum_prompt_entropy_by_class"][..., 1] == 0.0).all()
     assert (npz["sum_prompt_entropy_by_class"][..., 0] > 0).all()
@@ -1138,7 +1045,7 @@ def test_class_4_labels_leave_every_existing_array_identical(
     ]
     for seq, (job_id, mode, classes) in enumerate(jobs, 1):
         box.arm_reduced(job_id, mode, classes, seq=seq)
-        _run_forward(layers, t, seed=12)
+        _run(layers, t, seed=12)
         box.ok(job_id)
     for a, b, version in (("m3", "m4", 2), ("s3", "s4", 4)):
         x, y = box.npz(a), box.npz(b)
@@ -1181,7 +1088,7 @@ def test_answer_sums_equal_the_all_rows_computation_restricted_to_class_4_rows(
         [0] * 9 + [1] * 7 + [2] * 2 + [3] * (t - qs - n_answer) + [4] * n_answer
     )
     box.arm_reduced("ans", "summary", classes, [t - 1, 25])
-    refs = _run_forward(layers, t, seed=21)
+    refs = _run(layers, t, seed=21)
     box.ok("ans")
     npz = box.npz("ans")
     assert int(npz["rows_answer"]) == n_answer and int(npz["rows"]) == t - qs
@@ -1231,7 +1138,7 @@ def test_mla_rows_equal_the_reference_softmax(box, qk_nope, v_head_dim) -> None:
     t, positions = 24, [5, 17, 23]
     layers = [_mla(i, qk_nope=qk_nope, v_head_dim=v_head_dim) for i in range(3)]
     box.arm("mla1", t, positions)
-    refs = _run_mla_forward(layers, t, seed=11)
+    refs = _run(layers, t, seed=11)
 
     assert box.ok("mla1")["gate_max_rel"] < 3e-2
     npz, meta = box.npz("mla1"), box.meta("mla1")
@@ -1266,7 +1173,7 @@ def test_mla_rows_equal_the_reference_softmax(box, qk_nope, v_head_dim) -> None:
 
 @pytest.mark.parametrize(
     "attr, value, positions",
-    [("ref_scale", 4.0, [19]), ("ref_v_perm", (1, 0), [19, 12])],
+    [("ref_scale", 4.0, [19]), ("ref_v_perm", [1, 0], [19, 12])],
 )
 def test_mla_gate_fails_a_kernel_with_another_scale_or_permuted_value_heads(
     box, attr, value, positions
@@ -1274,7 +1181,7 @@ def test_mla_gate_fails_a_kernel_with_another_scale_or_permuted_value_heads(
     layer = _mla(0)
     setattr(layer, attr, value)
     box.arm("g", 20, positions)
-    _run_mla_forward([layer], 20, seed=4)
+    _run([layer], 20, seed=4)
     assert box.failed("g", "gate failed")["gate_max_rel"] > 3e-2
 
 
@@ -1297,13 +1204,7 @@ def test_mla_two_rank_split_concatenates_to_the_full_model(
             0, weight=weight[rank * 14 : (rank + 1) * 14]
         )  # ColumnParallel shard
         box.arm("tp2", t, positions, tp=2)
-        layer.forward(
-            q[:, 2 * rank : 2 * rank + 2].contiguous(),
-            kv_c,
-            k_pe,
-            output_shape=(t, 2 * 3),
-            q_dcp_replicated=None,
-        )
+        _call_mla(layer, q[:, 2 * rank : 2 * rank + 2].contiguous(), kv_c, k_pe)
         assert box.ok("tp2", rank)["rank"] == rank
         meta = box.meta("tp2", rank)
         assert (
@@ -1421,9 +1322,7 @@ def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
     layers = [_mla(0), _mla(1)]
     mutate(layers[0])
     box.arm("g", 16, [15])
-    assert _run_mla_forward(
-        layers, 16, seed=6
-    )  # the forward pass itself completed
+    assert _run(layers, 16, seed=6)  # the forward pass itself completed
     box.failed("g", *reasons)
 
 
@@ -1459,7 +1358,7 @@ def test_every_mla_shape_guard_fails_the_job_loudly(box, case) -> None:
         _bf16(gen, *sizes.get(name, shape)) for name, shape in shapes.items()
     )
     box.arm("sh", 16, [15])
-    layer.forward(q, kv_c, k_pe, output_shape=(16, 6), q_dcp_replicated=None)
+    _call_mla(layer, q, kv_c, k_pe)
     if (
         detail is None
     ):  # every guard passes; only the gate fails, on the stub's zero output
@@ -1473,10 +1372,10 @@ def test_a_model_mixing_both_layer_classes_finalizes_once_after_all_of_them(
 ) -> None:
     plain0, mla1, plain2 = _attn(0, 2, 2), _mla(1), _attn(2, 2, 1)
     box.arm("mix", 16, [15])
-    _run_forward([plain0], 16, seed=1)
-    _run_mla_forward([mla1], 16, seed=2)
+    _run([plain0], 16, seed=1)
+    _run([mla1], 16, seed=2)
     assert not box.uploads  # two of three layers seen
-    _run_forward([plain2], 16, seed=3)
+    _run([plain2], 16, seed=3)
     box.ok("mix")
     meta = box.meta("mix")
     assert meta["layers"] == [0, 1, 2]
@@ -1612,7 +1511,7 @@ def test_done_file_and_meta_record_how_each_object_was_stored(
         monkeypatch.setenv("SMOLBENCH_ATTN_FILL", fill)
     box.script = list(script)
     box.arm("put", 12, [11])
-    _run_forward([_attn(0)], 12)
+    _run([_attn(0)], 12)
     done = box.done("put")
     stored = (
         len(statuses) == 2
