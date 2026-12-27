@@ -114,6 +114,18 @@ def _lane_run(log_dir: Path, key: str, **state: Any) -> Any:
     )
 
 
+def _plan(**keys: Any) -> Any:
+    return shards.ShardPlan(**_SHARDS | keys)
+
+
+def _shard_fleet(log_dir: Path, **state: Any) -> tuple[Any, Any]:
+    job = shards.shard_job(_plan(model="m", count=1), 0)
+    shard = shardruns.ShardRun(job=job, log_dir=log_dir, **state)
+    return shard, sup.Supervisor(
+        "run_shards", {shard.key: shard}, poll_seconds=30, stagger_seconds=5
+    )
+
+
 @pytest.fixture(name="clock")
 def _clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A clock that only sleeping advances.
@@ -597,14 +609,13 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
 
 
 def test_shard_env_and_state_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    plan = shards.ShardPlan(
-        model="gemma-4-12b",
-        count=3,
-        force_rerun="1",
-        types="g7.12xlarge",
-        regions="us-east-2,us-west-2",
-        request_timeout=10800,
-    )
+    given = {
+        "force_rerun": "1",
+        "types": "g7.12xlarge",
+        "regions": "us-east-2,us-west-2",
+        "request_timeout": 10800,
+    }
+    plan = _plan(**given)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIATEST")
     assert (
         shards.shard_env(plan, 1).items()
@@ -618,15 +629,8 @@ def test_shard_env_and_state_file(monkeypatch: pytest.MonkeyPatch) -> None:
             "AWS_ACCESS_KEY_ID": "AKIATEST",
         }.items()
     )
-    solo = shards.ShardPlan(
-        **{
-            **dict(plan),
-            "no_shard": True,
-            "count": 1,
-            "state_file": ".ec2_state_x.json",
-            "force_rerun": "0-11",
-        }
-    )
+    unsharded = {"no_shard": True, "count": 1, "force_rerun": "0-11"}
+    solo = _plan(**given | unsharded, state_file=".ec2_state_x.json")
     no_shard = shards.shard_env(solo, 0)
     assert "INDUCTION_SHARD" not in no_shard
     assert no_shard["INDUCTION_STATE_FILE"] == ".ec2_state_x.json"
@@ -645,7 +649,7 @@ def test_a_shards_driver_records_its_box_where_the_supervisor_looks(
     monkeypatch.setattr(
         os, "environ", {**os.environ, "INDUCTION_STATE_FILE": "inherited.json"}
     )
-    plan = shards.ShardPlan(**_SHARDS)
+    plan = _plan()
     driver, exc, _ = import_run_study(
         "induction_run_study_shard", shards.shard_env(plan, 2)
     )
@@ -659,7 +663,7 @@ def test_a_shards_driver_records_its_box_where_the_supervisor_looks(
 
 
 def test_shard_tag_defaults_outside_the_fleet_teardown_blast_radius() -> None:
-    plan = shards.ShardPlan(**_SHARDS)
+    plan = _plan()
     assert plan.tag == laneenv.STUDY.fleet.standalone_tag
     assert (
         plan.tag
@@ -673,13 +677,11 @@ def test_shard_tag_defaults_outside_the_fleet_teardown_blast_radius() -> None:
     shards.refuse_fleet_prefix_tag(plan, allow=False)  # accepted: no raise
     assert "scaling-gemma-4-12b-s0of3".startswith(status.FLEET.tag_prefix)
     for bad in ("scaling", "scaling-gemma"):
-        inside = shards.ShardPlan(**_SHARDS, tag=bad)
+        inside = _plan(tag=bad)
         with pytest.raises(SystemExit, match="blast radius"):
             shards.refuse_fleet_prefix_tag(inside, allow=False)
         shards.refuse_fleet_prefix_tag(inside, allow=True)
-    shards.refuse_fleet_prefix_tag(
-        shards.ShardPlan(**_SHARDS, tag="scalingful"), allow=False
-    )
+    shards.refuse_fleet_prefix_tag(_plan(tag="scalingful"), allow=False)
 
 
 @pytest.mark.parametrize(
@@ -1117,18 +1119,6 @@ def test_a_lane_that_does_not_think_is_halted_and_stopped(
     lanes.check_output()
     assert run.halted and run.cot_checked and stopped == [True]
     assert run.halt_reason == "CoT-ON check failed: 0.0% < 50%"
-
-
-def _shard_fleet(tmp_path: Path, **state: Any) -> tuple[Any, Any]:
-    plan = shards.ShardPlan(
-        model="m", count=1, types="g6e.12xlarge", regions="us-east-2"
-    )
-    shard = shardruns.ShardRun(
-        job=shards.shard_job(plan, 0), log_dir=tmp_path, **state
-    )
-    return shard, sup.Supervisor(
-        "run_shards", {shard.key: shard}, poll_seconds=30, stagger_seconds=5
-    )
 
 
 @pytest.mark.parametrize(
@@ -1717,33 +1707,21 @@ def test_only_a_live_driver_of_the_same_shard_is_adopted(
             proc.stdin.flush()
             assert proc.stdout.readline() == b"x\n"
             monkeypatch.setattr(
-                shardruns,
-                "subprocess",
-                SimpleNamespace(
-                    run=lambda cmd, **_k: asked.append(cmd)
-                    or SimpleNamespace(stdout=f"{proc.pid}\n")
-                ),
+                subprocess,
+                "run",
+                lambda cmd, **_k: asked.append(cmd)
+                or SimpleNamespace(stdout=f"{proc.pid}\n"),
             )
-            job = shards.shard_job(
-                shards.ShardPlan(**_SHARDS | {"model": "m", "count": 2}), 0
-            )
-            solo = shards.shard_job(
-                shards.ShardPlan(
-                    **_SHARDS
-                    | {
-                        "model": "m",
-                        "count": 1,
-                        "no_shard": True,
-                        "state_file": "x",
-                    }
-                ),
-                0,
-            )
-            matches = [
-                shardruns.find_adoptable(j.process_pattern, j.process_env)
-                == proc.pid
-                for j in (job, solo)
-            ]
+            matches = []
+            for plan in (
+                _plan(model="m", count=2),
+                _plan(model="m", count=1, no_shard=True, state_file="x"),
+            ):
+                job = shards.shard_job(plan, 0)
+                adopted = shardruns.find_adoptable(
+                    job.process_pattern, job.process_env
+                )
+                matches.append(adopted == proc.pid)
         finally:
             proc.kill()
     # An unsharded run is the one with no shard variable at all.
@@ -1760,7 +1738,7 @@ def test_a_shard_terminates_the_instance_of_its_state_file(
 ):
     client = FakeAws(replies={"terminate_instances": None})
     monkeypatch.setattr(s3, "fresh_client", client.fresh)
-    plan = shards.ShardPlan(model="m", count=1, types="t", regions="r")
+    plan = _plan(model="m", count=1, types="t", regions="r")
     monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
     state = tmp_path / ".ec2_state_induction-scaling-m-s0of1.json"
     state.write_text(
