@@ -33,6 +33,11 @@ def load_notebook() -> dict:
     return json.loads(STATS_NB.read_text())
 
 
+def one_cell(needle: str) -> str:
+    """Return the notebook's only cell that contains `needle`."""
+    return cell_source(load_notebook(), needle)
+
+
 def run_cell(source: str, namespace: dict, cwd: Path = REPO_ROOT) -> str:
     """Execute one cell from `cwd` in `namespace`; return what it printed."""
     # dont_inherit: this file's __future__ import must not reach the cell.
@@ -63,7 +68,7 @@ def fixture_notebook_run() -> SimpleNamespace:
 
 @pytest.fixture(name="calibration", scope="module")
 def fixture_calibration(notebook_run: SimpleNamespace) -> tuple[dict, str]:
-    source = cell_source(load_notebook(), "CALIBRATED_DEFF_CEILING =")
+    source = one_cell("CALIBRATED_DEFF_CEILING =")
     return notebook_run.namespace, notebook_run.printed[source]
 
 
@@ -83,28 +88,18 @@ def test_heavy_cells_are_gated_and_run_on_a_tree(
     ):
         monkeypatch.setattr(module, name, value)
     sized = []
-    monkeypatch.setattr(
-        power_analysis, "main", sized.append
-    )  # the real sizing report takes minutes
-    run_cell(
-        cell_source(load_notebook(), "Induction replicate sizing."),
-        dict(notebook_run.namespace, RUN_HEAVY=True, RESULTS_DIR=tmp_path),
-    )
+    # The real sizing report takes minutes.
+    monkeypatch.setattr(power_analysis, "main", sized.append)
+    heavy = dict(notebook_run.namespace, RUN_HEAVY=True, RESULTS_DIR=tmp_path)
+    run_cell(one_cell("Induction replicate sizing."), dict(heavy))
     assert sized == [tmp_path]
     power_analysis.replicates_needed.cache_clear()
     contrasts = stats.build_posterior_contrasts(
         study_design.MODELS[:1], study_design.INFOS
     )
     out = run_cell(
-        cell_source(
-            load_notebook(), "Posterior power over the collected block"
-        ),
-        dict(
-            notebook_run.namespace,
-            RUN_HEAVY=True,
-            RESULTS_DIR=tmp_path,
-            CONTRASTS=contrasts,
-        ),
+        one_cell("Posterior power over the collected block"),
+        heavy | {"CONTRASTS": contrasts},
     )
     power_analysis.replicates_needed.cache_clear()
     verdicts, sizing = out.split("undecided -- replicates needed for 80% power")
@@ -125,9 +120,7 @@ def test_setup_refuses_to_guess_a_root_outside_a_checkout(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(RuntimeError, match="no pyproject.toml at or above"):
-        run_cell(
-            cell_source(load_notebook(), "Anchor the repo"), {}, cwd=tmp_path
-        )
+        run_cell(one_cell("Anchor the repo"), {}, cwd=tmp_path)
 
 
 def test_boot_resamples_follows_alpha_and_warns_once(capsys: Any) -> None:
@@ -152,12 +145,9 @@ def test_boot_resamples_follows_alpha_and_warns_once(capsys: Any) -> None:
 def test_paired_diff_ci_uses_the_derived_count() -> None:
     a, b = np.random.default_rng(0).random((2, 6 * N_HARM)) < 0.5
     args = a, b, np.repeat(np.arange(6), N_HARM), 0.01
-    assert stats.paired_diff_ci(*args) == stats.paired_diff_ci(
-        *args, n_boot=stats.boot_resamples(0.01)
-    )
-    assert stats.paired_diff_ci(*args) != stats.paired_diff_ci(
-        *args, n_boot=stats.boot_resamples(0.01) - 1
-    )
+    default, derived = stats.paired_diff_ci(*args), stats.boot_resamples(0.01)
+    assert default == stats.paired_diff_ci(*args, n_boot=derived)
+    assert default != stats.paired_diff_ci(*args, n_boot=derived - 1)
 
 
 def test_synth_draws_once_when_iid_and_hits_the_clustered_deff() -> None:
@@ -165,9 +155,8 @@ def test_synth_draws_once_when_iid_and_hits_the_clustered_deff() -> None:
     # EQUIVALENT.
     got, seed_idx = stats.synth(0.37, 11, np.random.default_rng(4))
     reference = np.random.default_rng(4)
-    assert np.array_equal(
-        got, (reference.random((11, N_HARM)) < 0.37).reshape(-1)
-    )
+    marks = reference.random((11, N_HARM)) < 0.37
+    assert np.array_equal(got, marks.reshape(-1))
     assert np.array_equal(seed_idx, np.repeat(np.arange(11), N_HARM))
     assert np.random.default_rng(4).random() != reference.random()
 
@@ -184,37 +173,28 @@ def test_synth_draws_once_when_iid_and_hits_the_clustered_deff() -> None:
         return float(np.median(deffs))
 
     assert median_deff(0.0) == pytest.approx(1.0, abs=0.2)
-    assert 2.5 <= median_deff(stats.CLUSTER_SD) <= 4.0, median_deff(
-        stats.CLUSTER_SD
-    )
+    assert 2.5 <= median_deff(stats.CLUSTER_SD) <= 4.0
+
+
+def _nulls(n_sim: int, seed: int, **kwargs: Any) -> list[dict]:
+    """True nulls without clustering and with the study's, on equal streams."""
+    return [
+        stats.true_null(sd, n_sim, gen=np.random.default_rng(seed), **kwargs)
+        for sd in (0.0, stats.CLUSTER_SD)
+    ]
 
 
 def test_clustering_inflates_the_decided_rate_on_a_true_null() -> None:
-    iid, clustered = (
-        stats.true_null(
-            sd,
-            60,
-            r=40,
-            alpha=0.05,
-            mei=0.15,
-            gen=np.random.default_rng(20260904),
-        )
-        for sd in (0.0, stats.CLUSTER_SD)
-    )
-    assert sum(iid["verdicts"].values()) == 60, iid
-    assert sum(clustered["verdicts"].values()) == 60, clustered
+    iid, clustered = _nulls(60, 20260904, r=40, alpha=0.05, mei=0.15)
+    votes, clustered_votes = iid["verdicts"], clustered["verdicts"]
+    assert sum(votes.values()) == sum(clustered_votes.values()) == 60
     # The diagnostic must MEASURE the clustering it reports, not assert it.
     assert iid["median_deff"] == pytest.approx(1.0, abs=0.2), iid
     assert 2.5 <= clustered["median_deff"] <= 4.0, clustered
-    iid_decided = iid["verdicts"]["DECIDED"]
-    assert iid_decided <= 0.10 * 60, iid
-    assert clustered["verdicts"]["DECIDED"] >= 2 * max(iid_decided, 1), (
-        iid,
-        clustered,
-    )
-    assert (
-        clustered["verdicts"]["EQUIVALENT"] < iid["verdicts"]["EQUIVALENT"]
-    ), (iid, clustered)
+    assert votes["DECIDED"] <= 0.10 * 60, iid
+    floor = 2 * max(votes["DECIDED"], 1)
+    assert clustered_votes["DECIDED"] >= floor, (iid, clustered)
+    assert clustered_votes["EQUIVALENT"] < votes["EQUIVALENT"], (iid, clustered)
 
 
 def test_resample_sweep_settles_only_past_the_derived_count() -> None:
@@ -268,16 +248,8 @@ def test_calibration_prints_inflation_at_study_r_and_alpha(
 
 
 def test_false_decided_rate_can_come_out_either_way() -> None:
-    iid, clustered = (
-        stats.true_null(
-            sd,
-            400,
-            r=study_design.N_REPLICATES,
-            alpha=study_design.ALPHA,
-            gen=np.random.default_rng(20260906),
-        )
-        for sd in (0.0, stats.CLUSTER_SD)
-    )
+    r, alpha = study_design.N_REPLICATES, study_design.ALPHA
+    iid, clustered = _nulls(400, 20260906, r=r, alpha=alpha)
     assert not iid["inflated"], iid
     assert iid["median_deff"] == pytest.approx(1.0, abs=0.2), iid
     assert clustered["inflated"], clustered
@@ -303,26 +275,18 @@ def test_notebook_text_keeps_the_calibration_beside_its_table(
         s if c["cell_type"] == "markdown" else ""
         for c, s in zip(nb["cells"], sources)
     ]
-    start = next(
-        i
-        for i, s in enumerate(markdown)
-        if s.startswith("## Section 2 -- posterior power")
+    sections = [i for i, s in enumerate(markdown) if s.startswith("## ")]
+    start, end = next(
+        (i, j)
+        for i, j in zip(sections, [*sections[1:], len(markdown)])
+        if markdown[i].startswith("## Section 2 -- posterior power")
     )
-    end = next(
-        (
-            i
-            for i in range(start + 1, len(markdown))
-            if markdown[i].startswith("## ")
-        ),
-        len(markdown),
-    )
-    table = next(
-        i
-        for i, s in enumerate(sources)
-        if "Verdict distribution under clustering" in s
-    )
-    rate_cell = next(
-        i for i, s in enumerate(sources) if "CALIBRATION_ROWS =" in s
+    table, rate_cell = (
+        next(i for i, s in enumerate(sources) if needle in s)
+        for needle in (
+            "Verdict distribution under clustering",
+            "CALIBRATION_ROWS =",
+        )
     )
     assert start < table < rate_cell < end, (start, table, rate_cell, end)
     between = [
@@ -335,12 +299,7 @@ def test_notebook_text_keeps_the_calibration_beside_its_table(
     ), f"code cells {between} sit between the table and its calibration"
 
     joined = "\n".join(markdown[start:end])
-    for token in (
-        "design_effect",
-        "B_GRID",
-        "DRIFT_TOL",
-        "R = 30",
-    ):
+    for token in ("design_effect", "B_GRID", "DRIFT_TOL", "R = 30"):
         assert token in joined, f"posterior markdown never mentions {token!r}"
     for token in ("design effect", "calibrat", "valid"):
         assert (
