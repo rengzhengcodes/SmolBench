@@ -239,18 +239,14 @@ def test_plan_estimates_each_modes_storage_and_audit_existing_reads_the_mode(
         60 * (j.n_tokens - j.query_start) * 32 * 7 * 2 + tp * j.n_tokens
         for j in jobs
     )
-    assert (
-        plans[None] == plans["mass"]
-        and "summary mode" in plans["summary"].est_basis
-    )
+    assert plans[None] == plans["mass"]
+    assert "summary mode" in plans["summary"].est_basis
     s3 = FakeAws()
     for job in jobs:
         store_capture(s3, job)
     report = audit_existing(tmp_path, s3)
-    assert (
-        report.verified == [job.job_id for job in jobs]
-        and not report.audit_failures
-    )
+    assert report.verified == [job.job_id for job in jobs]
+    assert not report.audit_failures
     manifest = json.loads(s3.objects[report.manifests[0]])
     assert manifest["mode"] == "summary" and manifest["post_hoc_audit"] is True
 
@@ -319,13 +315,12 @@ def test_read_captures_weights_every_summary_job_equally(tmp_path) -> None:
         for name in ("sum_prompt_entropy", "n_prompt_entropy")
     )
     per_job = np.divide(sums, counts)
-    assert (
-        abs(per_job.mean() - sum(sums) / sum(counts)) > 1e-2
-    )  # the two readings differ on this data
-    assert (
-        out["prompt_entropy_mean"] == pytest.approx(per_job.mean(), rel=1e-12)
-        and out["prompt_entropy_jobs"] == 2
+    # The two readings differ on this data.
+    assert abs(per_job.mean() - sum(sums) / sum(counts)) > 1e-2
+    assert out["prompt_entropy_mean"] == pytest.approx(
+        per_job.mean(), rel=1e-12
     )
+    assert out["prompt_entropy_jobs"] == 2
     assert out["prompt_entropy_sd"] == pytest.approx(
         per_job.std(ddof=1), rel=1e-9
     )
@@ -467,9 +462,8 @@ def test_a_mixed_arm_reads_the_split_from_its_version_4_jobs_only(
     np.testing.assert_array_equal(
         out["prompt_entropy_by_class_mean"], per_job[1]
     )
-    assert (
-        out["prompt_entropy_jobs"] == 3
-    )  # the existing statistic still reads all three
+    # The existing statistic still reads all three.
+    assert out["prompt_entropy_jobs"] == 3
 
 
 def test_a_version_3_arm_has_none_of_the_new_keys_and_the_same_values(
@@ -499,10 +493,8 @@ def test_the_class_split_per_job_adds_up_to_the_jobs_prompt_entropy(
     caps = [_cap(90), _cap(91, boost=1.0), _cap(92, boost=-1.0)]
     out = read_mirrored(tmp_path, [(cap, "summary", 4) for cap in caps])
     assert out["prompt_entropy_by_class_jobs"] == 3
-    for name, layers in (
-        ("", slice(None)),
-        ("_global", [0, 2]),
-    ):  # the layers with window 0
+    # Layers 0 and 2 have window 0.
+    for name, layers in (("", slice(None)), ("_global", [0, 2])):
         # Per job: class sums over the layers and heads, over the rows that
         # define the entropy.
         split = np.array(
@@ -554,10 +546,8 @@ def test_answer_rows_read_the_same_from_summary_and_mass_jobs(
     # The class split of the answer rows exists for summary jobs only, and adds
     # up on unrounded sums.
     split = "prompt_entropy_by_class_answer"
-    assert (
-        np.isnan(m[f"{split}_per_job"]).all()
-        and np.isnan(mixed[f"{split}_per_job"][0]).all()
-    )
+    assert np.isnan(m[f"{split}_per_job"]).all()
+    assert np.isnan(mixed[f"{split}_per_job"][0]).all()
     np.testing.assert_array_equal(
         mixed[f"{split}_mean"], s[f"{split}_per_job"][1]
     )
@@ -619,11 +609,9 @@ def test_the_extens_listing_is_class_1_only_with_the_flag(
     # A mark whose listing cannot be located is an error under the flag; without
     # it nothing is looked up.
     assert off_errors == [] and len(off) == 6 and len(on) == 5
-    assert (
-        len(errors) == 1
-        and f"{extens.name}#q2" in errors[0]
-        and "intens" in errors[0]
-    )
+    assert len(errors) == 1
+    assert f"{extens.name}#q2" in errors[0]
+    assert "intens" in errors[0]
     plain = {p.job.job_id: p.job for p in off}
     for item in on:
         before = plain[item.job.job_id]
@@ -635,10 +623,8 @@ def test_the_extens_listing_is_class_1_only_with_the_flag(
             for i, c in zip(item.job.prompt_token_ids, item.job.classes)
             if c == 1
         ]
-        assert (
-            "".join(tok.decode_tokens(labelled)) == LISTING
-            and 1 not in before.classes
-        )
+        assert "".join(tok.decode_tokens(labelled)) == LISTING
+        assert 1 not in before.classes
         assert all(
             new in (1, old)
             for old, new in zip(before.classes, item.job.classes)
@@ -647,10 +633,8 @@ def test_the_extens_listing_is_class_1_only_with_the_flag(
     for path in extens.parent.glob("intens--*"):
         path.unlink()
     on, errors = build_jobs(tmp_path, model=DSV31, label_added_lines=True)
-    assert (
-        not [p for p in on if p.run.arm == "extens"]
-        and "no intens run for seed 0" in errors[0]
-    )
+    assert not [p for p in on if p.run.arm == "extens"]
+    assert "no intens run for seed 0" in errors[0]
 
 
 def test_the_response_after_the_reasoning_is_class_4(tmp_path: Path) -> None:
@@ -669,28 +653,21 @@ def test_the_response_after_the_reasoning_is_class_4(tmp_path: Path) -> None:
 
     plain, plain_classes = rebuild("think")
     r, classes = rebuild("think", label_answer=True)
-    assert (
-        r.prompt_ids == plain.prompt_ids
-        and r.completion_ids == plain.completion_ids
-    )
-    assert (
-        plain_classes == [3] * 9
-        and r.classes[: len(r.prompt_ids)] == plain.classes[: len(r.prompt_ids)]
-    )
+    assert r.prompt_ids == plain.prompt_ids
+    assert r.completion_ids == plain.completion_ids
+    assert plain_classes == [3] * 9
+    assert r.classes[: len(r.prompt_ids)] == plain.classes[: len(r.prompt_ids)]
     # "think" (5) and </think> stay 3; "4", "2" and the end-of-turn token are 4.
-    assert classes == [3] * 6 + [4] * 3 and any(
-        "3 class 4, 0 straddle" in n for n in r.notes
-    )
-    assert (
-        rebuild(None, label_answer=True)[1] == [4] * 4
-    )  # no reasoning: all of it, </think> included
+    assert classes == [3] * 6 + [4] * 3
+    assert any("3 class 4, 0 straddle" in n for n in r.notes)
+    # No reasoning: all of it, </think> included.
+    assert rebuild(None, label_answer=True)[1] == [4] * 4
     # A token that straddles the boundary stays 3.
     r, classes = rebuild(
         "think", (*DS_SPECIALS, "</think>4"), label_answer=True
     )
-    assert classes == [3] * 6 + [4] * 2 and any(
-        "1 straddle" in n for n in r.notes
-    )
+    assert classes == [3] * 6 + [4] * 2
+    assert any("1 straddle" in n for n in r.notes)
     with pytest.raises(ValueError, match="no completion token is class 4"):
         ar._check_answer_labelled(plain, True)
     ar._check_answer_labelled(plain, False)
@@ -702,16 +679,12 @@ def test_the_response_after_the_reasoning_is_class_4(tmp_path: Path) -> None:
         ]
         for on in (False, True)
     ]
-    assert (
-        "class4_tokens" not in plans[0].per_arm["intens"]
-        and "label_answer_tokens" not in plans[0].summary()
-    )
+    assert "class4_tokens" not in plans[0].per_arm["intens"]
+    assert "label_answer_tokens" not in plans[0].summary()
     # "1" plus the end-of-turn token per mark.
     stats = plans[1].per_arm["intens"]
-    assert (stats["class4_tokens"], stats["class4_tokens_mean"]) == (
-        4,
-        2.0,
-    ) and plans[1].label_answer_tokens
+    assert (stats["class4_tokens"], stats["class4_tokens_mean"]) == (4, 2.0)
+    assert plans[1].label_answer_tokens
     assert "class-4 tokens 4 total, 2.0 per job" in plans[1].summary()
 
 
@@ -742,17 +715,13 @@ def test_a_labelled_run_records_both_flags_in_every_manifest_and_verifies(
     assert report.plan.label_answer_tokens and report.plan.label_added_lines
     for key in report.manifests:
         manifest = json.loads(s3.objects[key])
-        assert (
-            manifest["label_answer_tokens"] is True
-            and manifest["label_added_lines"] is True
-        )
+        assert manifest["label_answer_tokens"] is True
+        assert manifest["label_added_lines"] is True
     for key, blob in s3.objects.items():
         if key.endswith(".npz"):
             npz = np.load(io.BytesIO(blob))
-            assert (
-                int(npz["capture_version"]) == 4
-                and int(npz["rows_answer"]) == 2
-            )  # "1" + end of turn
+            assert int(npz["capture_version"]) == 4
+            assert int(npz["rows_answer"]) == 2  # "1" + end of turn
     plain = replay(tmp_path, CaptureBox(plain_s3), plain_s3, mode="summary")
     assert all(
         "label_answer_tokens" not in json.loads(plain_s3.objects[k])

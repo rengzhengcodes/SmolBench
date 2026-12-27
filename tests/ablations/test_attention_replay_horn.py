@@ -147,10 +147,8 @@ def test_the_plan_filters_overrides_the_context_and_reports_unreadable_rows(
     assert lem < min(p.job.n_tokens for p in planned if p.run.arm == "pad")
     plan = horn_plan(horn, reps=[0], capture_max_model_len=lem)
     assert plan.capture_max_model_len == lem and plan.over_context == 2
-    assert (
-        plan.per_arm["lem"]["over_context"] == 0
-        and plan.per_arm["pad"]["over_context"] == 2
-    )
+    assert plan.per_arm["lem"]["over_context"] == 0
+    assert plan.per_arm["pad"]["over_context"] == 2
     for bad_length in (131072 + 1, 0):
         with pytest.raises(ValueError, match="capture_max_model_len"):
             horn_plan(horn, capture_max_model_len=bad_length)
@@ -222,19 +220,15 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
                 for s, c in zip(starts, job.classes)
                 if lo <= s < lo + len(text)
             } == classes
-        assert (
-            job.classes.index(3) == job.query_start == len(pieces)
-            and 1 not in job.classes
-        )
+        assert job.classes.index(3) == job.query_start == len(pieces)
+        assert 1 not in job.classes
         completion = "".join(tok.decode_tokens(job.completion_token_ids))
         assert completion == (
             "<|channel>thought\nI see a(x).<channel|>"
             "derive b(x) from a(x)<turn|>"
         )
-        assert (
-            job.job_id == f"horn.m20.{item.run.arm}.s{item.seed}.rep0"
-            and job.mode == "summary"
-        )
+        assert job.job_id == f"horn.m20.{item.run.arm}.s{item.seed}.rep0"
+        assert job.mode == "summary"
         assert job.key == f"{FOLDER}{item.run.arm}/s{item.seed}.rep0.npz"
     stem = f"{FOLDER}lem/s100.rep0.r3"
     assert attention.rank_keys(planned[0].job.key, 3) == (
@@ -262,9 +256,8 @@ def test_one_job_per_cell_with_the_earliest_generation(tmp_path) -> None:
                 100, "lem", ts="2026-11-16T08:00:00Z", completion_tokens=111
             ),
             horn_row(100, "lem", verdict="exception"),
-            horn_row(
-                100, "pad", verdict="exception"
-            ),  # nothing else for this cell: counted, not planned
+            # Nothing else for this cell: counted, not planned.
+            horn_row(100, "pad", verdict="exception"),
             horn_row(101, "lem"),
             horn_row(101, "lem", 1),
             horn_row(101, "pad", 2),
@@ -318,10 +311,8 @@ def test_the_plan_estimates_both_modes_and_selects_job_ids(horn) -> None:
         22,
     )
     plan = horn_plan(horn, job_ids=[C, B])
-    assert [item["job_id"] for item in plan.selected] == [
-        B,
-        C,
-    ] and plan.jobs == 2
+    assert [item["job_id"] for item in plan.selected] == [B, C]
+    assert plan.jobs == 2
     assert all(
         set(item) == {"job_id", "n_tokens", "over_context"}
         for item in plan.selected
@@ -409,14 +400,12 @@ def test_the_replay_captures_summaries_under_the_deduction_layout_and_resumes(
         == sorted(box.sent)
         == sorted([A, B, C, C.replace("s100", "s101")])
     )
-    assert report.audit_failures == {} == report.failed and {
-        j["mode"] for j in box.sent.values()
-    } == {"summary"}
+    assert report.audit_failures == {} == report.failed
+    assert {j["mode"] for j in box.sent.values()} == {"summary"}
     assert all(key.startswith(FOLDER) for key in s3.objects)
     lem, pad = sorted(report.manifests)
-    assert lem.startswith(FOLDER + "lem/manifest--") and pad.startswith(
-        FOLDER + "pad/manifest--"
-    )
+    assert lem.startswith(FOLDER + "lem/manifest--")
+    assert pad.startswith(FOLDER + "pad/manifest--")
     manifest = json.loads(s3.objects[lem])
     assert manifest["mode"] == "summary" and (
         manifest["run"]["rung"],
@@ -432,18 +421,15 @@ def test_the_replay_captures_summaries_under_the_deduction_layout_and_resumes(
     assert box.provisions == [
         (tag, str(tmp_path / "state" / f".ec2_state--{tag}.json"))
     ]
-    assert box.calls[-1] == "shutdown" and box.serve_kwargs == [
-        {"max_model_len": None}
-    ]
+    assert box.calls[-1] == "shutdown"
+    assert box.serve_kwargs == [{"max_model_len": None}]
     # Resume: everything is stored, so nothing is sent and no box is
     # provisioned.
     second = CaptureBox(s3)
     again = run(second)
-    assert (
-        not second.calls
-        and len(again.skipped_existing) == 4
-        and again.partial == []
-    )
+    assert not second.calls
+    assert len(again.skipped_existing) == 4
+    assert again.partial == []
 
 
 def test_the_capture_context_override_reaches_the_serve(horn, run) -> None:
@@ -451,27 +437,22 @@ def test_the_capture_context_override_reaches_the_serve(horn, run) -> None:
     box = CaptureBox(FakeAws())
     report = run(box, capture_max_model_len=longest - 1)
     assert box.serve_kwargs == [{"max_model_len": longest - 1}]
-    assert len(report.over_context) >= 1 and len(report.verified) == 4 - len(
-        report.over_context
-    )
+    assert len(report.over_context) >= 1
+    assert len(report.verified) == 4 - len(report.over_context)
 
 
 @pytest.mark.usefixtures("no_ec2")
 def test_audit_existing_works_for_the_deduction_layout(horn) -> None:
     s3 = FakeAws()
     for item in build_jobs(UNUSED, **horn)[0]:
-        store_capture(
-            s3, item.job, version=3
-        )  # stored before the plugin wrote version 4
+        # Stored before the plugin wrote version 4.
+        store_capture(s3, item.job, version=3)
     report = audit_existing(UNUSED, s3, **horn)
-    assert (
-        len(report.verified) == 4
-        and not report.audit_failures
-        and report.not_captured == 0
-    )
-    assert len(report.manifests) == 2 and all(
-        key.startswith(FOLDER) for key in report.manifests
-    )
+    assert len(report.verified) == 4
+    assert not report.audit_failures
+    assert report.not_captured == 0
+    assert len(report.manifests) == 2
+    assert all(key.startswith(FOLDER) for key in report.manifests)
     assert json.loads(s3.objects[report.manifests[0]])["post_hoc_audit"] is True
     again = audit_existing(UNUSED, s3, **horn)
     assert again.verified == [] and len(again.skipped_existing) == 4
@@ -489,9 +470,8 @@ def test_mass_mode_is_refused_for_the_deduction_replay_with_its_size(
     assert f"{mass_bytes} bytes" in str(info.value) and not box.calls
     box = CaptureBox(FakeAws())
     report = run(box, mode="mass", allow_horn_mass=True)
-    assert {line["mode"] for line in box.sent.values()} == {"mass"} and len(
-        report.verified
-    ) == 4
+    assert {line["mode"] for line in box.sent.values()} == {"mass"}
+    assert len(report.verified) == 4
 
 
 def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
@@ -515,16 +495,12 @@ def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
     )
     assert sorted(out) == ["lem", "pad"]
     lem = out["lem"]
-    assert (
-        lem["jobs"] == 2
-        and lem["summary_jobs"] == 2
-        and lem["pad_tokens_mean"] == 0
-    )
+    assert lem["jobs"] == 2
+    assert lem["summary_jobs"] == 2
+    assert lem["pad_tokens_mean"] == 0
     assert np.isnan(lem["ratio_mean"])  # no class-1 token anywhere
-    assert (
-        np.isfinite(lem["prompt_entropy_mean"])
-        and lem["prompt_entropy_jobs"] == 2
-    )
+    assert np.isfinite(lem["prompt_entropy_mean"])
+    assert lem["prompt_entropy_jobs"] == 2
     # Mean per response, then over responses, from each job's stored sums.
     folder, per_job = mirror / f"deduction/horn/{GEMMA}/m20/lem", []
     for seed in (100, 101):
@@ -626,11 +602,9 @@ def test_fill_completes_partial_jobs_under_its_settings_plain_run_leaves_them(
         del s3.objects[key]
     box = CaptureBox(s3)
     report = run(box)
-    assert (
-        not box.calls
-        and sorted(report.partial) == [B, C]
-        and report.refilled == []
-    )
+    assert not box.calls
+    assert sorted(report.partial) == [B, C]
+    assert report.refilled == []
     assert B in report.skipped_existing
     before = dict(s3.objects)
     # Ranks of this fill gate at 0.04, which only the looser tolerance it asks
@@ -672,11 +646,9 @@ def test_fill_completes_partial_jobs_under_its_settings_plain_run_leaves_them(
     s3 = FakeAws({key: b"x" for key in attention.rank_keys(jobs[B].key, 1)})
     box = CaptureBox(s3)
     report = run(box)
-    assert (
-        B not in box.sent
-        and report.partial == [B]
-        and box.serve_kwargs == [{"max_model_len": None}]
-    )
+    assert B not in box.sent
+    assert report.partial == [B]
+    assert box.serve_kwargs == [{"max_model_len": None}]
     serve = _manifests(s3, report)[0]["serve"]
     assert (
         serve["fill"],
@@ -806,10 +778,8 @@ def _check_classes(tok, query: str, spans, labelled, default) -> int:
     it has in ``default``, the rebuild without labels. Returns the class-1
     count.
     """
-    text, body = (
-        labelled.prompt_text,
-        query.strip(),
-    )  # the templates may trim the query
+    # The templates may trim the query.
+    text, body = labelled.prompt_text, query.strip()
     assert text.count(body) == 1
     shift = text.index(body) - (len(query) - len(query.lstrip()))
     added = np.zeros(len(text) + len(query), bool)
@@ -821,16 +791,12 @@ def _check_classes(tok, query: str, spans, labelled, default) -> int:
         end > start and bool(added[start:end].all()) for start, end in offsets
     ]
     classes = labelled.classes
-    assert [c == 1 for c in classes[: len(offsets)]] == want and set(
-        classes[len(offsets) :]
-    ) == {3}
-    assert (
-        labelled.prompt_ids == default.prompt_ids
-        and labelled.completion_ids == default.completion_ids
-    )
-    assert 1 not in default.classes and all(
-        d == c for d, c in zip(default.classes, classes) if c != 1
-    )
+    assert [c == 1 for c in classes[: len(offsets)]] == want
+    assert set(classes[len(offsets) :]) == {3}
+    assert labelled.prompt_ids == default.prompt_ids
+    assert labelled.completion_ids == default.completion_ids
+    assert 1 not in default.classes
+    assert all(d == c for d, c in zip(default.classes, classes) if c != 1)
     return sum(want)
 
 
@@ -976,9 +942,8 @@ def test_the_added_lines_are_the_tree_slots_and_the_same_in_every_padded_arm(
     assert not any(added for _, added in found["lem"])
     for arm in ("pad", "tjunk", "both", "rep", "marked-lemma"):
         tag = horn_render.LEMMA_TAG if arm == "marked-lemma" else ""
-        assert [
-            added for _, added in found[arm]
-        ] == slots  # one set for every padded arm
+        # One set for every padded arm.
+        assert [added for _, added in found[arm]] == slots
         assert [
             line.removeprefix(tag) for line, added in found[arm] if not added
         ] == lemmas
@@ -994,10 +959,8 @@ def test_the_added_lines_are_the_tree_slots_and_the_same_in_every_padded_arm(
         )
     )
     tree = {theory.rules[key].text() for key in theory.tree_keys()}
-    assert (
-        sum(slots) == len(theory.tree_keys())
-        and {line for line, added in found["both"] if added} <= tree
-    )
+    assert sum(slots) == len(theory.tree_keys())
+    assert {line for line, added in found["both"] if added} <= tree
 
 
 def _count_class_1(tok, cell, **kw) -> tuple[int, str]:
@@ -1105,20 +1068,18 @@ def test_the_labels_change_only_the_added_lines_and_the_plan_counts_them(
             b.job_id,
             b.key,
             b.prompt_token_ids,
-        ) and 1 not in a.classes
+        )
+        assert 1 not in a.classes
         assert all(new in (1, old) for old, new in zip(a.classes, b.classes))
         assert any("pad ranges by construction" in note for note in item.notes)
         counts[item.run.arm] += b.classes.count(1)
     assert counts["lem"] == 0 and min(counts[arm] for arm in ARMS[1:]) > 0
 
     plain, plan = horn_plan(horn), horn_plan(horn, label_added_lines=True)
-    assert (
-        "label_added_lines" not in plain.summary()
-        and "class1_tokens" not in plain.per_arm["pad"]
-    )
-    assert {
-        arm: plan.per_arm[arm]["class1_tokens"] for arm in ARMS
-    } == counts and plan.errors == []
+    assert "label_added_lines" not in plain.summary()
+    assert "class1_tokens" not in plain.per_arm["pad"]
+    assert {arm: plan.per_arm[arm]["class1_tokens"] for arm in ARMS} == counts
+    assert plan.errors == []
     assert plan.per_arm["pad"]["class1_tokens_mean"] == counts["pad"] / 2
     assert (
         "label_added_lines: the added lines of every padded arm are class 1"
@@ -1138,9 +1099,8 @@ def _expected_job(cap: dict, kind: str) -> tuple:
     Both are taken over all layers, then over the global ones.
     """
     if kind == "mass":
-        layer_mass = (
-            cap["mass"].astype(np.float64).mean(axis=(1, 2))
-        )  # [layers, 4 classes]
+        # [layers, 4 classes]
+        layer_mass = cap["mass"].astype(np.float64).mean(axis=(1, 2))
         ratio = attention_analysis.whitespace_ratio(
             cap["mass"].astype(np.float32), cap["classes"], cap["query_start"]
         )
@@ -1211,9 +1171,8 @@ def test_the_reader_reports_mass_by_class_and_per_job_ratios_for_horn_arms(
     np.testing.assert_allclose(
         pad["ratio_global_per_job"], global_ratio, rtol=1e-6
     )
-    assert (
-        pad["mass_mean"].shape == (4,) and pad["mass_mean"].sum() <= 1 + 1e-6
-    )  # the sink takes the rest
+    assert pad["mass_mean"].shape == (4,)
+    assert pad["mass_mean"].sum() <= 1 + 1e-6  # the sink takes the rest
     assert np.isfinite(pad["ratio_mean"]) and pad["pad_tokens_mean"] == 6
     # An arm without class-1 tokens: zero pad mass, undefined ratios.
     assert lem["mass_mean"][1] == 0 == lem["pad_tokens_mean"]
