@@ -1828,11 +1828,8 @@ def _induction_items(
 
 def _check_answer_labelled(rebuilt: Rebuilt, label_answer_tokens: bool) -> None:
     """Raise ``ValueError`` when class 4 was asked for and labels no token."""
-    if (
-        label_answer_tokens
-        and attention.ANSWER_CLASS
-        not in rebuilt.classes[len(rebuilt.prompt_ids) :]
-    ):
+    completion = rebuilt.classes[len(rebuilt.prompt_ids) :]
+    if label_answer_tokens and attention.ANSWER_CLASS not in completion:
         raise ValueError(
             "label_answer_tokens: no completion token is class 4 after "
             "the rebuild; not planned"
@@ -2113,10 +2110,8 @@ def _rebuild(
                 fmt=fmt,
                 label_answer=sel.label_answer_tokens,
             )
-            if (
-                must_label
-                and 1 not in rebuilt.classes[: len(rebuilt.prompt_ids)]
-            ):
+            prompt = rebuilt.classes[: len(rebuilt.prompt_ids)]
+            if must_label and 1 not in prompt:
                 raise ValueError(must_label)
             _check_answer_labelled(rebuilt, sel.label_answer_tokens)
             if not checked:
@@ -3172,9 +3167,8 @@ def _summary_checks(
         )
 
     # Phase 6: the masses of a row sum to 1 with the sink, so the sums add up to
-    # P.
-    # Tolerance: the mass audit allows _ROW_SUM_TOL per row, and the sum over P
-    # rows of a per-row deviation of at most _ROW_SUM_TOL is at most
+    # P. Tolerance: the mass audit allows _ROW_SUM_TOL per row, and the sum over
+    # P rows of a per-row deviation of at most _ROW_SUM_TOL is at most
     # _ROW_SUM_TOL * P. The summed rows are float32 (accumulation error near
     # 1e-6 per row), but the per-class reduction on the GPU is a matmul that may
     # run in TF32 (relative error about 2**-11, like float16 storage), so the
@@ -3192,12 +3186,11 @@ def _summary_checks(
     # ln(attended keys) + slack, is averaged over the rows exactly, so a mean
     # over rows can never exceed the mean of the row ceilings. The slack is the
     # float16-era slack, far above the float32 accumulation error of the sums
-    # (about log2(T) * 2**-24 * H, roughly 1e-5 nats).
-    # Whole-row entropy: row i attends at most query_start + i + 1 keys plus the
-    # sink column.
-    # Design: only two distinct row-ceiling vectors exist (sink column or not),
-    # so the mean is taken twice, not once per layer, which keeps memory at O(P)
-    # for responses of 100k+ rows.
+    # (about log2(T) * 2**-24 * H, roughly 1e-5 nats). Whole-row entropy: row i
+    # attends at most query_start + i + 1 keys plus the sink column. Design:
+    # only two distinct row-ceiling vectors exist (sink column or not), so the
+    # mean is taken twice, not once per layer, which keeps memory at O(P) for
+    # responses of 100k+ rows.
     attended = query_start + np.arange(p, dtype=np.float64) + 1.0
     mean_ln = np.array([np.log(attended).mean(), np.log(attended + 1.0).mean()])
     ceiling = mean_ln[has_sink.astype(np.int64)] + _ENTROPY_CEIL_TOL  # [L]
