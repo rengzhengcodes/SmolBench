@@ -579,6 +579,34 @@ def test_wait_public_ip(monkeypatch, polls, expected_ip, polls_used):
     assert len(seen) == polls_used
 
 
+@pytest.mark.parametrize(
+    "wait,args,words",
+    [
+        (ec2._wait_public_ip, ("us-east-2", "i-1"), "i-1 got no public IP in"),
+        (ec2._wait_agent, ({"public_ip": "1.2.3.4"},), "1.2.3.4:9000 not answ"),
+        (
+            ec2._wait_model_ready,
+            ({}, "m"),
+            r"min \(container=running\); .*\nLOG",
+        ),
+    ],
+)
+def test_a_wait_that_runs_out_says_what_it_waited_for(
+    monkeypatch, wait, args, words
+):
+    clock = iter([0.0, 1e9])
+    monkeypatch.setattr(
+        ec2._aws, "time", SimpleNamespace(time=lambda: next(clock), sleep=None)
+    )
+    monkeypatch.setattr(ec2, "_describe_instance", lambda *_a: {})
+    status = {"container": "running", "log_tail": "LOG"}
+    monkeypatch.setattr(ec2, "_probe_status", lambda *_a, **_k: status)
+    if wait is ec2._wait_agent:
+        monkeypatch.setattr(ec2, "_probe_status", raiser(RuntimeError("down")))
+    with pytest.raises(TimeoutError, match=words):
+        wait(*args)
+
+
 _VER = "0.27.2rc1.dev122+g8efa13b70"
 _CACHE = ['vllm:cache_config_info{num_gpu_blocks="12345"} 1.0']
 _DIGEST = "vllm/vllm-openai@sha256:cec2df507519abc"

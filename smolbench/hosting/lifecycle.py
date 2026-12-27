@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Annotated, Any, NamedTuple, NoReturn, Optional, TypeVar
 
 import requests
+import tenacity
 from pydantic import Field, InstanceOf
 from pydantic.dataclasses import dataclass
 
@@ -816,7 +817,7 @@ def _try_launch(region: str, kwargs: dict[str, Any]) -> str:
 
 
 def _wait_public_ip(region: str, instance_id: str) -> str:
-    """Poll DescribeInstances (via ``_aws.poll_until``) for a public IPv4.
+    """Poll DescribeInstances (via ``_aws.poller``) for a public IPv4.
 
     Returns:
         Public IPv4 address.
@@ -846,14 +847,12 @@ def _wait_public_ip(region: str, instance_id: str) -> str:
             )
         return (instance or {}).get("PublicIpAddress") or None
 
-    return _aws.poll_until(
-        check,
-        timeout_s=_WAIT_IP_TIMEOUT_S,
-        interval_s=_WAIT_IP_POLL_S,
-        on_timeout=lambda: TimeoutError(
+    try:
+        return _aws.poller(_WAIT_IP_TIMEOUT_S, _WAIT_IP_POLL_S)(check)
+    except tenacity.RetryError:
+        raise TimeoutError(
             f"instance {instance_id} got no public IP in {_WAIT_IP_TIMEOUT_S}s"
-        ),
-    )
+        ) from None
 
 
 def _agent(
@@ -883,20 +882,22 @@ def _agent(
         requests.exceptions.RequestException: The box stayed unreachable
             through the retries, or the request failed after connecting.
     """
-    for attempt in range(connect_retries + 1):
-        try:
-            response = requests.request(
-                method,
-                f"http://{state["public_ip"]}:{EC2_AGENT_PORT}{path}",
-                headers={"Authorization": f"Bearer {state["control_token"]}"},
-                json=payload,
-                timeout=timeout,
-            )
-            break
-        except requests.exceptions.ConnectionError:
-            if attempt == connect_retries:
-                raise
-            time.sleep(15)
+    response = tenacity.Retrying(
+        retry=tenacity.retry_if_exception_type(
+            requests.exceptions.ConnectionError
+        ),
+        stop=tenacity.stop_after_attempt(connect_retries + 1),
+        wait=tenacity.wait_fixed(15),
+        sleep=time.sleep,
+        reraise=True,
+    )(
+        requests.request,
+        method,
+        f"http://{state["public_ip"]}:{EC2_AGENT_PORT}{path}",
+        headers={"Authorization": f"Bearer {state["control_token"]}"},
+        json=payload,
+        timeout=timeout,
+    )
     if not response.ok:
         raise RuntimeError(
             f"agent {method} {path} -> {response.status_code}: "
@@ -957,18 +958,16 @@ def _wait_agent(state: dict[str, Any]) -> None:
             )
         return None
 
-    _aws.poll_until(
-        check,
-        timeout_s=EC2_PROVISION_TIMEOUT_MIN * 60,
-        interval_s=_AGENT_POLL_S,
-        on_timeout=lambda: TimeoutError(
+    try:
+        _aws.poller(EC2_PROVISION_TIMEOUT_MIN * 60, _AGENT_POLL_S)(check)
+    except tenacity.RetryError:
+        raise TimeoutError(
             f"control agent at {state["public_ip"]}:{EC2_AGENT_PORT} not "
             f"answering after {EC2_PROVISION_TIMEOUT_MIN} min. Debug via the "
             "EC2 serial console / instance screenshot, or relaunch with "
             "EC2_KEY_NAME set for SSH; bootstrap logs to "
             "/var/log/smolbench-bootstrap.log on the instance."
-        ),
-    )
+        ) from None
 
 
 def _adopt_existing(my_ip: str) -> Optional[dict[str, Any]]:
@@ -1603,16 +1602,14 @@ def _wait_model_ready(state: dict[str, Any], model: str) -> None:
         return None
 
     minutes = EC2_SERVE_TIMEOUT_MIN
-    _aws.poll_until(
-        check,
-        timeout_s=minutes * 60,
-        interval_s=_MODEL_READY_POLL_S,
-        on_timeout=lambda: TimeoutError(
+    try:
+        _aws.poller(minutes * 60, _MODEL_READY_POLL_S)(check)
+    except tenacity.RetryError:
+        raise TimeoutError(
             f"{model!r} not healthy after {minutes} min "
             f"(container={last_status.get("container")}); "
             f"docker logs tail:\n{last_status.get("log_tail", "")}"
-        ),
-    )
+        ) from None
 
 
 #: Step bound (seconds) a capture serve sets through

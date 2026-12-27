@@ -8,6 +8,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import tenacity
 from botocore.exceptions import ClientError
 
 from smolbench.hosting import aws as _aws
@@ -118,9 +119,6 @@ def test_ensure_instance_profile_propagates_an_untolerated_error(monkeypatch):
         _aws.ensure_instance_profile(ROLE, BUCKET, 12)
 
 
-_TIMED_OUT = RuntimeError("timed out")
-
-
 @pytest.mark.parametrize(
     "checks,clock,sleeps,expected",
     [
@@ -141,11 +139,11 @@ _TIMED_OUT = RuntimeError("timed out")
             [None],
             [0.0, 10.1],
             [],
-            _TIMED_OUT,
-        ),  # past it: the caller's exception, and no more sleep
+            tenacity.RetryError,
+        ),  # past it: tenacity's exception, and no more sleep
     ],
 )
-def test_poll_until(monkeypatch, checks, clock, sleeps, expected):
+def test_poller(monkeypatch, checks, clock, sleeps, expected):
     script, times, slept = iter(checks), iter(clock), []
     monkeypatch.setattr(
         _aws,
@@ -158,16 +156,13 @@ def test_poll_until(monkeypatch, checks, clock, sleeps, expected):
         return raiser(value)() if isinstance(value, Exception) else value
 
     def poll():
-        return _aws.poll_until(
-            check, timeout_s=10.0, interval_s=1.0, on_timeout=lambda: _TIMED_OUT
-        )
+        return _aws.poller(timeout_s=10.0, interval_s=1.0)(check)
 
     if isinstance(expected, str):
         assert poll() == expected
     else:
-        with pytest.raises((RuntimeError, ValueError)) as excinfo:
+        with pytest.raises(expected):
             poll()
-        assert excinfo.value is expected or excinfo.type is expected
     assert slept == sleeps
 
 

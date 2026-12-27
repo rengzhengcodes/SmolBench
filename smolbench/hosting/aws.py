@@ -1,9 +1,9 @@
 """Provide AWS provisioning primitives for the EC2 provider and the fleet.
 
 Includes the live-instance lookup by experiment tag, IAM role and
-instance-profile creation, and a poll loop; clients, ``Error.Code`` extraction
-and the bucket policy document come from ``smolbench.storage.s3``. There is
-deliberately no shared provision -> poll -> teardown framework: ``ec2``
+instance-profile creation, and a poll retrier; clients, ``Error.Code``
+extraction and the bucket policy document come from ``smolbench.storage.s3``.
+There is deliberately no shared provision -> poll -> teardown framework: ``ec2``
 provisions one instance per experiment and tears down nothing on exit (an on-box
 idle watchdog plus a max-lifetime shutdown cover abandonment, since the instance
 outlives any one section).
@@ -15,13 +15,11 @@ require AWS credentials or the SDK.
 import json
 import logging
 import time
-from collections.abc import Callable
-from typing import Any, Optional, TypeVar
+from typing import Any
+
+import tenacity
 
 from smolbench.storage import s3
-
-#: Generic success-value type for `poll_until` -- whatever `check` returns.
-T = TypeVar("T")
 
 
 def ec2_client(region: str) -> Any:
@@ -152,34 +150,20 @@ def ensure_instance_profile(
     return name
 
 
-def poll_until(
-    check: Callable[[], Optional[T]],
-    *,
-    timeout_s: float,
-    interval_s: float,
-    on_timeout: Callable[[], Exception],
-) -> T:
-    """Poll ``check`` until it returns a non-``None`` value or times out.
+def poller(timeout_s: float, interval_s: float) -> tenacity.Retrying:
+    """Return a retrier that calls a check until it returns a value.
 
-    A non-``None`` result from ``check()`` returns immediately without
-    consulting the deadline, so a success at or just past the deadline wins over
-    ``on_timeout()``.
-
-    Args:
-        check: One poll attempt. Non-``None`` succeeds and is returned, ``None``
-            keeps waiting, and exceptions propagate unchanged (for example, a
-            reclaimed spot instance). All I/O belongs in this callable.
-        timeout_s: Deadline in seconds, measured from entry.
-        on_timeout: Returns (does not raise) the exception raised on timeout;
-            deferred so it can close over state from the last ``check()`` call
-            (for example, ``hosting/lifecycle.py`` embeds the last polled status
-            in ``TimeoutError``).
+    ``poller(...)(check)`` calls ``check`` every ``interval_s`` seconds and
+    returns its first result that is not None, even one past the deadline. An
+    exception of ``check`` propagates (for example, a reclaimed spot instance);
+    ``tenacity.RetryError`` means that ``timeout_s``, measured from here, ran
+    out. The deadline is on the wall clock: the monotonic clock of tenacity's
+    own stops stands still while this host is suspended and the box is billed.
     """
     deadline = time.time() + timeout_s
-    while True:
-        result = check()
-        if result is not None:
-            return result
-        if time.time() > deadline:
-            raise on_timeout()
-        time.sleep(interval_s)
+    return tenacity.Retrying(
+        retry=tenacity.retry_if_result(lambda result: result is None),
+        stop=lambda _: time.time() > deadline,
+        wait=tenacity.wait_fixed(interval_s),
+        sleep=time.sleep,
+    )

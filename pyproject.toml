@@ -25,6 +25,8 @@ dependencies = [
     "joblib>=1.4",
     "numpy>=2.4.3",
     "requests>=2.33.1",
+    # smolbench.hosting waits for a box, its agent and its model with it.
+    "tenacity>=9.1",
     # smolbench.serving.tokenization loads the tokenizer of the model under test
     # (its `tokenizer.json` off the HF hub) so smolbench.induction can pad its
     # noise arm to an exact TOKEN count. Core, not optional: without a
