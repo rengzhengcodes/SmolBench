@@ -13,11 +13,9 @@ path to avoid collisions with test-loader module names.
 | `lane_env.py` | Tiers and lanes, the job payload of each lane (command, environment, budget), and required `EC2_*` import order. |
 | `run_shards.py` | Launches direct induction shard fleets: one job payload per seed stride. |
 | `study_paths.py` | The induction driver path and fleet log folder that both entry points use. |
-| `status.py` | Read-only listing of the fleet's live instances. |
-| `teardown.py` | Lists the instances left by `run_fleet.py`; `--terminate` terminates them, after a prompt that `--yes` skips. |
+| `teardown.py` | Lists the live instances of `run_fleet.py` and changes nothing; with `--terminate` it terminates them, after a prompt that `--yes` skips. |
 
-Keep these files together: they import each other as siblings. `status.py` and `teardown.py` run
-without a run file; `fleet/configs/` holds one for each.
+Keep these files together: they import each other as siblings. `teardown.py` takes no run file.
 
 These scripts choose what to run and pass it as job payloads to `smolbench/serving/provider.py`
 (`LaneFleet`, `submit_shards`, `fleet_status`, `teardown_fleet`). The code behind the provider
@@ -30,8 +28,7 @@ does not know which study it runs. It is in `smolbench/hosting/fleet/`:
 | `shards.py` | Shard fleets: adoption of live processes, and termination of a finished shard's box. |
 | `supervisor.py` | Shared supervision of lanes and shards: launch, poll, restarts, halt, and shutdown. |
 | `policy.py` | Shared reclaim/crash classification, relaunch caps, and backoff. |
-| `status.py` | Live-instance listing. |
-| `teardown.py` | Termination of listed instances that carry the fleet's tag prefix. |
+| `status.py` | Live-instance listing, and termination of listed instances that carry the fleet's tag prefix. |
 
 ## scripts/deduction/horn/ -- Horn sweep and calibration drivers
 

@@ -1,4 +1,7 @@
-"""List the live EC2 fleet without changing it.
+"""List the live EC2 fleet, and terminate listed instances.
+
+Deleting local state cannot stop billing because `lifecycle.py` recovers boxes
+from their `smolbench:experiment` tags; only termination reclaims them.
 
 Needs no AWS SDK on import because `boto3` is loaded only when a client is
 created.
@@ -118,3 +121,29 @@ def format_fleet_table(rows: Sequence[dict]) -> str:
     return "".join(
         "  ".join(c.ljust(w) for c, w in zip(r, widths)) + "\n" for r in table
     )
+
+
+def terminate_fleet(
+    rows: list[dict], *, client_factory: Optional[Any] = None
+) -> list[dict]:
+    """Terminate eligible instances and return the terminated rows.
+
+    Skips rows whose `experiment_tag` is outside the fleet prefix: callers do
+    not control the AWS tags, so each is re-checked here.
+
+    Args:
+        client_factory: Client factory, or None for the lazy boto3 client.
+
+    Returns:
+        Terminated row dicts.
+    """
+    factory = client_factory or _aws.ec2_client
+    terminated: list[dict] = []
+    for row in rows:
+        tag = row.get("experiment_tag", "")
+        if not tag.startswith(FLEET.tag_prefix):
+            continue  # Never terminate a row outside the fleet prefix.
+        client = factory(row["region"])
+        client.terminate_instances(InstanceIds=[row["instance_id"]])
+        terminated.append(row)
+    return terminated

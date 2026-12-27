@@ -32,7 +32,7 @@ from typing import Any, ContextManager, Optional
 
 from smolbench.hosting import instances
 from smolbench.hosting.fleet import jobs as _jobs
-from smolbench.hosting.fleet import lanes, shards, status, teardown
+from smolbench.hosting.fleet import lanes, shards, status
 from smolbench.serving import vllm
 
 # What callers need to build a job payload; they must not import hosting.
@@ -295,6 +295,6 @@ def format_fleet_status(rows: Sequence[dict]) -> str:
 def teardown_fleet(rows: list[dict]) -> list[dict]:
     """Terminate the fleet instances among `rows`.
 
-    See `teardown.terminate_fleet`.
+    See `status.terminate_fleet`.
     """
-    return teardown.terminate_fleet(rows)
+    return status.terminate_fleet(rows)

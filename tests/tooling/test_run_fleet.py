@@ -29,7 +29,6 @@ from smolbench.hosting.fleet import (
     policy,
     shards as shardruns,
     status,
-    teardown,
 )
 from smolbench.hosting.fleet import supervisor as sup
 from smolbench.serving import provider, vllm as specs
@@ -52,9 +51,8 @@ fleet, shards = (
     )
     for stem in ("run_fleet", "run_shards")
 )
-status_cli, teardown_cli = (
-    load_by_path(SCRIPTS / "fleet" / f"{stem}.py", f"_fleet_{stem}_cli")
-    for stem in ("status", "teardown")
+teardown_cli = load_by_path(
+    SCRIPTS / "fleet" / "teardown.py", "_fleet_teardown_cli"
 )
 # Reached through its consumer to preserve module identity.
 laneenv = fleet.lane_env
@@ -1482,7 +1480,7 @@ def test_teardown_terminates_by_tag() -> None:
         r: FakeAws(replies={"terminate_instances": None})
         for r in ("us-east-1", "us-east-2")
     }
-    terminated = teardown.terminate_fleet(
+    terminated = status.terminate_fleet(
         [_ROW, theirs], client_factory=clients.__getitem__
     )
     assert terminated == [_ROW]
@@ -1492,7 +1490,7 @@ def test_teardown_terminates_by_tag() -> None:
     assert not clients["us-east-1"].calls
 
 
-def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
+def test_the_teardown_command_builds_an_ec2_client_per_region(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The default client factory.
@@ -1511,12 +1509,12 @@ def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
     )
     monkeypatch.setattr(s3, "fresh_client", aws.fresh)
     regions = list(status.FLEET.regions)
-    assert status_cli.main([]) == 0
+    assert teardown_cli.main([]) == 0
     assert capsys.readouterr().out.count("i-ours") == len(regions) > 1
     assert teardown_cli.main(["--terminate", "--yes"]) == 0
     assert f"Terminated {len(regions)} instance(s)" in capsys.readouterr().out
-    # Listed by status, listed again by teardown, then terminated in each row's
-    # own region.
+    # Listed, listed again to terminate, then terminated in each row's own
+    # region.
     assert aws.sent("fresh_client") == [
         {"service": "ec2", "region": r} for r in regions * 3
     ]
@@ -1525,19 +1523,15 @@ def test_the_status_and_teardown_commands_build_an_ec2_client_per_region(
     ] * len(regions)
 
 
-def test_status_and_teardown_scripts_act_through_provider_only_when_told_to(
+def test_the_teardown_script_acts_through_provider_only_when_told_to(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ec2_client = FakeAws(replies={"terminate_instances": None})
     monkeypatch.setattr(status, "fleet_rows", lambda: [_ROW])
     monkeypatch.setattr(status._aws, "ec2_client", lambda region: ec2_client)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
-    configs = SCRIPTS / "fleet" / "configs"
-    for argv in ([], [str(configs / "status.yaml"), "fleet"]):
-        assert status_cli.main(argv) == 0
-    assert capsys.readouterr().out.count("i-ours") == 2
-    assert teardown_cli.main([str(configs / "teardown.yaml"), "fleet"]) == 0
     assert teardown_cli.main(["--yes"]) == teardown_cli.main([]) == 0
+    assert capsys.readouterr().out.count("i-ours") == 2
     assert teardown_cli.main(["--terminate"]) == 1
     for argv in (["--terminat"], ["--terminate", "--yes", "glm-4.7"]):
         with pytest.raises(SystemExit):

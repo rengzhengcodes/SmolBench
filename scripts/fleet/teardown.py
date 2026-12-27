@@ -1,9 +1,9 @@
 """List the fleet's EC2 instances, and terminate them only when told to.
 
-    scripts/fleet/teardown.py [<config.yaml> <run-name>] [--terminate [--yes]]
+    scripts/fleet/teardown.py [--terminate [--yes]]
 
-Takes no parameters, like ``status.py``; ``configs/teardown.yaml`` holds the one
-possible run. Deleting local state cannot stop billing, because the provider
+Takes no parameters: ``[fleet]`` in ``study_config.toml`` sets the regions and
+the tag prefix. Deleting local state cannot stop billing, because the provider
 recovers boxes from their tags; only termination reclaims them.
 """
 
