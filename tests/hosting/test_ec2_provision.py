@@ -54,10 +54,9 @@ def _base_kwargs(**overrides):
 
 
 def test_run_instances_kwargs_matches_pinned_shape(monkeypatch):
-    for name, value in (("EC2_MARKET", "spot"), ("EC2_KEY_NAME", "")):
-        monkeypatch.setattr(
-            ec2, name, value
-        )  # import-time globals: never read the ambient env
+    # Import-time globals: never read the ambient env.
+    monkeypatch.setattr(ec2, "EC2_MARKET", "spot")
+    monkeypatch.setattr(ec2, "EC2_KEY_NAME", "")
     tag = ec2.experiment_tag()
     pinned = {
         "ImageId": "ami-0123456789abcdef0",
@@ -107,45 +106,20 @@ def test_run_instances_kwargs_matches_pinned_shape(monkeypatch):
     assert on_demand == {k: v for k, v in spot.items() if k != _IMO}
 
 
+_IN = {"capacity_reservation_id": "cr-0abc"}
+_IN_KEYS = {_IMO: _BLOCK, _CRS: _TARGET, _SHUTDOWN: "terminate"}
+_PRICE = {"max_price": "25.19"}
+_CAPPED = {"MarketType": "spot", "SpotOptions": _SPOT | {"MaxPrice": "25.19"}}
+
+
 @pytest.mark.parametrize(
     "market,overrides,expected",
     [
-        (
-            "spot",
-            {"iam_profile": "role"},
-            {"KeyName": "k", "IamInstanceProfile": {"Name": "role"}},
-        ),
-        (
-            "spot",
-            {"capacity_reservation_id": "cr-0abc"},
-            {
-                _IMO: _BLOCK,
-                _CRS: _TARGET,
-                _SHUTDOWN: "terminate",
-                "MinCount": 1,
-                "MaxCount": 1,
-            },
-        ),
-        (
-            "spot",
-            {"max_price": "25.19"},
-            {
-                _IMO: {
-                    "MarketType": "spot",
-                    "SpotOptions": dict(_SPOT, MaxPrice="25.19"),
-                }
-            },
-        ),
-        (
-            "spot",
-            {"capacity_reservation_id": "cr-0abc", "max_price": "25.19"},
-            {_IMO: _BLOCK},
-        ),
-        (
-            "on-demand",
-            {"capacity_reservation_id": "cr-0abc"},
-            {_IMO: _BLOCK, _CRS: _TARGET},
-        ),
+        ("spot", {"iam_profile": "r"}, {"IamInstanceProfile": {"Name": "r"}}),
+        ("spot", _IN, _IN_KEYS),
+        ("spot", _PRICE, {_IMO: _CAPPED}),
+        ("spot", _IN | _PRICE, _IN_KEYS),
+        ("on-demand", _IN, _IN_KEYS),
     ],
 )
 def test_run_instances_kwargs_variants(
@@ -154,7 +128,11 @@ def test_run_instances_kwargs_variants(
     monkeypatch.setattr(ec2, "EC2_MARKET", market)
     monkeypatch.setattr(ec2, "EC2_KEY_NAME", "k")
     kwargs = _base_kwargs(**overrides)
-    assert {k: kwargs[k] for k in expected} == expected
+    assert kwargs == kwargs | expected | {
+        "KeyName": "k",
+        "MinCount": 1,
+        "MaxCount": 1,
+    }
 
 
 def test_experiment_tag_reads_the_environment_at_call_time(monkeypatch):
