@@ -216,15 +216,11 @@ def fisher_check(
         Fraction of `N_SIMS` simulations rejecting at `ALPHA_PRIMARY`.
     """
     total = n_reps * N_HARMONICS
-    succ_a = rng.binomial(n_reps, rates_a, size=(N_SIMS, rates_a.size)).sum(
-        axis=1
-    )
-    succ_b = rng.binomial(n_reps, rates_b, size=(N_SIMS, rates_b.size)).sum(
-        axis=1
-    )
-    pairs, counts = np.unique(
-        np.column_stack([succ_a, succ_b]), axis=0, return_counts=True
-    )
+    succ = [
+        rng.binomial(n_reps, rates, size=(N_SIMS, rates.size)).sum(axis=1)
+        for rates in (rates_a, rates_b)
+    ]
+    pairs, counts = np.unique(np.transpose(succ), axis=0, return_counts=True)
     rejected = [
         fisher_exact([[ka, total - ka], [kb, total - kb]])[1] <= ALPHA_PRIMARY
         for ka, kb in pairs
