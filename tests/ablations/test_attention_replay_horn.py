@@ -869,10 +869,6 @@ class SplitConjunctionTokenizer(CharTokenizer):
         ]
 
 
-def _decode(pieces):
-    return lambda ids: [pieces[i] for i in ids]
-
-
 def _rendered(tmp_path: Path) -> Path:
     """A rungs folder holding rung m20, seed 100."""
     ar.bt.render_horn_rung(20, [100], rungs_dir=tmp_path / "rungs")
@@ -882,6 +878,12 @@ def _rendered(tmp_path: Path) -> Path:
 def test_one_span_in_pad_spans_equals_pad_span_and_bad_spans_are_refused() -> (
     None
 ):
+    def label(pieces, completion=(), **kw):
+        ids = range(len(pieces))
+        return attention.token_classes(
+            ids, completion, lambda ids: [pieces[i] for i in ids], **kw
+        )
+
     rng = np.random.default_rng(3)
     alphabet = ["a", "bc", " ", "  \n", "\n", "", "x y", "\t"]
     for _ in range(200):
@@ -892,54 +894,26 @@ def test_one_span_in_pad_spans_equals_pad_span_and_bad_spans_are_refused() -> (
         n = sum(map(len, pieces))
         lo = int(rng.integers(0, n + 1))
         hi = int(rng.integers(lo, n + 1))
-        ids, decode = range(len(pieces)), _decode(pieces)
-        single = attention.token_classes(ids, [0], decode, pad_span=(lo, hi))
-        assert (
-            attention.token_classes(ids, [0], decode, pad_spans=[(lo, hi)])
-            == single
-        )
-    table = {0: "", 1: "Hi", 2: ".", 3: " " * 40, 9: " ok"}
-    assert attention.token_classes([0, 1, 2, 3], [9], _decode(table)) == [
-        2,
-        0,
-        0,
-        1,
-        3,
-    ]
-    pieces = {1: "ab", 2: " ", 3: "cd"}
-    assert attention.token_classes(
-        [1, 2, 3], [], _decode(pieces), pad_span=(2, 3)
-    ) == [0, 1, 0]
+        single = label(pieces, [0], pad_span=(lo, hi))
+        assert label(pieces, [0], pad_spans=[(lo, hi)]) == single
+    assert label(["", "Hi", ".", " " * 40], [9]) == [2, 0, 0, 1, 3]
+    assert label(["ab", " ", "cd"], pad_span=(2, 3)) == [0, 1, 0]
     pieces = ["a\n", "pa", "d\n", "b", "\nq", "q\n", "  ", "c\n"]
-    spans = [
-        (12, 14),
-        (2, 6),
-        (9, 12),
-        (7, 9),
-    ]  # (7, 9) and (9, 12) touch and are labelled as one
-    classes = attention.token_classes(
-        range(8), [0, 0], _decode(pieces), pad_spans=spans
-    )
+    # (7, 9) and (9, 12) touch and are labelled as one.
+    spans = [(12, 14), (2, 6), (9, 12), (7, 9)]
+    classes = label(pieces, [0, 0], pad_spans=spans)
     assert classes == [0, 1, 1, 0, 1, 1, 1, 0, 3, 3]
     # A token that crosses from a span into text outside every span is not
     # class 1; no span labels nothing.
-    assert attention.token_classes(
-        range(3), [], _decode(["ab", "cd", "ef"]), pad_spans=[(0, 3)]
-    ) == [1, 0, 0]
-    unlabelled = attention.token_classes(
-        range(8), [0], _decode(pieces), pad_spans=[]
-    )
-    assert unlabelled == attention.token_classes(
-        range(8), [0], _decode(pieces), pad_span=(0, 0)
-    )
+    assert label(["ab", "cd", "ef"], pad_spans=[(0, 3)]) == [1, 0, 0]
+    unlabelled = label(pieces, [0], pad_spans=[])
+    assert unlabelled == label(pieces, [0], pad_span=(0, 0))
     assert 1 not in unlabelled
     with pytest.raises(ValueError, match="not both"):
-        attention.token_classes(
-            [0], [], _decode(["ab"]), pad_span=(0, 1), pad_spans=[(0, 1)]
-        )
+        label(["ab"], pad_span=(0, 1), pad_spans=[(0, 1)])
     for spans in ([(0, 1), (1, 3)], [(2, 1)]):
         with pytest.raises(ValueError, match="pad_spans element"):
-            attention.token_classes([0], [], _decode(["ab"]), pad_spans=spans)
+            label(["ab"], pad_spans=spans)
 
 
 def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_refused():
