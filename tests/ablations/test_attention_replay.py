@@ -677,7 +677,7 @@ def test_a_stored_job_missing_a_rank_is_reported_partial_and_not_sent(
     Ranks 0..tp-2 are stored.
     """
     jobs, tp = (
-        _gemma_jobs(tmp_path),
+        _jobs(tmp_path),
         ar.plan_replay(tmp_path, [GEMMA], **stubs())[GEMMA].tp_estimate,
     )
     assert tp >= 2
@@ -1156,28 +1156,37 @@ def test_pull_captures_never_leaves_a_partial_file_under_a_final_name(
     )
 
 
-def _gemma_jobs(tmp_path: Path) -> list[attention.Job]:
-    write_results(tmp_path)
-    planned, errors = build_jobs(tmp_path)
+def _jobs(tmp_path: Path, write=write_results, **kw) -> list[attention.Job]:
+    """The planned Gemma jobs of the results that ``write`` writes."""
+    write(tmp_path)
+    planned, errors = build_jobs(tmp_path, **kw)
     assert not errors
     return [p.job for p in planned]
 
 
-def _stored(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
-    """Three captures stored with no manifest.
+def _stored(
+    tmp_path: Path, write=write_results, **kw
+) -> tuple[FakeAws, list[attention.Job]]:
+    """Captures stored with no manifest: three, or those of ``write``.
 
     The store is as after a run whose audit never happened.
     """
-    s3, jobs = FakeAws(), _gemma_jobs(tmp_path)
+    s3, jobs = FakeAws(), _jobs(tmp_path, write, **kw)
     for job in jobs:
         store_capture(s3, job)
     return s3, jobs
 
 
+def _entries(s3: FakeAws, report) -> list[dict]:
+    """The job entries of the manifests that ``report`` names."""
+    manifests = [json.loads(s3.objects[key]) for key in report.manifests]
+    return [entry for manifest in manifests for entry in manifest["jobs"]]
+
+
 def test_a_job_over_the_capture_context_is_recorded_as_excluded_and_never_sent(
     tmp_path,
 ) -> None:
-    shortest = _gemma_jobs(tmp_path)[0].n_tokens
+    shortest = _jobs(tmp_path)[0].n_tokens
     s3 = FakeAws()
     box = CaptureBox(s3)
     report = replay(tmp_path, box, s3, capture_max_model_len=shortest)
@@ -1277,7 +1286,7 @@ def test_arrays_all_checks_every_job_and_rejects_identical_rank_mass(
 def test_the_audit_rejects_prompt_entropy_that_is_nan_or_out_of_range(
     tmp_path,
 ) -> None:
-    job, s3 = _gemma_jobs(tmp_path)[0], FakeAws()
+    job, s3 = _jobs(tmp_path)[0], FakeAws()
     # Row i = w - 2 still sees key query_start - 1: NaN there is wrong even if
     # the window is 2.
     cap = job_capture(job, layers=((2, False), (0, False)))
@@ -1359,7 +1368,7 @@ def _uniform(job: attention.Job) -> dict:
 def test_the_mass_audit_rejects_a_value_the_geometry_forbids(
     tmp_path, cap_kw, edits, word
 ) -> None:
-    job, s3 = _gemma_jobs(tmp_path)[0], FakeAws()
+    job, s3 = _jobs(tmp_path)[0], FakeAws()
     cap = job_capture(job, **cap_kw)
     store_capture(s3, job, cap)
     assert audit(s3, [job]) == {job.job_id: None}
@@ -1375,7 +1384,7 @@ def test_the_mass_audit_rejects_a_value_the_geometry_forbids(
 def test_the_mass_audit_accepts_the_extremes_and_an_old_version(
     tmp_path,
 ) -> None:
-    job, s3 = _gemma_jobs(tmp_path)[0], FakeAws()
+    job, s3 = _jobs(tmp_path)[0], FakeAws()
     q, uniform, drowned = (
         int(job.query_start),
         _uniform(job),
@@ -1411,7 +1420,7 @@ def test_the_mass_audit_accepts_the_extremes_and_an_old_version(
 def test_the_mass_audit_refuses_prompt_entropy_under_a_version_1_meta(
     tmp_path,
 ) -> None:
-    job, s3 = _gemma_jobs(tmp_path)[0], FakeAws()
+    job, s3 = _jobs(tmp_path)[0], FakeAws()
     store_capture(s3, job, version=1)
     assert audit(s3, [job])[job.job_id].startswith(
         "rank 0: npz holds prompt_entropy but the meta names"
@@ -1543,7 +1552,7 @@ _CORRUPTIONS = {  # each keeps the shape, the NaN pattern and the global ceiling
 def test_the_audit_rejects_a_well_formed_but_wrong_prompt_entropy(
     tmp_path, name, boost
 ) -> None:
-    job = _gemma_jobs(tmp_path)[0]
+    job = _jobs(tmp_path)[0]
     edit = _CORRUPTIONS[name]
     for seed in range(4):
         # Heads alternate between flat and peaked rows, so that they differ
@@ -1594,7 +1603,7 @@ def _audit_edited_prompt_entropy(
 def test_a_prompt_entropy_failure_names_the_rule_the_side_and_the_cell(
     tmp_path,
 ) -> None:
-    job = _gemma_jobs(tmp_path)[0]
+    job = _jobs(tmp_path)[0]
     log_q = math.log(int(job.query_start))
     cap = job_capture(job, 0, layers=_SYNTH_LAYERS, scale=(0.3, 4.0))
     assert _audit_edited_prompt_entropy(job, cap, lambda _r, pe: pe) is None
