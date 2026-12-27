@@ -1645,8 +1645,8 @@ def test_the_lane_shutdown_snippet_runs_and_names_the_lanes_state_file(
         lambda: seen.append(os.environ["EC2_STATE_FILE"]),
     )
     # Loaded on its own, not by run_fleet; the driver it loads stays private.
-    driver = "induction_run_study"
-    monkeypatch.setitem(sys.modules, driver, sys.modules[driver])
+    for module in ("induction_run_study", "_shutdown_lane_env"):
+        monkeypatch.setitem(sys.modules, module, None)
     alone = load_by_path(
         SCRIPTS / "fleet/lane_env.py",
         "_shutdown_lane_env",
