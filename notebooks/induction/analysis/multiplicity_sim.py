@@ -463,11 +463,7 @@ def study_design_effect(results_dir: Path) -> Optional[float]:
         SystemExit: If no contrast of the replicates has a design effect.
     """
     store = LocalResultsStore(results_dir)
-    if not any(
-        store.list_seeds(None, model, info)
-        for model in MODELS
-        for info in INFOS
-    ):
+    if not any(store.list_seeds(None, *key) for key in product(MODELS, INFOS)):
         return None
     rows = labeled_rows(load_marks(results_dir), build_primary_contrasts())
     deffs = [row["de"] for row in rows if row["de"] is not None]
