@@ -26,6 +26,7 @@ alternative lemmas.
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -588,25 +589,18 @@ def run(data: Path, scoring: str, out: Path) -> None:
     """Write route tables and figures to ``out`` and print the markdown ones."""
     stats = route_stats(hr.run_pipeline(data, scoring)[0])
     out.mkdir(parents=True, exist_ok=True)
-    slim = {
-        m: {
-            "m": s["m"],
-            "arms": {
-                arm: {k: v for k, v in d.items() if k != "steps_m"}
-                for arm, d in s["arms"].items()
-            },
-        }
-        for m, s in stats.items()
-    }
+    slim = copy.deepcopy(stats)
+    for s in slim.values():
+        for d in s["arms"].values():
+            del d["steps_m"]
     texts = {
         "horn_routes.md": markdown(stats),
         "horn_routes.tex": latex(stats),
         "horn_routes.json": json.dumps(slim, indent=1),
     }
     written = tables.write_texts(out, texts) + figure(stats, out)
-    written += figure_outcomes(stats, out, split=False) + figure_outcomes(
-        stats, out, split=True
-    )
+    for split in (False, True):
+        written += figure_outcomes(stats, out, split)
     written += figure_outcomes_models(stats, out)
     print(texts["horn_routes.md"])
     print("Wrote " + ", ".join(str(p) for p in written))
