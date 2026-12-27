@@ -275,8 +275,8 @@ def rendered_queries(
         model: Needed because ``noise_intens`` (and the ablation arm) are padded
             under this model's tokenizer.
         conditions: Arms to render. ``None`` reads module-level ``CONDITIONS``
-            at call time; pass ``{**CONDITIONS, **ABLATION_CONDITIONS}`` to add
-            the ablation arm.
+            (the four ``INFO_TYPES`` arms) at call time; pass
+            ``{**CONDITIONS, **ABLATION_CONDITIONS}`` to add the ablation arm.
     """
     # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is
     # honoured.

@@ -91,8 +91,8 @@ CellVectors = dict[CellKey, np.ndarray]
 def load_outcomes(results_dir: Path = RESULTS_DIR) -> CellVectors:
     """Return `N_HARMONICS` 0/1 pilot outcomes per ``(model, info)`` cell.
 
-    Only ``Mark.score`` is read: a harmonic counts as a success when its score
-    is 1.
+    `results_dir` holds ``<model>_<info>/rep_<seed>.yaml``. Only ``Mark.score``
+    is read: a harmonic counts as a success when its score is 1.
 
     Raises:
         SystemExit: If a pilot replicate is missing or does not have

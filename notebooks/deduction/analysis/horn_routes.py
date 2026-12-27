@@ -465,7 +465,12 @@ def model_shares(
 def mean_shares(
     stats: dict[str, dict], split: bool
 ) -> dict[str, dict[str, float]]:
-    """Return arm -> segment -> % of attempts, averaged equally over models."""
+    """Return arm -> segment -> % of attempts, averaged equally over models.
+
+    "lemma route" means that no non-lemma rule was applied, so it includes
+    failures with no valid step (cap hit, no answer, invented first rule). The
+    tree segments of ``lem`` and ``pad`` are 0 by construction.
+    """
     by_model = model_shares(stats, split).values()
     out: dict[str, dict[str, float]] = {}
     for arm in hr.PAPER_ARM:
