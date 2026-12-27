@@ -76,9 +76,9 @@ def test_a_mass_job_gates_inside_the_completion_and_carries_its_mode(mode):
         "query_start": 10,
         "classes": [0] * 10 + [3] * 9,
     }
-    for classes in ((0, 2, 3, 4), (0, 0, 4, 4)):  # an answer suffix
+    for classes in ([0, 2, 3, 4], [0, 0, 4, 4]):  # an answer suffix
         built = attention.mass_job(**MASS_JOB | {"classes": classes}, mode=mode)
-        assert built.classes == classes
+        assert built.classes == tuple(classes)
 
 
 def test_mass_is_the_builders_default_and_a_rows_job_adds_no_keys() -> None:
