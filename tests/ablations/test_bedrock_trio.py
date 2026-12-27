@@ -181,16 +181,24 @@ def _induce(harness):
     bt.run_induction(harness, DSV31, "us-east-1", HIGH, max_parallel=4)
 
 
+@pytest.mark.parametrize(
+    "arms, sent, empty",
+    [
+        (bt.INDUCTION_ARMS, 36, 0),  # one run of all four arms
+        # A tree with the three paper arms, and what Bedrock sometimes returns:
+        # the bare answer as reasoning and no content.
+        (bt.INDUCTION_PAPER_ARMS, 27, 9),
+    ],
+)
 def test_induction_writes_released_layout_sends_only_missing_arms_and_resumes(
-    mantle, rs, tmp_path, monkeypatch
+    mantle, rs, tmp_path, monkeypatch, arms, sent, empty
 ):
-    # What Bedrock sometimes returns: the bare answer as reasoning and no
-    # content. The S3 test below has the usual answers.
-    mantle.default_response = _final("", reasoning="280")
+    if empty:
+        mantle.default_response = _final("", reasoning="280")
     with monkeypatch.context() as m:
-        m.setattr(bt, "INDUCTION_ARMS", bt.INDUCTION_PAPER_ARMS)
+        m.setattr(bt, "INDUCTION_ARMS", arms)
         _induce(_harness(tmp_path))
-    assert len(mantle.requests) == 27, "three arms x 9 questions"
+    assert len(mantle.requests) == sent, "9 questions per arm"
     harness = _harness(tmp_path)
     for _ in range(2):  # the second run bills nothing
         _induce(harness)
@@ -213,7 +221,7 @@ def test_induction_writes_released_layout_sends_only_missing_arms_and_resumes(
     assert set(report) == _cells(bt.INDUCTION_ARMS)
     for row in report.values():
         assert row["marks"] == 9 and row["unreasoned"] == 0
-        assert row["empty_response"] == row["null_score"] == 9
+        assert row["empty_response"] == row["null_score"] == empty
 
 
 def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
@@ -265,6 +273,7 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     assert bt.pull_induction(URI, mirror) == 1
     assert _loaded(mirror) == _cells(bt.INDUCTION_ARMS)
     counts = bt.induction_reasoning_report(mirror)
+    assert set(counts) == _cells(bt.INDUCTION_ARMS)
     for row in counts.values():  # every arm was answered here
         assert row["marks"] == 9 and row["unreasoned"] == 0
         assert row["empty_response"] == row["null_score"] == 0
@@ -735,11 +744,14 @@ def test_horn_deadline_passing_mid_run_keeps_started_cells_rerun_sends_rest(
         _slow_cells(m, 1.0)  # the deadline passes while the first cells run
         soon = bt.utcnow() + timedelta(seconds=0.5)
         rows = horn(s3_uri=URI, concurrency=2, deadline=soon)
-    started = _assert_started_cells_are_kept_and_a_rerun_sends_the_rest(
-        mantle, fake_s3, horn, out
+    # Read before the rerun prints.
+    left = f"{8 - len(rows)} of 8 cells left unstarted"
+    assert left in capsys.readouterr().out
+    assert len(rows) == (
+        _assert_started_cells_are_kept_and_a_rerun_sends_the_rest(
+            mantle, fake_s3, horn, out
+        )
     )
-    assert len(rows) == started
-    assert f"{8 - started} of 8 cells left unstarted" in capsys.readouterr().out
 
 
 def test_horn_stops_after_consecutive_failures_pushes_and_a_later_run_completes(

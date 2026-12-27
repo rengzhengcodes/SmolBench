@@ -401,7 +401,8 @@ COUNTS = (
     f"{GEMMA}: 3 verified, 0 failed, 0 failed the audit, "
     "0 already stored, 0 partial, 2 manifests"
 )
-DENIED = [RuntimeError("TerminateInstances denied")]
+REFUSAL = "TerminateInstances denied"
+DENIED = [RuntimeError(REFUSAL)]
 
 
 @pytest.mark.parametrize(
@@ -411,7 +412,7 @@ DENIED = [RuntimeError("TerminateInstances denied")]
         # An old plugin: the audit refuses every capture.
         ({"meta_version": 1}, 3, "3 failed the audit", "", "audit_failures"),
         ({"attn_exc": RuntimeError("no route")}, 1, "", "no route", None),
-        ({"shutdown_script": DENIED}, 4, "3 verified", "denied", "verified"),
+        ({"shutdown_script": DENIED}, 4, "3 verified", REFUSAL, "verified"),
     ],
 )
 def test_approved_run_prints_saves_its_counts_maps_failures_to_exit_codes(

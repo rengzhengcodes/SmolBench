@@ -664,7 +664,9 @@ def test_an_earlier_failed_job_completed_by_fill_is_read_as_verified(
     s3 = FakeAws()
     report = run(CaptureBox(s3, lost={B: [1]}))
     assert B in report.failed and len(report.verified) == 3
-    lem = next(m for m in _manifests(s3, report) if m["run"]["arm"] == "lem")
+    (key,) = (key for key in report.manifests if "/lem/" in key)
+    lem = json.loads(s3.objects[key])
+    assert lem["run"]["arm"] == "lem"
     assert lem["jobs"][1]["status"].startswith("failed")
     out = _pull_and_read(s3, tmp_path / "mirror1")[1]
     assert out["lem"]["jobs"] == 1  # recorded only as failed, so left out

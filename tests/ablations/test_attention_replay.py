@@ -799,9 +799,14 @@ def _read(root: Path, heads: int = 4, **kw) -> dict:
 
 
 def _check_stats(stats: dict, prefix: str = "", **expected) -> None:
-    """Compare values and shapes under ``<prefix><name>``; NaN equals NaN."""
+    """Compare values and shapes under ``<prefix><name>``; NaN equals NaN.
+
+    An expected ``int`` is a count, which must match exactly.
+    """
     for name, value in expected.items():
         assert np.shape(stats[prefix + name]) == np.shape(value), name
+        if isinstance(value, int):
+            assert stats[prefix + name] == value, name
         np.testing.assert_allclose(stats[prefix + name], value, err_msg=name)
 
 
@@ -847,6 +852,8 @@ def test_read_captures_weights_every_job_equally_and_labels_its_mean(
         mean = sum(per_job) / 2  # pooled over rows: 1.4 and 2.4
         _check_stats(out, stat, per_job=per_job, global_per_job=per_job)
         _check_stats(out, stat, mean=mean, global_mean=mean, layer=[mean] * 3)
+        for name in ("per_job", "mean"):  # every layer is global
+            assert out[f"{stat}{name}"] == out[f"{stat}global_{name}"]
         # ddof=1 over the job means; there is no sliding-window layer.
         _check_stats(out, stat, jobs=2, sd=math.sqrt(2.0), window_mean=math.nan)
     assert out["job_labels"] == [f"{run}/q0", f"{run}/q1"]

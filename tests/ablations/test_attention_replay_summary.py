@@ -172,7 +172,8 @@ def test_a_capture_is_certified_only_by_the_audit_of_its_own_mode_and_version(
         assert attention.CAPTURE_VERSIONS[mode] == version
         s3, job = _stored(synthetic_capture(seed, boost=boost), mode)
         assert _reason(s3, job) is None
-        assert _reason(s3, job, mode=mode, capture_version=version) is None
+        own = {"layers": 4, "mode": mode, "capture_version": version}
+        assert audit(s3, [job], **own) == {"q0": None}
         reason = _reason(s3, job, mode=other)
         assert f"meta mode '{mode}' is not '{other}'" in reason
         for wrong in never_written:
