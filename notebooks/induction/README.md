@@ -86,8 +86,7 @@ from the older development branches.
 The stricter thresholds and the simulation study were removed on 2026-12-27 at the
 owner's ruling; commit `299e4af8` is the last with them. The code now tests at the
 uncorrected alpha of 0.05, so the power report no longer reproduces the sizing
-above. Only the 63 exploratory secondary contrasts keep a stricter sizing
-threshold, the Benjamini-Hochberg rank-1 one.
+above. That holds for the 63 exploratory secondary contrasts too.
 
 The reports that applied this plan to the collected data (`paired_analysis.py`,
 `significance_report.py`, `extens_vs_noise.py`) did not determine the procedure

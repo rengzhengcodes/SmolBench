@@ -54,12 +54,7 @@ N_LADDER_CONTRASTS = N_LADDERS * math.comb(N_RUNGS, 2)
 N_INFO_CONTRASTS = len(MODELS) * math.comb(N_INFOS, 2)
 N_PRIMARY = N_LADDER_CONTRASTS + N_INFO_CONTRASTS
 
-#: BH's FDR level is the study's ALPHA; a separate knob would need its own
-#: derivation.
-Q_SECONDARY = ALPHA
 N_SECONDARY = N_RUNGS * math.comb(N_FAMILIES, 2)
-# Size BH contrasts at the conservative rank-1 threshold.
-ALPHA_SECONDARY = Q_SECONDARY / N_SECONDARY
 
 #: ``(model, info)`` naming one condition lane.
 CellKey = tuple[str, str]

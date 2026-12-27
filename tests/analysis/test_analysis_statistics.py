@@ -42,7 +42,6 @@ def test_design_comes_from_the_study_config() -> None:
         "EQUIVALENCE_DELTAS": analysis.equivalence_deltas,
         "N_PRIMARY": 210,
         "N_SECONDARY": 63,
-        "ALPHA_SECONDARY": analysis.alpha / 63,
     }
     assert {name: getattr(study_design, name) for name in design} == design
     assert len(study_design.build_primary_contrasts()) == 210
@@ -130,7 +129,6 @@ def test_sizing_answers_are_pinned() -> None:
     flat_a, flat_b = (0.75,) * 9, (0.55,) * 9
     for *case, expected in (
         (flat_a, flat_b, study_design.ALPHA, (11, 15)),
-        (flat_a, flat_b, study_design.ALPHA_SECONDARY, (24, 29)),
         (tuple(pilot_a), tuple(pilot_b), study_design.ALPHA, (4, 5)),
         ((1.0,) * 9, (0.5,) * 9, study_design.ALPHA, (2, 2)),
         ((0.70,) * 9, (0.68,) * 9, study_design.ALPHA, (None, None)),

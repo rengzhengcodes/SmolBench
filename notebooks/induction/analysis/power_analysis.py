@@ -1,8 +1,7 @@
 """Power analysis for the harmonic-stratified family-ladder study.
 
-Tier-2 ladder contrasts require their family's omnibus gate; Tier 3 uses rank-1
-BH sizing. Rates shrink toward condition means because sparse pilot harmonics
-can degenerate.
+Tier-2 ladder contrasts require their family's omnibus gate. Rates shrink toward
+condition means because sparse pilot harmonics can degenerate.
 
 Every sizing here powers the pre-registered harmonic-stratified CMH test on
 independent per-harmonic Bernoulli streams. The study's PRIMARY inference is the
@@ -35,7 +34,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable=wrong-import-position
 from study_design import (
     ALPHA,
-    ALPHA_SECONDARY,
     BASE_SEED,
     EQUIVALENCE_DELTAS,
     FAMILIES,
@@ -50,7 +48,6 @@ from study_design import (
     N_RUNGS,
     N_SECONDARY,
     POWER_TARGETS,
-    Q_SECONDARY,
     RESULTS_DIR,
     SEED,
     CellKey,
@@ -426,10 +423,7 @@ def render_design_banner() -> None:
         f"  Tier 2 (PRIMARY pairwise):      {N_PRIMARY} tests, "
         f"alpha = {ALPHA} per test\n"
         f"  Tier 3 (SECONDARY pairwise):    {N_SECONDARY} tests, "
-        f"Benjamini-Hochberg q = {Q_SECONDARY}, sized at the conservative "
-        f"rank-1 threshold alpha = {Q_SECONDARY}/{N_SECONDARY} = "
-        f"{ALPHA_SECONDARY:.6f} "
-        "(an UPPER BOUND on the R BH will actually need)\n"
+        f"alpha = {ALPHA} per test\n"
         f"{N_SIMS} sims per point, seed={SEED}.\n"
         "Sizing test: harmonic-stratified CMH on independent per-harmonic "
         "Bernoulli streams. The PRIMARY inference "
@@ -516,7 +510,7 @@ def render_secondary_contrasts_table(
 ) -> None:
     """Print the Tier 3 SECONDARY sizes under the shrunk and pooled rates."""
     results = _compute_sizing_results(
-        build_secondary_contrasts(), rates, pooled, ALPHA_SECONDARY
+        build_secondary_contrasts(), rates, pooled, ALPHA
     )
     print(
         f"Tier 3 -- SECONDARY pairwise contrasts ({N_SECONDARY} tests, "
