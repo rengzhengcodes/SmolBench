@@ -881,7 +881,10 @@ def _agent(
         RuntimeError: The agent answered non-2xx; the message holds the body.
         requests.exceptions.RequestException: The box stayed unreachable
             through the retries, or the request failed after connecting.
+        ValueError: `connect_retries` is negative; nothing is sent.
     """
+    if connect_retries < 0:  # tenacity would still send the first request
+        raise ValueError(f"connect_retries must be >= 0, got {connect_retries}")
     response = tenacity.Retrying(
         retry=tenacity.retry_if_exception_type(
             requests.exceptions.ConnectionError
