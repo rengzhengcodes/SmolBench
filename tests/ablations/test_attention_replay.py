@@ -1193,7 +1193,10 @@ def _mixed_store(tmp_path: Path) -> tuple[FakeAws, list[attention.Job]]:
     One has a bad meta, one has a bad array outside the sample.
     """
     s3, jobs = _stored(tmp_path, _two_seeds)
-    set_meta(s3, jobs[1], 1, rank=0)
+    # Written here: ``rank`` is also the name of a parameter of ``set_meta``.
+    meta_key = attention.rank_keys(jobs[1].key, 1)[1]
+    meta = json.loads(s3.objects[meta_key]) | {"rank": 0}
+    s3.objects[meta_key] = json.dumps(meta).encode()
     store_edited(s3, jobs[5], **_BAD_MASS)
     return s3, jobs
 
