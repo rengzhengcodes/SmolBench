@@ -13,41 +13,31 @@ import json
 import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from smolbench.hosting.payloads import AGENT_PY
 from tests._paths import load_by_path
 
-ROWS_JOBS = [
-    {
-        "job_id": "q0",
-        "prompt_token_ids": [1, 2, 3],
-        "completion_token_ids": [4, 5],
-        "positions": [3, 4],
-        "put_urls": ["u0r0", "u0r1"],
-        "meta_put_urls": ["m0r0", "m0r1"],
-    },
-    {
-        "job_id": "q1",
-        "prompt_token_ids": [9],
-        "completion_token_ids": [8],
-        "positions": [1],
-        "put_urls": ["u1r0", "u1r1"],
-        "meta_put_urls": ["m1r0", "m1r1"],
-    },
-]
-MASS_JOB = {
-    "job_id": "q7",
-    "prompt_token_ids": [1, 2, 3, 4],
-    "completion_token_ids": [5, 6],
-    "positions": [5],
-    "put_urls": ["u7r0", "u7r1"],
-    "meta_put_urls": ["m7r0", "m7r1"],
-    "mode": "mass",
-    "query_start": 4,
-    "classes": [0, 1, 1, 2, 3, 3],
-}
+
+def _job(job_id, prompt, completion, positions, **mass):
+    urls = [f"{job_id[1:]}r0", f"{job_id[1:]}r1"]
+    return {
+        "job_id": job_id,
+        "prompt_token_ids": prompt,
+        "completion_token_ids": completion,
+        "positions": positions,
+        "put_urls": [f"u{url}" for url in urls],
+        "meta_put_urls": [f"m{url}" for url in urls],
+        **mass,
+    }
+
+
+ROWS_JOBS = [_job("q0", [1, 2, 3], [4, 5], [3, 4]), _job("q1", [9], [8], [1])]
+_CLASSES = {"mode": "mass", "query_start": 4, "classes": [0, 1, 1, 2, 3, 3]}
+MASS_JOB = _job("q7", [1, 2, 3, 4], [5, 6], [5], **_CLASSES)
+ATTN = {"served_model_name": "demo", "tp": 2, "jobs": []}
 RANKS = {
     str(r): {"ok": True, "error": None, "gate_max_rel": g}
     for r, g in enumerate((0.001, 0.002))
@@ -117,35 +107,26 @@ def write_done(
     path.write_text(json.dumps(body), encoding="utf-8")
 
 
-@pytest.fixture(name="requests_seen")
-def fixture_requests_seen(
+@pytest.fixture(name="vllm")
+def fixture_vllm(
     agent: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> list[SimpleNamespace]:
-    """Stand in for the local vLLM.
+) -> SimpleNamespace:
+    """Stand in for the local vLLM: record each request, then finish ``ranks``.
 
-    Record each request, then let both ranks finish.
+    ``before`` runs first in each request; it may raise or block.
     """
-    seen: list[SimpleNamespace] = []
+    vllm = SimpleNamespace(seen=[], ranks=RANKS, before=lambda: None)
 
     def urlopen(req, timeout=None):
-        current = json.loads(
-            Path(agent.ATTN_DIR, "current.json").read_text(encoding="utf-8")
-        )
-        seen.append(
-            SimpleNamespace(
-                url=req.full_url,
-                headers=dict(req.headers),
-                body=json.loads(req.data),
-                timeout=timeout,
-                current=current,
-            )
-        )
-        for rank, done in RANKS.items():
-            write_done(agent, current["job_id"], rank, done)
+        vllm.before()
+        armed = Path(agent.ATTN_DIR, "current.json").read_text(encoding="utf-8")
+        vllm.seen.append((req, timeout, json.loads(armed)))
+        for rank, done in vllm.ranks.items():
+            write_done(agent, json.loads(armed)["job_id"], rank, done)
         return io.BytesIO(b"{}")
 
     monkeypatch.setattr(agent.urllib.request, "urlopen", urlopen)
-    return seen
+    return vllm
 
 
 def handler(agent: ModuleType):
@@ -167,7 +148,7 @@ def handler(agent: ModuleType):
 
 def post_attn(agent: ModuleType, *jobs: dict, wait: bool = True):
     h = handler(agent)
-    h._attn({"served_model_name": "demo", "tp": 2, "jobs": list(jobs)})
+    h._attn(ATTN | {"jobs": list(jobs)})
     if wait:
         agent.ATTN_THREAD.join(timeout=30)
     return h
@@ -182,7 +163,7 @@ def post_attn(agent: ModuleType, *jobs: dict, wait: bool = True):
     ids=["rows", "mass"],
 )
 def test_attn_runs_every_job_in_order_and_reports_each_rank(
-    agent, requests_seen, jobs, prompts
+    agent, vllm, jobs, prompts
 ) -> None:
     h = post_attn(agent, *jobs)
     assert h.replies == [(202, {"ok": True, "jobs": 2})]
@@ -190,23 +171,16 @@ def test_attn_runs_every_job_in_order_and_reports_each_rank(
     # thread starts.
     assert h.states[0]["running"] is True
     assert (h.states[0]["total"], h.states[0]["done"]) == (2, 0)
-    assert [r.body for r in requests_seen] == [
-        {
-            "model": "demo",
-            "prompt": p,
-            "max_tokens": 1,
-            "seed": 0,
-            "temperature": 0,
-        }
-        for p in prompts
-    ]
-    for req in requests_seen:
-        assert req.url == "http://127.0.0.1:8000/v1/completions"
+    fixed = {"model": "demo", "max_tokens": 1, "seed": 0, "temperature": 0}
+    bodies = [json.loads(req.data) for req, _, _ in vllm.seen]
+    assert bodies == [fixed | {"prompt": prompt} for prompt in prompts]
+    for req, timeout, _ in vllm.seen:
+        assert req.full_url == "http://127.0.0.1:8000/v1/completions"
         assert req.headers["Authorization"] == "Bearer key"
-        assert req.timeout == 1200
+        assert timeout == 1200
     # current.json, armed before the request: mass keys are copied verbatim, a
     # rows job gains none.
-    armed = [r.current for r in requests_seen]
+    armed = [current for _, _, current in vllm.seen]
     assert armed == [
         {k: v for k, v in job.items() if not k.endswith("_token_ids")}
         | {"seq": doc["seq"], "n_tokens": len(prompt)}
@@ -227,63 +201,35 @@ def test_attn_runs_every_job_in_order_and_reports_each_rank(
 
 
 def test_stale_done_files_are_never_read_as_this_jobs_result(
-    agent, monkeypatch
+    agent, vllm, monkeypatch
 ) -> None:
+    stale = {"ok": True, "error": None, "gate_max_rel": 9.9, "stale": True}
     for rank in (0, 1):
-        write_done(
-            agent,
-            "q0",
-            rank,
-            {"ok": True, "error": None, "gate_max_rel": 9.9, "stale": True},
-        )
+        write_done(agent, "q0", rank, stale)
+    vllm.ranks = {}
     agent.ATTN_WAIT_S = 0.2
     monkeypatch.setattr(agent.time, "sleep", lambda s: None)
-    monkeypatch.setattr(
-        agent.urllib.request,
-        "urlopen",
-        lambda req, timeout=None: io.BytesIO(b"{}"),
-    )
     post_attn(agent, ROWS_JOBS[0])
     assert list(agent.ATTN["results"]["q0"]) == ["error"]
     assert agent.ATTN["done"] == 1 and agent.ATTN["running"] is False
 
 
-def test_a_failing_job_is_recorded_and_the_loop_continues(
-    agent, requests_seen, monkeypatch
-) -> None:
-    del requests_seen  # Unused: the fixture is asked for its stand-in vLLM.
-    answer, calls = agent.urllib.request.urlopen, []
-
-    def flaky(req, timeout=None):
-        calls.append(req)
-        if len(calls) == 1:
-            raise RuntimeError("vLLM said no")
-        return answer(req, timeout)
-
-    monkeypatch.setattr(agent.urllib.request, "urlopen", flaky)
+def test_a_failing_job_is_recorded_and_the_loop_continues(agent, vllm) -> None:
+    vllm.before = Mock(side_effect=[RuntimeError("vLLM said no"), None])
     post_attn(agent, *ROWS_JOBS)
-    assert agent.ATTN["results"] == {
-        "q0": {"error": "vLLM said no"},
-        "q1": RANKS,
+    assert agent.ATTN == {
+        "running": False,
+        "total": 2,
+        "done": 2,
+        "current": None,
+        "error": None,
+        "results": {"q0": {"error": "vLLM said no"}, "q1": RANKS},
     }
-    assert (agent.ATTN["done"], agent.ATTN["running"], agent.ATTN["error"]) == (
-        2,
-        False,
-        None,
-    )
 
 
-def test_a_second_attn_while_one_runs_is_refused(
-    agent, requests_seen, monkeypatch
-) -> None:
-    del requests_seen  # Unused: the fixture is asked for its stand-in vLLM.
-    answer, gate = agent.urllib.request.urlopen, threading.Event()
-
-    def blocked(req, timeout=None):
-        gate.wait(20)
-        return answer(req, timeout)
-
-    monkeypatch.setattr(agent.urllib.request, "urlopen", blocked)
+def test_a_second_attn_while_one_runs_is_refused(agent, vllm) -> None:
+    gate = threading.Event()
+    vllm.before = lambda: gate.wait(20)
     post_attn(agent, ROWS_JOBS[0], wait=False)
     second = post_attn(agent, ROWS_JOBS[0], wait=False)
     gate.set()
@@ -295,29 +241,19 @@ def test_a_second_attn_while_one_runs_is_refused(
     assert agent.ATTN_SEQ > seq_before
 
 
-def test_status_carries_the_attn_block_the_contract_lists(
-    agent, requests_seen
-) -> None:
-    del requests_seen  # Unused: the fixture is asked for its stand-in vLLM.
+@pytest.mark.usefixtures("vllm")
+def test_status_carries_the_attn_block_the_contract_lists(agent) -> None:
     h = handler(agent)
     h.path = "/status"
     h.do_GET()
     status = h.replies[0][1]
-    assert sorted(status["attn"]) == [
-        "current",
-        "done",
-        "error",
-        "results",
-        "running",
-        "total",
-    ]
-    assert (
-        status["attn"]["running"] is False and status["attn"]["results"] == {}
-    )
-    assert "healthy" in status  # the pre-existing blocks survive
-    assert (
-        "replay" not in status
-    )  # the HF replay path is not shipped on this branch
+    keys = ["current", "done", "error", "results", "running", "total"]
+    assert sorted(status["attn"]) == keys
+    assert status["attn"]["running"] is False
+    assert status["attn"]["results"] == {}
+    # The pre-existing blocks survive, and the HF replay path is not shipped on
+    # this branch.
+    assert "healthy" in status and "replay" not in status
 
 
 def test_serve_stages_files_env_before_docker_and_sweeps_stale_capture_state(
