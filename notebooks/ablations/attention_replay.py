@@ -4542,30 +4542,13 @@ def _write_run_manifests(
 # ----------------------------------------------------- audit of stored captures
 
 
-def _is_audit_outcome(status: Any) -> bool:
-    """Return whether a manifest job status records a content audit's result.
-
-    ``"verified"`` and ``"audit_failed: ..."`` do. The other statuses
-    ``_write_run_manifests`` writes (``failed:``, ``skipped_existing``,
-    ``not_sent``, ``excluded_over_context``) say the job was NOT audited by that
-    run, so a job that carries one of them still needs ``audit_existing``.
-    """
-    # NOTE: the spec said a job any manifest records, with any status, is
-    # skipped. That would leave a job unaudited for good when a later
-    # ``replay_model`` listed it as ``skipped_existing`` (its keys existed, its
-    # audit never ran), so only the two audit outcomes count as recorded here.
-    # To follow the spec literally, return ``True`` for every string status.
-    return isinstance(status, str) and (
-        status == "verified" or status.startswith("audit_failed")
-    )
-
-
 def _audited_job_ids(
     client: Any, bucket: str, manifest_keys: Sequence[str]
 ) -> set:
-    """Return the job ids that manifests record with an audit outcome.
+    """Return the job ids some manifest records as verified or audit-failed.
 
-    A job id counts when some manifest in `manifest_keys` records it so.
+    Every other status (``skipped_existing`` for one) says that run did not
+    audit the job, so a job recorded only with those still needs an audit.
 
     Raises:
         ValueError: When a manifest is invalid JSON or lacks the ``jobs``
@@ -4574,13 +4557,10 @@ def _audited_job_ids(
     audited: set = set()
     for key in manifest_keys:
         try:
-            entries = json.loads(
-                client.get_object(Bucket=bucket, Key=key)["Body"]
-                .read()
-                .decode()
-            )["jobs"]
-            for entry in entries:
-                if _is_audit_outcome(entry["status"]):
+            body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
+            for entry in json.loads(body.decode())["jobs"]:
+                status = str(entry["status"])
+                if status == "verified" or status.startswith("audit_failed"):
                     audited.add(entry["job_id"])
         except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(
@@ -4604,11 +4584,8 @@ def _rank0_tp_and_version(
     """
     meta_key = attention.rank_keys(job.key, 0)[1]
     try:
-        meta = json.loads(
-            client.get_object(Bucket=bucket, Key=meta_key)["Body"]
-            .read()
-            .decode()
-        )
+        body = client.get_object(Bucket=bucket, Key=meta_key)["Body"].read()
+        meta = json.loads(body.decode())
         tp = meta["tp"]
         version = meta.get("capture_version", 1)
         mode = meta.get("mode", "mass")
@@ -4720,10 +4697,7 @@ def audit_existing(
     work: list[tuple[str, list[PlannedJob], dict, dict]] = []
     for run, items in _group_by_run(planned).items():
         run_keys_prefix = run_prefix(prefix, run)
-        keys = [
-            key
-            for key, _ in objects.list_objects(client, bucket, run_keys_prefix)
-        ]
+        keys = objects.list_keys(client, bucket, run_keys_prefix)
         audited = _audited_job_ids(
             client,
             bucket,
