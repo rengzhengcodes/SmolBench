@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import ClientError
@@ -197,10 +198,7 @@ def _fake_launches(
 
 
 def _fake_fleet(
-    monkeypatch: pytest.MonkeyPatch,
-    rc: int | None,
-    log_text: str = "",
-    scripts: dict[str, list[tuple[int, str]]] | None = None,
+    monkeypatch: pytest.MonkeyPatch, **launches: Any
 ) -> tuple[list, list]:
     """Fake the launches, instance sweep, results store and shutdown command."""
     shutdowns: list[Any] = []
@@ -213,7 +211,7 @@ def _fake_fleet(
         "build_results_store",
         lambda: SimpleNamespace(exists=lambda _addr: False),
     )
-    return _fake_launches(monkeypatch, rc, log_text, scripts), shutdowns
+    return _fake_launches(monkeypatch, **launches), shutdowns
 
 
 def _write_state(log_dir: Path, key: str, **changes: Any) -> dict[str, Any]:
@@ -895,23 +893,9 @@ def test_an_empty_first_sweep_is_unknown_and_a_later_one_means_gone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     lanes = _lane_fleet(tmp_path, "glm-4.7")
-    sweeps = iter(
-        [
-            [],
-            RuntimeError("throttled"),
-            [{"lane": "glm-4.7"}],
-            RuntimeError("throttled"),
-            [],
-        ]
-    )
-
-    def fleet_rows() -> list[dict]:
-        rows = next(sweeps)
-        if isinstance(rows, Exception):
-            raise rows
-        return rows
-
-    monkeypatch.setattr(status, "fleet_rows", fleet_rows)
+    down = RuntimeError("throttled")
+    sweeps = Mock(side_effect=[[], down, [{"lane": "glm-4.7"}], down, []])
+    monkeypatch.setattr(status, "fleet_rows", sweeps)
     seen = []
     for _ in range(5):
         lanes.sweep()
@@ -1345,14 +1329,8 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
     calls = []
 
     def popen(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
-        calls.append(
-            (
-                cmd,
-                kwargs["env"]["INDUCTION_SHARD"],
-                kwargs["cwd"],
-                kwargs["start_new_session"],
-            )
-        )
+        shard = kwargs["env"]["INDUCTION_SHARD"]
+        calls.append((cmd, shard, kwargs["cwd"], kwargs["start_new_session"]))
         return _proc(1)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
