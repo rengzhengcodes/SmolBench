@@ -30,9 +30,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-# The import below needs the repository root that the lines above put on
+# The imports below need the repository root that the lines above put on
 # sys.path.
 # pylint: disable=wrong-import-position
+from smolbench.deduction.horn.stats import row_lines
 from smolbench.experiments.run_config import RunModel, run_from_argv
 
 # pylint: enable=wrong-import-position
@@ -45,11 +46,7 @@ def read_rows(path: Path) -> list[dict]:
 
     Splits on ``\\n`` only: a row's text may hold U+0085, U+2028 or U+2029.
     """
-    return [
-        json.loads(l)
-        for l in path.read_text(encoding="utf-8").split("\n")
-        if l.strip()
-    ]
+    return [json.loads(l) for l in row_lines(path.read_text(encoding="utf-8"))]
 
 
 def tally(rows: list[dict]) -> tuple[int, int, int, int]:
