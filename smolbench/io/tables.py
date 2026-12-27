@@ -117,9 +117,9 @@ def pass_rate_table(
     Args:
         summary: Model -> ``{"m", "n", "arms", "deltas"}``. ``arms[arm]`` holds
             ``mean`` (None for no data), ``sd``, ``lo`` and ``hi``;
-            ``deltas["a-b"]`` holds ``mean``, ``lo``, ``hi``, ``p``, ``n_seeds``
-            and optionally ``holm``. A model of ``families`` that is absent
-            prints as "not run".
+            ``deltas["a-b"]`` holds ``mean``, ``lo``, ``hi``, ``p`` and
+            ``n_seeds``. A model of ``families`` that is absent prints as "not
+            run".
         families: ``(family, models)`` in row order.
         names: Model -> first column.
         arms: Arm -> column heading, in column order.
@@ -129,8 +129,7 @@ def pass_rate_table(
             half-width.
         flags: Model -> letters set as a superscript on its name.
         plain: One flat column of models with no family rows, no ``m`` or ``n``,
-            and deltas as point values with no bold, italic, stars, daggers, or
-            CIs.
+            and deltas as point values with no bold, italic, stars, or CIs.
     """
     with_n = not plain
     ncol = 1 + (0 if plain else 1) + with_n + len(arms) + len(deltas)
@@ -178,7 +177,7 @@ def pass_rate_table(
                 elif plain:
                     row.append(f"${d["mean"]:.1f}$")
                 else:
-                    mark = stars(d["p"]) + ("\\dagger" if d.get("holm") else "")
+                    mark = stars(d["p"])
                     sup = f"^{{{mark}}}" if mark else ""
                     row.append(
                         f"${d["mean"]:+.1f}{sup}$ "

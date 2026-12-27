@@ -94,7 +94,6 @@ N_FULL = 1200
 #: Cells of a complete arm: 100 seeds of 3 replicates.
 CELLS_PER_ARM = 300
 N_BOOT = 5000
-ALPHA = 0.05
 #: Data checks that compare arms or judge the calibration wait for this many
 #: cells per model: rows from a running box arrive in completion order, so early
 #: pass rates are biased.
@@ -258,15 +257,6 @@ def arm_stats(
     }
 
 
-def holm(pvals: dict[str, float]) -> set[str]:
-    """Return keys that survive Holm step-down at ``ALPHA``; NaN is no test."""
-    items = sorted((p, k) for k, p in pvals.items() if p == p)
-    for i, (p, _) in enumerate(items):
-        if p > ALPHA / (len(items) - i):
-            return {k for _, k in items[:i]}
-    return {k for _, k in items}
-
-
 def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
     """Return chain length, arm stats, paired deltas and flags per model."""
     rng_np = np.random.default_rng(0)
@@ -293,9 +283,6 @@ def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
             "below_floor": model in BELOW_FLOOR,
             "imputed": mr.imputed,
         }
-    for name in (f"{a}-{b}" for a, b in DELTAS):
-        for mo in holm({mo: s["deltas"][name]["p"] for mo, s in out.items()}):
-            out[mo]["deltas"][name]["holm"] = True
     return out
 
 
@@ -402,15 +389,15 @@ def markdown_table(summary: dict[str, dict]) -> str:
             mark = {best: "**", worst: "*"}.get(arm, "")
             row.append(f"{mark}{st["mean"]:.3f} ± {half:.3f} ({st["n"]}){mark}")
         for d in s["deltas"].values():
-            mark = tables.stars(d["p"]) + ("†" if d.get("holm") else "")
+            mark = tables.stars(d["p"])
             cell = f"{d["mean"]:+.1f}{mark} [{d["lo"]:+.1f}, {d["hi"]:+.1f}]"
             row.append(cell if d["n_seeds"] else "—")
     note = (
         "\nPass rate = mean over theory seeds of per-seed pass@1 "
         "(3 replicates); ± = 95% CI half-width over seeds. Bold = best arm, "
         "italic = worst arm in the row. Deltas in points, seed-paired, with "
-        "95% bootstrap CI; * p<0.05, ** p<0.01, *** p<0.001 (sign-flip), "
-        "† survives Holm across models in that column. Flags: a = incomplete "
+        "95% bootstrap CI; * p<0.05, ** p<0.01, *** p<0.001 (sign-flip). "
+        "Flags: a = incomplete "
         f"(n < {N_FULL} cells), b = m set by hand, c = below floor "
         "(lem < 60% at m=1 on calibration seeds), d = a few missing cells "
         "counted as failures.\n"

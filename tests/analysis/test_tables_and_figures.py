@@ -28,7 +28,6 @@ def test_pass_rate_table_marks_the_full_layout_and_not_the_plain_one():
         "hi": 1.0,
         "p": 0.004,
         "n_seeds": 9,
-        "holm": True,
     }
     summary = {
         "a": {
@@ -61,7 +60,7 @@ def test_pass_rate_table_marks_the_full_layout_and_not_the_plain_one():
         r"\multicolumn{6}{l}{\emph{F}} \\",
         r"A$^{ab}$ & 6 & 27 & $\mathit{0.500 \pm 0.100}$"
         r" & $\mathbf{0.750 \pm 0.100}$"
-        r" & $-12.3^{**\dagger}$ {\scriptsize $[-20.0, +1.0]$} \\",
+        r" & $-12.3^{**}$ {\scriptsize $[-20.0, +1.0]$} \\",
         r"Gone & \multicolumn{5}{l}{\textit{not run}} \\",
         r"\addlinespace",
         r"\multicolumn{6}{l}{\emph{G}} \\",
