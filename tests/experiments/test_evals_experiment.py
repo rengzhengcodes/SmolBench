@@ -27,6 +27,7 @@ def test_an_unsafe_tag_is_refused(tag: str) -> None:
     "kw, match",
     [
         *(({"state_file": name}, "state_file") for name in ("", "  ")),
+        *(({"shard": pair}, "shard") for pair in ((0, 0), (2, 2), (-1, 2))),
         *(
             ({"experiment_tag": tag}, "EC2_EXPERIMENT_TAG")
             for tag in ("", "team/run", "../x", "a b", "..", "x" * 129)

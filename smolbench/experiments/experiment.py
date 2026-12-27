@@ -52,14 +52,13 @@ class Experiment:
             present, so shards never share an instance. Resolved and frozen at
             construction.
         shard: ``(index, count)`` stride for disjoint shard seed subsets,
-            ``0 <= index < count`` (checked where the driver parses it);
-            concurrent shards get distinct ``experiment_tag`` values and derived
-            state files.
+            ``0 <= index < count``; concurrent shards get distinct
+            ``experiment_tag`` values and derived state files.
         force_seeds: Seeds to collect despite resume skipping them.
 
     Raises:
-        ValueError: If ``state_file`` is blank or ``experiment_tag`` is unsafe
-            (see ``validate_experiment_tag``).
+        ValueError: If ``state_file`` is blank, ``experiment_tag`` is unsafe
+            (see ``validate_experiment_tag``), or ``shard`` is out of bounds.
     """
 
     notebook_dir: str
@@ -87,6 +86,11 @@ class Experiment:
             tag = default_tag()
         if self.shard is not None:
             index, count = self.shard
+            if not 0 <= index < count:
+                raise ValueError(
+                    f"shard {self.shard!r}: need 0 <= index < count; it would "
+                    "select no seed and still launch a box."
+                )
             suffix = f"-s{index}of{count}"
             if not tag.endswith(suffix):
                 tag += suffix
