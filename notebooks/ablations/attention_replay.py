@@ -272,13 +272,23 @@ _ROUNDING_FLOOR: float = -1e-3
 #: near the largest values (~12 nats) is about 8e-3.
 _ENTROPY_CEIL_TOL: float = 1e-2
 #: Absolute part of the slack in the ``prompt_entropy`` chain-rule cross-check
-#: (nats). Five float16 quantities enter the check (the prompt, response and
-#: sink masses, the whole-row entropy ``H`` and ``prompt_entropy`` ``Hp``), each
-#: with a relative error up to 2**-11, about 4e-3 for an entropy of 11 nats.
-#: On clean synthetic captures from real softmax rows (global and windowed
-#: layers, with and without a sink, flat to peaked logits, 8 to 33000 keys) the
-#: largest violation before any tolerance was 0.0086 nats, so 0.05 keeps a
-#: margin of 5.8 times (7.9 times with the relative part); 3 times was required.
+#: (nats). Five float16 quantities enter the check (the prompt mass ``m``, the
+#: response mass ``r``, the sink mass ``s``, the whole-row entropy ``H`` and
+#: ``prompt_entropy`` ``Hp``). float16 keeps about 3 significant decimal digits
+#: (relative error up to 2**-11), so ``H`` and ``Hp`` of about 11 nats are
+#: stored to within about 4e-3, ``m * Hp`` inherits that scaled by ``m`` plus
+#: ``m``'s own relative error times ``Hp``, and the grouping term
+#: ``G = -(m ln m + r ln r + s ln s)`` has slope ``-(ln p + 1)`` in each mass,
+#: which is unbounded as ``p`` goes to 0 or 1 but multiplied by an error
+#: proportional to ``p`` itself. Measured on clean synthetic captures built from
+#: real softmax rows (every combination of global or windowed layer, with or
+#: without a sink, flat, peaked and mixed logits, response part random, one-hot
+#: or uniform, 8 to 33000 keys, 1200 rows per configuration for the short
+#: sequences and about 190 for the long ones), the largest violation of either
+#: side before any tolerance was 0.0086 nats, and the largest violation as a
+#: fraction of this tolerance was 0.13. The value 0.05 therefore keeps a margin
+#: of 5.8 times on the absolute part alone (7.9 times with the relative part);
+#: that is above the required 3 times, so the starting value was kept.
 _PE_CHAIN_ABS_TOL: float = 0.05
 #: Relative part of the slack:
 #: ``tol = _PE_CHAIN_ABS_TOL + _PE_CHAIN_REL_TOL * (1 + H)``, since the float16
@@ -313,13 +323,18 @@ _SUMMARY_VALUES_PER_HEAD: int = sum(
     )
 )
 #: Relative part of the tolerance of the version-4 identity
-#: ``sum_prompt_entropy_by_class.sum(-1) == sum_prompt_entropy``. Both sides sum
-#: the SAME float32 ``p ln p`` terms, in two orders (a ``torch.sum`` and a
-#: matmul with the class one-hot). They were measured to agree to 5.4e-9
-#: relative on the CPU (1000 rows, 11000 prompt keys). The matmul may run in
-#: TF32 when ``VLLM_FLOAT32_MATMUL_PRECISION`` is not ``highest`` (the default
-#: is), which rounds each term to a relative 2**-11 (4.9e-4); 1e-3 covers that
-#: with a margin of 2 and is still far below any difference between classes.
+#: ``sum_prompt_entropy_by_class.sum(-1) == sum_prompt_entropy``. Both sides are
+#: float64 sums of float32 values the box derived from the SAME float32
+#: ``p ln p`` terms of each row, summed in two orders (a ``torch.sum`` over the
+#: prompt keys; a matmul with the class one-hot for the split). Every term has
+#: the same sign, so each row's float32 sum has a relative error of at most
+#: about ``k * 2**-24`` for ``k`` serial additions; the stored sums were
+#: measured to agree to 5.4e-9 relative on the CPU (1000 rows, 11000 prompt
+#: keys), and the GPU's blocked reductions at 1.2e5 keys are expected well below
+#: 1e-5. The matmul may run in TF32 when ``VLLM_FLOAT32_MATMUL_PRECISION`` is
+#: not ``highest`` (the default is), which rounds each term to a relative 2**-11
+#: (4.9e-4); 1e-3 covers that with a margin of 2, as the mass audit's TF32
+#: allowance does, and is still far below any difference between classes.
 _BY_CLASS_IDENTITY_RTOL: float = 1e-3
 #: Absolute part of that tolerance, in nats per row with a defined prompt
 #: entropy: it covers a cell whose prompt entropy is near 0.
@@ -1376,8 +1391,10 @@ def _horn_cell_key(row: Any) -> tuple[str, str, int, int]:
     """Return ``(rung, arm, seed, rep)`` of a parsed rows-file line.
 
     Raises:
-        ValueError: When `row` is not a dict, lacks a field or holds one of the
-            wrong type or spelling; only an exception row may lack ``ts``.
+        ValueError: When `row` is not a dict, lacks ``rung``, ``arm``, ``seed``,
+            ``rep``, or ``verdict``, a name fails ``_horn_name_ok``, ``seed`` or
+            ``rep`` is not a non-negative int (bools refused), ``verdict`` is
+            not a string, or a non-exception row has no string ``ts``.
     """
     if not isinstance(row, dict):
         raise ValueError(
@@ -1532,9 +1549,12 @@ class ReplaySelection:
     filters are frozen sets, `mode` is resolved, and paths are ``Path`` objects.
 
     Raises:
-        ValueError: When a field has a value of the wrong kind, `job_ids` is
-            empty, or a deduction-only field (`horn_rows`, `rungs_dir`, `arms`,
-            `reps`) is set for induction.
+        ValueError: When `study` or `mode` is unknown; `label_added_lines` or
+            `label_answer_tokens` is not a ``bool``; a deduction-only field
+            (`horn_rows`, `rungs_dir`, `arms`, `reps`) is set for induction;
+            `arms` is a string or holds a non-string; `seeds` or `reps` holds a
+            non-integer; or `job_ids` is empty, a string/bytes, or not a
+            sequence/set of strings.
     """
 
     #: ``"induction"`` (default) or ``"horn"``.
