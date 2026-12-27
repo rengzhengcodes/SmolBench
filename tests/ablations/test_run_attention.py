@@ -54,16 +54,20 @@ def fixture_cli(monkeypatch):
     return load_by_path(CLI_PATH, "run_attention_under_test", snapshot_env=True)
 
 
-def _main(cli, tmp_path, *switches, **keys) -> int:
-    """Run a run file whose one entry holds ``keys``.
+@pytest.fixture(name="main")
+def fixture_main(cli, tmp_path):
+    """Run a run file whose one entry holds ``keys`` and check the exit code.
 
     The run is for Gemma unless they name a model.
     """
-    config = tmp_path / "config.yaml"  # JSON is YAML
-    config.write_text(
-        json.dumps({"runs": {"one": {"model": GEMMA} | keys}}, default=str)
-    )
-    return cli.main([str(config), "one", *switches])
+
+    def main(*switches, code=0, **keys) -> None:
+        config = tmp_path / "config.yaml"  # JSON is YAML
+        runs = {"one": {"model": GEMMA} | keys}
+        config.write_text(json.dumps({"runs": runs}, default=str))
+        assert cli.main([str(config), "one", *switches]) == code
+
+    return main
 
 
 def _spy(monkeypatch, name, side_effect):
@@ -141,6 +145,12 @@ def _horn(tmp_path, torn="") -> dict:
 
 def _saved(tmp_path, kind="report", folder="results") -> list:
     return sorted((tmp_path / folder).glob(f"attention_{kind}--*.json"))
+
+
+def _report(tmp_path, kind="report", folder="results") -> dict:
+    """The one saved report of its kind."""
+    (path,) = _saved(tmp_path, kind, folder)
+    return json.loads(path.read_text())
 
 
 @pytest.mark.parametrize(
@@ -269,7 +279,7 @@ AUDIT = {"audit_only": True}
     ],
 )
 def test_a_bad_value_is_an_error_naming_the_key(
-    cli, tmp_path, monkeypatch, key, value, others
+    cli, main, tmp_path, monkeypatch, key, value, others
 ) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "empty.txt").write_text("\n \n")
@@ -278,7 +288,7 @@ def test_a_bad_value_is_an_error_naming_the_key(
     with pytest.raises(
         SystemExit, match=rf"config\.yaml:\n  runs\.one\b.*\b{key}\b"
     ) as caught:
-        _main(cli, tmp_path, "--approved", **others, **{key: value})
+        main("--approved", **others, **{key: value})
     assert isinstance(
         caught.value.code, str
     ), "a message, so the process exits with 1"
@@ -321,7 +331,7 @@ def test_the_entropy_plot_reads_the_captures_only_when_asked(
 
 
 def test_without_approved_the_plan_is_printed_and_nothing_is_built(
-    cli, tmp_path, monkeypatch, capsys
+    cli, main, tmp_path, monkeypatch, capsys
 ) -> None:
     root = _root(tmp_path)
     seen = _wrap(monkeypatch, "plan_replay")
@@ -329,17 +339,8 @@ def test_without_approved_the_plan_is_printed_and_nothing_is_built(
         monkeypatch.setattr(ar, target, raiser(RAN))
     monkeypatch.setattr("boto3.session.Session", raiser(RAN))
     keys = {"results_root": root, "report_dir": tmp_path / "reports"}
-    assert (
-        _main(
-            cli,
-            tmp_path,
-            **keys,
-            seeds="0-1",
-            label_added_lines=True,
-            label_answer_tokens=True,
-        )
-        == 0
-    )
+    labels = {"label_added_lines": True, "label_answer_tokens": True}
+    main(**keys, **labels, seeds="0-1")
     out = capsys.readouterr().out
     assert (
         f"{GEMMA}: 2 runs, 3 marks -> 3 jobs" in out
@@ -361,9 +362,7 @@ def test_without_approved_the_plan_is_printed_and_nothing_is_built(
         "s3_uri": cli.default_locations(False)[1],
         "mode": None,
         "job_ids": None,
-        "label_added_lines": True,
-        "label_answer_tokens": True,
-    }
+    } | labels
     given = seen.call_args.kwargs
     assert seen.call_args.args == (root, [GEMMA]) and "study" not in given
     assert {name: given[name] for name in want} == want
@@ -373,7 +372,7 @@ def test_without_approved_the_plan_is_printed_and_nothing_is_built(
         ({"model": "no-such-model"}, "no-such-model"),
         ({"job_ids": ["s9.intens.nope.q0"]}, "s9.intens.nope.q0"),
     ):
-        assert _main(cli, tmp_path, **keys, **bad) == 1
+        main(code=1, **keys, **bad)
         captured = capsys.readouterr()
         assert word in captured.err and "plan only" not in captured.out
 
@@ -402,11 +401,11 @@ DEFAULTS = {
 
 
 def test_an_approved_run_passes_every_key_and_names_its_report(
-    cli, tmp_path, monkeypatch
+    cli, main, tmp_path, monkeypatch
 ) -> None:
     root, seen = _root(tmp_path), _record(monkeypatch, "replay_model")
     results = tmp_path / "results"
-    assert _main(cli, tmp_path, "--approved", results_root=root) == 0
+    main("--approved", results_root=root)
     s3_uri = cli.default_locations(False)[1]
     assert seen.call_args == call(
         GEMMA, root, s3_uri, **DEFAULTS, engine_log_dir=results
@@ -434,19 +433,14 @@ def test_an_approved_run_passes_every_key_and_names_its_report(
         "label_added_lines": True,
         "label_answer_tokens": True,
     }
-    assert (
-        _main(
-            cli,
-            tmp_path,
-            "--approved",
-            **_horn(tmp_path) | passed,
-            reps="0-1",
-            seeds="100",
-            smoke=True,
-            job_ids=[f"@{tmp_path / "ids.txt"}", HORN_IDS[5]],
-            report_dir=tmp_path / "out",
-        )
-        == 0
+    main(
+        "--approved",
+        **_horn(tmp_path) | passed,
+        reps="0-1",
+        seeds="100",
+        smoke=True,
+        job_ids=[f"@{tmp_path / "ids.txt"}", HORN_IDS[5]],
+        report_dir=tmp_path / "out",
     )
     want = (
         DEFAULTS
@@ -468,21 +462,16 @@ def test_an_approved_run_passes_every_key_and_names_its_report(
 
 
 def test_approved_run_prints_saves_its_counts_maps_failures_to_exit_codes(
-    cli, tmp_path, monkeypatch, capsys
+    main, tmp_path, monkeypatch, capsys
 ) -> None:
     s3, box, spy = _boxed(monkeypatch)
     root = _root(tmp_path)
 
-    def main(folder):
-        return _main(
-            cli,
-            tmp_path,
-            "--approved",
-            results_root=root,
-            report_dir=tmp_path / folder,
-        )
+    def run(folder, code):
+        out = tmp_path / folder
+        main("--approved", code=code, results_root=root, report_dir=out)
 
-    assert main("ok") == 0
+    run("ok", 0)
     out = capsys.readouterr().out
     assert (
         f"{GEMMA}: 3 verified, 0 failed, 0 failed the audit, "
@@ -492,7 +481,7 @@ def test_approved_run_prints_saves_its_counts_maps_failures_to_exit_codes(
         "arm intens: 0 over the" in out
         and "arm noise_intens: 0 over the" in out
     )
-    saved = json.loads(_saved(tmp_path, folder="ok")[0].read_text())
+    saved = _report(tmp_path, folder="ok")
     assert (
         len(saved["verified"]) == 3
         and len(saved["manifests"]) == 2
@@ -501,72 +490,51 @@ def test_approved_run_prints_saves_its_counts_maps_failures_to_exit_codes(
 
     s3.objects.clear()
     box.meta_version = 1  # an old plugin: the audit refuses every capture
-    assert main("bad") == 3
+    run("bad", 3)
     assert "3 failed the audit" in capsys.readouterr().out
-    assert (
-        len(
-            json.loads(_saved(tmp_path, folder="bad")[0].read_text())[
-                "audit_failures"
-            ]
-        )
-        == 3
-    )
+    assert len(_report(tmp_path, folder="bad")["audit_failures"]) == 3
 
     s3.objects.clear()
     box.attn_exc = RuntimeError("box unreachable")
-    assert main("none") == 1
+    run("none", 1)
     assert "box unreachable" in capsys.readouterr().err
     assert box.calls[-1] == "shutdown" and not _saved(tmp_path, folder="none")
     unsent = ar.ReplayReport(GEMMA, not_sent=["b"])
     spy.side_effect = lambda *_a, **_kw: unsent
-    assert main("unsent") == 3, "unsent jobs alone are a failure"
+    run("unsent", 3)  # unsent jobs alone are a failure
 
 
 def test_a_shutdown_failure_exits_4_after_writing_the_report(
-    cli, tmp_path, monkeypatch, capsys
+    main, tmp_path, monkeypatch, capsys
 ) -> None:
     s3, box, _ = _boxed(
         monkeypatch,
         shutdown_script=[RuntimeError("TerminateInstances denied")],
     )
-    code = _main(cli, tmp_path, "--approved", results_root=_root(tmp_path))
+    main("--approved", code=4, results_root=_root(tmp_path))
     captured = capsys.readouterr()
-    assert code == 4 and "TerminateInstances denied" in captured.err
+    assert "TerminateInstances denied" in captured.err
     assert "3 verified" in captured.out
-    (path,) = (tmp_path / "results").glob("attention_report--*.json")
-    assert len(json.loads(path.read_text())["verified"]) == 3
+    assert len(_report(tmp_path)["verified"]) == 3
     # A report that cannot be written does not turn the exit code into 1.
-    (tmp_path / "blocker").write_text(
-        ""
-    )  # a file where the report folder should be
+    blocker = tmp_path / "blocker"  # a file where the report folder should be
+    blocker.write_text("")
     s3.objects.clear()
     box.shutdown_script = [RuntimeError("TerminateInstances denied")]
-    assert (
-        _main(
-            cli,
-            tmp_path,
-            "--approved",
-            results_root=_root(tmp_path),
-            report_dir=tmp_path / "blocker",
-        )
-        == 4
-    )
+    main("--approved", code=4, results_root=_root(tmp_path), report_dir=blocker)
     assert "could not be written" in capsys.readouterr().err
 
 
 def test_an_unverified_serve_is_refused_unless_the_key_is_given(
-    cli, tmp_path, monkeypatch, capsys
+    main, tmp_path, monkeypatch, capsys
 ) -> None:
     _, box, seen = _boxed(monkeypatch)
     keys = {"model": DSV31, "results_root": _root(tmp_path, DSV31)}
-    assert _main(cli, tmp_path, "--approved", **keys) == 1
+    main("--approved", code=1, **keys)
     assert "ServeUnverified" in capsys.readouterr().err
     assert not box.calls
     assert seen.call_args.kwargs["allow_unverified_serve"] is False
-    assert (
-        _main(cli, tmp_path, "--approved", **keys, allow_unverified_serve=True)
-        == 0
-    )
+    main("--approved", **keys, allow_unverified_serve=True)
     assert seen.call_args.kwargs["allow_unverified_serve"] is True
     assert box.calls[-1] == "shutdown"
 
@@ -582,26 +550,19 @@ def fixture_audit_cli(cli, no_ec2, monkeypatch):
 
 @pytest.mark.parametrize("switches", [[], ["--approved"]])
 def test_audit_only_audits_the_stored_captures_and_never_launches(
-    audit_cli, tmp_path, monkeypatch, capsys, switches
+    audit_cli, main, tmp_path, monkeypatch, capsys, switches
 ) -> None:
     root, s3 = _root(tmp_path), FakeAws()
     s3_uri = audit_cli.default_locations(False)[1]
     seen = _wrap(monkeypatch, "audit_existing", s3_client_factory=lambda: s3)
     keys = AUDIT | {"results_root": root}
-    empty = _main(
-        audit_cli, tmp_path, *switches, **keys, report_dir=tmp_path / "empty"
-    )
-    assert empty == 0, "nothing captured is no failure"
+    # Nothing captured is no failure.
+    main(*switches, **keys, report_dir=tmp_path / "empty")
     assert (
         "3 planned job(s) have no capture" in capsys.readouterr().out
         and not s3.puts
     )
-    assert (
-        json.loads(_saved(tmp_path, "audit", "empty")[0].read_text())[
-            "not_captured"
-        ]
-        == 3
-    )
+    assert _report(tmp_path, "audit", "empty")["not_captured"] == 3
 
     # Three captures under the default destination with no manifest: the audit
     # never ran.
@@ -611,7 +572,7 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
     for job in jobs:
         store_capture(s3, job)
     set_meta(s3, jobs[1], 0, n_tokens=999)
-    assert _main(audit_cli, tmp_path, *switches, **keys) == 3
+    main(*switches, code=3, **keys)
     out = capsys.readouterr().out
     assert (
         f"{GEMMA}: 2 verified, 0 failed, 1 failed the audit, "
@@ -634,13 +595,13 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
 
 
 def test_audit_only_passes_its_options_through_for_both_studies(
-    audit_cli, tmp_path, monkeypatch, capsys
+    audit_cli, main, tmp_path, monkeypatch, capsys
 ) -> None:
     seen = _record(monkeypatch, "audit_existing")
     root = tmp_path / "results" / "induction"
     options = AUDIT | {"audit_arrays": "sample", "audit_workers": 3}
     keys = options | {"results_root": root, "smoke": True, "seeds": "0"}
-    assert _main(audit_cli, tmp_path, **keys, report_dir=tmp_path / "out") == 0
+    main(**keys, report_dir=tmp_path / "out")
     want = {
         "arrays": "sample",
         "workers": 3,
@@ -652,19 +613,14 @@ def test_audit_only_passes_its_options_through_for_both_studies(
     s3_uri = audit_cli.default_locations(True)[1]
     assert seen.call_args == call(GEMMA, root, s3_uri, **want, seeds=[0])
     assert len(_saved(tmp_path, "audit", "out")) == 1
-    assert (
-        _main(
-            audit_cli,
-            tmp_path,
-            **options,
-            **_horn(tmp_path),
-            arms=["pad"],
-            seeds="101",
-            reps="1",
-            job_ids=[HORN_IDS[7]],
-            s3_uri=S3_URI,
-        )
-        == 0
+    main(
+        **options,
+        **_horn(tmp_path),
+        arms=["pad"],
+        seeds="101",
+        reps="1",
+        job_ids=[HORN_IDS[7]],
+        s3_uri=S3_URI,
     )
     want |= {
         "study": "horn",
@@ -682,14 +638,14 @@ def test_audit_only_passes_its_options_through_for_both_studies(
     monkeypatch.setattr(
         ar, "audit_existing", raiser(RuntimeError("S3 unreachable"))
     )
-    assert _main(audit_cli, tmp_path, **keys) == 1
+    main(code=1, **keys)
     assert "S3 unreachable" in capsys.readouterr().err and not _saved(
         tmp_path, "audit"
     )
 
 
 def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
-    cli, tmp_path, monkeypatch, capsys
+    cli, main, tmp_path, monkeypatch, capsys
 ):
     seen = _wrap(monkeypatch, "plan_replay")
     monkeypatch.setattr(cli.ar, "replay_model", raiser(RAN))
@@ -698,27 +654,9 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
     other.write_text(
         (tmp_path / "results" / "horn" / f"{GEMMA}.jsonl").read_text()
     )
-    assert (
-        _main(
-            cli,
-            tmp_path,
-            **keys,
-            arms=["lem", "pad"],
-            seeds="100",
-            reps="0",
-            horn_rows=other,
-            mode="mass",
-        )
-        == 0
-    )
-    want = {
-        "study": "horn",
-        "horn_rows": other,
-        "arms": ["lem", "pad"],
-        "seeds": [100],
-        "reps": [0],
-        "mode": "mass",
-    }
+    want = {"arms": ["lem", "pad"], "horn_rows": other, "mode": "mass"}
+    main(**keys, **want, seeds="100", reps="0")
+    want |= {"study": "horn", "seeds": [100], "reps": [0]}
     given = seen.call_args.kwargs
     assert {name: given[name] for name in want} == want
     out = capsys.readouterr().out
@@ -728,16 +666,7 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
         and "capture mode: mass" in out
     )
     assert "class-1 tokens" not in out
-    assert (
-        _main(
-            cli,
-            tmp_path,
-            **keys,
-            label_added_lines=True,
-            label_answer_tokens=True,
-        )
-        == 0
-    )
+    main(**keys, label_added_lines=True, label_answer_tokens=True)
     given = seen.call_args.kwargs
     assert given["label_added_lines"] is given["label_answer_tokens"] is True
     out = capsys.readouterr().out
@@ -746,9 +675,7 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
         and "class-1 tokens 0 total" in out
     )
     picked = [HORN_IDS[7], HORN_IDS[0]]
-    code = _main(
-        cli,
-        tmp_path,
+    main(
         **keys,
         job_ids=picked,
         fill=True,
@@ -758,7 +685,6 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
         capture_max_model_len=5000,
     )
     out = capsys.readouterr().out
-    assert code == 0, out
     given = seen.call_args.kwargs
     assert (
         sorted(given["job_ids"]) == sorted(picked)
@@ -776,7 +702,7 @@ def test_the_horn_plan_takes_every_filter_and_lists_selected_jobs(
 
 
 def test_an_engine_death_is_printed_and_exits_3(
-    cli, tmp_path, monkeypatch, capsys
+    main, tmp_path, monkeypatch, capsys
 ) -> None:
     report = ar.ReplayReport(
         GEMMA,
@@ -791,16 +717,12 @@ def test_an_engine_death_is_printed_and_exits_3(
         engine_log=str(tmp_path / "attention_engine_log--x.log"),
     )
     seen = _record(monkeypatch, "replay_model", report)
-    assert (
-        _main(
-            cli,
-            tmp_path,
-            "--approved",
-            results_root=_root(tmp_path),
-            label_added_lines=True,
-            label_answer_tokens=True,
-        )
-        == 3
+    main(
+        "--approved",
+        code=3,
+        results_root=_root(tmp_path),
+        label_added_lines=True,
+        label_answer_tokens=True,
     )
     given = seen.call_args.kwargs
     assert given["label_added_lines"] is given["label_answer_tokens"] is True
@@ -810,8 +732,7 @@ def test_an_engine_death_is_printed_and_exits_3(
         and "engine died" in out
         and report.engine_log in out
     )
-    (path,) = (tmp_path / "results").glob("attention_report--*.json")
-    saved = json.loads(path.read_text())
+    saved = _report(tmp_path)
     assert saved["not_sent"] == ["b", "c"] and saved["engine_died"].startswith(
         "a:"
     )
