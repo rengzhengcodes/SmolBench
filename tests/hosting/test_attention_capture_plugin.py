@@ -23,6 +23,7 @@ import os
 import sys
 import time
 import types
+import weakref
 
 import numpy as np
 import pytest
@@ -686,6 +687,57 @@ def test_prompt_entropy_is_nan_once_the_window_has_slid_past_the_prompt(
     assert np.isfinite(npz["prompt_entropy"][:, : w - 1]).all()
     assert np.isfinite(whole).all() and (whole > 0).all()
     assert not npz["mass"][0, w - 1 :, :, :3].any()
+
+
+class _Float16Bytes(torch.utils._python_dispatch.TorchDispatchMode):
+    """The live and the highest number of bytes of float16 tensors."""
+
+    live = peak = 0
+
+    def __torch_dispatch__(self, func, types_, args=(), kwargs=None):
+        del types_  # Unused: torch's signature.
+        out = func(*args, **(kwargs or {}))
+        if isinstance(out, torch.Tensor) and out.dtype == torch.float16:
+            if not any(out is arg for arg in args) and out._base is None:
+                self._add(out.nbytes)
+                weakref.finalize(out, self._add, -out.nbytes)
+        return out
+
+    def _add(self, nbytes):
+        self.live += nbytes
+        self.peak = max(self.peak, self.live)
+
+
+def _reduce(box, name, t, start, chunk_rows=1, dtype=torch.long):
+    """Call the plugin's ``name`` on random inputs of a 4-head layer."""
+    gen, layer = torch.Generator().manual_seed(4), _attn(0)
+    q, k = (torch.randn(t, 4, 8, generator=gen) for _ in "qk")
+    box.plugin.MASS_CHUNK_ELEMENTS = 4 * t * chunk_rows
+    classes = torch.tensor([0] * start + [3] * (t - start), dtype=dtype)
+    return getattr(box.plugin, name)(layer, q, k, start, classes)
+
+
+def test_mass_mode_holds_its_output_once(box) -> None:
+    """The chunks go into the arrays of the job, not into a second set."""
+    with _Float16Bytes() as memory:
+        out = _reduce(box, "_mass_for", 40, 8)
+    size = sum(x.nbytes for x in out if x is not None)
+    assert memory.live == size
+    assert size < memory.peak <= size * 1.1  # one of the 32 rows more
+
+
+def test_the_reductions_take_no_rows_and_other_integer_classes(box) -> None:
+    mass, entropy, sink, prompt = _reduce(box, "_mass_for", 6, 6)
+    assert (mass.shape, sink) == ((0, 4, 4), None)
+    assert entropy.shape == prompt.shape == (0, 4)
+    sums = _reduce(box, "_summary_for", 6, 6)
+    assert set(sums) == set(box.plugin.SUMMARY_FIELDS)
+    assert not any(array.any() for array in sums.values())
+    want, got = (
+        _reduce(box, "_mass_for", 9, 4, dtype=dtype)[0]
+        for dtype in (torch.long, torch.int32)
+    )
+    assert torch.equal(got, want)
 
 
 _SUMMARY_COUNTS = ("n_prompt_entropy", "n_pad_ratio")

@@ -88,7 +88,6 @@ model step, which a capture of a very long sequence can exceed) and the fill mod
 Never raises into vLLM: every failure is recorded in the job's done file and
 serving continues.
 """
-import collections
 import io
 import json
 import math
@@ -225,9 +224,26 @@ def _rows_for(layer, q3, k3, positions):
     """
     import torch
 
-    n, heads = q3.shape[0], layer.num_heads
+    n = q3.shape[0]
+    heads = layer.num_heads
+    kv_heads = layer.num_kv_heads
+    group = heads // kv_heads
     pos = torch.tensor(positions, device=q3.device, dtype=torch.long)
-    logits = _logits_for(layer, q3, k3, pos)                # [P, H, T]
+    qp = q3[pos].float()                                   # [P, H, D]
+    qp = qp.view(len(positions), kv_heads, group, -1)       # [P, Hkv, g, D]
+    kf = k3.float().permute(1, 0, 2)                        # [Hkv, T, D]
+    scale = float(getattr(layer.impl, "scale", layer.head_size ** -0.5))
+    logits = torch.einsum("pkgd,knd->pkgn", qp, kf) * scale  # [P, Hkv, g, T]
+    logits = logits.reshape(len(positions), heads, n)       # [P, H, T]
+    cap = float(getattr(layer.impl, "logits_soft_cap", 0) or 0)
+    if cap > 0:
+        logits = cap * torch.tanh(logits / cap)
+    j = torch.arange(n, device=q3.device)
+    mask = j[None, :] > pos[:, None]                        # future keys
+    window = layer.sliding_window
+    if window is not None and int(window) > 0:
+        mask |= j[None, :] < (pos[:, None] - (int(window) - 1))
+    logits = logits.masked_fill(mask[:, None, :], float("-inf"))
     sinks = getattr(layer.impl, "sinks", None) if getattr(layer, "has_sink", False) else None
     if sinks is not None:
         s = sinks.detach().float().view(1, heads, 1).expand(len(positions), heads, 1)
@@ -350,8 +366,9 @@ def _row_chunks(layer, q3, k3, query_start, classes, by_class=False):
 
     n = q3.shape[0]
     heads = layer.num_heads
+    onehot = torch.zeros(n, N_CLASSES, device=q3.device, dtype=torch.float32)
     # Class 4 (answer) is a response key like class 3: the key masses are unchanged by it.
-    onehot = torch.nn.functional.one_hot(classes.clamp(max=N_CLASSES - 1), N_CLASSES).float()
+    onehot[torch.arange(n, device=q3.device), classes.clamp(max=N_CLASSES - 1)] = 1.0
     # The prompt keys' class one-hot, [query_start, 3]: the class split's only reduce matrix.
     # Built once per layer (it is small), contiguous so the einsum reads it without a copy.
     prompt_onehot = onehot[:query_start, :N_PROMPT_CLASSES].contiguous() if by_class else None
@@ -422,9 +439,21 @@ def _mass_for(layer, q3, k3, query_start, classes):
     """
     import torch
 
-    chunks = [[None if x is None else x.to(torch.float16) for x in stats]
-              for _lo, _hi, *stats, _pe_c in _row_chunks(layer, q3, k3, query_start, classes)]
-    return tuple(None if parts[0] is None else torch.cat(parts) for parts in zip(*chunks))
+    n = q3.shape[0]
+    heads = layer.num_heads
+    has_sink = getattr(layer.impl, "sinks", None) is not None and getattr(layer, "has_sink", False)
+    total = n - query_start
+    mass = torch.empty(total, heads, N_CLASSES, dtype=torch.float16, device=q3.device)
+    entropy = torch.empty(total, heads, dtype=torch.float16, device=q3.device)
+    prompt_entropy = torch.empty(total, heads, dtype=torch.float16, device=q3.device)
+    sink = torch.empty(total, heads, dtype=torch.float16, device=q3.device) if has_sink else None
+    for lo, hi, m, ent, sk, pe, _pe_c in _row_chunks(layer, q3, k3, query_start, classes):
+        mass[lo:hi] = m.to(torch.float16)
+        entropy[lo:hi] = ent.to(torch.float16)
+        prompt_entropy[lo:hi] = pe.to(torch.float16)
+        if sink is not None:
+            sink[lo:hi] = sk.to(torch.float16)
+    return mass, entropy, sink, prompt_entropy
 
 
 def _plogp(x):
@@ -493,10 +522,21 @@ def _summary_for(layer, q3, k3, query_start, classes):
     """
     import torch
 
+    n = q3.shape[0]
+    heads = layer.num_heads
     dev = q3.device
     f64 = torch.float64
-    # A sum starts at the int 0 and takes the shape and dtype of its first term.
-    acc = collections.defaultdict(int)
+    names = ("sum_entropy", "sum_prompt_entropy", "sum_sink", "sum_pad_ratio",
+             "sum_m_hp", "sum_chain_hi", "sum_chain_lo", "sum_prompt_entropy_answer",
+             "sum_entropy_answer")
+    acc = {nm: torch.zeros(heads, dtype=f64, device=dev) for nm in names}
+    acc["sum_mass"] = torch.zeros(heads, N_CLASSES, dtype=f64, device=dev)
+    acc["sum_mass_answer"] = torch.zeros(heads, N_CLASSES, dtype=f64, device=dev)
+    acc["sum_prompt_entropy_by_class"] = torch.zeros(heads, N_PROMPT_CLASSES, dtype=f64, device=dev)
+    acc["sum_prompt_entropy_by_class_answer"] = torch.zeros(heads, N_PROMPT_CLASSES, dtype=f64, device=dev)
+    acc["n_prompt_entropy"] = torch.zeros(heads, dtype=torch.int64, device=dev)
+    acc["n_prompt_entropy_answer"] = torch.zeros(heads, dtype=torch.int64, device=dev)
+    acc["n_pad_ratio"] = torch.zeros(heads, dtype=torch.int64, device=dev)
     # Class-1 count of every causal prefix; exact in float64 (integers below 2**53).
     pad_prefix = torch.cumsum((classes == 1).to(f64), dim=0)
     # Answer rows: the row's own token is class 4. A [T] mask, sliced per chunk to [p]:
@@ -507,40 +547,42 @@ def _summary_for(layer, q3, k3, query_start, classes):
         m, ent, pe = m32.to(f64), ent32.to(f64), pe32.to(f64)
         s = sink32.to(f64) if sink32 is not None else torch.zeros_like(ent)
         defined = torch.isfinite(pe)                                  # [p, H]
-        pe0 = torch.where(defined, pe, 0.0)
+        zero = torch.zeros_like(ent)
+        pe0 = torch.where(defined, pe, zero)
         acc["sum_entropy"] += ent.sum(0)
         acc["sum_prompt_entropy"] += pe0.sum(0)
         acc["n_prompt_entropy"] += defined.sum(0)
         # The same rows as sum_prompt_entropy: an undefined row adds exactly 0 (its
         # split is already 0; the mask states the rule rather than relying on that).
         pec = pec32.to(f64)
-        acc["sum_prompt_entropy_by_class"] += torch.where(defined[..., None], pec, 0.0).sum(0)
+        acc["sum_prompt_entropy_by_class"] += torch.where(
+            defined[..., None], pec, torch.zeros_like(pec)).sum(0)
         acc["sum_mass"] += m.sum(0)
         acc["sum_sink"] += s.sum(0)
         # Pad ratio: baseline of row i is n_pad(p) / (p + 1) with p = query_start + i.
         absolute = torch.arange(query_start + lo, query_start + hi, device=dev)
         baseline = pad_prefix[absolute] / (absolute.to(f64) + 1.0)    # [p]
         has_pad = baseline > 0
-        ratio = m[..., 1] / torch.where(has_pad, baseline, 1.0)[:, None]
-        acc["sum_pad_ratio"] += torch.where(has_pad[:, None], ratio, 0.0).sum(0)
-        acc["n_pad_ratio"] += has_pad.sum().expand(layer.num_heads)
+        ratio = m[..., 1] / torch.where(has_pad, baseline, torch.ones_like(baseline))[:, None]
+        acc["sum_pad_ratio"] += torch.where(has_pad[:, None], ratio, zero).sum(0)
+        acc["n_pad_ratio"] += int(has_pad.sum())
         # Chain-rule sums, over the rows where the prompt entropy is defined.
         mp = m[..., 0] + m[..., 1] + m[..., 2]
         r = m[..., 3]
         hi_term = ent + (_plogp(mp) + _plogp(r) + _plogp(s))          # H - G
         ln_resp = torch.log(torch.arange(lo + 1, hi + 1, device=dev, dtype=f64))[:, None]
-        acc["sum_m_hp"] += torch.where(defined, mp * pe0, 0.0).sum(0)
-        acc["sum_chain_hi"] += torch.where(defined, hi_term, 0.0).sum(0)
-        acc["sum_chain_lo"] += torch.where(defined, hi_term - r * ln_resp, 0.0).sum(0)
+        acc["sum_m_hp"] += torch.where(defined, mp * pe0, zero).sum(0)
+        acc["sum_chain_hi"] += torch.where(defined, hi_term, zero).sum(0)
+        acc["sum_chain_lo"] += torch.where(defined, hi_term - r * ln_resp, zero).sum(0)
         # Answer rows of this chunk: a [p] mask on the reduced per-row values.
         ans = is_answer[query_start + lo:query_start + hi]           # [p]
         ans_defined = defined & ans[:, None]                          # [p, H]
-        acc["sum_prompt_entropy_answer"] += torch.where(ans_defined, pe0, 0.0).sum(0)
+        acc["sum_prompt_entropy_answer"] += torch.where(ans_defined, pe0, zero).sum(0)
         acc["n_prompt_entropy_answer"] += ans_defined.sum(0)
         acc["sum_prompt_entropy_by_class_answer"] += torch.where(
-            ans_defined[..., None], pec, 0.0).sum(0)
-        acc["sum_entropy_answer"] += torch.where(ans[:, None], ent, 0.0).sum(0)
-        acc["sum_mass_answer"] += torch.where(ans[:, None, None], m, 0.0).sum(0)
+            ans_defined[..., None], pec, torch.zeros_like(pec)).sum(0)
+        acc["sum_entropy_answer"] += torch.where(ans[:, None], ent, zero).sum(0)
+        acc["sum_mass_answer"] += torch.where(ans[:, None, None], m, torch.zeros_like(m)).sum(0)
         del m32, ent32, sink32, pe32, pec32, m, ent, pe, s, pec
     return {nm: v.cpu().numpy() for nm, v in acc.items()}
 
@@ -718,10 +760,11 @@ def _mla_kv(layer, kv_c_normed, k_pe, n):
     p, r, v_dim = int(layer.qk_nope_head_dim), int(layer.qk_rope_head_dim), int(layer.v_head_dim)
     kv = layer.kv_b_proj(kv_c_normed[:n])[0].view(n, heads, p + v_dim)
     k_nope, v = kv.split([p, v_dim], dim=-1)
+    k = torch.empty(n, heads, p + r, dtype=k_nope.dtype, device=k_nope.device)
+    k[..., :p] = k_nope
     # reshape, not view: k_pe may be a non-contiguous slice; it is a view when it can be.
-    # .to: cat would promote a k_pe of another dtype, not round it to the keys' own.
-    k_pe = k_pe[:n].reshape(n, 1, r).to(k_nope).expand(n, heads, r)
-    return torch.cat([k_nope, k_pe], dim=-1), v
+    k[..., p:] = k_pe[:n].reshape(n, 1, r)
+    return k, v
 
 
 def _mla_layer_metadata(name):
