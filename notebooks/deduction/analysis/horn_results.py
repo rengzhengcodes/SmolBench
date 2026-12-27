@@ -69,14 +69,15 @@ DELTA_NAME = {
     ("lem", "both"): "$\\Delta$ (high $-$ low)",
     ("pad", "both"): "$\\Delta$ (irrelevant $-$ low)",
 }
-FAIL = {
+VERDICTS = (
+    "success",
     "length",
     "invalid_step",
     "incomplete",
     "given_up",
     "no_answer",
     "missing",
-}
+)
 
 MODELS = tuple(m for _, ms in FAMILIES for m in ms)
 #: The key without its family, in title case: ``gemma-4-e2b`` -> ``E2B``.
@@ -215,7 +216,7 @@ def cells(
     for arm in ARMS:
         for r in arms[arm]:
             v = r.get("verdict")
-            if v != "success" and v not in FAIL:
+            if v not in VERDICTS:
                 raise ValueError(f"{model}: unknown verdict {v!r}")
             out[arm][int(r["seed"])].append(v == "success")
     return out
@@ -317,16 +318,6 @@ def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
 
 
 # ------------------------------------------------------------------ diagnostics
-
-VERDICTS = (
-    "success",
-    "length",
-    "invalid_step",
-    "incomplete",
-    "given_up",
-    "no_answer",
-    "missing",
-)
 
 
 def diagnostics(models: dict[str, ModelRows]) -> dict[str, dict[str, dict]]:
