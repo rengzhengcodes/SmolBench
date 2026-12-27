@@ -657,7 +657,6 @@ def run_capture_batches(
     s3_client_factory: Callable[[], Any],
     bucket: str,
     *,
-    mode: str = "mass",
     batch_size: int = DEFAULT_BATCH_SIZE,
     url_ttl_s: int = DEFAULT_URL_TTL_S,
     poll_s: int = DEFAULT_POLL_S,
@@ -684,15 +683,15 @@ def run_capture_batches(
             `attn_full_status(state)`.
         state: Provisioned-instance state, passed to `ec2` unchanged.
         served_model_name: Name the box serves the model under.
-        jobs: Jobs to capture (unique ids, each matching `mode`). Not mutated.
+        jobs: Jobs to capture, with unique ids. Not mutated.
         tp: Tensor-parallel degree (ranks uploaded per job); at least 1.
         s3_client_factory: Returns a new boto3 S3 client on each call, built
             with SigV4 as `objects.presign_put` requires.
         bucket: Destination bucket.
-        mode: One of `CAPTURE_MODES`.
         batch_size: Jobs per `/attn` call; at least 1.
-        url_ttl_s: Presigned-URL lifetime in seconds; must exceed
-            `batch_timeout_s`.
+        url_ttl_s: Presigned-URL lifetime in seconds. It must exceed
+            `batch_timeout_s`, or a slow batch uploads into 403s; the caller
+            checks that before it rents a box.
         poll_s: `/status` poll interval in seconds.
         batch_timeout_s: Per-batch ceiling in seconds.
         fill: If `True`, complete partial stems instead of skipping them: stems
@@ -708,32 +707,16 @@ def run_capture_batches(
         The outcome of every job, with the reported `gates` and `engine_died`.
 
     Raises:
-        ValueError: Before touching `ec2` or S3, if `mode`, `url_ttl_s`, `tp`,
-            `batch_size` or `jobs` is not as described above. Later, from
-            `objects.presign_put`, if a URL does not sign `If-None-Match`.
+        ValueError: Before touching `ec2` or S3, if two jobs share an id. Later,
+            from `objects.presign_put`, if a URL does not sign `If-None-Match`.
         TimeoutError: If a batch outlives `batch_timeout_s`.
     """
-    # Phase 1: argument checks, before anything touches the box or the bucket.
-    _check_mode(mode)
-    if url_ttl_s <= batch_timeout_s:
-        raise ValueError(
-            f"url_ttl_s={url_ttl_s} must exceed "
-            f"batch_timeout_s={batch_timeout_s}: a batch that outlives its "
-            "presigned URLs uploads into 403s"
-        )
-    if tp < 1:
-        raise ValueError(f"tp must be >= 1, got {tp}")
-    if batch_size < 1:
-        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    # Phase 1: before anything touches the box or the bucket.
     seen: set = set()
     for job in jobs:
         if job.job_id in seen:
             raise ValueError(f"duplicate job id {job.job_id!r}")
         seen.add(job.job_id)
-        if job.mode != mode:
-            raise ValueError(
-                f"job {job.job_id!r} has mode {job.mode!r}, run is {mode!r}"
-            )
 
     result = CaptureResult()
     # Phase 2: longest first. The sort is stable, so equal lengths keep the
@@ -761,7 +744,9 @@ def run_capture_batches(
             if present and fill:
                 # Refusals come first: a stem with a stray rank is refused even
                 # when every expected object is also there.
-                refusal = fill_refusal(client, bucket, job, tp, mode, present)
+                refusal = fill_refusal(
+                    client, bucket, job, tp, job.mode, present
+                )
                 if refusal is not None:
                     logging.warning(
                         "attention: %s not sent: %s", job.job_id, refusal

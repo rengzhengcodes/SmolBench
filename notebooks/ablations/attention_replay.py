@@ -4249,7 +4249,6 @@ def replay_model(
                     tp,
                     make_s3,
                     bucket,
-                    mode=sel.mode,
                     batch_size=batch_size,
                     url_ttl_s=url_ttl_s,
                     poll_s=poll_s,

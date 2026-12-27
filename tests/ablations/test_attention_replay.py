@@ -485,6 +485,9 @@ TRUTHY = (1, "yes", "True")
         ),
         (GEMMA, {"mode": "rows"}, ValueError, "mode must be"),
         (GEMMA, {"fill": True}, ValueError, "job_ids"),
+        # run_capture_batches relies on these two refusals.
+        (GEMMA, {"batch_size": 0}, ValueError, "batch_size"),
+        (GEMMA, {"url_ttl_s": 10}, ValueError, "must exceed"),
         (GEMMA, {"audit_arrays": "every"}, ValueError, "audit_arrays"),
         *(
             (GEMMA, {"audit_workers": bad}, ValueError, "audit_workers")

@@ -244,7 +244,6 @@ def test_run_capture_batches_sends_longest_first_and_reads_every_rank(mode):
         s3,
         [job(name, *size, mode) for name, size in sizes.items()],
         batch_size=2,
-        mode=mode,
         factory=lambda: built.append(1) or s3,
     )
     assert [[line["job_id"] for line in b["jobs"]] for b in box.batches] == [
@@ -334,19 +333,11 @@ def test_a_failed_rank_a_missing_job_or_an_agent_error_fails_the_job() -> None:
     assert result.gates["a"]["0"] == 0.4
 
 
-def test_bad_arguments_raise_before_the_box_or_the_bucket_is_touched() -> None:
+def test_a_repeated_id_raises_before_the_box_or_the_bucket_is_touched() -> None:
     never = raiser(AssertionError("S3 client built"))
     box = CaptureBox(FakeAws())
-    one = [job("x", 3, 2)]
-    for jobs, kw, match in [
-        ([job("x", 3, 2), job("x", 4, 2)], {}, "x"),
-        (one, {"tp": 0}, "tp"),
-        (one, {"batch_size": 0}, "batch"),
-        (one, {"url_ttl_s": 10}, "must exceed"),
-        (one, {"mode": "summary", "tp": 1}, "mode"),
-    ]:
-        with pytest.raises(ValueError, match=match):
-            run(box, None, jobs, factory=never, **kw)
+    with pytest.raises(ValueError, match="x"):
+        run(box, None, [job("x", 3, 2), job("x", 4, 2)], factory=never)
     assert not box.batches
 
 
@@ -474,12 +465,12 @@ def test_only_fill_mode_sends_a_partial_stem_and_it_skips_a_complete_one(mode):
     # Rank 0 was stored by an earlier run, rank 1 was lost.
     store_capture(s3, part, ranks=[0])
     box = CaptureBox(s3, fill=True)
-    result = run(box, s3, [part], mode=mode)
+    result = run(box, s3, [part])
     assert not box.batches and set(result.skipped_existing) == {"part"}
     assert refusal(s3, part) is None
     store_capture(s3, done)
     before = dict(s3.objects)
-    result = run(box, s3, [part, done, fresh], fill=True, mode=mode)
+    result = run(box, s3, [part, done, fresh], fill=True)
     assert sorted(box.sent) == ["fresh", "part"]
     assert set(result.skipped_existing) == {"done"}
     # URLs for EVERY rank, existing ones included: the box answers those
@@ -525,7 +516,7 @@ def test_fill_refuses_a_stem_it_cannot_safely_complete(
         damage(s3, part)
     assert re.search(needle, refusal(s3, part))
     box = CaptureBox(s3)
-    result = run(box, s3, [part, fresh], fill=True, mode=mode)
+    result = run(box, s3, [part, fresh], fill=True)
     assert list(box.sent) == ["fresh"]
     assert re.search(f"fill.*{needle}", result.failed["part"])
     assert not any(
