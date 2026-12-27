@@ -188,6 +188,11 @@ def test_the_markdown_table_does_not_depend_on_the_order_of_a_mapping(mf, data):
     entry["deltas"]["lem-both"] = {"n_seeds": 0, "mean": None, "p": None}
     row = results.markdown_table(summary).splitlines()[2]
     assert row.split(" | ")[8] == "—"
+    # Bold wins over italic when one arm is both, as a NaN mean makes it.
+    entry["arms"]["lem"]["mean"] = float("nan")
+    entry["arms"] = {a: entry["arms"][a] for a in ARMS}
+    row = results.markdown_table(summary).splitlines()[2]
+    assert "| **nan" in row
     del entry["arms"]["disc"]
     with pytest.raises(KeyError, match="disc"):
         results.markdown_table(summary)
