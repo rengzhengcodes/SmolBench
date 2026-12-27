@@ -287,24 +287,35 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     assert "ramp none" not in printed
 
 
-def test_a_model_that_does_not_reason_ends_the_run_before_any_study(
-    run, monkeypatch, caplog
+@pytest.mark.parametrize(
+    "name, error, code",
+    [
+        ("pick_reasoning_args", RuntimeError("no reasoning candidate"), 1),
+        ("run_horn", bt.HornRunStopped("8 consecutive cells failed"), 2),
+        ("run_horn", RuntimeError("another sweep holds the lock"), 1),
+    ],
+)
+def test_an_error_is_logged_and_exits_with_1_or_a_stopped_horn_run_with_2(
+    run, tmp_path, monkeypatch, caplog, name, error, code
 ):
     monkeypatch.setattr(
-        bt,
-        "pick_reasoning_args",
-        raiser(RuntimeError("no reasoning candidate worked: []")),
+        bt, "render_horn_rung", lambda m, seeds, rungs_dir, arms: tmp_path
     )
-    monkeypatch.setattr(
-        bt,
-        "run_horn",
-        raiser(AssertionError("the study must not run unreasoned")),
-    )
-    run(1, **SMOKE_HORN)
-    assert (
-        "no reasoning candidate worked" in caplog.text
-        and "must not run" not in caplog.text
-    )
+    # A model that does not reason ends the run before any study.
+    monkeypatch.setattr(bt, "run_horn", raiser(AssertionError("must not run")))
+    monkeypatch.setattr(bt, name, raiser(error))
+    run(code, **SMOKE_HORN)
+    assert str(error) in caplog.text and "must not run" not in caplog.text
+
+
+def test_an_unknown_model_exits_with_1_and_costs_nothing(
+    run, calls, mantle, capsys
+):
+    run(1, **SMOKE_HORN | {"model": "gpt-nope"})
+    err = capsys.readouterr().err
+    assert "unknown model 'gpt-nope'" in err
+    assert all(key in err for key in bt.TRIO), err
+    assert calls["mint"] == 0 and mantle.requests == []
 
 
 def test_the_deadline_is_an_aware_instant_and_a_naive_one_is_refused(
@@ -347,33 +358,6 @@ def test_a_past_deadline_exits_zero_without_authenticating_or_sending(
     assert calls["mint"] == calls["probe"] == 0
     assert "deadline has passed" in capsys.readouterr().out
     assert not (tmp_path / "results").exists()
-
-
-def test_horn_run_stopped_exits_with_2_and_other_errors_with_1(
-    run, calls, mantle, tmp_path, monkeypatch, caplog, capsys
-):
-    monkeypatch.setattr(
-        bt, "render_horn_rung", lambda m, seeds, rungs_dir, arms: tmp_path
-    )
-    stopped = bt.HornRunStopped(
-        "8 consecutive cells failed; last error: HTTPError: 401"
-    )
-    monkeypatch.setattr(bt, "run_horn", raiser(stopped))
-    run(2, **SMOKE_HORN)
-    assert "8 consecutive cells failed" in caplog.text
-    monkeypatch.setattr(
-        bt, "run_horn", raiser(RuntimeError("another sweep holds the lock"))
-    )
-    run(1, **SMOKE_HORN)
-    minted = calls["mint"]
-    run(1, **SMOKE_HORN | {"model": "gpt-nope"})
-    err = capsys.readouterr().err
-    assert "unknown model 'gpt-nope'" in err and all(
-        key in err for key in bt.TRIO
-    )
-    assert (
-        calls["mint"] == minted and mantle.requests == []
-    ), "an unknown model costs nothing"
 
 
 def test_induction_checks_the_prompts_unless_told_to_skip(
