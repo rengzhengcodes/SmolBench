@@ -4462,7 +4462,9 @@ def _audited_job_ids(
     """Return the job ids some manifest records as verified or audit-failed.
 
     Every other status (``skipped_existing`` for one) says that run did not
-    audit the job, so a job recorded only with those still needs an audit.
+    audit the job, so a job recorded only with those still needs an audit. This
+    departs from the spec, which skips a job that a manifest records with any
+    status.
 
     Raises:
         ValueError: When a manifest is invalid JSON or lacks the ``jobs``
@@ -5273,10 +5275,11 @@ def read_captures(
         <mirror_root>/deduction/horn/<model>/<rung>/<arm>/
             s<seed>.rep<rep>.r<rank>.npz
 
-    A job's ranks must be exactly ``0..tp-1`` and its joined head count the
-    config's, so a missing top rank is caught. Mass and summary jobs may be
-    mixed within one arm. Of several induction stamps of an arm and seed only
-    the earliest is read (see ``_earliest_run_dirs``).
+    A job's ranks must be exactly ``0..tp-1``, where ``tp`` is the number of
+    its rank files, and its joined head count the config's, so a missing top
+    rank is caught. Mass and summary jobs may be mixed within one arm. Of
+    several induction stamps of an arm and seed only the earliest is read (see
+    ``_earliest_run_dirs``).
 
     Args:
         model_key: Roster key.
