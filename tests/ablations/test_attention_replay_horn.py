@@ -817,10 +817,10 @@ def _rendered(tmp_path: Path) -> Path:
 def test_one_span_in_pad_spans_equals_pad_span_and_bad_spans_are_refused() -> (
     None
 ):
-    def label(pieces, completion=(), **kw):
-        ids = range(len(pieces))
+    def label(pieces, completion=(), first_id=0, **kw):
+        table = dict(enumerate(pieces, first_id))
         return attention.token_classes(
-            ids, completion, lambda ids: [pieces[i] for i in ids], **kw
+            list(table), completion, lambda ids: [table[i] for i in ids], **kw
         )
 
     rng = np.random.default_rng(3)
@@ -836,7 +836,8 @@ def test_one_span_in_pad_spans_equals_pad_span_and_bad_spans_are_refused() -> (
         single = label(pieces, [0], pad_span=(lo, hi))
         assert label(pieces, [0], pad_spans=[(lo, hi)]) == single
     assert label(["", "Hi", ".", " " * 40], [9]) == [2, 0, 0, 1, 3]
-    assert label(["ab", " ", "cd"], pad_span=(2, 3)) == [0, 1, 0]
+    # The decoder gets the token ids, not their positions.
+    assert label(["ab", " ", "cd"], first_id=1, pad_span=(2, 3)) == [0, 1, 0]
     pieces = ["a\n", "pa", "d\n", "b", "\nq", "q\n", "  ", "c\n"]
     # (7, 9) and (9, 12) touch and are labelled as one.
     spans = [(12, 14), (2, 6), (9, 12), (7, 9)]
