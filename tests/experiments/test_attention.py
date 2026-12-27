@@ -250,41 +250,42 @@ def test_token_classes_needs_one_piece_per_token() -> None:
 # ----------------------------------------------------------------- batch runner
 
 
-def test_run_capture_batches_sends_longest_first_and_verifies_every_rank() -> (
-    None
-):
+@pytest.mark.parametrize("mode", ["mass", "summary"])
+def test_run_capture_batches_sends_longest_first_and_verifies_every_rank(mode):
     s3, built = FakeAws(), []
-    jobs = [job("short", 3, 2), job("long", 30, 10), job("mid", 10, 5)]
+    sizes = {"short": (3, 2), "long": (30, 10), "mid": (10, 5)}
     box = CaptureBox(s3)
     result = run(
-        box, s3, jobs, batch_size=2, factory=lambda: built.append(1) or s3
+        box,
+        s3,
+        [job(name, *size, mode) for name, size in sizes.items()],
+        batch_size=2,
+        mode=mode,
+        factory=lambda: built.append(1) or s3,
     )
     assert [[line["job_id"] for line in b["jobs"]] for b in box.batches] == [
         ["long", "mid"],
         ["short"],
     ]
-    assert (sorted(result.verified), result.failed) == (
-        ["long", "mid", "short"],
-        {},
-    )
+    assert (sorted(result.verified), result.failed) == (sorted(sizes), {})
     assert result.gates["long"] == {"0": 0.001, "1": 0.001}
     assert all(
         b["served_model_name"] == "served" and b["tp"] == 2 for b in box.batches
     )
     line = box.sent["long"]
-    assert line["prompt_token_ids"] == list(range(30)) and line[
-        "completion_token_ids"
-    ] == list(range(10))
-    assert (
-        line["mode"] == "mass"
-        and line["query_start"] == 30
-        and line["positions"] == [33, 36, 39]
-    )
-    assert line["classes"] == [0] * 30 + [3] * 10
     for field, suffix in (("put_urls", "npz"), ("meta_put_urls", "json")):
-        assert [url.split("?")[0] for url in line[field]] == [
+        assert [url.split("?")[0] for url in line.pop(field)] == [
             f"https://signed/p/run/long.r{rank}.{suffix}" for rank in range(2)
         ]
+    assert line == {
+        "job_id": "long",
+        "prompt_token_ids": list(range(30)),
+        "completion_token_ids": list(range(10)),
+        "positions": [33, 36, 39],
+        "mode": mode,
+        "query_start": 30,
+        "classes": [0] * 30 + [3] * 10,
+    }
     # Credentials rotate: a fresh client signs each batch and another one
     # verifies it.
     assert len(built) == 4
@@ -323,26 +324,6 @@ def test_an_existing_capture_is_skipped_and_never_overwritten() -> None:
         "partial",
         "fresh",
     }
-
-
-def test_run_capture_batches_sends_summary_jobs_and_verifies_their_arrays() -> (
-    None
-):
-    s3 = FakeAws()
-    box = CaptureBox(s3)
-    result = run(
-        box,
-        s3,
-        [job("x", 4, 3, "summary"), job("y", 6, 2, "summary")],
-        mode="summary",
-    )
-    assert (sorted(result.verified), result.failed) == (["x", "y"], {})
-    line = box.batches[0]["jobs"][0]
-    assert (
-        line["mode"] == "summary"
-        and line["query_start"] == 6
-        and len(line["classes"]) == 8
-    )
 
 
 def test_job_keys_present_reads_every_page_and_only_the_jobs_own_keys() -> None:
