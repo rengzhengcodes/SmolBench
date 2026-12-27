@@ -286,10 +286,10 @@ def test_lane_env_and_commands() -> None:
     assert job.env == laneenv.lane_env(laneenv.LANES["gemma-4-e2b"])
     assert (job.key, job.label) == ("gemma-4-e2b", "induction")
     assert (job.tier, job.budget_hours) == ("A", 9)
-    assert job.argv == [
+    assert job.command == (
         str(REPO_ROOT / ".venv" / "bin" / "python"),
         str(NOTEBOOKS / "induction" / "run_study.py"),
-    ]
+    )
     assert job.shutdown_command[1] == "-c"
     assert "shutdown_instance" in job.shutdown_command[2]
     assert laneruns.SERVE_HEALTHY_RE.search(_UP.format("gemma-4-e2b"))
@@ -298,7 +298,7 @@ def test_lane_env_and_commands() -> None:
     )
 
 
-def test_a_job_with_a_run_file_launches_with_it(
+def test_a_job_launches_its_command_in_its_own_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     ran = []
@@ -311,16 +311,10 @@ def test_a_job_with_a_run_file_launches_with_it(
         key="any",
         command=("python", "study.py"),
         env={"SECRET": "s3cr3t"},
-        run_file="c.yaml",
-        run_name="one",
     )
     sup.ChildRun(job=job, log_dir=tmp_path).launch()
-    assert ran == [
-        (["python", "study.py", "c.yaml", "one"], {"SECRET": "s3cr3t"})
-    ]
+    assert ran == [(("python", "study.py"), {"SECRET": "s3cr3t"})]
     assert "s3cr3t" not in repr(job), "the environment holds credentials"
-    with pytest.raises(ValueError, match="needs a run_file"):
-        jobs.Job(key="any", command=("python",), env={}, run_name="one")
 
 
 def test_a_lane_whose_tier_would_never_launch_is_refused(
@@ -1260,7 +1254,7 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
 ) -> None:
     calls = []
 
-    def popen(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+    def popen(cmd: tuple[str, ...], **kwargs: Any) -> SimpleNamespace:
         shard = kwargs["env"]["INDUCTION_SHARD"]
         calls.append((cmd, shard, kwargs["cwd"], kwargs["start_new_session"]))
         return _proc(1)
@@ -1272,8 +1266,8 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
     config.mkdir()
     assert shards.main(_argv(config, **_SHARDS, only_shards=[2, 0, 2])) == 1
     assert clock.slept[0] == shardruns.LAUNCH_STAGGER_SECONDS
-    python, driver = laneenv.lane_job(laneenv.LANES["gemma-4-12b"]).argv
-    cmd = [python, "-u", driver]
+    python, driver = laneenv.lane_job(laneenv.LANES["gemma-4-12b"]).command
+    cmd = (python, "-u", driver)
     assert calls[:2] == [(cmd, f"{i}/3", str(REPO_ROOT), True) for i in (0, 2)]
     assert len(calls) == 2 * (1 + policy.MAX_CRASH_RELAUNCHES)
     assert sorted(p.name for p in tmp_path.glob("*.log")) == [

@@ -99,7 +99,6 @@ class ChildRun:
         the family gate checks. The separator marks where this launch begins.
         """
         self.pending_relaunch_at = None
-        argv = self.job.argv
         self.log_dir.mkdir(parents=True, exist_ok=True)
         # Unbuffered: the separator is in the file before the child writes, and
         # closing the log has nothing left to flush.
@@ -108,14 +107,17 @@ class ChildRun:
             # No `with` on the child: it outlives this block, and poll() owns
             # it.
             self.proc = subprocess.Popen(
-                argv,
+                self.job.command,
                 stdout=sink,
                 stderr=subprocess.STDOUT,
                 env=self.job.env,
                 **self.popen_options,
             )
         logging.info(
-            "%s: launched pid %s: %s", self.key, self.proc.pid, " ".join(argv)
+            "%s: launched pid %s: %s",
+            self.key,
+            self.proc.pid,
+            " ".join(self.job.command),
         )
 
     def _mark_launch(self, sink: io.RawIOBase) -> None:

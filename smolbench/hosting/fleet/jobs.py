@@ -1,6 +1,6 @@
 """The payload a caller hands to the fleet.
 
-The payload is one command, run file and environment per box. The caller builds
+The payload is one command and one environment per box. The caller builds
 every value, so the fleet runs a job without knowing what it computes.
 """
 
@@ -23,35 +23,13 @@ class Job:
 
     Attributes:
         key: Name in logs and reports, and stem of the log file.
-        command: Program and arguments, without the run file.
+        command: Program and arguments.
         env: Complete child environment, not a parent overlay.
-        run_file: Run file passed after `command`, or None if the program takes
-            none.
-        run_name: Run of `run_file` to use.
-
-    Raises:
-        ValueError: If `run_name` comes without `run_file`.
     """
 
     key: str
     command: tuple[str, ...]
     env: Mapping[str, str] = field(repr=False)  # holds AWS/HF credentials
-    run_file: Optional[str] = None
-    run_name: Optional[str] = None
-
-    def __post_init__(self) -> None:
-        if self.run_name is not None and self.run_file is None:
-            raise ValueError(
-                f"{self.key}: run_name {self.run_name!r} needs a run_file"
-            )
-
-    @property
-    def argv(self) -> list[str]:
-        """The child's whole command line."""
-        return [
-            *self.command,
-            *(w for w in (self.run_file, self.run_name) if w is not None),
-        ]
 
 
 @dataclass(frozen=True, kw_only=True)

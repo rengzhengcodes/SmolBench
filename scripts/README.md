@@ -25,7 +25,7 @@ does not know which study it runs. It is in `smolbench/hosting/fleet/`:
 
 | Module | What it's for |
 | --- | --- |
-| `jobs.py` | The payload: `LaneJob` and `ShardJob`, each a command, an optional run file and an environment. |
+| `jobs.py` | The payload: `LaneJob` and `ShardJob`, each a command and an environment. |
 | `lanes.py` | Lane fleets: family gate, output check, instance sweep, status lines, and resumable state. |
 | `shards.py` | Shard fleets: adoption of live processes, and termination of a finished shard's box. |
 | `supervisor.py` | Shared supervision of lanes and shards: launch, poll, restarts, halt, and shutdown. |

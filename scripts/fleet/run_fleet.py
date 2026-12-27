@@ -173,7 +173,7 @@ def _print_dry_run_plan(lanes: dict[str, lane_env.Lane]) -> None:
     for key, lane in lanes.items():
         job = lane_env.lane_job(lane)
         print(f"=== {key} (tier {job.tier}, budget {job.budget_hours}h) ===")
-        print(f"  [{job.label}] command: {" ".join(job.argv)}")
+        print(f"  [{job.label}] command: {" ".join(job.command)}")
         print(f"  [{job.label}] env:")
         for env_key, env_val in sorted(job.env.items()):
             if env_val and env_key in lane_env.CREDENTIAL_ENV:
