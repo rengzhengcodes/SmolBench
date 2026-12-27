@@ -474,109 +474,66 @@ def test_harness_runs_summarizes_and_syncs_down(
     )
 
 
-def test_superseded_runs_are_retired_and_markers_are_not_runs(
-    fake_s3: FakeAws,
+@pytest.mark.usefixtures("s3_env")
+@pytest.mark.parametrize(
+    "info, other", [("intens", "intens--v2"), ("intens--v2", "intens")]
+)
+def test_a_marker_retires_one_run_for_every_reader(
+    fake_repo: Path, fake_s3: FakeAws, info: str, other: str
 ) -> None:
-    """A ``.superseded`` key is never listed, loaded or counted as a run."""
-    store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
-    reason = "re-collected past the resume-skip"
-    assert store.supersede_all(ADDR, reason) == 0  # nothing logged yet
-    store.dump_marks(RIGHT, ADDR, TS1)
-    store.dump_marks(RIGHT, ADDR, TS2)
-    assert store.supersede_all(ADDR, reason) == 2
-    assert store.list_runs(ADDR) == []
-    assert sorted(fake_s3.objects) == [
-        f"periodic_moe/stub-model/seed=1776/intens--{stamp}{suffix}"
-        for stamp in (STAMP1, STAMP2)
-        for suffix in (".superseded", ".yaml")
-    ]
-    before = dict(fake_s3.objects)
-    assert store.supersede_all(ADDR, reason) == 0
-    assert fake_s3.objects == before
-    assert store.exists(
-        ADDR
-    )  # presence probes stay marker-blind for resume skipping
-    assert store.list_seeds("stub-model", "decode", "intens") == []
-    with pytest.raises(FileNotFoundError) as exc:
-        store.load_marks(ADDR)
-    assert "periodic_moe/stub-model/seed=1776/intens--" in str(exc.value)
-    assert "superseded" in str(exc.value)
-    # A replacement run restores the seed; a wholly-retired sibling stays out.
-    store.dump_marks(RIGHT, ADDR, TS2 + timedelta(days=1))
-    sibling = dataclasses.replace(ADDR, seed=1777)
-    store.dump_marks(RIGHT, sibling, TS1)
-    store.supersede(sibling, STAMP1, reason)
-    assert store.list_seeds("stub-model", "decode", "intens") == [1776]
+    """The earliest survivor is read; a ``.superseded`` key is never a run.
 
-
-def test_the_earliest_survivor_is_read_and_the_marker_names_one_run(
-    fake_s3: FakeAws,
-) -> None:
-    """Two writes inside one second are two runs.
-
-    A marker retires exactly one of them.
+    Two writes inside one second are two runs. An arm whose name holds the
+    separator and its namesake never read each other's runs.
     """
-    store = S3ResultsStore(BUCKET, "", "periodic_moe", "us-west-2")
-    early, late = TS1.replace(microsecond=100_000), TS1.replace(
-        microsecond=900_000
-    )
-    store.dump_marks(WRONG, ADDR, late)
-    store.dump_marks(RIGHT, ADDR, early)
-    assert store.list_runs(ADDR) == [
-        "20260810T193000.100000Z",
-        "20260810T193000.900000Z",
-    ]
-    assert store.load_marks(ADDR) == RIGHT
-    runs = dict(fake_s3.objects)
-    marker = (
-        "periodic_moe/stub-model/seed=1776/"
-        "intens--20260810T193000.100000Z.superseded"
-    )
-    assert store.supersede(ADDR, format_run_ts(early), "re-collected") == marker
-    body = json.loads(fake_s3.objects[marker])
-    assert (
-        set(body) == {"superseded_at", "reason"}
-        and body["reason"] == "re-collected"
-    )
-    assert datetime.fromisoformat(body["superseded_at"]).tzinfo is not None
-    assert {
-        k: v for k, v in fake_s3.objects.items() if k != marker
-    } == runs  # never mutated
-    assert store.list_runs(ADDR) == ["20260810T193000.900000Z"]
-    assert store.load_marks(ADDR) == WRONG
-    assert store.list_seeds("stub-model", "decode", "intens") == [1776]
-
-
-def test_an_info_name_may_hold_the_separator(
-    s3_env: None, fake_repo: Path, fake_s3: FakeAws
-) -> None:
-    """Every reader resolves an info name to its own earliest survivor.
-
-    ``intens--v2`` resolves to its own, and ``intens`` to its own.
-    """
-    del s3_env  # Unused: the fixture points the results store at S3.
-    del fake_s3  # Unused: the fixture replaces the S3 client with a fake.
     results = fake_repo / "notebooks/periodic_moe/results"
-    store = resolve_store(results)
-    arm = dataclasses.replace(ADDR, info="intens--v2")
-    store.dump_marks(WRONG, arm, TS2)
-    store.dump_marks(RIGHT, arm, TS1)
-    with pytest.raises(FileNotFoundError):  # never another arm's run
-        store.load_marks(ADDR)
-    assert store.list_seeds("stub-model", "decode", "intens") == []
-    assert store.list_seeds("stub-model", "decode", arm.info) == [1776]
-    synced = results / "decode_intens--v2" / "rep_1776.yaml"
-    for runs, expected in (([STAMP1, STAMP2], RIGHT), ([STAMP2], WRONG)):
-        assert store.list_runs(arm) == runs
-        assert store.load_marks(arm) == expected
-        assert sync_down(results, TAGS) == 1
-        assert read_marks(synced) == expected
-        store.supersede(arm, runs[0], "re-collected")
-    assert (
-        store.list_runs(arm) == []
-        and store.list_seeds("stub-model", "decode", arm.info) == []
-    )
+    store, addr = resolve_store(results), dataclasses.replace(ADDR, info=info)
+    lane, why = "periodic_moe/stub-model", "re-collected"
+    early, late = (TS1.replace(microsecond=n) for n in (100_000, 900_000))
+    assert store.supersede_all(addr, why) == 0  # nothing logged yet
+    store.dump_marks(WRONG, addr, late)
+    store.dump_marks(RIGHT, addr, early)
+    # A wholly retired sibling seed is never listed.
+    store.dump_marks(RIGHT, dataclasses.replace(addr, seed=1777), TS1)
+    store.supersede(dataclasses.replace(addr, seed=1777), STAMP1, why)
+    # A marker without a run retires nothing, so that cell's local file stays.
+    fake_s3.objects[f"{lane}/seed=2/{info}--x.superseded"] = b"{}"
+    stray, synced = (results / f"decode_{info}/rep_{n}.yaml" for n in (2, 1776))
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"local")
+    logged = dict(fake_s3.objects)
+    stamps = ["20260810T193000.100000Z", "20260810T193000.900000Z"]
+    for left, marks in ((stamps, RIGHT), (stamps[1:], WRONG)):
+        assert store.list_runs(addr) == left and store.load_marks(addr) == marks
+        assert store.list_seeds("stub-model", "decode", info) == [1776]
+        assert store.list_seeds("stub-model", "decode", other) == []
+        assert sync_down(results, TAGS) == 1 and read_marks(synced) == marks
+        marker = f"{lane}/seed=1776/{info}--{left[0]}.superseded"
+        assert store.supersede(addr, left[0], why) == marker
+        body = json.loads(fake_s3.objects[marker])
+        when = datetime.fromisoformat(body.pop("superseded_at"))
+        assert when.tzinfo is not None and body == {"reason": why}
+        logged[marker] = fake_s3.objects[marker]
+    assert store.list_runs(addr) == [] and store.supersede_all(addr, why) == 0
+    assert fake_s3.objects == logged  # no run is mutated, no marker rewritten
+    assert store.list_seeds("stub-model", "decode", info) == []
+    for arm, reason in ((info, "superseded"), (other, "no logged run")):
+        with pytest.raises(FileNotFoundError, match=reason) as exc:
+            store.load_marks(dataclasses.replace(ADDR, info=arm))
+        assert f"{lane}/seed=1776/{arm}--" in str(exc.value)
+    # Once every run of a cell is retired, its local copy goes.
     assert sync_down(results, TAGS) == 0 and not synced.exists()
+    assert stray.read_bytes() == b"local"
+    # Presence probes stay marker-blind for resume skipping.
+    assert store.exists(addr) and store.exists(
+        dataclasses.replace(addr, seed=2)
+    )
+    # Replacement runs restore the seed until they are retired together.
+    for ts in (TS2, TS2 + timedelta(days=1)):
+        store.dump_marks(RIGHT, addr, ts)
+    assert store.list_seeds("stub-model", "decode", info) == [1776]
+    assert store.supersede_all(addr, why) == 2 and store.list_runs(addr) == []
+    assert len(fake_s3.objects) == len(logged) + 4
 
 
 def test_all_four_readers_resolve_one_tree_alike(
@@ -683,38 +640,3 @@ def test_a_malformed_seed_key_in_the_log_is_skipped(fake_s3: FakeAws) -> None:
     assert store.list_seeds("stub-model", "decode", "intens") == [1776]
     assert store.list_seeds("stub-model", "decode", "nested/intens") == []
     assert store.exists(ADDR) and store.load_marks(ADDR) == RIGHT
-
-
-def test_sync_down_skips_superseded_runs(
-    fake_repo: Path, s3_env: None, fake_s3: FakeAws
-) -> None:
-    del s3_env  # Unused: the fixture points the results store at S3.
-    results = fake_repo / "notebooks/periodic_moe/results"
-    for ts, marks in ((TS1, RIGHT), (TS2, WRONG)):
-        fake_s3.objects[
-            log_key("stub-model", 1, "intens", ts, "periodic_moe")
-        ] = marks_to_yaml(marks).encode()
-    store = resolve_store(results)
-    address = dataclasses.replace(ADDR, seed=1)
-    store.supersede(address, STAMP1, "re-collected")
-    # A marker without a run retires nothing, so the local file of that cell
-    # stays.
-    fake_s3.objects["periodic_moe/stub-model/seed=2/intens--x.superseded"] = (
-        b"{}"
-    )
-    assert store.exists(dataclasses.replace(ADDR, seed=2))
-    stray = results / "decode_intens" / "rep_2.yaml"
-    stray.parent.mkdir(parents=True)
-    stray.write_bytes(b"local")
-    assert sync_down(results, {"stub-model": "decode"}) == 1
-    landed = read_marks(results / "decode_intens" / "rep_1.yaml")
-    assert landed.marks[0].score == 0
-    assert landed == store.load_marks(address)
-    assert stray.read_bytes() == b"local"
-    # Once every run of a cell is retired, its local copy goes.
-    store.supersede(address, STAMP2, "re-collected")
-    assert sync_down(results, {"stub-model": "decode"}) == 0
-    assert (
-        not (results / "decode_intens" / "rep_1.yaml").exists()
-        and stray.exists()
-    )
