@@ -568,6 +568,10 @@ def test_the_listing_span_is_what_extens_adds_after_the_rules() -> None:
     # Only the listing requires the same question.
     other = extens.replace("'ab'", "'cd'")
     assert ar._related_pad_span(intens, other, "extens") == (start, end)
+    # The two queries keep their keyword names.
+    by_name = ar._related_pad_span(intens, related_query=other, arm="extens")
+    assert by_name == (start, end)
+    assert ar._extens_listing_span(intens, extens_query=extens) == (start, end)
 
 
 def test_the_extens_listing_is_class_1_only_with_the_flag(

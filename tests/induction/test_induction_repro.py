@@ -187,6 +187,11 @@ def test_an_unknown_spread_or_a_missing_cell_is_refused(mod):
         summary["glm-4.7"]["arms"]["extens"] = empty
         with pytest.raises(KeyError, match="extens"):
             mod.markdown_table(summary)
+    # The first arm's fault is the one reported, whatever a later arm lacks.
+    summary = mod.summarise(cells)
+    del summary["glm-4.7"]["arms"][ARMS[-1]]
+    with pytest.raises(KeyError, match="'3sd'"):
+        mod.markdown_table(summary, spread="3sd")
     del cells["glm-4.7", "noise_intens"]
     missing = re.escape("('glm-4.7', 'noise_intens')")
     # A mapping that makes up an empty cell when asked for it is refused too.

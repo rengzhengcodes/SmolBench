@@ -628,7 +628,11 @@ def render_interaction_diagnostic(rates: CellVectors, r_star: int) -> None:
 
 
 def main(results_dir: Path = RESULTS_DIR) -> None:
-    """Run and print the family-ladder power analysis."""
+    """Run and print the family-ladder power analysis.
+
+    Args:
+        results_dir: Local results tree in the ``rep_<seed>.yaml`` layout.
+    """
     outcomes = load_outcomes(results_dir)
     rates = {key: shrunk_rates(y) for key, y in outcomes.items()}
     pooled = {
