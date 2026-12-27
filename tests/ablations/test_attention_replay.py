@@ -1582,34 +1582,32 @@ def test_the_default_s3_client_signs_the_no_overwrite_condition(
 # the intens rules; related_intens adds more before the question
 RULES = "Every 2 positions write ab.\n"
 QUESTION = "\nQuestion: next?"
+ASKED = RULES + QUESTION
 GOOD = RULES + "Every 4 positions write mk.\n  \t" + QUESTION
 
 
 def test_related_intens_pad_is_the_added_lines_and_trailing_whitespace(
     tmp_path: Path,
 ) -> None:
-    added = "Every 4 positions write mk.\n" * 3
+    head = RULES + "Every 4 positions write mk.\n" * 3 + "  \t"
     questions = (QUESTION, "\nQuestion: and then?")
-    write_run(tmp_path, "intens", [RULES + q for q in questions], model=DSV31)
-    write_run(
-        tmp_path,
-        "related_intens",
-        [RULES + added + "  \t" + q for q in questions],
-        model=DSV31,
-    )
-    write_run(tmp_path, "noise_intens", ["ab" + PAD + "c"], model=DSV31)
+    write = functools.partial(write_run, tmp_path, model=DSV31)
+    write("intens", [RULES + q for q in questions])
+    write("related_intens", [head + q for q in questions])
+    write("noise_intens", ["ab" + PAD + "c"])
 
     def jobs(tok=None):
         planned, errors = build_jobs(tmp_path, model=DSV31, tok=tok)
         assert errors == []
         return {(p.run.arm, p.mark_index): p for p in planned}
 
-    planned, lo, hi = jobs(), len(RULES), len(RULES + added + "  \t")
+    planned, lo, hi = jobs(), len(RULES), len(head)
+    note = (
+        "pad span by construction: {} tokens class 1, "
+        "{} straddle an edge of the span"
+    )
     for idx, question in enumerate(questions):
-        item, query = (
-            planned[("related_intens", idx)],
-            RULES + added + "  \t" + question,
-        )
+        item, query = planned[("related_intens", idx)], head + question
         # One token per character after two template tokens. Class 1 is the pad
         # and nothing else; outside it, whitespace is 2 and every visible
         # character 0.
@@ -1617,101 +1615,70 @@ def test_related_intens_pad_is_the_added_lines_and_trailing_whitespace(
             1 if lo <= i < hi else 2 if ch.isspace() else 0
             for i, ch in enumerate(query)
         ]
-        assert (
-            f"pad span by construction: {hi - lo} tokens class 1, "
-            "0 straddle an edge of the span"
-        ) in item.notes
+        assert note.format(hi - lo, 0) in item.notes
     assert planned[("noise_intens", 0)].job.classes.count(1) == len(PAD)
     assert 1 not in planned[("intens", 0)].job.classes
     # "\t" and the question's newline as one token: it crosses the pad's end, so
     # it is class 2 and counted.
     item = jobs(CharTokenizer(DS_SPECIALS + ("\t\n",)))[("related_intens", 0)]
     assert item.job.classes[2 + lo : 3 + hi - 1] == (1,) * (hi - lo - 1) + (2,)
-    assert (
-        f"pad span by construction: {hi - lo - 1} tokens class 1, "
-        "1 straddle an edge of the span"
-    ) in item.notes
+    assert note.format(hi - lo - 1, 1) in item.notes
 
 
 def test_a_related_intens_mark_pairs_with_its_own_seed_and_question(
     tmp_path: Path,
 ) -> None:
+    write = functools.partial(write_run, tmp_path, model=DSV31)
     other = "Every 9 positions write zz.\n"
     # Seed 0: question 1 of intens has other rules than the related mark. Seed
     # 1: other rules in both.
-    write_run(
-        tmp_path, "intens", [RULES + QUESTION, other + QUESTION], model=DSV31
-    )
-    write_run(tmp_path, "related_intens", [GOOD, GOOD], model=DSV31)
-    intens = write_run(
-        tmp_path, "intens", [other + QUESTION], model=DSV31, seed=1
-    )
-    write_run(
-        tmp_path,
-        "related_intens",
-        [GOOD.replace(RULES, other)],
-        model=DSV31,
-        seed=1,
-    )
+    write("intens", [ASKED, other + QUESTION])
+    write("related_intens", [GOOD, GOOD])
+    intens = write("intens", [other + QUESTION], seed=1)
+    write("related_intens", [GOOD.replace(RULES, other)], seed=1)
     planned, errors = build_jobs(tmp_path, model=DSV31)
-    assert [
-        (p.run.seed, p.mark_index)
-        for p in planned
-        if p.run.arm == "related_intens"
-    ] == [(0, 0), (1, 0)]
-    assert (
-        len(errors) == 1
-        and "#q1: " in errors[0]
-        and errors[0].endswith("does not start with the intens query's rules")
-    )
+    related = [p for p in planned if p.run.arm == "related_intens"]
+    assert [(p.run.seed, p.mark_index) for p in related] == [(0, 0), (1, 0)]
+    (error,) = errors
+    assert "#q1: " in error
+    assert error.endswith("does not start with the intens query's rules")
     intens.unlink()  # seed 0's intens run must not stand in for seed 1's
-    planned, errors = build_jobs(tmp_path, model=DSV31, seeds=[1])
-    assert (
-        planned == []
-        and len(errors) == 1
-        and "no intens run for seed 1" in errors[0]
-    )
+    planned, (error,) = build_jobs(tmp_path, model=DSV31, seeds=[1])
+    assert planned == [] and "no intens run for seed 1" in error
 
 
 @pytest.mark.parametrize(
-    "intens, related, bad, reason",
+    "intens, related, reason",
     [
-        (None, [GOOD], 0, "no intens run for seed 0"),
+        (None, [GOOD], "no intens run for seed 0"),
+        ([ASKED], [GOOD, GOOD], "question 1 is missing from the intens run"),
         (
-            [RULES + QUESTION],
-            [GOOD, GOOD],
-            1,
-            "question 1 is missing from the intens run",
-        ),
-        (
-            [RULES + QUESTION],
+            [ASKED],
             ["Every 5 positions write qq.\n" + QUESTION],
-            0,
             "does not start with the intens query's rules",
         ),
-        ([RULES + QUESTION], [RULES + QUESTION], 0, "empty pad"),
+        ([ASKED], [ASKED], "empty pad"),
         (
-            [RULES + QUESTION],
+            [ASKED],
             [RULES + "no question here"],
-            0,
             "no '\\nQuestion:' after the rules",
         ),
     ],
 )
 def test_related_intens_mark_with_no_usable_intens_query_is_an_error_not_a_job(
-    tmp_path: Path, intens, related, bad: int, reason: str
+    tmp_path: Path, intens, related, reason: str
 ) -> None:
+    """The last related mark is the bad one; every one before it still plans."""
     if intens is not None:
         write_run(tmp_path, "intens", intens, model=DSV31)
     path = write_run(tmp_path, "related_intens", related, model=DSV31)
     write_run(tmp_path, "noise_intens", ["ab" + PAD + "c"], model=DSV31)
     planned, errors = build_jobs(tmp_path, "p", model=DSV31)
-    # Every related mark before the bad one still plans.
-    assert [
-        p.mark_index for p in planned if p.run.arm == "related_intens"
-    ] == list(range(bad))
-    assert len(errors) == 1
-    assert f"{path.name}#q{bad}: " in errors[0] and reason in errors[0]
+    good = [p.mark_index for p in planned if p.run.arm == "related_intens"]
+    bad = len(related) - 1
+    assert good == list(range(bad))
+    (error,) = errors
+    assert f"{path.name}#q{bad}: " in error and reason in error
     # The error is the plan's too, and the other arms still plan.
     plan = ar.plan_replay(tmp_path, [DSV31], **stubs())[DSV31]
     assert plan.errors == errors and plan.per_arm["noise_intens"]["marks"] == 1
