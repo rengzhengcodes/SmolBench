@@ -1144,8 +1144,8 @@ def rebuild_sequence(
         prompt_ids,
         completion_ids,
         lambda ids: pieces,
-        # None: the pad is found by rule.
-        pad_spans=None if spans is None else (),
+        # Given ranges replace the rule: their tokens are labelled below.
+        pad_by_rule=spans is None,
         answer_start=answer_start,
     )
     for index in members:

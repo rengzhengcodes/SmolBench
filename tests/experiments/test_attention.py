@@ -151,9 +151,6 @@ def test_versions_and_array_names_match_the_plugin() -> None:
 #: and one text token that CONTAINS a space (whitespace-only must not be
 #: confused with contains-whitespace).
 PIECES = {1: "The", 2: " answer", 3: "\n", 4: " \t  ", 5: "", 6: ".", 7: "ab."}
-#: The text "The.ab..\nThe": The 0-3, "." 3-4, "ab." 4-7, "." 7-8, "\n" 8-9, The
-#: 9-12.
-SPANS = (1, 6, 7, 6, 3, 1)
 #: "The", a 40-char whitespace run (3-43), ".".
 RUN = (1, *(4,) * 10, 6)
 
@@ -182,21 +179,9 @@ def classes_of(prompt, completion=(), **kw) -> list[int]:
         ((1, 6) + (4,) * 5, (2,), {}, [0, 0] + [2] * 5 + [3]),
         # Of equal runs, the first.
         ((4,) * 8 + (6,) + (4,) * 8, (1,), {}, [1] * 8 + [0] + [2] * 8 + [3]),
-        # A span replaces the rule: every non-empty token inside it is pad,
-        # whatever it holds.
-        (SPANS, (1,), {"pad_span": (4, 8)}, [0, 0, 1, 1, 2, 0, 3]),
-        (SPANS, (), {"pad_span": (0, 12)}, [1] * 6),
-        ((1, 5, 6), (), {"pad_span": (0, 4)}, [1, 2, 1]),
-        (SPANS, (), {"pad_span": (4, 4)}, [0, 0, 0, 0, 2, 0]),
-        # A token that straddles an edge is not pad.
-        (SPANS, (), {"pad_span": (5, 8)}, [0, 0, 0, 1, 2, 0]),
-        (SPANS, (), {"pad_span": (4, 6)}, [0, 0, 0, 0, 2, 0]),
-        ((1, 4), (), {"pad_span": (2, 5)}, [0, 2]),
-        # A long whitespace run outside the span is not pad.
         (RUN, (), {}, [0] + [1] * 10 + [0]),
-        (RUN, (), {"pad_span": None}, [0] + [1] * 10 + [0]),
-        (RUN, (), {"pad_span": (0, 3)}, [1] + [2] * 10 + [0]),
-        (RUN, (), {"pad_span": (3, 43)}, [0] + [1] * 10 + [0]),
+        # Without the rule nothing is pad.
+        (RUN, (), {"pad_by_rule": False}, [0] + [2] * 10 + [0]),
         # Answer tokens are class 4 from answer_start on, and only when it is
         # given.
         ((5, 1), (7, 7, 7), {"answer_start": None}, [2, 0, 3, 3, 3]),
@@ -209,21 +194,19 @@ def test_token_classes(prompt, completion, kw, want) -> None:
     assert classes_of(prompt, completion, **kw) == want
 
 
-@pytest.mark.parametrize(
-    "kw, match",
-    [
-        *(
-            ({"pad_span": span}, "pad_span")
-            for span in ((-1, 2), (3, 2), (0, 13), (13, 13))
-        ),
-        *(({"answer_start": start}, "answer_start") for start in (-1, 4)),
-    ],
-)
-def test_token_classes_refuses_spans_and_offsets_outside_the_sequence(
-    kw, match
-) -> None:
-    with pytest.raises(ValueError, match=match):
-        classes_of(SPANS, (1, 1, 1), **kw)
+@pytest.mark.parametrize("start", [-1, 4])
+def test_token_classes_refuses_an_answer_outside_the_sequence(start) -> None:
+    with pytest.raises(ValueError, match="answer_start"):
+        classes_of((1, 6), (1, 1, 1), answer_start=start)
+
+
+def test_union_of_spans_joins_what_touches_and_refuses_what_is_outside():
+    spans = [(12, 14), (2, 6), (9, 12), (7, 9), (6, 6)]
+    assert attention.union_of_spans(spans, 14) == [(2, 6), (7, 14)]
+    assert not attention.union_of_spans([(1, 1)], 3)
+    for bad in ([(0, 1), (1, 3)], [(2, 1)], [(-1, 1)]):
+        with pytest.raises(ValueError, match="pad_spans element"):
+            attention.union_of_spans(bad, 2)
 
 
 def test_token_classes_needs_one_piece_per_token() -> None:

@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -191,26 +190,22 @@ def token_classes(
     completion_token_ids: Sequence[int],
     decode_tokens: Callable[[Sequence[int]], Sequence[str]],
     *,
-    pad_span: Optional[tuple[int, int]] = None,
-    pad_spans: Optional[Sequence[tuple[int, int]]] = None,
+    pad_by_rule: bool = True,
     answer_start: Optional[int] = None,
 ) -> list[int]:
     """Label every token of `prompt + completion` with its mass-mode class.
 
     * `0`: prompt token with a non-whitespace character (e.g. `" answer"`).
-    * `1`: prompt pad token. With `pad_span` or `pad_spans`, a non-empty piece
-      that lies entirely inside the span or the union of spans; a token
-      straddling a boundary takes class `0` or `2`. Without them, a
-      whitespace-only piece inside the prompt's longest whitespace run when that
-      run is at least `MIN_PAD_RUN_CHARS` characters long (a whitespace-only
-      token cannot straddle a maximal run boundary).
+    * `1`: prompt pad token, only with `pad_by_rule`: a whitespace-only piece
+      inside the prompt's longest whitespace run when that run is at least
+      `MIN_PAD_RUN_CHARS` characters long (a whitespace-only token cannot
+      straddle a maximal run boundary).
     * `2`: other prompt whitespace-only piece or empty piece (such as
       chat-template specials).
     * `3`: completion token, not decoded.
     * `4` (`ANSWER_CLASS`): completion token at index `answer_start` or later.
 
-    Pure. Time O(len(prompt text)), plus O(S log S + len(prompt) log S) for `S`
-    spans in `pad_spans`; space O(len(prompt) + S).
+    Pure. Time and space O(len(prompt text)).
 
     Args:
         prompt_token_ids: Exact prompt token ids, in order. May be empty.
@@ -218,11 +213,8 @@ def token_classes(
             used.
         decode_tokens: Returns one decoded piece per input id in the same order;
             joined, the pieces are the prompt text.
-        pad_span: Half-open `[start, end)` character range of the decoded prompt
-            text, with `0 <= start <= end <= len(prompt text)`. An empty range
-            labels nothing.
-        pad_spans: Several such ranges in place of `pad_span`, in any order;
-            they may touch or overlap. An empty sequence labels nothing.
+        pad_by_rule: Whether to look for the pad. `False` labels no token `1`,
+            for a caller that knows the pad tokens and labels them itself.
         answer_start: Index into `completion_token_ids` of the first answer
             token, `0 <= answer_start <= len(completion_token_ids)`.
 
@@ -230,9 +222,8 @@ def token_classes(
         One class label per token of `prompt + completion`.
 
     Raises:
-        ValueError: If `decode_tokens` returns the wrong number of pieces, both
-            `pad_span` and `pad_spans` are provided, or a span or `answer_start`
-            is out of range.
+        ValueError: If `decode_tokens` returns the wrong number of pieces, or
+            `answer_start` is out of range.
 
     Examples:
         >>> table = {0: "", 1: "Hi", 2: ".", 3: " " * 40, 9: " ok"}
@@ -240,25 +231,7 @@ def token_classes(
         ...     [0, 1, 2, 3], [9], lambda ids: [table[i] for i in ids]
         ... )
         [2, 0, 0, 1, 3]
-        >>> pieces = {1: "ab", 2: " ", 3: "cd"}
-        >>> token_classes(
-        ...     [1, 2, 3],
-        ...     [],
-        ...     lambda ids: [pieces[i] for i in ids],
-        ...     pad_span=(2, 3),
-        ... )
-        [0, 1, 0]
-        >>> lines = {1: "a\\n", 2: "pad\\n", 3: "b\\n", 4: "pad\\n"}
-        >>> token_classes(
-        ...     [1, 2, 3, 4],
-        ...     [],
-        ...     lambda ids: [lines[i] for i in ids],
-        ...     pad_spans=[(2, 6), (8, 12)],
-        ... )
-        [0, 1, 0, 1]
     """
-    if pad_span is not None and pad_spans is not None:
-        raise ValueError("pass pad_span or pad_spans, not both")
     n_completion = len(completion_token_ids)
     if answer_start is not None and not 0 <= answer_start <= n_completion:
         raise ValueError(
@@ -285,46 +258,20 @@ def token_classes(
         cursor += len(piece)
     text = "".join(pieces)
 
-    # Phase 2: the span that may hold pad tokens. A caller-given span replaces
-    # the rule; otherwise it is the longest whitespace run, and below the floor
-    # there is no pad at all (every whitespace token falls to class 2).
-    if pad_span is not None:
-        if not 0 <= pad_span[0] <= pad_span[1] <= len(text):
-            raise ValueError(
-                f"pad_span {tuple(pad_span)} must satisfy "
-                f"0 <= start <= end <= {len(text)} "
-                "(the length of the prompt text)"
-            )
-        pad_start, pad_end = int(pad_span[0]), int(pad_span[1])
-        union: list[tuple[int, int]] = (
-            [(pad_start, pad_end)] if pad_start < pad_end else []
-        )
-    elif pad_spans is not None:
-        union = union_of_spans(pad_spans, len(text))
-    else:
-        # ``max`` keeps the leftmost of equal runs, so the labels do not depend
-        # on the tokenizer.
-        run = max(
-            re.finditer(r"\s+", text), key=lambda m: len(m[0]), default=None
-        )
-        union = (
-            [run.span()]
-            if run is not None and len(run[0]) >= MIN_PAD_RUN_CHARS
-            else []
-        )
+    # Phase 2: the span that may hold pad tokens is the longest whitespace run;
+    # below the floor there is no pad at all (every whitespace token falls to
+    # class 2). ``max`` keeps the leftmost of equal runs, so the labels do not
+    # depend on the tokenizer.
+    run = max(re.finditer(r"\s+", text), key=lambda m: len(m[0]), default=None)
+    pad_start = pad_end = 0
+    if pad_by_rule and run is not None and len(run[0]) >= MIN_PAD_RUN_CHARS:
+        pad_start, pad_end = run.span()
 
-    # Phase 3: classify the prompt, then append the completion wholesale. By
-    # rule only whitespace-only pieces may be pad; by construction the span
-    # decides.
-    by_construction = pad_span is not None or pad_spans is not None
+    # Phase 3: classify the prompt, then append the completion wholesale.
     classes: list[int] = []
     for piece, (start, end) in zip(pieces, spans):
         whitespace_only = bool(piece) and all(ch.isspace() for ch in piece)
-        at = bisect_right(
-            union, start, key=lambda span: span[0]
-        )  # union[at - 1] may hold the token
-        in_span = at > 0 and end <= union[at - 1][1]
-        if piece and in_span and (whitespace_only or by_construction):
+        if whitespace_only and pad_start <= start and end <= pad_end:
             classes.append(1)
         elif whitespace_only or not piece:
             classes.append(2)

@@ -812,46 +812,13 @@ def _rendered(tmp_path: Path) -> Path:
     return tmp_path / "rungs"
 
 
-def test_one_span_in_pad_spans_equals_pad_span_and_bad_spans_are_refused() -> (
-    None
-):
-    def label(pieces, completion=(), first_id=0, **kw):
-        table = dict(enumerate(pieces, first_id))
-        return attention.token_classes(
-            list(table), completion, lambda ids: [table[i] for i in ids], **kw
-        )
-
-    rng = np.random.default_rng(3)
-    alphabet = ["a", "bc", " ", "  \n", "\n", "", "x y", "\t"]
-    for _ in range(200):
-        pieces = [
-            alphabet[i]
-            for i in rng.integers(0, len(alphabet), rng.integers(1, 12))
-        ]
-        n = sum(map(len, pieces))
-        lo = int(rng.integers(0, n + 1))
-        hi = int(rng.integers(lo, n + 1))
-        single = label(pieces, [0], pad_span=(lo, hi))
-        assert label(pieces, [0], pad_spans=[(lo, hi)]) == single
-    assert label(["", "Hi", ".", " " * 40], [9]) == [2, 0, 0, 1, 3]
-    # The decoder gets the token ids, not their positions.
-    assert label(["ab", " ", "cd"], first_id=1, pad_span=(2, 3)) == [0, 1, 0]
-    pieces = ["a\n", "pa", "d\n", "b", "\nq", "q\n", "  ", "c\n"]
-    # (7, 9) and (9, 12) touch and are labelled as one.
-    spans = [(12, 14), (2, 6), (9, 12), (7, 9)]
-    classes = label(pieces, [0, 0], pad_spans=spans)
-    assert classes == [0, 1, 1, 0, 1, 1, 1, 0, 3, 3]
-    # A token that crosses from a span into text outside every span is not
-    # class 1; no span labels nothing.
-    assert label(["ab", "cd", "ef"], pad_spans=[(0, 3)]) == [1, 0, 0]
-    unlabelled = label(pieces, [0], pad_spans=[])
-    assert unlabelled == label(pieces, [0], pad_span=(0, 0))
-    assert 1 not in unlabelled
-    with pytest.raises(ValueError, match="not both"):
-        label(["ab"], pad_span=(0, 1), pad_spans=[(0, 1)])
-    for spans in ([(0, 1), (1, 3)], [(2, 1)]):
-        with pytest.raises(ValueError, match="pad_spans element"):
-            label(["ab"], pad_spans=spans)
+def test_the_decoder_gets_the_token_ids_not_their_positions() -> None:
+    table = {4: "ab", 5: " " * 40, 6: "cd"}
+    for first in (0, 4):
+        pieces = dict(enumerate(table.values(), first))
+        assert attention.token_classes(
+            list(pieces), [9], lambda ids, t=pieces: [t[i] for i in ids]
+        ) == [0, 1, 0, 3]
 
 
 def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_refused():
