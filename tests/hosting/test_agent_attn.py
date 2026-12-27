@@ -1,7 +1,4 @@
-"""The control agent's ``/attn`` endpoint and ``/serve``'s env/files.
-
-They are run offline from the asset.
-"""
+"""The control agent's ``/attn`` and ``/serve`` env/files, run offline."""
 
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
@@ -55,10 +52,7 @@ SERVE = {
 def fixture_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> ModuleType:
-    """The agent asset loaded by path, with its surroundings faked.
-
-    Docker, the bash launcher and its directories are faked.
-    """
+    """The agent asset by path; docker, bash and its folders are faked."""
     env = {
         "CONTROL_TOKEN": "tok",
         "VLLM_API_KEY": "key",
@@ -83,16 +77,8 @@ def fixture_agent(
         del kw  # Unused: the agent passes subprocess.Popen keywords.
         # Recorded at construction: /serve must stage `files` BEFORE docker
         # runs.
-        mod.launched.append(
-            (
-                cmd,
-                {
-                    str(p.relative_to(cache))
-                    for p in cache.rglob("*")
-                    if p.is_file()
-                },
-            )
-        )
+        files = [p for p in cache.rglob("*") if p.is_file()]
+        mod.launched.append((cmd, {str(p.relative_to(cache)) for p in files}))
         return SimpleNamespace(poll=lambda: 0)
 
     monkeypatch.setattr(mod.subprocess, "Popen", popen)
@@ -130,10 +116,7 @@ def fixture_vllm(
 
 
 def handler(agent: ModuleType):
-    """A socketless, authed handler.
-
-    ``states`` is ``ATTN`` as it was at each reply.
-    """
+    """A socketless, authed handler; ``states`` is ``ATTN`` at each reply."""
     h = agent.Handler.__new__(agent.Handler)
     h.replies, h.states = [], []
 
@@ -261,59 +244,40 @@ def test_serve_stages_files_env_before_docker_and_sweeps_stale_capture_state(
 ) -> None:
     plugin = "attn_plugin/smolbench_attn/__init__.py"
     entry_points = "attn_plugin/smolbench_attn-0.1.dist-info/entry_points.txt"
-    write_done(
-        agent, "q7", 0, {"ok": True}
-    )  # stale capture state from a previous serve
-    Path(agent.ATTN_DIR, "current.json").write_text(
-        json.dumps({"job_id": "q7", "seq": 3}), encoding="utf-8"
-    )
+    # Stale capture state from a previous serve.
+    write_done(agent, "q7", 0, {"ok": True})
+    current = Path(agent.ATTN_DIR, "current.json")
+    current.write_text(json.dumps({"job_id": "q7", "seq": 3}), encoding="utf-8")
+    env = {
+        "VLLM_PLUGINS": "smolbench_attn",
+        "SMOLBENCH_ATTN_DIR": "/root/.cache/huggingface/attn",
+    }
+    source = "def register():\n    pass\n"
+    files = {plugin: source, entry_points: "[vllm.general_plugins]\n"}
     h = handler(agent)
-    h._serve(
-        SERVE
-        | {
-            "env": {
-                "VLLM_PLUGINS": "smolbench_attn",
-                "SMOLBENCH_ATTN_DIR": "/root/.cache/huggingface/attn",
-            },
-            "files": {
-                plugin: "def register():\n    pass\n",
-                entry_points: "[vllm.general_plugins]\n",
-            },
-        }
-    )
+    h._serve(SERVE | {"env": env, "files": files})
     assert h.replies == [(202, {"ok": True, "launching": "demo"})]
     ((cmd, files_present),) = agent.launched
-    assert "-e VLLM_PLUGINS=smolbench_attn" in cmd[2]
-    assert "-e SMOLBENCH_ATTN_DIR=/root/.cache/huggingface/attn" in cmd[2]
-    assert {plugin, entry_points} <= files_present
-    assert (
-        Path(agent.HF_CACHE, plugin).read_text(encoding="utf-8")
-        == "def register():\n    pass\n"
-    )
-    assert not Path(agent.ATTN_DIR, "current.json").exists()
+    for name, value in env.items():
+        assert f"-e {name}={value}" in cmd[2]
+    assert set(files) <= files_present
+    assert Path(agent.HF_CACHE, plugin).read_text(encoding="utf-8") == source
+    assert not current.exists()
     assert not list(Path(agent.ATTN_DIR, "done").glob("*"))
+
+
+def _without(payload, key):
+    return {k: v for k, v in payload.items() if k != key}
 
 
 @pytest.mark.parametrize(
     "method, payload",
     [
-        ("_attn", {"tp": 2, "jobs": []}),  # no model name
-        ("_attn", {"served_model_name": "d", "jobs": []}),  # no tp
-        (
-            "_attn",
-            {"served_model_name": "d", "tp": 2, "jobs": {"q0": {}}},
-        ),  # jobs not a list
-        (
-            "_attn",
-            {
-                "served_model_name": "d",
-                "tp": 2,
-                "jobs": [
-                    {k: v for k, v in ROWS_JOBS[0].items() if k != "put_urls"}
-                ],
-            },
-        ),
-        ("_attn", {"served_model_name": "d", "tp": "two", "jobs": []}),
+        ("_attn", _without(ATTN, "served_model_name")),
+        ("_attn", _without(ATTN, "tp")),
+        ("_attn", ATTN | {"jobs": {"q0": {}}}),
+        ("_attn", ATTN | {"jobs": [_without(ROWS_JOBS[0], "put_urls")]}),
+        ("_attn", ATTN | {"tp": "two"}),
         ("_serve", SERVE | {"env": {"A": 1}}),
         ("_serve", SERVE | {"env": {"A": None}}),
         ("_serve", SERVE | {"files": {"../escape.py": "x"}}),
