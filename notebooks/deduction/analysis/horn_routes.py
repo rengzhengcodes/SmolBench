@@ -153,51 +153,36 @@ def _f(v: float | None, fmt: str = "{:.0f}") -> str:
     return "—" if v is None else fmt.format(v)
 
 
-#: (markdown head, LaTeX head or None to leave the column out, cell) after the
-#: model and arm.
-COLUMNS = (
-    ("n", "$n$", lambda d: str(d["n"])),
-    ("pass %", "pass \\%", lambda d: _f(d["pass_rate"])),
-    (
-        "non-lemma % of attempts",
-        "non-lemma \\% attempts",
-        lambda d: _f(d["non_lemma_all"]),
+#: Markdown head -> cell, after the model and arm.
+COLUMNS = {
+    "n": lambda d: str(d["n"]),
+    "pass %": lambda d: _f(d["pass_rate"]),
+    "non-lemma % of attempts": lambda d: _f(d["non_lemma_all"]),
+    "non-lemma % of successes": lambda d: _f(d["non_lemma_success"]),
+    "non-lemma % of failures": lambda d: _f(d["non_lemma_fail"]),
+    "same, failures with a recognised rule (count)": lambda d: (
+        f"{_f(d["non_lemma_fail_routed"])} ({d["n_fail_routed"]})"
     ),
-    (
-        "non-lemma % of successes",
-        "non-lemma \\% successes",
-        lambda d: _f(d["non_lemma_success"]),
+    "success routes lemma/mixed/tree": lambda d: "/".join(
+        str(d["success_routes"][k]) for k, _ in ROUTES
     ),
-    (
-        "non-lemma % of failures",
-        "non-lemma \\% failures",
-        lambda d: _f(d["non_lemma_fail"]),
+    "steps/m mean": lambda d: _f(d["steps_m_mean"], "{:.2f}"),
+    "median": lambda d: _f(d["steps_m_median"], "{:.2f}"),
+    "p25–p75": lambda d: (
+        f"{_f(d["steps_m_p25"], "{:.2f}")}–{_f(d["steps_m_p75"], "{:.2f}")}"
     ),
-    (
-        "same, failures with a recognised rule (count)",
-        None,
-        lambda d: f"{_f(d["non_lemma_fail_routed"])} ({d["n_fail_routed"]})",
-    ),
-    (
-        "success routes lemma/mixed/tree",
-        None,
-        lambda d: "/".join(str(d["success_routes"][k]) for k, _ in ROUTES),
-    ),
-    (
-        "steps/m mean",
-        "steps/$m$ mean",
-        lambda d: _f(d["steps_m_mean"], "{:.2f}"),
-    ),
-    ("median", "steps/$m$ median", lambda d: _f(d["steps_m_median"], "{:.2f}")),
-    (
-        "p25–p75",
-        None,
-        lambda d: (
-            f"{_f(d["steps_m_p25"], "{:.2f}")}–{_f(d["steps_m_p75"], "{:.2f}")}"
-        ),
-    ),
-    ("max", None, lambda d: _f(d["steps_m_max"], "{:.1f}")),
-)
+    "max": lambda d: _f(d["steps_m_max"], "{:.1f}"),
+}
+#: The columns that the LaTeX table keeps -> their heads there.
+LATEX_HEADS = {
+    "n": "$n$",
+    "pass %": "pass \\%",
+    "non-lemma % of attempts": "non-lemma \\% attempts",
+    "non-lemma % of successes": "non-lemma \\% successes",
+    "non-lemma % of failures": "non-lemma \\% failures",
+    "steps/m mean": "steps/$m$ mean",
+    "median": "steps/$m$ median",
+}
 
 
 def _ci(d: dict) -> str:
@@ -211,7 +196,7 @@ def _ci(d: dict) -> str:
 LENGTH_COLUMNS = (
     ("n succ", lambda d: str(d["n_success"])),
     ("mean [95% CI]", _ci),
-    ("median", lambda d: _f(d["steps_m_median"], "{:.2f}")),
+    ("median", COLUMNS["median"]),
 )
 
 
@@ -220,15 +205,13 @@ def markdown_table(stats: dict[str, dict]) -> str:
         [
             f"{hr.PAPER_NAME[model]} (m={s["m"]})",
             arm,
-            *(cell(s["arms"][arm]) for _, _, cell in COLUMNS),
+            *(cell(s["arms"][arm]) for cell in COLUMNS.values()),
         ]
         for model, s in stats.items()
         for arm in ARMS
         if s["arms"][arm]["n"]
     ]
-    return tables.md_table(
-        ["Model", "arm", *(head for head, _, _ in COLUMNS)], rows
-    )
+    return tables.md_table(["Model", "arm", *COLUMNS], rows)
 
 
 def length_table(stats: dict[str, dict]) -> str:
@@ -363,7 +346,6 @@ def markdown(stats: dict[str, dict]) -> str:
 
 def latex(stats: dict[str, dict]) -> str:
     """Format a LaTeX table with one row per model and arm."""
-    columns = [(head, cell) for _, head, cell in COLUMNS if head is not None]
     groups = []
     for model, s in stats.items():
         name = f"{hr.PAPER_NAME[model]} ($m={s["m"]}$)"
@@ -371,7 +353,7 @@ def latex(stats: dict[str, dict]) -> str:
             [
                 name if i == 0 else "",
                 arm,
-                *(cell(s["arms"][arm]) for _, cell in columns),
+                *(COLUMNS[head](s["arms"][arm]) for head in LATEX_HEADS),
             ]
             for i, arm in enumerate(ARMS)
             if s["arms"][arm]["n"]
@@ -383,7 +365,7 @@ def latex(stats: dict[str, dict]) -> str:
         "Needs booktabs.\n"
     )
     return note + tables.tabular(
-        "llrrrrrrr", ["Model", "arm", *(head for head, _ in columns)], groups
+        "llrrrrrrr", ["Model", "arm", *LATEX_HEADS.values()], groups
     )
 
 
