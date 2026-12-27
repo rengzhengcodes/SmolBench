@@ -271,6 +271,29 @@ def test_a_block_that_cannot_launch_fails_before_any_other_lookup_or_creation(
     assert calls == ["describe_capacity_reservations", *asked]
 
 
+@pytest.mark.parametrize(
+    "code", ["InvalidParameterCombination", "UnsupportedOperation"]
+)
+def test_a_refused_terminate_on_shutdown_fails_the_launch(
+    fake_s3, monkeypatch, code
+):
+    """Without it a halted box could stay billed, so it is never dropped."""
+    monkeypatch.delenv("EC2_CAPACITY_RESERVATION", raising=False)
+    monkeypatch.setattr(ec2, "EC2_S3_MODEL_CACHE", "")
+    fake_s3.replies.update(
+        _launch_replies(),
+        describe_spot_price_history={"SpotPriceHistory": []},
+        describe_instance_type_offerings={"InstanceTypeOfferings": [{}]},
+        run_instances=client_error(code),
+    )
+    with pytest.raises(ClientError, match=code):
+        ec2._launch_fresh(
+            ("g6.xlarge",), ("us-east-2",), 300, 30, 1440, "203.0.113.7"
+        )
+    (request,) = fake_s3.sent("run_instances")
+    assert request[_SHUTDOWN] == "terminate"
+
+
 @pytest.mark.parametrize("visible", [True, False])
 def test_a_security_group_lost_to_a_racing_run_is_found_again_or_fails(
     fake_s3, visible

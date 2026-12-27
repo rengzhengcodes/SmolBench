@@ -63,10 +63,8 @@ EC2_REGIONS: tuple[str, ...] = _csv(os.getenv("EC2_REGIONS", _DEFAULT_REGIONS))
 # holds OS and image only; on a type with no instance store the cache falls
 # back here and 300 GB is too small (deepseek-v4-pro is ~865 GB).
 EC2_ROOT_VOLUME_GB: int = int(os.getenv("EC2_ROOT_VOLUME_GB", "300"))
-EC2_ROOT_VOLUME_THROUGHPUT: int = int(
-    os.getenv("EC2_ROOT_VOLUME_THROUGHPUT", "500")
-)
-EC2_ROOT_VOLUME_IOPS: int = int(os.getenv("EC2_ROOT_VOLUME_IOPS", "3000"))
+EC2_ROOT_VOLUME_THROUGHPUT: int = 500
+EC2_ROOT_VOLUME_IOPS: int = 3000
 # Digest-pinned on purpose: the :nightly tag is mutable. Bump this digest
 # deliberately; never fall back to a moving tag.
 # A test regexes this getenv shape; it must stay on one line.
@@ -109,9 +107,7 @@ EC2_IDLE_TIMEOUT_MIN: int = int(os.getenv("EC2_IDLE_TIMEOUT_MIN", "30"))
 # "180".
 EC2_STARTUP_GRACE_MIN: int = int(os.getenv("EC2_STARTUP_GRACE_MIN", "180"))
 EC2_MAX_LIFETIME_MIN: int = int(os.getenv("EC2_MAX_LIFETIME_MIN", "1440"))
-EC2_PROVISION_TIMEOUT_MIN: int = int(
-    os.getenv("EC2_PROVISION_TIMEOUT_MIN", "15")
-)
+EC2_PROVISION_TIMEOUT_MIN: int = 15
 #: "spot" (default) or "on-demand". Set this only on purpose: on-demand pays
 #: several times the spot rate and cannot be reclaimed, so a forgotten box
 #: bills at full price until the idle watchdog or the lifetime backstop
@@ -119,32 +115,26 @@ EC2_PROVISION_TIMEOUT_MIN: int = int(
 #: anywhere and whose hardware must not change -- same silicon, bought
 #: differently, is the only move that keeps the lane uncontaminated.
 EC2_MARKET: str = os.getenv("EC2_MARKET", "spot")
-#: Spot bid ceiling, as a multiple of the median observed AZ price. The 1.25
-#: default clears a normal-priced AZ while outlier AZs (2.46x intra-type
-#: spread) fail fast with SpotMaxPriceTooLow, so the hunt moves on. Set <= 0
-#: to send NO MaxPrice: the ceiling then defaults to the on-demand price, the
-#: highest bid EC2 accepts.
+#: Spot bid ceiling, as a multiple of the median observed AZ price. 1.25 clears
+#: a normal-priced AZ while outlier AZs (2.46x intra-type spread) fail fast with
+#: SpotMaxPriceTooLow, so the hunt moves on.
 #:
 #: Within spot, InsufficientInstanceCapacity is about physical hosts, not
 #: money -- EC2 does not allocate by bid, so raising the multiplier only helps
 #: when an AZ's price exceeds the cap. On-demand's priority protects against
 #: interruption, not against an empty pool: when on-demand reports no
 #: capacity, TRY SPOT before concluding the hardware is unavailable.
-EC2_SPOT_BID_MULTIPLIER: float = float(
-    os.getenv("EC2_SPOT_BID_MULTIPLIER", "1.25")
-)
-EC2_SERVE_TIMEOUT_MIN: int = int(os.getenv("EC2_SERVE_TIMEOUT_MIN", "180"))
+EC2_SPOT_BID_MULTIPLIER: float = 1.25
+EC2_SERVE_TIMEOUT_MIN: int = 180
 # Optional EC2 key pair for SSH debugging. Empty (the default) means no SSH:
 # boot problems are then visible only via the serial console or the instance
 # screenshot.
 EC2_KEY_NAME: str = os.getenv("EC2_KEY_NAME", "")
 # Consecutive connection failures tolerated before concluding the endpoint is
 # gone (spot interruption or IP drift) rather than transiently overloaded.
-EC2_MAX_CONNECTION_FAILURES: int = int(
-    os.getenv("EC2_MAX_CONNECTION_FAILURES", "10")
-)
+EC2_MAX_CONNECTION_FAILURES: int = 10
 # Soft, post-hoc token guard for models that have no deploy spec.
-EC2_CONTEXT_LENGTH: int = int(os.getenv("EC2_CONTEXT_LENGTH", "16384"))
+EC2_CONTEXT_LENGTH: int = 16384
 # Optional S3 model cache, e.g. s3://smolbench-model-cache-<acct>/hf. When
 # set, provisioning creates the bucket and an instance profile (S3 RW on the
 # bucket, plus SSM core); the agent pulls each checkpoint from S3 before
@@ -746,30 +736,8 @@ def _instance_state(region: str, instance_id: str) -> str:
 
 
 def _try_launch(region: str, kwargs: dict[str, Any]) -> str:
-    """Call ``run_instances``, with a fallback.
-
-    The fallback is for spot rejecting the shutdown behavior.
-
-    One-time spot instances terminate on OS shutdown regardless, so asking for
-    ``InstanceInitiatedShutdownBehavior=terminate`` is belt-and-braces; some API
-    paths reject the pair, and this then drops it from ``kwargs`` and retries.
-
-    Returns:
-        Launched EC2 instance ID.
-    """
-    _, client_error = _s3.aws_errors()
-
-    ec2 = _aws.ec2_client(region)
-    try:
-        response = ec2.run_instances(**kwargs)
-    except client_error as err:
-        if _s3.error_code(err) not in (
-            "InvalidParameterCombination",
-            "UnsupportedOperation",
-        ):
-            raise
-        del kwargs["InstanceInitiatedShutdownBehavior"]
-        response = ec2.run_instances(**kwargs)
+    """Call ``run_instances`` once and return the launched instance's ID."""
+    response = _aws.ec2_client(region).run_instances(**kwargs)
     return response["Instances"][0]["InstanceId"]
 
 
@@ -1102,8 +1070,9 @@ def _run_instances_kwargs(
 ) -> dict[str, Any]:
     """Build the ``run_instances`` kwargs for one launch attempt.
 
-    Pure and side-effect-free (no AWS calls). The market, the root volume's
-    throughput and IOPS, the tag and the SSH key come from ``EC2_*`` settings.
+    Pure and side-effect-free (no AWS calls). The market, the tag and the SSH
+    key come from ``EC2_*`` settings. A refusal of the terminate-on-shutdown
+    request fails the launch: without it a halted box could stay billed.
 
     Args:
         subnet_id: Pins the AZ for this attempt.
@@ -1366,7 +1335,7 @@ def _launch_fresh(
             for (obs_type, _), price in prices.items()
             if obs_type == bid_type
         )
-        if observed and EC2_SPOT_BID_MULTIPLIER > 0:
+        if observed:
             median = observed[len(observed) // 2]
             type_caps[bid_type] = f"{EC2_SPOT_BID_MULTIPLIER * median:.4f}"
             logging.info(
@@ -1380,16 +1349,8 @@ def _launch_fresh(
                 observed[-1],
             )
         else:
-            # No MaxPrice (on-demand ceiling): pricing lookup failed, or
-            # EC2_SPOT_BID_MULTIPLIER <= 0 asked for it.
+            # No MaxPrice (on-demand ceiling): pricing lookup failed.
             type_caps[bid_type] = None
-            if EC2_SPOT_BID_MULTIPLIER <= 0:
-                logging.info(
-                    "provision_spot_instance: %s bidding UNCAPPED "
-                    "(EC2_SPOT_BID_MULTIPLIER<=0) -- ceiling is the "
-                    "on-demand price, the maximum EC2 allows.",
-                    bid_type,
-                )
 
     region_info: dict[str, Optional[_RegionResources]] = (
         {}

@@ -57,16 +57,17 @@ def test_importing_the_provider_freezes_no_ec2_setting():
         " 'smolbench.serving.ec2'} & set(sys.modules)\n"
         "os.environ.update(EC2_REGIONS='eu-west-1',"
         " EC2_S3_MODEL_CACHE='s3://b/hf/', EC2_INSTANCE_TYPES='a,b',"
-        " EC2_REQUEST_TIMEOUT_SECONDS='7', EC2_CONTEXT_LENGTH='9')\n"
+        " EC2_REQUEST_TIMEOUT_SECONDS='7', EC2_IDLE_TIMEOUT_MIN='9')\n"
         "assert provider.regions() == ('eu-west-1',)\n"
         "os.environ.update(EC2_REGIONS='late', EC2_REQUEST_TIMEOUT_SECONDS='8',"
-        " EC2_CONTEXT_LENGTH='10')\n"
+        " EC2_IDLE_TIMEOUT_MIN='10')\n"
         "from smolbench.serving import ec2\n"
         "assert (provider.regions(), provider.instance_types()) =="
         " (('eu-west-1',), ('a', 'b'))\n"
         "assert provider.model_cache_uri() == 's3://b/hf'\n"
         "assert (ec2._CLIENT.read_timeout_s, "
-        "provider.get_model_context_length('unknown')) == (7, 9)\n"
+        "ec2.lifecycle.EC2_IDLE_TIMEOUT_MIN) == (7, 9)\n"
+        "assert provider.get_model_context_length('unknown') == 16384\n"
     )
     done = subprocess.run(
         [sys.executable, "-c", code],
