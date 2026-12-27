@@ -1827,12 +1827,7 @@ def _induction_items(
 
 
 def _check_answer_labelled(rebuilt: Rebuilt, label_answer_tokens: bool) -> None:
-    """Refuse a rebuild that was asked to label answer tokens and labelled none.
-
-    Raises:
-        ValueError: When `label_answer_tokens` is true and no completion token
-            is class 4.
-    """
+    """Raise ``ValueError`` when class 4 was asked for and labels no token."""
     if (
         label_answer_tokens
         and attention.ANSWER_CLASS
@@ -1850,23 +1845,15 @@ def _horn_cell_inputs(
     sel: ReplaySelection,
     theories: dict[tuple[str, int], Any],
 ) -> _Inputs:
-    """Check one selected deduction row and return rebuild inputs.
+    """Check a selected deduction row against its cell; return rebuild inputs.
 
-    The row is checked against its rendered cell. Checks run in order; the first
-    failure is the cell's plan error: (1) ``spec_key`` matches the model; (2)
-    ``provider_system_prompt`` is falsy (its text is not stored); (3)
-    ``prompt.md`` and ``system.md`` exist; (4) the first 16 hex chars of the
-    SHA-256 digest of ``prompt.md`` bytes equal ``prompt_sha256``; (5)
-    ``content`` and ``reasoning`` are ``None`` or ``str`` and not mis-decoded;
-    (6) ``prompt_tokens`` and ``completion_tokens`` are non-bool integers. Both
-    files are read with UTF-8 ``Path.read_text``.
-
-    By default the pad span is empty. With ``sel.label_added_lines``, the pad
-    spans come from ``_horn_added_line_spans`` (cached in `theories`), and every
-    arm except ``lem`` must produce at least one class-1 token.
+    The first failed check is the cell's plan error. By default the pad span is
+    empty. With ``sel.label_added_lines``, the pad spans come from
+    ``_horn_added_line_spans`` (cached in `theories`), and every arm except
+    ``lem`` must produce at least one class-1 token.
 
     Raises:
-        ValueError: With the failure reason when any check above fails.
+        ValueError: With the failure reason when a check fails.
         KeyError: When the row has no ``content`` or ``reasoning``.
     """
     rung, arm, seed, rep = _horn_cell_key(row)
@@ -1944,8 +1931,8 @@ def _horn_cell_inputs(
 def _library_lines(text: str, where: Path) -> tuple[int, list[tuple[int, str]]]:
     """Return the library heading's line index and the lines of `text`.
 
-    Each line of `text` is returned as ``(offset, line)``. Splits on ``\\n``
-    only (``str.splitlines`` also splits on U+2028).
+    Each line is ``(offset, line)``. Splits on ``\\n`` only (``str.splitlines``
+    also splits on U+2028).
 
     Raises:
         ValueError: When ``LIBRARY_HEADING`` occurs zero or more than one
@@ -1972,20 +1959,13 @@ def _horn_added_line_spans(
 ) -> list[tuple[int, int]]:
     """Return character ranges of the added lines in a deduction prompt.
 
-    The result is empty for ``lem``. Added lines are determined from the theory
-    rather than by diffing against ``lem``, because ``rep`` copies lemma lines
-    into tree slots: ``arm_keys`` lists shown rule keys in order, and a line is
-    added when its key is not a lemma key (a derivation-tree slot; the docstring
-    of the ``horn.render`` module says what each arm puts there). The prompt
-    text verifies the mapping: (1) the library heading occurs once, followed by
-    ``len(shown)`` lines, a blank line, and a ``## `` heading; (2) the arm's
-    lemma lines match the ``lem`` arm's lines (each after
-    ``horn_render.LEMMA_TAG`` for ``marked-lemma``) position by position; (3)
-    the added-line count equals ``len(theory.tree_keys())`` for every arm except
-    ``lem``.
-
-    Each range is ``[line start, line end + 1)``, including the trailing
-    newline, so consecutive added lines form one contiguous range.
+    Added lines are determined from the theory rather than by diffing against
+    ``lem``, because ``rep`` copies lemma lines into tree slots: ``arm_keys``
+    lists shown rule keys in order, and a line is added when its key is not a
+    lemma key (a derivation-tree slot; the docstring of the ``horn.render``
+    module says what each arm puts there). The prompt text verifies the mapping:
+    its library block, its lemma lines (against the ``lem`` arm's, position by
+    position) and the count of its added lines must be what the theory gives.
 
     Args:
         rungs_dir: Root holding
@@ -1996,7 +1976,8 @@ def _horn_added_line_spans(
 
     Returns:
         Half-open ranges in `query` coordinates, in line order; empty for
-        ``lem``.
+        ``lem``. Each includes the line's trailing newline, so consecutive added
+        lines form one contiguous range.
 
     Raises:
         ValueError: When ``theory.json`` or ``lem/prompt.md`` is missing or
@@ -2101,11 +2082,9 @@ def _rebuild(
 
     Mutates `built` in place. Fetches the tokenizer and template only when
     `built.runs` is non-empty, so a model with no stored results never touches
-    the hub. Records ``sel.mode`` on every job. Individual mark or cell failures
-    (``ValueError`` or ``TemplateError``) are recorded in ``built.errors`` and
-    ``built.errors_by_arm`` without stopping other items. With
-    ``sel.label_answer_tokens``, answer tokens are class 4 and an item with no
-    class-4 token fails planning.
+    the hub. Individual mark or cell failures (``ValueError`` or
+    ``TemplateError``) are recorded in ``built.errors`` and
+    ``built.errors_by_arm`` without stopping other items.
 
     Raises:
         TemplateUnavailable: When the template or tokenizer cannot be loaded.
@@ -2247,13 +2226,8 @@ class ReplayPlan:
     def summary(self) -> str:
         """Return a short multi-line summary of the plan.
 
-        Returns:
-            Counts, token sizes, capture mode, capture support, instance types,
-            and the labelled storage estimate. With ``selected`` set, includes a
-            ``  selected jobs (N):`` header and one line per job (id, token
-            count, and an over-context note when applicable). With
-            ``label_added_lines`` or ``label_answer_tokens``, includes a header
-            note and per-arm total and mean token counts for class 1 or class 4.
+        It lists the ``selected`` jobs when there is an allow-list, and the
+        class-1 or class-4 tokens per arm when a label flag is set.
         """
         horn = self.study == "horn"
         lines = [
@@ -2662,8 +2636,6 @@ def plan_replay(
 ) -> dict[str, ReplayPlan]:
     """Plan the replay of each model without AWS access.
 
-    A plan holds sizes, errors, and storage estimate.
-
     Args:
         results_root: Induction root holding ``induction/<model>/...``;
             ignored for ``study="horn"``.
@@ -3051,24 +3023,18 @@ def _summary_checks(
 ) -> Iterator[_Check]:
     """Yield the content checks of one rank's summary npz.
 
-    The checks are against the job and config. Applies the mass audit's rules to
-    the sums and counts over the ``P = n_tokens - query_start`` response rows;
-    each phase states its rule. Checks run in a fixed order; each failure names
-    the offending array and, where applicable, the first offending cell in C
-    order. Pure; memory is a few float64 copies of ``[L, H_local]`` arrays (no
-    row axis).
+    The checks are against the job and config. They apply the mass audit's rules
+    to the sums and counts over the ``P = n_tokens - query_start`` response
+    rows; each phase states its rule. Pure; memory is a few float64 copies of
+    ``[L, H_local]`` arrays (no row axis).
 
     Args:
         arrays: Loaded npz (``np.load`` result or mapping of arrays).
-        job: Captured job; its ``classes`` and ``query_start`` are the
-            reference.
         n_layers: Attention layer count of the config.
         heads_local: Heads per tensor-parallel rank (``n_heads // tp``).
         capture_version: Rank's meta version (3 or 4). Versions >= 4 also
-            require ``attention.SUMMARY_V4_ARRAYS`` and ``rows_answer``, run
-            ``_by_class_identity``, check non-negativity of the by-class
-            prompt-entropy arrays, and run ``_answer_checks``. Version 3 ignores
-            extra arrays.
+            require ``attention.SUMMARY_V4_ARRAYS`` and ``rows_answer`` and run
+            their checks. Version 3 ignores extra arrays.
     """
     query_start = int(job.query_start)  # type: ignore[arg-type]
     p = job.n_tokens - query_start
@@ -3313,18 +3279,10 @@ def _by_class_identity(
 ) -> _Check:
     """Return the check that a split array adds up to its total array.
 
-    The check is that ``values[split_name].sum(-1)`` agrees with
-    ``values[total_name]``. The allowed difference is
-    ``_BY_CLASS_IDENTITY_RTOL`` relative to the total plus
-    ``_BY_CLASS_IDENTITY_ATOL_PER_ROW`` per defined row.
-
-    Args:
-        values: Summed arrays of one capture, keyed by name.
-        split_name: Array whose last axis splits the total by key class.
-        total_name: Array the split must add up to.
-        n_defined: Defined rows per cell, scaling the absolute tolerance.
-        show_tolerance: Whether the failure reason spells out both tolerance
-            terms.
+    The last axis of ``values[split_name]`` splits ``values[total_name]`` by key
+    class. The allowed difference is ``_BY_CLASS_IDENTITY_RTOL`` relative to the
+    total plus ``_BY_CLASS_IDENTITY_ATOL_PER_ROW`` per defined row (`n_defined`
+    per cell). With `show_tolerance` the failure reason spells out both terms.
     """
     split_total = values[split_name].sum(-1)
     total = values[total_name]
@@ -3353,20 +3311,8 @@ def _answer_checks(
 ) -> Iterator[_Check]:
     """Yield checks of version-4 sums over answer rows.
 
-    The checks run after phase 5b of ``_summary_checks``. Answer rows are
-    response rows whose own token is class 4. Checks run in order:
-    ``rows_answer`` equals their count in `row_classes`;
-    ``n_prompt_entropy_answer`` is exact (answer rows among the first
-    ``expected_pe[l]`` rows, those with an attendable prompt key, so also ``<=
-    n_prompt_entropy``); floors (``sum_prompt_entropy_answer >= -1e-3 *
-    n_prompt_entropy_answer``, ``sum_entropy_answer`` and ``sum_mass_answer >=
-    -1e-3 * rows_answer``); where ``n_prompt_entropy_answer == 0`` the
-    prompt-entropy answer sums are 0, and when ``rows_answer == 0`` every answer
-    sum is 0; each answer sum is at most its all-rows counterpart plus ``1e-9 *
-    max(|counterpart|, 1)`` (each sums a subset of the counterpart's
-    non-negative terms in the same order); and
-    ``sum_prompt_entropy_by_class_answer.sum(-1)`` matches
-    ``sum_prompt_entropy_answer`` within the all-rows identity tolerance.
+    Answer rows are response rows whose own token is class 4. The checks run
+    after phase 5b of ``_summary_checks``.
     """
     answer_idx = np.flatnonzero(row_classes == attention.ANSWER_CLASS)
     rows_answer = int(stored["rows_answer"])
@@ -3401,6 +3347,8 @@ def _answer_checks(
         yield from _zero_checks(
             values, names, np.ones_like(n_ans, dtype=bool), "rows_answer is 0"
         )
+    # An answer sum adds a subset of its counterpart's non-negative terms, in
+    # the same order.
     for whole in (
         "sum_prompt_entropy",
         attention.SUMMARY_BY_CLASS_ARRAY,
@@ -3438,19 +3386,15 @@ def _audit_job(
 ) -> Optional[str]:
     """Audit every rank of one job and return the first failure reason.
 
-    Return ``None`` when there is no failure. Meta checks run in a fixed order
-    (see ``audit_captures``); the first failing check of the first failing rank
-    is returned immediately, while an array failure is held until every rank's
-    arrays are read. Missing ``n_tokens``, ``query_start``, or (unless
-    ``npz_put`` is ``"existing"``) ``bytes`` raises ``KeyError``; a missing
-    ``capture_version`` defaults to 1; other missing meta keys are checked
-    against ``None``.
+    Return ``None`` when there is no failure. The first failing meta check of
+    the first failing rank is returned immediately, while an array failure is
+    held until every rank's arrays are read. Missing ``n_tokens``,
+    ``query_start``, or (unless ``npz_put`` is ``"existing"``) ``bytes`` raises
+    ``KeyError``; a missing ``capture_version`` defaults to 1; other missing
+    meta keys are checked against ``None``.
 
     With `mode` ``None``, each rank is audited by its own meta mode (``"mass"``
-    or ``"summary"``); otherwise every rank must match `mode`. All ranks of a
-    job must agree on the mode. A rank with ``gate_tol > MAX_GATE_TOL`` is
-    refused (the message names ``rank <r>``, ``gate_tol``, and the cap). A rank
-    with ``"npz_put": "existing"`` skips only the npz size comparison.
+    or ``"summary"``); otherwise every rank must match `mode`.
     """
     if n_heads % tp != 0:
         return (
@@ -3618,20 +3562,15 @@ def audit_captures(
     """Audit captured objects by content; file counts prove nothing.
 
     Read-only. Every job fails when the head count is not divisible by `tp`.
-    Otherwise ``_audit_job`` goes through a job rank by rank. It checks the meta
-    JSON in this order, and the first failure ends the job's audit: ``job_id``,
-    ``rank``, ``tp``, ``model``, ``n_tokens``, ``mode``, ``capture_version``
-    (against the mode, then against `capture_version`), ``query_start``, the
-    layer count, ``num_heads_local``, ``rows_shape``, the self-consistency gate,
-    ``gate_tol`` against ``MAX_GATE_TOL``, and the npz size.
+    Otherwise ``_audit_job`` goes through a job rank by rank. The first failed
+    check of a meta JSON, the npz size included, ends the job's audit.
 
     For the jobs `arrays` selects it then downloads the rank's npz (up to a few
     GB and float32 copies per worker, so peak memory scales with `workers`).
     ``_mass_checks`` (per-row arrays, version 1 or 2) or ``_summary_checks``
-    (row sums, version 3 or 4) checks it and states each rule beside its check.
-    An array failure is held until every rank's arrays are read, and the first
-    by rank order is reported. No two ranks of a job may hold byte-identical
-    ``mass`` (or ``sum_mass``) unless all-zero.
+    (row sums, version 3 or 4) checks it. The first array failure by rank order
+    is reported. No two ranks of a job may hold byte-identical ``mass`` (or
+    ``sum_mass``) unless all-zero.
 
     Args:
         client_factory: Factory returning a NEW S3 client per call; each worker
