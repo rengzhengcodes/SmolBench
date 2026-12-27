@@ -2,7 +2,7 @@
 
 import sys
 from collections.abc import Iterator
-from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -31,56 +31,33 @@ def fixture_seen(
 
 
 def test_hf_tokenizer_counts_without_special_tokens() -> None:
-    calls: list = []
-
-    def encode(text: str, add_special_tokens: bool = True) -> SimpleNamespace:
-        calls.append((text, add_special_tokens))
-        return SimpleNamespace(ids=(1, 2, 3))
-
-    tokenizer = tokenization.HFTokenizer(
-        "fake/repo", SimpleNamespace(encode=encode)
-    )
-    assert tokenizer.count("hello") == 3 and calls == [("hello", False)]
+    loaded = Mock()
+    loaded.encode.return_value.ids = (1, 2, 3)
+    assert tokenization.HFTokenizer("fake/repo", loaded).count("hello") == 3
+    assert loaded.mock_calls == [call.encode("hello", add_special_tokens=False)]
 
 
 def test_from_repo_disables_truncation_and_padding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A ``truncation`` stanza in tokenizer.json must not cap ``count``."""
-    calls: list = []
-    loaded = SimpleNamespace(
-        no_truncation=lambda: calls.append("no_truncation"),
-        no_padding=lambda: calls.append("no_padding"),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(
-            hf_hub_download=lambda **kw: calls.append(kw) or "t.json"
-        ),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "tokenizers",
-        SimpleNamespace(
-            Tokenizer=SimpleNamespace(
-                from_file=lambda path: calls.append(path) or loaded
-            )
-        ),
-    )
+    hub, tokenizers = Mock(), Mock()
+    hub.hf_hub_download.return_value = "t.json"
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
     assert (
         tokenization.HFTokenizer.from_repo("fake/repo", revision="abc").name
         == "fake/repo"
     )
-    assert calls == [
-        {
-            "repo_id": "fake/repo",
-            "filename": "tokenizer.json",
-            "revision": "abc",
-        },
-        "t.json",
-        "no_truncation",
-        "no_padding",
+    assert hub.mock_calls == [
+        call.hf_hub_download(
+            repo_id="fake/repo", filename="tokenizer.json", revision="abc"
+        )
+    ]
+    assert tokenizers.mock_calls == [
+        call.Tokenizer.from_file("t.json"),
+        call.Tokenizer.from_file().no_truncation(),
+        call.Tokenizer.from_file().no_padding(),
     ]
 
 

@@ -3,11 +3,11 @@
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
 
-import contextlib
 import dataclasses
 import os
 import subprocess
 import sys
+from unittest.mock import ANY, MagicMock, Mock, call
 
 import pytest
 
@@ -163,27 +163,20 @@ def test_replicates_are_built_per_seed_and_stored_per_arm(
 def test_run_serves_then_runs_replicates_then_exits(
     monkeypatch, exp, kwargs, expected
 ):
-    events, captured = [], {}
-
-    @contextlib.contextmanager
-    def fake_serve_model(model):
-        events.append(("enter", model))
-        yield model
-        events.append(("exit", model))
-
-    def fake_run(unused_self, model, **kw):
-        events.append(("run", model))
-        captured.update(kw)
-
-    monkeypatch.setattr(provider, "serve_model", fake_serve_model)
+    steps = MagicMock()
+    monkeypatch.setattr(provider, "serve_model", steps.serve)
     monkeypatch.setattr(
         ReplicateHarness, "has_outstanding", lambda self, model: True
     )
-    monkeypatch.setattr(ReplicateHarness, "run_replicates", fake_run)
+    monkeypatch.setattr(ReplicateHarness, "run_replicates", steps.run)
     exp.run("stub-model", **kwargs)
-    assert events == [(step, "stub-model") for step in ("enter", "run", "exit")]
-    assert isinstance(captured.pop("server_config"), dict)
-    assert captured == expected
+    assert steps.mock_calls == [
+        call.serve("stub-model"),
+        ("serve().__enter__", (), {}),
+        call.run("stub-model", server_config=ANY, **expected),
+        ("serve().__exit__", (None, None, None), {}),
+    ]
+    assert isinstance(steps.run.call_args.kwargs["server_config"], dict)
     assert os.environ["INFERENCE_PROVIDER"] == "ec2"
 
 
@@ -205,14 +198,10 @@ def test_run_skips_serving_when_nothing_is_outstanding(monkeypatch, exp):
 
 
 def test_summarize_delegates_to_the_harness(monkeypatch, exp):
-    summarized = []
-    monkeypatch.setattr(
-        ReplicateHarness,
-        "summarize",
-        lambda self, model: summarized.append(model),
-    )
+    summarize = Mock()
+    monkeypatch.setattr(ReplicateHarness, "summarize", summarize)
     exp.summarize("stub-model")
-    assert summarized == ["stub-model"]
+    summarize.assert_called_once_with("stub-model")
 
 
 def test_provision_asks_for_no_machine_without_a_results_store(
@@ -244,12 +233,10 @@ def test_the_provider_is_called(
 
     ``provision`` also prints its receipt.
     """
-    calls = []
-    monkeypatch.setattr(
-        provider, ec2_fn, lambda: calls.append(ec2_fn) or returns
-    )
+    fake = Mock(return_value=returns)
+    monkeypatch.setattr(provider, ec2_fn, fake)
     assert getattr(exp, method)() is returns
-    assert calls == [ec2_fn]
+    fake.assert_called_once_with()
     assert os.environ["INFERENCE_PROVIDER"] == "ec2"
     if method == "provision":
         assert RECEIPT in capsys.readouterr().out

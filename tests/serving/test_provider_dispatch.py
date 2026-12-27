@@ -4,6 +4,7 @@ import importlib
 import inspect
 import subprocess
 import sys
+from unittest.mock import create_autospec
 
 import pytest
 
@@ -135,21 +136,13 @@ def test_an_instance_call_reaches_the_lifecycle_as_given(
 
     It takes only what the real one takes.
     """
-    signature, calls, reply = (
-        inspect.signature(getattr(lifecycle, name)),
-        [],
-        object(),
-    )
-    monkeypatch.setattr(
-        lifecycle,
-        name,
-        lambda *a, **k: calls.append(signature.bind(*a, **k).arguments)
-        or reply,
-    )
+    reply = object()
+    fake = create_autospec(getattr(lifecycle, name), return_value=reply)
+    monkeypatch.setattr(lifecycle, name, fake)
     assert getattr(provider, name)(**kwargs) is (
         None if name == "shutdown_instance" else reply
     )
-    assert calls == [received]
+    fake.assert_called_once_with(**received)
 
 
 def test_serve_model_keeps_the_lifecycles_defaults():

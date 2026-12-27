@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 from types import SimpleNamespace
+from unittest.mock import ANY, Mock
 
 import pytest
 from conftest import chat_completion
@@ -316,7 +317,7 @@ def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(
     monkeypatch,
 ):
     """The ``.env`` token enters the environment before the client is built."""
-    bedrock, built = bedrock_sweep, []
+    bedrock, build = bedrock_sweep, Mock()
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "")
     monkeypatch.setattr(
         "dotenv.load_dotenv",
@@ -324,31 +325,21 @@ def test_the_bedrock_client_is_built_from_the_env_file_and_the_run_settings(
             "AWS_BEARER_TOKEN_BEDROCK", f"from {path}"
         ),
     )
-    monkeypatch.setattr(
-        "boto3.client",
-        lambda service, **kw: built.append(
-            (
-                service,
-                kw["region_name"],
-                kw["config"],
-                os.environ["AWS_BEARER_TOKEN_BEDROCK"],
-            )
-        ),
-    )
+    # The client is the token that the environment held when it was built.
+    build.side_effect = lambda *_, **__: os.environ["AWS_BEARER_TOKEN_BEDROCK"]
+    monkeypatch.setattr("boto3.client", build)
     client = bedrock.connect(
         "us-west-2", SimpleNamespace(timeout=77, max_retries=3)
     )
-    # One client was built, so each column holds one value.
-    (service,), (region,), (config,), (token,) = zip(*built)
-    assert (service, region, client.region) == (
-        "bedrock-runtime",
-        "us-west-2",
-        "us-west-2",
+    build.assert_called_once_with(
+        "bedrock-runtime", region_name="us-west-2", config=ANY
     )
+    config = build.call_args.kwargs["config"]
+    assert client.region == "us-west-2"
     assert (config.read_timeout, config.connect_timeout) == (77, 30)
     assert (
         config.retries == {"max_attempts": 3, "mode": "adaptive"}
-        and token == f"from {REPO_ROOT / ".env"}"
+        and client.client == f"from {REPO_ROOT / ".env"}"
     )
 
 

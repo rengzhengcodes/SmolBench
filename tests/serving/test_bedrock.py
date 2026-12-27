@@ -4,6 +4,7 @@ The calls are bound to one bedrock-mantle path.
 """
 
 import functools
+from unittest import mock
 
 import pytest
 
@@ -133,24 +134,19 @@ def test_a_bound_mantle_client_ignores_the_provider_overrides(
 
 
 def test_mantle_models_are_listed_on_the_named_path(monkeypatch):
-    calls = []
-
-    class Response:
-        raise_for_status = staticmethod(lambda: calls.append("checked"))
-        json = staticmethod(lambda: {"data": [{"id": "a"}, {"id": "b"}]})
-
-    monkeypatch.setattr(
-        "smolbench.serving.client.requests.get",
-        lambda url, **kw: calls.append((url, kw)) or Response,
-    )
+    get = mock.Mock()
+    get.return_value.json.return_value = {"data": [{"id": "a"}, {"id": "b"}]}
+    monkeypatch.setattr("smolbench.serving.client.requests.get", get)
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
     assert bedrock.list_mantle_models("us-east-2", "/openai/v1") == ["a", "b"]
-    assert calls == [
-        (
-            "https://bedrock-mantle.us-east-2.api.aws/openai/v1/models",
-            {"headers": {"Authorization": "Bearer tok"}, "timeout": 60},
+    assert get.mock_calls == [
+        mock.call(
+            url="https://bedrock-mantle.us-east-2.api.aws/openai/v1/models",
+            headers={"Authorization": "Bearer tok"},
+            timeout=60,
         ),
-        "checked",
+        mock.call().raise_for_status(),
+        mock.call().json(),
     ]
 
 
