@@ -12,9 +12,10 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 # Excludes routine provisioning logs so crashes do not receive reclaim retries.
-# Excludes the driver's "agent unreachable ... in a row" death too: AWS is not
-# asked there, so the box may still run and could stay billed through twelve
-# relaunches.
+# Excludes the driver's "agent unreachable ... in a row" and "endpoint
+# unreachable" deaths too: AWS is not asked there, so the box may still run and
+# could stay billed through twelve relaunches. The supervisor asks AWS itself: a
+# box that is gone is a reclaim without any marker.
 RECLAIM_RE = re.compile(
     r"InsufficientInstanceCapacity"
     r"|spot quota exhausted"
@@ -22,10 +23,8 @@ RECLAIM_RE = re.compile(
     r"|SpotMaxPriceTooLow"
     r"|spot capacity"
     r"|capacity-not-available"
-    r"|spot interruption"
     r"|\(spot reclaimed\?\)"
-    r"|VcpuLimitExceeded"
-    r"|endpoint unreachable",
+    r"|VcpuLimitExceeded",
     re.IGNORECASE,
 )
 

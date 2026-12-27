@@ -126,7 +126,7 @@ def _plan(**keys: Any) -> Any:
 def _shard_fleet(log_dir: Path, **state: Any) -> tuple[Any, Any]:
     job = shards.shard_job(_plan(model="m", count=1), 0)
     shard = shardruns.ShardRun(job=job, log_dir=log_dir, **state)
-    return shard, sup.Supervisor(
+    return shard, shardruns.ShardFleet(
         "run_shards", {shard.key: shard}, poll_seconds=30, stagger_seconds=5
     )
 
@@ -432,7 +432,6 @@ def test_the_reclaim_patterns_match_what_ec2_and_the_driver_log() -> None:
     for tail in (
         f"ERROR:root:{produced}\n  g6e.12xlarge in us-east-2 -- no capacity",
         "botocore ... InsufficientInstanceCapacity for p5e.48xlarge\n",
-        "RuntimeError: endpoint unreachable after 10 connection failures\n",
     ):
         assert policy.classify_exit(tail, True) == "reclaim"
     for tail in (_CRASH, ""):
@@ -484,16 +483,68 @@ def test_the_drivers_own_words_for_a_lost_or_refused_box_read_as_a_reclaim(
     assert policy.classify_exit(str(raised.value), True) == "reclaim"
 
 
-def test_an_unreachable_agent_stays_a_crash_for_a_listed_box(
-    monkeypatch: pytest.MonkeyPatch, clock: SimpleNamespace
+@pytest.mark.parametrize(
+    "words, dies, args",
+    [
+        ("agent unreachable", ec2._wait_model_ready, (_BOX, "m")),
+        (
+            "endpoint unreachable",
+            ec2.raise_endpoint_unreachable,
+            (OSError("refused"),),
+        ),
+    ],
+    ids=["agent", "endpoint"],
+)
+def test_an_unreachable_box_is_a_crash_while_aws_lists_it(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: SimpleNamespace,
+    words: str,
+    dies: Any,
+    args: tuple[Any, ...],
 ) -> None:
     # AWS is not asked here, so the box may still run: as a reclaim it could
     # stay billed through twelve relaunches.
     monkeypatch.setattr(ec2, "_probe_status", raiser(RuntimeError("down")))
+    monkeypatch.setattr(ec2, "_load_state", lambda: _BOX)
     monkeypatch.setattr(ec2._aws, "time", clock)
-    with pytest.raises(RuntimeError, match="agent unreachable") as raised:
-        ec2._wait_model_ready(_BOX, "m")
+    with pytest.raises(RuntimeError, match=words) as raised:
+        dies(*args)
     assert policy.classify_exit(str(raised.value), True) == "crash"
+    assert policy.classify_exit(str(raised.value), False) == "reclaim"
+
+
+@pytest.mark.parametrize(
+    "answer, verdict",
+    [
+        ({"Reservations": [{"Instances": [{"InstanceId": "i-1"}]}]}, "crash"),
+        ({"Reservations": []}, "reclaim"),
+        (client_error("RequestExpired"), "crash"),  # unknown: it may be billed
+        (None, "crash"),  # no state file
+    ],
+    ids=["live", "gone", "no-answer", "no-state-file"],
+)
+def test_a_dead_shards_box_is_looked_up_before_the_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_s3: FakeAws,
+    answer: Any,
+    verdict: str,
+) -> None:
+    _fake_launches(monkeypatch, rc=1, log_text="endpoint unreachable\n")
+    monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
+    fake_s3.replies["describe_instances"] = answer
+    shard, supervisor = _shard_fleet(tmp_path)
+    if answer is not None:
+        shard.job.state_file.write_text(json.dumps(_BOX), encoding="utf-8")
+    supervisor.launch([shard.key])
+    supervisor.step()
+    want = (1, 0) if verdict == "reclaim" else (0, 1)
+    assert (shard.reclaim_relaunches, shard.crash_relaunches) == want
+    asked = [{"Name": "instance-id", "Values": ["i-1"]}]
+    asked += [{"Name": "instance-state-name", "Values": ["pending", "running"]}]
+    assert fake_s3.sent("describe_instances") == (
+        [] if answer is None else [{"Filters": asked}]
+    )
 
 
 _NO_TRACE = (None, "1")

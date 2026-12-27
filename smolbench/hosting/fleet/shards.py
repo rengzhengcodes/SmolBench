@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Optional
 from smolbench.hosting import aws as _aws
 from smolbench.hosting.fleet.jobs import REPO_ROOT, ShardJob
 from smolbench.hosting.fleet.supervisor import ChildRun, Supervisor
+from smolbench.storage import s3
 
 #: Seconds between passes; policy controls relaunch delays.
 POLL_SECONDS = 30
@@ -108,6 +109,30 @@ class ShardRun(ChildRun):
             logging.warning("%s: box termination skipped (%s)", self.key, exc)
 
 
+class ShardFleet(Supervisor):
+    """The supervised shards; AWS says whether a dead shard's box still runs."""
+
+    runs: dict[str, ShardRun]
+
+    def present(self, key: str) -> bool:
+        """Return whether the box in the shard's state file is live.
+
+        It counts as live without an answer: the exit is then a crash, which has
+        few relaunches, because the box may still be billed.
+        """
+        path = self.runs[key].job.state_file
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            live = _aws.live_instances(
+                _aws.ec2_client(state["region"]),
+                {"Name": "instance-id", "Values": [state["instance_id"]]},
+            )
+        except (OSError, ValueError, KeyError, *s3.aws_errors()) as exc:
+            logging.warning("%s: cannot tell if its box runs (%r)", key, exc)
+            return True
+        return bool(live)
+
+
 def find_adoptable(
     pattern: str, env: Mapping[str, Optional[str]]
 ) -> Optional[int]:
@@ -154,7 +179,7 @@ def run_shards(
         Mapping from each halted shard key to its halt reason.
     """
     runs = {job.key: ShardRun(job=job, log_dir=log_dir) for job in jobs}
-    shards = Supervisor(
+    shards = ShardFleet(
         name,
         runs,
         poll_seconds=POLL_SECONDS,

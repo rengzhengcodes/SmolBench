@@ -484,7 +484,8 @@ def raise_endpoint_unreachable(err: Exception) -> NoReturn:
 
     Names the two common causes without asking AWS which one it is: the spot
     instance is gone, or the caller's public IP changed, so that the security
-    group blocks them while the instance is still billed.
+    group blocks them while the instance is still billed. The fleet's restart
+    policy therefore does not read this error as a reclaim.
 
     Args:
         err: Last connection failure, chained as the exception cause.

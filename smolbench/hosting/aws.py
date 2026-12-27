@@ -27,28 +27,40 @@ def ec2_client(region: str) -> Any:
     return s3.fresh_client("ec2", region)
 
 
-def live_tagged_instances(client: Any, tag_value: str) -> list[dict[str, Any]]:
-    """Return the pending and running instances a region holds for a tag.
-
-    The region is one EC2 client's.
+def live_instances(
+    client: Any, instance_filter: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Return the pending and running instances that a filter matches.
 
     Args:
         client: EC2 client of the region to search.
-        tag_value: ``smolbench:experiment`` filter value; ``*`` matches any
-            suffix.
+        instance_filter: One ``DescribeInstances`` filter. A filter that matches
+            nothing is no error, unlike an unknown ``InstanceIds`` entry.
 
     A response or reservation without its list counts as empty, so one malformed
     entry cannot hide the other instances of the region.
     """
     reservations = client.describe_instances(
         Filters=[
-            {"Name": "tag:smolbench:experiment", "Values": [tag_value]},
+            instance_filter,
             {"Name": "instance-state-name", "Values": ["pending", "running"]},
         ]
     ).get("Reservations", [])
     return [
         instance for r in reservations for instance in r.get("Instances", [])
     ]
+
+
+def live_tagged_instances(client: Any, tag_value: str) -> list[dict[str, Any]]:
+    """Return the live instances a client's region holds for a tag.
+
+    Args:
+        tag_value: ``smolbench:experiment`` filter value; ``*`` matches any
+            suffix.
+    """
+    return live_instances(
+        client, {"Name": "tag:smolbench:experiment", "Values": [tag_value]}
+    )
 
 
 def ensure_instance_profile(
