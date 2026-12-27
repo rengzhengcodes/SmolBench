@@ -40,7 +40,9 @@ LAST_HF_ID = ""  # repo id of the last /serve request; drives fingerprint()'s HF
 
 def touch(name):
     """Create/update RUN_DIR/<name> so its mtime is now (read by the watchdog)."""
-    Path(RUN_DIR, name).touch()
+    path = os.path.join(RUN_DIR, name)
+    with open(path, "a"):
+        os.utime(path, None)
 
 
 def docker(*args, timeout=120):
@@ -170,8 +172,9 @@ def unlink(path):
 def attn_sweep():
     """Disarm any job and drop done files left by an earlier serve."""
     unlink(os.path.join(ATTN_DIR, "current.json"))
-    for path in Path(ATTN_DIR).glob("done/*"):
-        unlink(path)
+    done = os.path.join(ATTN_DIR, "done")
+    for name in os.listdir(done) if os.path.isdir(done) else []:
+        unlink(os.path.join(done, name))
 
 
 def attn_collect(job_id, paths):
