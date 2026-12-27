@@ -145,8 +145,9 @@ def test_rebuild_refuses_a_query_or_pad_it_cannot_place(
     if template:
         kw["template"] = ar.ChatTemplate(template)
     error = ar.TemplateMismatch if pad is None else ValueError
+    args = (GEMMA, "plan", "7") if query == SPACED else (DSV31,)
     with pytest.raises(error, match=re.escape(reason)):
-        _rebuild(query, GEMMA if query == SPACED else DSV31, **kw)
+        _rebuild(query, *args, **kw)
 
 
 def test_a_tokenizer_without_the_formats_delimiters_is_refused() -> None:
