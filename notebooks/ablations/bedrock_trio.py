@@ -226,7 +226,7 @@ def mint_token(region: str) -> None:
 
 
 def base_url(model: BedrockModel, region: str) -> str:
-    """Return the model's bedrock-mantle URL (``../v1`` or ``../openai/v1``)."""
+    """Return the model's mantle URL, up to ``/v1`` or ``/openai/v1``."""
     return bedrock.mantle_url(region, model.base_path)
 
 
