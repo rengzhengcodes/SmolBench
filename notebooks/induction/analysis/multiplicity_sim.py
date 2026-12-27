@@ -105,11 +105,7 @@ def dump(out: dict, path: Path, tag: str) -> None:
     """Atomically write a checkpoint JSON via a sibling temp file.
 
     Failed writes preserve the previous checkpoint; directory creation is lazy.
-
-    Args:
-        out: Simulation results to checkpoint.
-        path: Destination JSON.
-        tag: Checkpoint label written to the log.
+    `tag` names the checkpoint in the log.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     # A per-call temp name: two runs sharing a results directory must not
@@ -129,12 +125,8 @@ def dump(out: dict, path: Path, tag: str) -> None:
 def trend_stat(succ: np.ndarray, n: int) -> np.ndarray:
     """Compute the 1-df CMH linear trend across the three rungs.
 
-    Args:
-        succ: Success counts with trailing rung and harmonic axes.
-        n: Trials per cell.
-
-    Returns:
-        Statistic per simulation; zero where variance is zero.
+    `succ` holds the success counts of `n` trials per cell, with trailing rung
+    and harmonic axes. The statistic is zero where the variance is zero.
     """
     x = np.arange(1.0, N_RUNGS + 1)  # equally spaced rung scores 1..N_RUNGS
     total_n = float(N_RUNGS * n)
@@ -153,10 +145,7 @@ def trend_stat(succ: np.ndarray, n: int) -> np.ndarray:
 
 
 def _binary_phi(marks: np.ndarray) -> float:
-    """Mean within-replicate correlation between distinct items.
-
-    The items are on the last axis.
-    """
+    """Mean within-replicate correlation between distinct last-axis items."""
     x = marks.astype(np.float64)
     mu = x.mean()
     cx = x - mu
@@ -179,17 +168,12 @@ def paired_marks(
 
     Skips zero-`icc` clustering draws to preserve RNG order. Replicate and item
     latents both correlate at `rho`, avoiding attenuation to
-    ``(1 - icc) * rho``.
+    ``(1 - icc) * rho``. `p_a` and `p_b` are the arms' marginal mark rates.
 
     Args:
-        p_a: Marginal mark rate for arm A.
-        p_b: Marginal mark rate for arm B.
         rho: Tetrachoric correlation between matched marks.
         reps: Replicates per experiment.
         icc: Shared per-replicate latent variance fraction.
-
-    Returns:
-        Simulated Boolean marks for arms A and B.
 
     Raises:
         ValueError: If `icc` is outside [0, 1).
@@ -214,13 +198,8 @@ def part1(
 ) -> dict:
     """Find minimum detectable differences at each ceiling.
 
-    The differences are those detectable at ``POWER_TARGETS[0]`` power.
-
-    Args:
-        step: Accuracy-gap increment to scan.
-
-    Returns:
-        Simulation count, grid step, and minimum-detectable-difference rows.
+    The differences are those detectable at ``POWER_TARGETS[0]`` power, scanned
+    in accuracy-gap increments of `step`.
     """
     _log(
         "\n=== PART 1: minimum detectable difference "
@@ -262,11 +241,7 @@ def part3(
 ) -> dict:
     """Measure Type I error under within-replicate clustering.
 
-    Args:
-        chunk: Batch size that bounds peak memory.
-
-    Returns:
-        Type-I error and binary-correlation rows.
+    `chunk` is the batch size, which bounds peak memory.
     """
     _log("\n=== PART 3: within-replicate clustering -> actual Type I error ===")
     crits = chi2.isf([ALPHA, ALPHA_PRIMARY], df=1)
@@ -332,9 +307,6 @@ def part5(rng: np.random.Generator, n_sims: int = 20000) -> dict:
     uncorrected trend and omnibus) isolate test choice from correction.
     `trend_studywide` uses PART 4's ``ALPHA / N_REDUCED`` family;
     ``ALPHA / N_LADDERS`` is sensitivity-only because it is not pre-registered.
-
-    Returns:
-        Rejection-rate rows, simulation count, and correction thresholds.
     """
     _log("\n=== PART 5: 1-df trend vs 2-df omnibus vs 3 pairwise ===")
     # The same N_LADDERS trend tests as PART 4's reduced family.
@@ -418,14 +390,11 @@ def _paired_powers(
     Item-level McNemar assumes independent marks, so it is anticonservative
     at ``icc > 0`` (PART 3); the study's primary test uses seed-level
     sign-flips. Disabling diagnostics leaves both powers unchanged and saves
-    time.
+    time. `p_a`, `rho` and `icc` are those of `paired_marks`.
 
     Args:
-        p_a: Arm A marginal mark rate.
         delta: A-minus-B rate gap.
-        rho: Latent cross-arm correlation.
         stats: Whether to compute mark-level diagnostics.
-        icc: Within-replicate latent correlation.
 
     Returns:
         ``(power_unpaired, power_paired, phi_binary, agreement)``.
@@ -448,16 +417,10 @@ def _paired_powers(
 
 
 def study_design_effect(results_dir: Path) -> Optional[float]:
-    """Read the study's measured design effect.
+    """Return the study's median measurable design effect.
 
     Returns ``None`` when no study replicate lane exists (a checkpoint JSON
     alone does not count); propagates failures once data is present.
-
-    Args:
-        results_dir: Study replicate tree.
-
-    Returns:
-        Median measurable design effect, or ``None`` without a study replicate.
 
     Raises:
         SystemExit: If no contrast of the replicates has a design effect.
@@ -478,21 +441,13 @@ def study_design_effect(results_dir: Path) -> Optional[float]:
 def _pairing_gain_rows(
     rng: np.random.Generator, icc: float, n_sims: int, search_sims: int
 ) -> list[dict]:
-    """Compute power rows for one `icc`, each with its eq_R grid search.
-
-    The rows are printed as computed.
+    """Compute and print one row per ``(p_a, delta, rho)`` at one `icc`.
 
     Args:
         icc: Within-replicate latent correlation of the simulated marks.
         n_sims: Simulations per row for the study-depth paired and unpaired
             powers.
         search_sims: Simulations per `EQ_R_GRID` depth in the eq_R search.
-
-    Returns:
-        One row per ``(p_a, delta, rho)`` scenario with ``p_a``, ``delta``,
-        ``rho``, ``power_unpaired``, ``power_paired``, ``eq_R``,
-        ``eq_r_advanced``, ``cap``, ``phi_binary``, ``agreement``,
-        ``eq_ratio``, and ``icc``.
     """
     rows = []
     for p_a, delta, rho in product(
@@ -566,9 +521,6 @@ def part2(
         n_sims: Simulations per power row and per design-effect median.
         search_sims: Per-depth equivalent-R search simulation count.
         null_sims: Null-calibration simulation count.
-
-    Returns:
-        Pairing gains and calibration by ICC, with search grid and alpha.
     """
     measured = study_design_effect(results_dir)
     measured_str = (
@@ -682,9 +634,6 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
 
     The fixed-size trend arm separates test choice from correction-family size.
 
-    Returns:
-        Correction summaries and the simulated true-rate configuration.
-
     Raises:
         RuntimeError: If contrast counts disagree with the study correction
             denominators.
@@ -779,11 +728,8 @@ def part4(rng: np.random.Generator, n_sims: int = 4000) -> dict:
 def main(results_dir: Path = RESULTS_DIR) -> None:
     """Run and checkpoint all simulation parts.
 
-    Part-number seeds keep reordering from changing draws.
-
-    Args:
-        results_dir: Study replicate tree; the checkpoint is written inside it
-            as ``OUT_NAME``.
+    Part-number seeds keep reordering from changing draws. The checkpoint is
+    written inside `results_dir`, the study replicate tree, as ``OUT_NAME``.
     """
     t0 = time.time()
     out: dict[str, dict] = {}
