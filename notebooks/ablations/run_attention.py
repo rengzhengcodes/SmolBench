@@ -234,15 +234,10 @@ class AttentionRun(RunModel):
 
         A typo must not launch the wrong (billed) replay.
         """
-        defaults = {
-            name: field.default
-            for name, field in type(self).model_fields.items()
-        }
+        changed = self.model_dump(exclude_defaults=True)
 
         def given(*names: str) -> str:
-            return ", ".join(
-                name for name in names if getattr(self, name) != defaults[name]
-            )
+            return ", ".join(name for name in names if name in changed)
 
         if self.study == "induction" and (
             keys := given("arms", "reps", "horn_rows", "rungs_dir")
