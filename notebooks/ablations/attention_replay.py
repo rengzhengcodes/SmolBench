@@ -58,7 +58,6 @@ from the hosted generation; every plan and manifest carries the list,
 
 from __future__ import annotations
 
-import contextlib
 import fnmatch
 import functools
 import glob
@@ -627,11 +626,11 @@ def _spec_repo_revision(model: str) -> tuple[dict[str, Any], str, str]:
     return spec, repo, revision
 
 
-@contextlib.contextmanager
-def _or_unavailable(what: str) -> Iterator[None]:
-    """Turn any failure of the body into ``TemplateUnavailable``."""
+def _or_unavailable(what: str, load: Callable[[], Any]) -> Any:
+    """Return ``load()``; any failure becomes ``TemplateUnavailable``."""
     try:
-        yield
+        return load()
+    # The hub raises a wide family here.
     except Exception as exc:
         raise TemplateUnavailable(
             f"{what}: {type(exc).__name__}: {exc}"
@@ -710,30 +709,34 @@ def load_chat_template(
 
     _, repo, revision = _spec_repo_revision(model)
     where = f"{repo}@{revision}"
-    with _or_unavailable(
-        f"{model}: cannot load tokenizer_config.json of {where}"
-    ):
-        config = _hub_json(
+    config = _or_unavailable(
+        f"{model}: cannot load tokenizer_config.json of {where}",
+        lambda: _hub_json(
             repo, "tokenizer_config.json", revision, local_files_only
-        )
+        ),
+    )
 
     # Preference order: the repository's own template file, then the config
     # entry, which decides only when the repository is known to have no file.
     name = "chat_template.jinja"
     source: Any = None
-    with _or_unavailable(f"{model}: cannot fetch {name} of {where}"):
-        try:
-            source = _hub_text(repo, name, revision, local_files_only)
-        except errors.EntryNotFoundError as exc:
-            # Offline, the hub raises the Local subclass both for a file that is
-            # not cached and for one it once answered "not in the repository"
-            # (a .no_exist marker). Falling back on the first could pick another
-            # template than the repository's own file.
-            if isinstance(exc, errors.LocalEntryNotFoundError) and (
-                try_to_load_from_cache(repo, name, revision=revision)
-                is not _CACHED_NO_EXIST
-            ):
-                raise
+    try:
+        source = _or_unavailable(
+            f"{model}: cannot fetch {name} of {where}",
+            lambda: _hub_text(repo, name, revision, local_files_only),
+        )
+    except TemplateUnavailable as exc:
+        # Offline, the hub raises the Local subclass both for a file that is not
+        # cached and for one it once answered "not in the repository" (a
+        # .no_exist marker). Falling back on the first could pick another
+        # template than the repository's own file.
+        absent = exc.__cause__
+        if not isinstance(absent, errors.EntryNotFoundError) or (
+            isinstance(absent, errors.LocalEntryNotFoundError)
+            and try_to_load_from_cache(repo, name, revision=revision)
+            is not _CACHED_NO_EXIST
+        ):
+            raise
     if source is None:
         source = config.get("chat_template")
         if isinstance(source, list):
@@ -784,8 +787,10 @@ def load_model_config(model: str) -> tuple[dict[str, Any], str]:
             f"vendored scripts/arch/arch_configs_raw.json @{revision}",
         )
     where = f"{repo}@{revision}"
-    with _or_unavailable(f"{model}: cannot load config.json of {where}"):
-        config = _hub_json(repo, "config.json", revision, False)
+    config = _or_unavailable(
+        f"{model}: cannot load config.json of {where}",
+        lambda: _hub_json(repo, "config.json", revision, False),
+    )
     return config, f"downloaded config.json of {where}"
 
 
