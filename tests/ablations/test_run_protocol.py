@@ -3,10 +3,10 @@
 They run against the shared OpenAI stub.
 """
 
-import inspect
 import os
 import sys
 from datetime import datetime, timezone
+from unittest.mock import call, create_autospec
 
 import pytest
 from conftest import StubTokenizer
@@ -239,21 +239,8 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     cli, tmp_path, monkeypatch, capsys
 ):
     rp, calls = cli
-    seen, signature = {}, inspect.signature(bt.run_horn)
-
-    def fake_run_horn(model, region, reasoning, rung, seeds, reps, **kw):
-        signature.bind(model, region, reasoning, rung, seeds, reps, **kw)
-        seen.update(
-            model=model.key,
-            region=region,
-            reasoning=reasoning,
-            seeds=seeds,
-            reps=reps,
-            **kw,
-        )
-        return []
-
-    monkeypatch.setattr(bt, "run_horn", fake_run_horn)
+    run_horn = create_autospec(bt.run_horn, return_value=[])
+    monkeypatch.setattr(bt, "run_horn", run_horn)
     monkeypatch.setattr(
         bt, "render_horn_rung", lambda m, seeds, rungs_dir, arms: tmp_path
     )
@@ -269,12 +256,8 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
         "push_every": 7,
         "region": "us-west-2",
     }
+    args = (NEMO, "us-west-2", HIGH, tmp_path, [100, 101], 3)
     want = {
-        "model": NEMO.key,
-        "region": "us-west-2",
-        "reasoning": HIGH,
-        "seeds": [100, 101],
-        "reps": 3,
         "arms": ["lem", "pad"],
         "concurrency": 8,
         "max_consecutive_failures": 3,
@@ -290,7 +273,9 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     )
     assert rp.main(_argv(tmp_path, **keys, smoke=True)) == 0
     smoke_out = results / bt.SMOKE_PREFIX / "horn" / f"{NEMO.key}.jsonl"
-    assert seen == want | {"s3_uri": smoke_uri, "out": smoke_out}
+    assert run_horn.call_args == call(
+        *args, **want, s3_uri=smoke_uri, out=smoke_out
+    )
     assert (
         calls["bucket"] == [smoke_uri]
         and "ramp none" in capsys.readouterr().out
@@ -310,13 +295,14 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
         )
         == 0
     )
-    assert seen == want | {
+    want |= {
         "s3_uri": bt.RESULTS_S3,
         "out": results / "horn" / f"{NEMO.key}--east-1.jsonl",
         "rep_indices": [0, 2],
         "ramp_start": 2,
         "ramp_minutes": 0.5,
     }
+    assert run_horn.call_args == call(*args, **want)
     assert calls["bucket"][1:] == [bt.RESULTS_S3]
     printed = capsys.readouterr().out
     assert (
