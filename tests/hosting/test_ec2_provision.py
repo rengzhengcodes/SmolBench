@@ -385,7 +385,8 @@ def test_an_unreadable_tagged_box_is_never_relaunched_over(monkeypatch):
         "_find_tagged_instance": ("us-west-2", _LIVE),
         "_recover_state_from_instance": None,
     }.items():
-        monkeypatch.setattr(ec2, name, Mock(return_value=reply))
+        stub = create_autospec(getattr(ec2, name), return_value=reply)
+        monkeypatch.setattr(ec2, name, stub)
     with pytest.raises(RuntimeError, match="shutdown_instance"):
         ec2._adopt_existing("203.0.113.7")
 
@@ -403,6 +404,7 @@ def test_shutdown_instance_survives_waiter_timeout(monkeypatch):
     monkeypatch.setattr(ec2._aws, "ec2_client", lambda region: aws)
     monkeypatch.setattr(ec2, "_clear_state", clear)
     ec2.shutdown_instance(wait=True)
+    aws.get_waiter.assert_called_once_with("instance_terminated")
     for ask in (aws.terminate_instances, waiter.wait):
         ask.assert_called_once_with(InstanceIds=["i-slow"])
     # Cleared as the owner of i-slow, not blindly.
@@ -437,7 +439,8 @@ _LIMIT = ec2._ABSENT_STREAK_LIMIT
     [(None, "absent"), ({}, "absent"), (_RUNNING, "running")],
 )
 def test_instance_state(monkeypatch, described, expected):
-    monkeypatch.setattr(ec2, "_describe_instance", lambda *_a: described)
+    describe = create_autospec(ec2._describe_instance, return_value=described)
+    monkeypatch.setattr(ec2, "_describe_instance", describe)
     assert ec2._instance_state("eu-west-1", "i-abc") == expected
 
 
@@ -453,7 +456,7 @@ def test_instance_state(monkeypatch, described, expected):
 )
 def test_wait_public_ip(monkeypatch, polls, expected_ip, polls_used):
     monkeypatch.setattr(ec2._aws.time, "sleep", lambda s: None)
-    describe = Mock(side_effect=polls)
+    describe = create_autospec(ec2._describe_instance, side_effect=polls)
     monkeypatch.setattr(ec2, "_describe_instance", describe)
     with nullcontext() if expected_ip else pytest.raises(RuntimeError):
         assert ec2._wait_public_ip("us-east-2", "i-abc") == expected_ip
@@ -581,7 +584,8 @@ def test_server_config(monkeypatch, state, model, env, expected):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(ec2, "_load_state", Mock(side_effect=[state]))
+    load = create_autospec(ec2._load_state, side_effect=[state])
+    monkeypatch.setattr(ec2, "_load_state", load)
     version, cache = Mock(return_value=_VER), Mock(return_value=_CACHE)
     agent = Mock(return_value=(_FP, ["INFO backend."]))
     monkeypatch.setattr(ec2, "_fetch_vllm_version", version)
