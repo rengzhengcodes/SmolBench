@@ -123,17 +123,12 @@ class StubServer(ThreadingHTTPServer):
         """Status and answer to a body (None for a GET); tests replace this."""
         if body is None:
             return 200, {"data": [{"id": "stub-model"}]}
-        return 200, self.next_response()
+        queued = self._responses
+        return 200, queued.pop(0) if queued else self.default_response
 
     def queue_response(self, obj: Any) -> None:
         """Queue a response for the next request."""
         self._responses.append(obj)
-
-    def next_response(self) -> Any:
-        """Return the queued response or the default."""
-        return (
-            self._responses.pop(0) if self._responses else self.default_response
-        )
 
     @property
     def base_url(self) -> str:
@@ -293,11 +288,8 @@ ROUTED_ENV = (
 @pytest.fixture(name="mantle")
 def fixture_mantle(stub_server, monkeypatch):
     """Point every mantle URL at the stub, keeping the per-model path."""
-    monkeypatch.setattr(
-        bedrock,
-        "MANTLE_URL",
-        stub_server.base_url.removesuffix("/v1") + "{path}",
-    )
+    root = stub_server.base_url.removesuffix("/v1")
+    monkeypatch.setattr(bedrock, "MANTLE_URL", root + "{path}")
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
     for name in ROUTED_ENV:
         monkeypatch.delenv(name, raising=False)
@@ -318,13 +310,8 @@ def evaluated(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, dict]]:
     calls = []
 
     def evaluate(quiz, model, seed, **kwargs):
-        calls.append(
-            (
-                seed,
-                len(quiz),
-                {k: v for k, v in kwargs.items() if v is not None},
-            )
-        )
+        set_kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        calls.append((seed, len(quiz), set_kwargs))
         return graded_marks(quiz, model)
 
     monkeypatch.setattr(provider, "evaluate", evaluate)
