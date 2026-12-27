@@ -26,67 +26,59 @@ from smolbench.common.parsing import (
 from smolbench.common.quiz import COMPLIANT
 from tests.fakes import raiser
 
+RAMBLE = "Is 191 less than 1019? No, wait -- let me recount the intervals. "
+
 
 @pytest.mark.parametrize(
-    "text,value,violation",
+    "parse, text, value, violation",
     [
-        ("True", True, None),
-        ("False", False, None),
-        ("true", True, None),
-        ("  False  ", False, None),
-        ("Answer: False", False, PREFIXED),
-        ("Answer:\nFalse", False, PREFIXED),
-        ("**False**", False, MARKUP),
-        ('"True".', True, MARKUP),
-        ("Yes", True, WRONG_LEXICON),
-        ("No", False, WRONG_LEXICON),
-        ("x" * 400 + "\n\nno entry says so.\n\nAnswer: False", False, VERBOSE),
-        ("True, no wait, False", False, MULTIPLE_VALUES),
-        ("   ", None, EMPTY),
-        ("maybe?", None, UNPARSEABLE),
+        (parse_tof, "True", True, None),
+        (parse_tof, "False", False, None),
+        (parse_tof, "true", True, None),
+        (parse_tof, "  False  ", False, None),
+        (parse_tof, "Answer: False", False, PREFIXED),
+        (parse_tof, "Answer:\nFalse", False, PREFIXED),
+        (parse_tof, "**False**", False, MARKUP),
+        (parse_tof, '"True".', True, MARKUP),
+        (parse_tof, "Yes", True, WRONG_LEXICON),
+        (parse_tof, "No", False, WRONG_LEXICON),
         (
-            "Is 191 less than 1019? No, wait -- let me recount the intervals. "
-            * 6,
-            None,
-            TRUNCATED,
+            parse_tof,
+            "x" * 400 + "\n\nno entry says so.\n\nAnswer: False",
+            False,
+            VERBOSE,
         ),
-    ],
-)
-def test_tof_extraction(
-    text: str, value: bool | None, violation: str | None
-) -> None:
-    result = parse_tof(text)
-    assert result.value is value
-    assert result.violation == violation
-
-
-@pytest.mark.parametrize(
-    "text,value,violation",
-    [
-        ("2520", 2520, None),
-        ("-7", -7, None),
-        (" 42 ", 42, None),
-        ("Answer: 315", 315, PREFIXED),
-        ("**42**", 42, MARKUP),
-        ("\\boxed{280}", 280, MARKUP),
+        (parse_tof, "True, no wait, False", False, MULTIPLE_VALUES),
+        (parse_tof, "   ", None, EMPTY),
+        (parse_tof, "maybe?", None, UNPARSEABLE),
+        (parse_tof, RAMBLE * 6, None, TRUNCATED),
+        (parse_numeric, "2520", 2520, None),
+        (parse_numeric, "-7", -7, None),
+        (parse_numeric, " 42 ", 42, None),
+        (parse_numeric, "Answer: 315", 315, PREFIXED),
+        (parse_numeric, "**42**", 42, MARKUP),
+        (parse_numeric, "\\boxed{280}", 280, MARKUP),
         # The terminal result wins: the first integer is an operand.
-        ("2520 // 8 = 315\n\n315", 315, MULTIPLE_VALUES),
-        ("The answer is computed as 2520 / 8 = 315", 315, MULTIPLE_VALUES),
-        ("2520/2", 1260, EXPRESSION),
-        ("2520//2", 1260, EXPRESSION),
-        ("1260 + 0", 1260, EXPRESSION),
-        ("2520 - 5 * 2", 2510, EXPRESSION),
+        (parse_numeric, "2520 // 8 = 315\n\n315", 315, MULTIPLE_VALUES),
+        (
+            parse_numeric,
+            "The answer is computed as 2520 / 8 = 315",
+            315,
+            MULTIPLE_VALUES,
+        ),
+        (parse_numeric, "2520/2", 1260, EXPRESSION),
+        (parse_numeric, "2520//2", 1260, EXPRESSION),
+        (parse_numeric, "1260 + 0", 1260, EXPRESSION),
+        (parse_numeric, "2520 - 5 * 2", 2510, EXPRESSION),
         # Varying digits are invalid, not repetition collapse.
-        ("1234567890" * 5, None, UNPARSEABLE),
-        ("", None, EMPTY),
-        ("no number here", None, UNPARSEABLE),
+        (parse_numeric, "1234567890" * 5, None, UNPARSEABLE),
+        (parse_numeric, "", None, EMPTY),
+        (parse_numeric, "no number here", None, UNPARSEABLE),
     ],
 )
-def test_numeric_extraction(
-    text: str, value: int | None, violation: str | None
-) -> None:
-    result = parse_numeric(text)
-    assert result.value == value
+def test_extraction(parse, text, value, violation) -> None:
+    result = parse(text)
+    assert (type(result.value), result.value) == (type(value), value)
     assert result.violation == violation
 
 
