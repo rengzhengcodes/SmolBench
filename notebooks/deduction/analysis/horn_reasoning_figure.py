@@ -1,7 +1,5 @@
 """Reasoning length relative to the high-density arm.
 
-Induction and deduction are averaged.
-
 One panel of grouped bars. Each group is a model, plus a ``geomean`` group; each
 bar is the ratio of an arm's mean output tokens to the high-density arm of the
 same model, averaged over the two benchmarks on the log scale (geometric mean of
@@ -62,11 +60,10 @@ def seed_tokens(rows: list[dict]) -> dict[int, list[float]]:
 def combined_ratios(
     models: dict[str, hr.ModelRows],
 ) -> dict[str, dict[str, tuple[float, float, float]]]:
-    """Return paper name -> arm -> ratios.
+    """Return paper name -> arm -> (induction, deduction, geometric mean) ratio.
 
-    The ratios are (induction ratio, deduction ratio, geometric mean). A ratio
-    is mean output tokens over those of lem; in deduction, over the seeds both
-    arms have. Entries follow ladder order.
+    A ratio is mean output tokens over those of lem; in deduction, over the
+    seeds both arms have. Entries follow ladder order.
     """
     out = {}
     for model, mr in models.items():

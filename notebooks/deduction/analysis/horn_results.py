@@ -1,6 +1,4 @@
-"""Generate results tables and ladder figures for the Horn-rule benchmark.
-
-The benchmark is a deduction benchmark.
+"""Results tables and ladder figures of the Horn-rule deduction benchmark.
 
 Reads ``<data>/horn/rows/<model>.jsonl`` (one file per model with the 1,200
 cells behind the paper table) and writes under ``<out>/<scoring>/``:
@@ -208,10 +206,7 @@ def numbers(rows: list[dict], field: str) -> list[float]:
 def cells(
     model: str, arms: dict[str, list[dict]]
 ) -> dict[str, dict[int, list[bool]]]:
-    """Reshape rows to ``arm -> seed -> [pass per replicate]``.
-
-    The shape is for ``stats.contrast``.
-    """
+    """Return ``arm -> seed -> [pass per replicate]`` for ``stats.contrast``."""
     out: dict[str, dict[int, list[bool]]] = {
         a: collections.defaultdict(list) for a in ARMS
     }
@@ -230,10 +225,7 @@ def cells(
 def mean_ci(
     x: np.ndarray, rng: np.random.Generator
 ) -> tuple[float, float, float] | tuple[None, None, None]:
-    """Return the mean of ``x`` and its 95% percentile-bootstrap CI.
-
-    Return three ``None`` when ``x`` is empty.
-    """
+    """Return mean and 95% percentile-bootstrap CI (three ``None`` if empty)."""
     if x.size == 0:
         return None, None, None
     # Percentiles interpolate, so one infinite value would give nan.
@@ -275,10 +267,7 @@ def holm(pvals: dict[str, float]) -> set[str]:
 
 
 def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
-    """Return per-model chain length, arm statistics, deltas, and flags.
-
-    The deltas are paired.
-    """
+    """Return chain length, arm stats, paired deltas and flags per model."""
     rng_np = np.random.default_rng(0)
     rng_py = random.Random(0)
     fields = ("mean", "lo", "hi", "p", "n_seeds")
@@ -313,10 +302,7 @@ def summarise(models: dict[str, ModelRows]) -> dict[str, dict]:
 
 
 def diagnostics(models: dict[str, ModelRows]) -> dict[str, dict[str, dict]]:
-    """Return verdict counts, cap hits, and mean token counts.
-
-    Each is given per model and per arm.
-    """
+    """Return verdict counts, cap hits and mean tokens per model and arm."""
 
     def stats(rows: list[dict]) -> dict:
         counts = collections.Counter(r.get("verdict") for r in rows)
@@ -374,20 +360,14 @@ def flags(s: dict) -> str:
 
 
 def paper_table(summary: dict[str, dict]) -> str:
-    """Return ``horn_table.tex``: ``PAPER_ARM`` and ``PAPER_DELTA``.
-
-    The arms are with sd and the deltas are plain point values.
-    """
+    """Return ``horn_table.tex``: arms with sd, deltas as plain point values."""
     return tables.pass_rate_table(
         summary, FAMILIES, PAPER_NAME, PAPER_ARM, PAPER_DELTA, "sd", plain=True
     )
 
 
 def full_table(summary: dict[str, dict]) -> str:
-    """Return ``horn_table_full.tex``: family groups, every arm and delta.
-
-    The table also has significance marks and CIs.
-    """
+    """Return ``horn_table_full.tex``: every arm and delta, marks and CIs."""
     return tables.pass_rate_table(
         summary,
         FAMILIES,

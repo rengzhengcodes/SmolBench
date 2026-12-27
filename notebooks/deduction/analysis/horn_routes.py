@@ -82,10 +82,7 @@ def _fail_kind(r: dict) -> str:
 
 
 def arm_stats(rows: list[dict], m: int, rng: np.random.Generator) -> dict:
-    """Compute counts, non-lemma shares, and steps/m for one model and arm.
-
-    steps/m is computed on successes.
-    """
+    """Return counts, non-lemma shares, and steps/m on successes of one arm."""
     succ = [r for r in rows if r.get("verdict") == "success"]
     fail = [r for r in rows if r.get("verdict") != "success"]
     steps_m = np.array([s / m for s in hr.numbers(succ, "steps")], dtype=float)
@@ -239,10 +236,7 @@ def _span(xs: list[float], fmt: str = "{:.0f}") -> str:
 
 
 def reading(stats: dict[str, dict]) -> str:
-    """Return a short plain-English summary.
-
-    It is computed from the current numbers.
-    """
+    """Return a short plain-English summary of the current numbers."""
     arms = [s["arms"] for s in stats.values()]
     both = [a["both"] for a in arms if a["both"]["n_success"]]
     if not both:
@@ -431,12 +425,10 @@ def _segments(split: bool) -> dict[str, str]:
 
 
 def _percentages(d: dict, split: bool) -> dict[str, float]:
-    """Return segment percentages of one model and arm's attempts.
+    """Return segment -> % of attempts from the statistics of a model and arm.
 
-    Args:
-        d: Arm statistics dictionary.
-        split: If true, give failures with no route their own ``no_proof``
-            segment; otherwise count them as lemma failures.
+    ``split`` gives failures with no route their own ``no_proof`` segment;
+    otherwise they count as lemma failures.
     """
     ts = d["n_non_lemma_success"]
     if split:
@@ -473,13 +465,7 @@ def model_shares(
 def mean_shares(
     stats: dict[str, dict], split: bool
 ) -> dict[str, dict[str, float]]:
-    """Return arm -> segment -> % of attempts, averaged equally over models.
-
-    "lemma route" means no non-lemma rule applied, which includes failures with
-    no valid step (cap hit, no answer, invented first rule). Only ``both`` can
-    show a tree rule; in ``lem`` and ``pad`` the tree segments are 0 by
-    construction.
-    """
+    """Return arm -> segment -> % of attempts, averaged equally over models."""
     by_model = model_shares(stats, split).values()
     out: dict[str, dict[str, float]] = {}
     for arm in hr.PAPER_ARM:
@@ -494,10 +480,7 @@ def mean_shares(
 def _with_mean(
     by_model: dict[str, dict[str, dict[str, float]]],
 ) -> dict[str, dict[str, dict[str, float]]]:
-    """Return ``by_model`` plus a ``mean`` group.
-
-    The group holds per-segment arithmetic means.
-    """
+    """Return ``by_model`` plus a ``mean`` group of per-segment means."""
     mean = {}
     for arm in hr.PAPER_ARM:
         rows = [d[arm] for d in by_model.values() if arm in d]
@@ -512,11 +495,7 @@ def _with_mean(
 def figure_outcomes(
     stats: dict[str, dict], out: Path, split: bool
 ) -> list[Path]:
-    """Plot one stacked bar per arm comparing lemma route vs tree rule outcomes.
-
-    Args:
-        split: If true, show no-proof failures as a fifth segment.
-    """
+    """Plot one stacked outcome bar per arm; ``split`` adds a fifth segment."""
     shares = mean_shares(stats, split)
     n_models = sum(1 for s in stats.values() if s["arms"]["both"]["n"])
     return outcome_figure(
@@ -529,10 +508,7 @@ def figure_outcomes(
 
 
 def figure_outcomes_models(stats: dict[str, dict], out: Path) -> list[Path]:
-    """Plot per-model stacked bars (H, H+I, L) and a mean group.
-
-    The bars have five outcome segments.
-    """
+    """Plot five-segment bars (H, H+I, L) per model and for their mean."""
     return grouped_outcome_figure(
         _with_mean(model_shares(stats, split=True)),
         BAR_LABEL,

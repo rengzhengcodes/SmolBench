@@ -1,7 +1,5 @@
 """Ablation control arms (rep, tjunk) next to the paper's four arms.
 
-The arms are on Bedrock and Haiku.
-
 Reads the per-cell verdicts in ``notebooks/deduction/ablations/`` and writes
 ``notebooks/deduction/ablations/ablation_table.md``:
 
@@ -76,10 +74,7 @@ def bedrock_table(path: Path, rng: random.Random) -> str:
 
 
 def haiku_tables(cells_path: Path, calib_path: Path) -> str:
-    """Return Markdown tables for the Haiku arms and lem calibration ladder.
-
-    The arms are those at m = 160.
-    """
+    """Return tables of the Haiku arms at m = 160 and of the lem calibration."""
     by_arm: dict[str, list[bool]] = defaultdict(list)
     for r, ok in _passes(cells_path):
         by_arm[r["arm"]].append(ok)
