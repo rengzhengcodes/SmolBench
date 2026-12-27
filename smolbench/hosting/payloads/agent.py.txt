@@ -8,9 +8,7 @@ import subprocess
 import threading
 import time
 import urllib.request
-from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 # Overridable so the repo's offline tests can run the agent unprivileged.
 RUN_DIR = os.environ.get("SMOLBENCH_RUN_DIR", "/var/run/smolbench")
@@ -134,39 +132,62 @@ def fingerprint():
     out["image_repo_digests"] = _cached_probe("image_repo_digests", _probe_image_repo_digests)
     out["nvidia_smi"] = _cached_probe("nvidia_smi", _probe_nvidia_smi)
     out["hf_snapshots"] = None
+    if LAST_HF_ID:
+        try:
+            snaps = os.path.join(CACHE_HUB, "models--" + LAST_HF_ID.replace("/", "--"), "snapshots")
+            # dirnames only (matches the field's own name): a stray non-dir
+            # entry sorting last would otherwise feed os.listdir() below a
+            # file path and blow up the whole weights_digest computation.
+            out["hf_snapshots"] = sorted(
+                n for n in os.listdir(snaps) if os.path.isdir(os.path.join(snaps, n))
+            )
+        except Exception:
+            pass
     # Hash of the safetensors index + per-file sizes for the LAST (sorted)
     # snapshot dir -- cheap fingerprint of the loaded weights, not a full read.
     # NOTE: "last in sorted order" is the literal rule (lexicographic
     # on the snapshot dirname, which is normally an HF commit-sha hex string)
     # -- it is NOT guaranteed to be the pinned/--revision snapshot when the
     # cache holds more than one (e.g. a stale main pull alongside a pinned
-    # sha). hf_snapshots carries the FULL list precisely so a reader
+    # sha). hf_snapshots above carries the FULL list precisely so a reader
     # can check that ambiguity rather than trust this field blindly.
     out["weights_digest"] = None
-    if LAST_HF_ID:
-        with suppress(Exception):
-            snaps = Path(CACHE_HUB, "models--" + LAST_HF_ID.replace("/", "--"), "snapshots")
-            # Folders only: a stray file sorting last would blank the digest.
-            out["hf_snapshots"] = sorted(p.name for p in snaps.iterdir() if os.path.isdir(p))
-            last = snaps / out["hf_snapshots"][-1]
+    if out["hf_snapshots"]:
+        try:
+            last = os.path.join(
+                CACHE_HUB, "models--" + LAST_HF_ID.replace("/", "--"),
+                "snapshots", out["hf_snapshots"][-1],
+            )
             h = hashlib.sha256()
-            with suppress(OSError):
-                h.update((last / "model.safetensors.index.json").read_bytes())
+            try:
+                with open(os.path.join(last, "model.safetensors.index.json"), "rb") as fh:
+                    h.update(fh.read())
+            except OSError:
+                pass
             sizes = []
-            for p in last.iterdir():
-                if p.name.endswith(".safetensors"):
-                    # stat follows the snapshot's symlinks into blobs/; one
-                    # dangling link drops only its own file from the digest.
-                    with suppress(OSError):
-                        sizes.append((p.name, p.stat().st_size))
+            for fn in os.listdir(last):
+                if fn.endswith(".safetensors"):
+                    try:
+                        # os.stat follows symlinks (HF snapshots symlink into
+                        # blobs/); one dangling/evicted link must only drop
+                        # that file from the digest, not blank the whole
+                        # thing -- same all-fields-independently-guarded
+                        # spirit as the rest of this function.
+                        sizes.append((fn, os.stat(os.path.join(last, fn)).st_size))
+                    except OSError:
+                        continue
             h.update(repr(sorted(sizes)).encode())
             out["weights_digest"] = h.hexdigest()
+        except Exception:
+            pass
     return out
 
 
 def unlink(path):
-    with suppress(OSError):
+    try:
         os.remove(path)
+    except OSError:
+        pass
 
 
 def attn_sweep():
