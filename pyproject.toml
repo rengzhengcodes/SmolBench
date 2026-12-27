@@ -64,8 +64,9 @@ dev = [
     # golden quiz regressions, ec2 payload checks) -- no AWS creds needed.
     "pytest>=8.0",
     # tests/serving/test_dsv4_chat_template.py renders the inline DeepSeek-V4 serving
-    # template and byte-compares it against the vendored shipped encoding; the
-    # pin must RUN (not importorskip away).
+    # template and byte-compares it against the shipped encoding, which it reads
+    # from the Hugging Face hub or its cache; the pin must RUN (not importorskip
+    # away).
     "jinja2>=3.1",
 ]
 
@@ -146,8 +147,6 @@ include = ["smolbench*"]
 [tool.black]
 line-length = 80
 target-version = ["py312"]
-# tests/fixtures holds vendored bytes that tests compare.
-extend-exclude = '^/tests/fixtures/'
 
 [tool.pytest.ini_options]
 # A bare `pytest` from the repo root needs the repo root on sys.path: tests

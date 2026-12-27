@@ -412,10 +412,11 @@ uv sync --extra dev
 python -m pytest tests/
 ```
 
-The tests use stub model servers and need no credentials. They need tiktoken's
-`cl100k_base` encoding: tiktoken downloads it at first use and reads its cached
-copy afterwards (`TIKTOKEN_CACHE_DIR` names the cache folder), so the tests run
-offline once the encoding is cached.
+The tests use stub model servers and need no credentials. They need two files:
+tiktoken's `cl100k_base` encoding and DeepSeek-V4's `encoding_dsv4.py` from the
+Hugging Face hub. Each is downloaded at first use and read from its cache
+afterwards (`TIKTOKEN_CACHE_DIR` and `HF_HOME` name the cache folders), so the
+tests run offline once both are cached.
 
 ## Repository layout
 
