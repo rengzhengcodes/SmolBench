@@ -78,13 +78,13 @@ def test_the_bucket_follows_smolbench_results_s3(monkeypatch, argv):
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://redirected-bucket/base")
     fake, manifest = run_snapshot(monkeypatch, argv)
     assert manifest["source_bucket"] == "redirected-bucket"
-    for operation in ("list_objects_v2", "put_object", "copy_object"):
-        assert {c["Bucket"] for c in fake.sent(operation)} == {
-            "redirected-bucket"
-        }
-    assert {c["CopySource"]["Bucket"] for c in fake.sent("copy_object")} == {
-        "redirected-bucket"
-    }
+    copies = fake.sent("copy_object")
+    for named in (
+        *(fake.sent(op) for op in ("list_objects_v2", "put_object")),
+        copies,
+        [call["CopySource"] for call in copies],
+    ):
+        assert {call["Bucket"] for call in named} == {"redirected-bucket"}
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3")  # the documented fallback
     assert (
         run_snapshot(monkeypatch, argv)[1]["source_bucket"]
@@ -92,18 +92,11 @@ def test_the_bucket_follows_smolbench_results_s3(monkeypatch, argv):
     )
 
 
-def test_a_dry_run_writes_nothing(monkeypatch, argv):
-    fake = FakeAws({"induction/glm-4.7/seed=0/intens--x.yaml": b"x" * 10})
-    monkeypatch.setattr(snap, "_s3", lambda: fake)
-    assert snap.main([*argv, "--dry-run"]) == 0
-    assert (
-        fake.sent("list_objects_v2")
-        and not fake.puts
-        and not fake.sent("copy_object")
-    )
-
-
-def test_the_client_comes_from_the_shared_factory(fake_s3, argv):
+def test_a_dry_run_lists_with_the_shared_client_and_writes_nothing(
+    fake_s3, argv
+):
     fake_s3.objects["induction/glm-4.7/seed=0/intens--x.yaml"] = b"x" * 10
     assert snap.main([*argv, "--dry-run"]) == 0
     assert fake_s3.sent("fresh_client") == [{"service": "s3", "region": None}]
+    assert fake_s3.sent("list_objects_v2")
+    assert not fake_s3.puts and not fake_s3.sent("copy_object")
