@@ -237,35 +237,23 @@ def test_checker_verdicts(seed, m):
     assert verify(th, r, "", finish_reason="length").verdict == "length"
 
 
-def test_from_json_loads_recorded_theories_and_rejects_retired_setups():
+def test_from_json_round_trips_and_refuses_files_of_retired_setups():
     th = generate(2, m=3, n_extra=2)
     assert sum(lm.role == "open" for lm in th.library) == th.n_extra == 2
+    assert Theory.from_json(th.to_json()).to_json() == th.to_json()
     d = json.loads(th.to_json())
-    recorded = d | {
-        "open_frac": 1.0,
-        "fact_height": 0,
-        "fact_chain": 0,
-        "deep_facts": [],
-        "constants": [th.constant],
-        "facts_by_const": {th.constant: list(th.facts)},
-    }
-    sublemma = {"key": "sub1.0", "head": "x", "body": ["y"], "link": 1}
-    sublemma |= {"kind": "sublemma", "depth": 1}
-    recorded["rules"] = [*d["rules"], sublemma]
-    recorded["order"] = [*d["order"], "sub1.0"]
-    assert Theory.from_json(json.dumps(recorded)).to_json() == th.to_json()
-    *others, last = d["library"]
+    # Every file from before the setup was fixed has these fields.
+    for name, value in (("open_frac", 1.0), ("constants", [th.constant])):
+        with pytest.raises(TypeError, match=name):
+            Theory.from_json(json.dumps(d | {name: value}))
+    *lemmas, last_lemma = d["library"]
+    *rules, last_rule = d["rules"]
     for change in (
-        {"fact_height": 2},
-        {"open_frac": 0.25},
-        {"deep_facts": ["q"]},
-        {"constants": [th.constant, "zz"]},
+        {"library": [*lemmas, last_lemma | {"role": "blocked"}]},
+        {"rules": [*rules, last_rule | {"kind": "sublemma"}]},
     ):
-        with pytest.raises(ValueError):
-            Theory.from_json(json.dumps(recorded | change))
-    d["library"] = [*others, last | {"role": "blocked"}]
-    with pytest.raises(ValueError):
-        Theory.from_json(json.dumps(d))
+        with pytest.raises(ValueError, match="blocked|sublemma"):
+            Theory.from_json(json.dumps(d | change))
 
 
 def test_parse_tolerates_fences_numbering_and_prose():

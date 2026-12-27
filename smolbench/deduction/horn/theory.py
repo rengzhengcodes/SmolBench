@@ -16,13 +16,6 @@ from dataclasses import asdict, dataclass
 _CONSONANTS = "bdfgklmnprstvz"
 _VOWELS = "aeiou"
 
-_RETIRED_FIELDS = {
-    "open_frac": 1.0,
-    "fact_height": 0,
-    "fact_chain": 0,
-    "deep_facts": [],
-}
-
 
 @dataclass(frozen=True)
 class Rule:
@@ -132,41 +125,25 @@ class Theory:
     def from_json(cls, text: str) -> Theory:
         """Deserialize a theory from JSON.
 
-        Files written before the setup was fixed carry fields of retired
-        variants. They load when those fields hold this setup's values (one
-        constant, no derivations below the facts); their partial-cut rules
-        (``sublemma``), which no arm shows, are dropped.
-
         Raises:
-            ValueError: If the JSON uses a retired setup.
+            TypeError: If the JSON has another field than ``to_json`` writes,
+                such as those of files from before the setup was fixed.
+            ValueError: If a lemma's role or a rule's kind is one that
+                ``generate`` does not write.
         """
         d = json.loads(text)
-        for k, v in _RETIRED_FIELDS.items():
-            got = d.pop(k, v)
-            if got != v:
-                raise ValueError(
-                    f"theory.json uses a retired setup: {k}={got!r}"
-                )
-        constants = d.pop("constants", None)
-        if constants and list(constants) != [d["constant"]]:
+        roles = {lm["role"] for lm in d["library"]} - {"chain", "open"}
+        kinds = {r["kind"] for r in d["rules"]} - {"lemma", "axiom"}
+        if roles or kinds:
             raise ValueError(
-                "theory.json uses a retired setup: several constants"
+                f"theory.json uses a retired setup: {sorted(roles | kinds)}"
             )
-        d.pop("facts_by_const", None)
-        for lm in d["library"]:
-            if lm.get("role") not in ("chain", "open"):
-                raise ValueError(
-                    "theory.json uses a retired setup: blocked lemmas"
-                )
         d["library"] = [
             Lemma(**{**lm, "body": tuple(lm["body"])}) for lm in d["library"]
         ]
         d["facts"] = tuple(d["facts"])
-        # rows and rules stay generators: lists change a bad file's exception.
-        rows = (r for r in d["rules"] if r["kind"] != "sublemma")
-        rules = (Rule(**{**r, "body": tuple(r["body"])}) for r in rows)
+        rules = (Rule(**{**r, "body": tuple(r["body"])}) for r in d["rules"])
         d["rules"] = {rule.key: rule for rule in rules}
-        d["order"] = [k for k in d["order"] if k in d["rules"]]
         return cls(**d)
 
 

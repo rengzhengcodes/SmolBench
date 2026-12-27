@@ -237,6 +237,5 @@ differ across GPU types and tensor-parallel layouts.
 | `../../../notebooks/deduction/analysis/` | `make_figures.py` and the table, route and reasoning-length modules it runs |
 | `../../../tests/deduction/test_horn_*.py` | generator, checker, certificate, drivers, scoring modes, reproduction |
 
-`Theory.from_json` ignores legacy `facts_by_const`, accepts retired setup fields only at
-their current values and a single matching `constants` entry, and drops `sublemma`
-partial-cut rules.
+`Theory.from_json` reads the files of this setup only: it refuses a `theory.json` written
+before the setup was fixed.
