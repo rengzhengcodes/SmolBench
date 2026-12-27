@@ -341,13 +341,17 @@ class S3ResultsStore(ResultsStore):
     #: Client region, or boto3's resolution chain.
     region: Optional[str] = None
 
+    def __post_init__(self) -> None:
+        """Refuse a store whose log prefix would be ``""``.
+
+        ``S3RunLog`` refuses it, but ``Experiment.provision`` only builds the
+        store before it launches a billed box.
+        """
+        _ = self.run_log
+
     @property
     def run_log(self) -> S3RunLog:
-        """Return the S3 log that holds this store's runs.
-
-        Raises:
-            ValueError: If the log prefix would be ``""``.
-        """
+        """Return the S3 log that holds this store's runs."""
         return S3RunLog(
             self.bucket, self.base_prefix, self.experiment, self.region
         )

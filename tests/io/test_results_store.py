@@ -319,7 +319,7 @@ def test_sync_down_translates_and_guards(
     with pytest.raises(ValueError):
         sync_down(fake_repo, TAGS)
     with pytest.raises(ValueError):
-        S3ResultsStore(BUCKET, "", "", "us-west-2").list_seeds("m", "", "i")
+        S3ResultsStore(BUCKET, "", "", "us-west-2")
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3")
     with pytest.raises(RuntimeError, match=URI):  # names the URI it needs
         sync_down(results, TAGS)
