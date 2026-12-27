@@ -1,20 +1,15 @@
 """Run the attention replay of one model, as a YAML run file describes it.
 
     python notebooks/ablations/run_attention.py <config.yaml> \\
-        <run-name>             # plan only
-    python notebooks/ablations/run_attention.py <config.yaml> \\
-        <run-name> --approved  # billed
+        <run-name> [--approved]
 
 ``AttentionRun`` lists the keys and their defaults; ``configs/attention.yaml``
-holds the Gemma runs, and leaving out the run name lists the runs::
+holds the Gemma runs, and leaving out the run name lists the runs. More runs::
 
-    defaults: {model: gemma-4-31b}   # under every run; optional
-    runs:
-      smoke: {smoke: true}
-      induction-a: {seeds: 0-9, run_label: s0-9}
-      horn: {study: horn, arms: [lem, pad], reps: 0-1}
-      horn-audit: {study: horn, audit_only: true}
-      refill: {job_ids: [<id>, <id>], fill: true, execute_model_timeout_s: 3600}
+    smoke: {smoke: true}
+    induction-a: {seeds: 0-9, run_label: s0-9}
+    horn-audit: {study: horn, audit_only: true}
+    refill: {job_ids: [<id>, <id>], fill: true, execute_model_timeout_s: 3600}
 
 Without ``--approved`` this prints the plan of ``attention_replay.plan_replay``,
 builds no AWS client, and exits 0. With it, ``attention_replay.replay_model``
@@ -100,13 +95,8 @@ _LIST_LIMIT: int = 10
 def default_locations(smoke: bool) -> tuple[Path, str]:
     """Return the default (results root, S3 destination), as the notebook does.
 
-    Args:
-        smoke: Use the smoke folder and prefix so a smoke run stays separate
-            from the append-only protocol prefix.
-
-    Returns:
-        ``bt.RESULTS_DIR[/<smoke prefix>] / "induction"`` and
-        ``<bt.RESULTS_S3>[/<smoke prefix>]/attention-v2``.
+    ``smoke`` selects the smoke folder and prefix, so a smoke run stays out of
+    the append-only protocol prefix.
     """
     s3_root, results_dir = ar.bt.results_location(smoke)
     return results_dir / "induction", f"{s3_root}/{ar.CAPTURE_FOLDER}"
@@ -115,9 +105,8 @@ def default_locations(smoke: bool) -> tuple[Path, str]:
 def _expand_job_ids(raw: list[str]) -> list[str]:
     """Expand the ``@file`` items of ``job_ids`` into the ids they list.
 
-    Returns:
-        The ids in order with duplicates kept (the driver collapses them). Each
-        line of a ``@file`` is stripped and blank lines are skipped.
+    A file holds one id per line; blank lines are skipped. Order and duplicates
+    are kept (the driver collapses them).
 
     Raises:
         ValueError: If a ``@file`` cannot be read or no id is selected.
@@ -265,14 +254,11 @@ def _print_plan(
 ) -> None:
     """Print the offline plan, its errors, and the serve settings.
 
-    The plan is printed without building an AWS client. A setting rejected by
-    ``attention_replay.serve_settings`` raises ``ValueError`` before the
-    plan-only line is printed.
+    No AWS client is built. A setting that ``attention_replay.serve_settings``
+    rejects raises ``ValueError`` before the plan-only line is printed.
 
     Args:
-        serve: ``fill``, ``gate_tol``, ``execute_model_timeout_s``, and
-            ``gpu_memory_utilization`` keywords for
-            ``attention_replay.serve_settings``.
+        serve: The ``_SERVE_KEYS`` keywords of ``serve_settings``.
         **kwargs: Planning keywords for ``attention_replay.plan_replay``.
     """
     plan = ar.plan_replay(results_root, [model], s3_uri=s3_uri, **kwargs)[model]
@@ -337,12 +323,10 @@ def _write_report(
 ) -> None:
     """Write ``attention_<kind>--<model>--<stamp>.json`` and print its path.
 
-    Creates the file in `report_dir` exclusively (mode ``"x"``) so a billed
-    run's record is never overwritten. The timestamp has microsecond precision.
-
-    Args:
-        kind: ``"report"`` for a capture run or ``"audit"`` for ``audit_only``,
-            with ``--horn`` after it for the deduction study.
+    ``kind`` is ``report`` for a capture run or ``audit`` for ``audit_only``,
+    with ``--horn`` after it for the deduction study. The stamp has microseconds
+    and the file is created exclusively (mode ``"x"``), so a billed run's record
+    is never overwritten.
 
     Raises:
         FileExistsError: If the target file already exists.
@@ -361,16 +345,9 @@ def _write_report(
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the replay that the command line names and return the exit code.
 
-    Interrupts are not caught because the driver has already shut down the box
-    (and ``audit_only`` launches none).
-
-    Args:
-        argv: ``<config.yaml> <run-name> [--approved]``; defaults to
-            ``sys.argv[1:]``.
-
-    Returns:
-        Exit code 0, 1, 3, or 4 as documented in the module docstring. Errors
-        in the run file or the command line raise ``SystemExit`` with code 1.
+    The codes are in the module docstring. Errors in the run file or the command
+    line raise ``SystemExit`` with code 1. Interrupts are not caught because the
+    driver has already shut down the box (and ``audit_only`` launches none).
     """
     args, given = run_from_argv(AttentionRun, argv, switches=("--approved",))
     default_root, default_s3 = default_locations(args.smoke)

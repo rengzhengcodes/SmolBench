@@ -1,19 +1,18 @@
 """Run the induction and Horn studies on Amazon Bedrock for three ladder models.
 
-The notebook ``bedrock_trio.ipynb`` drives this module. Everything here reuses
+``bedrock_trio.ipynb`` and ``run_protocol.py`` drive this module, which reuses
 the existing run code: ``serving.bedrock`` (bedrock-mantle, OpenAI-compatible)
 sends the requests, ``ReplicateHarness`` and
 ``notebooks/induction/run_study.make_quizzes`` run the induction study, and
-``smolbench/deduction/horn/sweep.py`` runs and scores the Horn cells. This
-module adds only what Bedrock needs on top: the model roster, a per-model
-endpoint switch, a results store with the released-results layout, and a check
-that every response was reasoned. The induction study also has one opt-in
-ablation arm, ``related_intens``, next to the three arms of the ICLR table.
+``smolbench/deduction/horn/sweep.py`` runs and scores the Horn cells. Added here
+are the model roster, a per-model endpoint switch, a results store with the
+released-results layout, a check that every response was reasoned, and the
+opt-in induction arm ``related_intens``.
 
 The private S3 bucket (``RESULTS_S3``) is the store of record for both studies
-and ``RESULTS_DIR`` is a local mirror of it that the report cells read. Objects
-in the bucket are append-only: every writer here adds a new stamped key and none
-replaces one. Pass ``s3_uri=None`` everywhere to keep the results local only.
+and ``RESULTS_DIR`` a local mirror of it that the report cells read. Objects in
+the bucket are append-only: every writer here adds a new stamped key. Pass
+``s3_uri=None`` everywhere to keep the results local only.
 """
 
 from __future__ import annotations
@@ -91,13 +90,11 @@ HORN_PAPER_ARMS = ("lem", "pad", "disc", "both")
 #: The paper arms, then the four ablation arms (``render.ALL_ARMS``).
 HORN_ARMS = tuple(ALL_ARMS)
 HORN_TEMPERATURE = 0.7
-# Output budgets are the ICLR ones; bedrock-mantle honours them
-# (``cap_probe.py``; the model cards list 8K and 32K output caps, which the
-# first smoke sent and which truncated it).
-# Horn: the protocol's cap and context (``sampling`` in ``horn/iclr.json``).
+# Output budgets are the ICLR ones, which bedrock-mantle honours
+# (``cap_probe.py``) although the model cards list caps of 8K and 32K. Horn: the
+# protocol's cap and context (``sampling`` in ``horn/iclr.json``);
 # ``sweep.run_cell`` cuts the cap per cell so that prompt and output fit the
-# context.
-# Induction: ``induction_budget``.
+# context. Induction: ``induction_budget``.
 HORN_MAX_TOKENS = 131072
 HORN_CONTEXT_LENGTH = 131072
 # Answer-extraction rule of the paper table (``scoring`` in ``horn/iclr.json``).
@@ -111,9 +108,8 @@ RESULTS_S3 = "s3://smolbench-rebuttals-414266451290/bedrock-trio"
 #: (``DEFAULT_REGION``).
 RESULTS_S3_REGION = "us-west-2"
 # Sub-prefix (and local mirror folder) of smoke runs. ``smoke/`` holds the first
-# smoke of 2026-11-13, whose non-ASCII text was stored mis-decoded (UTF-8 read
-# as ISO-8859-1); the bucket is append-only, so that run stays where it is and
-# is not read.
+# smoke, whose non-ASCII text was stored mis-decoded; the bucket is append-only,
+# so that run stays there and is not read (see the README).
 SMOKE_PREFIX = "smoke-2"
 #: Opening of the listing in a released ``extens`` prompt (positions are listed
 #: from 1).
@@ -203,9 +199,8 @@ TRIO: dict[str, BedrockModel] = {
 def results_location(smoke: bool) -> tuple[str, Path]:
     """The bucket URI and the local mirror folder of a protocol or smoke run.
 
-    A smoke run gets its own prefix and folder: the bucket is append-only, so
-    the protocol prefix must stay clean. ``RESULTS_DIR`` is read here, at call
-    time.
+    A smoke run gets its own: the bucket is append-only, so the protocol prefix
+    must stay clean. ``RESULTS_DIR`` is read at call time.
     """
     if smoke:
         return f"{RESULTS_S3}/{SMOKE_PREFIX}", RESULTS_DIR / SMOKE_PREFIX
@@ -218,8 +213,8 @@ def results_location(smoke: bool) -> tuple[str, Path]:
 def mint_token(region: str) -> None:
     """Set ``AWS_BEARER_TOKEN_BEDROCK`` to a short-term token.
 
-    The token is minted from the AWS profile. An already-set token is kept, so a
-    long-term key or a token minted elsewhere wins.
+    It is minted from the AWS profile. A token already set (a long-term key, or
+    one minted elsewhere) is kept.
     """
     if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
         # Late: loads botocore, which a run with a token already set does not
@@ -231,10 +226,7 @@ def mint_token(region: str) -> None:
 
 
 def base_url(model: BedrockModel, region: str) -> str:
-    """Return the model's bedrock-mantle base URL.
-
-    The URL is ``.../v1`` or ``.../openai/v1``.
-    """
+    """Return the model's bedrock-mantle URL (``../v1`` or ``../openai/v1``)."""
     return bedrock.mantle_url(region, model.base_path)
 
 
@@ -243,14 +235,12 @@ def resolve_ids(
 ) -> dict[str, BedrockModel]:
     """Return the roster, logging a warning for every ID missing from a listing.
 
-    Args:
-        listing: IDs from ``GET /models`` (all paths combined).
+    ``listing`` holds the IDs from ``GET /models`` (all paths combined).
     """
     for key, model in trio.items():
         if model.bedrock_id not in listing:
-            # The probe is the access check: it reports the HTTP error body
-            # (such as a 401 for a model not enabled on the account), which says
-            # more than an absence from a listing that may not cover every path.
+            # Not an error: the listing may not cover every path, and the probe
+            # reports the error body (a 401 for a model not enabled).
             logging.warning(
                 "%s: %r not in GET /models; the probe will check it",
                 key,
@@ -280,10 +270,9 @@ def use_model(
     """Route ``smolbench.serving.provider`` calls to this bedrock-mantle model.
 
     ``serving.bedrock`` reads these environment variables on each request, so
-    the roster key stays the model name everywhere else (harness tags,
-    tokenizer, result paths) while the request body carries the Bedrock ID.
-    Responses are streamed because long reasoning responses can outlast an idle
-    non-streamed connection.
+    the roster key stays the model name (harness tags, tokenizer, result paths)
+    while the request body carries the Bedrock ID. Responses are streamed
+    because a long one can outlast an idle non-streamed connection.
     """
     return scoped_env(
         INFERENCE_PROVIDER="aws",
@@ -302,8 +291,7 @@ def reasoned(reasoning: Optional[str]) -> bool:
     """Return whether a response carried reasoning.
 
     ``ChatClient`` fills ``reasoning`` from ``reasoning_content``/``reasoning``
-    or, with no reasoning channel, from the text before ``</think>``, so this
-    one field covers all three ways a server can return it.
+    or from the text before ``</think>``, so this covers all three.
     """
     return bool(reasoning and reasoning.strip())
 
@@ -311,11 +299,7 @@ def reasoned(reasoning: Optional[str]) -> bool:
 def probe(
     model: BedrockModel, region: str, extra_args: dict, seed: int = 0
 ) -> dict:
-    """Send one short request and report whether it was reasoned.
-
-    Args:
-        extra_args: Reasoning fields to send.
-        seed: Decoding seed.
+    """Send one short request with ``extra_args`` and report if it was reasoned.
 
     Returns:
         Dict with ``ok``, ``reasoned``, and either ``error`` (the endpoint
@@ -363,10 +347,7 @@ def probe(
 def pick_reasoning_args(
     model: BedrockModel, region: str
 ) -> tuple[dict, list[dict]]:
-    """Return the model's first reasoning candidate yielding a reasoned answer.
-
-    Returns:
-        The chosen fields and every probe result made.
+    """Return the first candidate with a reasoned answer, and every probe made.
 
     Raises:
         RuntimeError: If no candidate yields reasoning: the study must not run
@@ -386,17 +367,11 @@ def pick_reasoning_args(
 
 
 def check_bucket(s3_uri: str) -> None:
-    """Fail early with a clear message if the results bucket cannot be reached.
-
-    Makes one listing (``MaxKeys=1``) under the URI's prefix. The notebook calls
-    this before any request that bills inference.
-
-    Args:
-        s3_uri: Bucket URI (``s3://bucket[/prefix]``).
+    """Fail before any billed request if the results bucket cannot be listed.
 
     Raises:
-        RuntimeError: If the listing fails (no credentials, no access, wrong
-            region, or no network).
+        RuntimeError: If one listing under the URI's prefix fails (no
+            credentials, no access, wrong region, or no network).
         ValueError: If ``s3_uri`` is malformed.
     """
     bucket, base = parse_s3_uri(s3_uri)
@@ -413,15 +388,7 @@ def check_bucket(s3_uri: str) -> None:
 
 
 def push_file(path: Path, s3_uri: str, rel_key: str) -> str:
-    """Upload one local file to ``<prefix>/<rel_key>``.
-
-    Args:
-        path: File to upload; read in full.
-        s3_uri: Bucket URI (``s3://bucket[/prefix]``) of the results store.
-        rel_key: Key below the prefix, such as ``probes/probes--<stamp>.json``.
-
-    Returns:
-        The full key written.
+    """Upload a file to ``<prefix>/<rel_key>`` and return the full key.
 
     Raises:
         FileExistsError: If the key exists; nothing is uploaded.
@@ -511,7 +478,7 @@ class ReproLayoutStore(ResultsStore):
 def load_run_study() -> ModuleType:
     """Import ``notebooks/induction/run_study.py`` for its quiz factory, once.
 
-    The script is not in a package, so it is loaded by path and cached in
+    The script is not in a package: it is loaded by path and kept in
     ``sys.modules``.
     """
     name = "smolbench_run_study"
@@ -527,20 +494,10 @@ def load_run_study() -> ModuleType:
 
 
 def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
-    """Return one replicate's quizzes for every arm in ``INDUCTION_ARMS``.
+    """Return one replicate's quiz for every arm in ``INDUCTION_ARMS``.
 
-    Calls ``run_study.make_quizzes`` for ``run_study.CONDITIONS`` plus the
-    ablation arm of ``periodic.ABLATION_CONDITIONS``. ``CONDITIONS`` is read at
-    call time.
-
-    Args:
-        seed: Replicate seed.
-        model: Model whose tokenizer pads ``noise_intens`` and
-            ``related_intens``.
-
-    Returns:
-        Mapping of arm name to that arm's quiz, one per arm of ``CONDITIONS``
-        and the ablation arm.
+    ``run_study.CONDITIONS`` is read at call time. The tokenizer of ``model``
+    pads ``noise_intens`` and ``related_intens``.
     """
     # Late: importing this module must not import ``periodic`` (see
     # ``INDUCTION_ARMS``).
@@ -559,14 +516,12 @@ def induction_harness(
     results_dir: Path = RESULTS_DIR,
     s3_uri: Optional[str] = None,
 ):
-    """Build a ``ReplicateHarness`` over the ICLR arms and ``related_intens``.
+    """Build a ``ReplicateHarness`` over ``INDUCTION_ARMS`` (released layout).
 
-    There are three ICLR arms. Writes the released layout. Resume is per arm: a
-    replicate whose three paper arms are already stored gets only the ablation
-    arm's requests.
+    Resume is per arm: a replicate whose three paper arms are already stored
+    gets only the ablation arm's requests.
 
     Args:
-        models: Models the harness may run.
         seeds: Replicate seeds (ICLR: 0-29); each is also the decoding seed.
         results_dir: Local results root; without ``s3_uri``, YAMLs go under
             ``<results_dir>/induction/``.
@@ -574,11 +529,7 @@ def induction_harness(
             replicates are written and looked up as
             ``<prefix>/induction/<model>/seed=<seed>/<arm>--<stamp>.yaml`` and
             nothing is written locally; ``pull_induction`` mirrors them
-            afterwards. ``None`` writes to ``results_dir``.
-
-    Returns:
-        ``ReplicateHarness`` backed by ``S3ResultsStore`` (if ``s3_uri`` is set)
-        or ``ReproLayoutStore``.
+            afterwards.
     """
     # Late: loads ``serving.provider`` and ``hosting.fleet``, which importing
     # this module must not load.
@@ -611,29 +562,20 @@ _INDUCTION_KEY = re.compile(r"[^/]+/seed=\d+/[^/]+--[^/]+\.(?:yaml|superseded)")
 
 
 def pull_induction(s3_uri: str, results_dir: Path = RESULTS_DIR) -> int:
-    """Mirror the bucket's induction replicates into a local tree.
+    """Mirror the bucket's induction replicates; return the files written.
 
-    The local tree has the released-results layout. Copies
-    ``<prefix>/induction/<rest>`` to
+    Copies ``<prefix>/induction/<rest>`` to
     ``<results_dir>/induction/induction/<rest>``, the tree
     ``smolbench.induction.repro.load_cells(results_dir / "induction")`` reads. A
-    local file of the same size is kept, so a repeat pull downloads nothing.
-    Local files not in the bucket are left alone; a file of a different size
-    under the same name is replaced because the bucket is the store of record.
+    local file of the same size is kept, and one of a different size replaced,
+    because the bucket is the store of record. Local files not in the bucket are
+    left alone.
 
-    Both ``.yaml`` runs and ``.superseded`` markers (which ``S3ResultsStore``
-    can write beside a run) are copied: ``repro.select_runs`` skips a run that
-    has its marker and takes the earliest run left, as
-    ``S3ResultsStore.load_marks`` does. Any other object is not copied:
-    ``select_runs`` ignores a file with another suffix but fails on a ``seed=``
-    folder whose name is not an integer.
-
-    Args:
-        s3_uri: ``s3://bucket[/prefix]`` of the results store.
-        results_dir: Local mirror root.
-
-    Returns:
-        Number of files written.
+    ``.superseded`` markers (which ``S3ResultsStore`` can write beside a run)
+    are copied too: ``repro.select_runs`` skips a run that has one and takes the
+    earliest run left, as ``S3ResultsStore.load_marks`` does. No other object
+    is: ``select_runs`` fails on a ``seed=`` folder whose name is not an
+    integer.
     """
     bucket, base = parse_s3_uri(s3_uri)
     root = posixpath.join(base, "induction", "")
@@ -693,11 +635,10 @@ def released_queries(key: str, seed: int = 0) -> dict[str, list[str]]:
     """Fetch one released ICLR replicate's prompts per arm anonymously from S3.
 
     Returns:
-        Mapping of arm name to its 9 ``marks[i].query`` strings (empty if
-        absent).
+        Each arm that has a run, mapped to its 9 ``marks[i].query`` strings
+        (empty if absent).
     """
-    # Late: only the functions that call it need ``induction.repro``; importing
-    # this module must not load it.
+    # Late: importing this module must not load ``induction.repro``.
     # pylint: disable-next=import-outside-toplevel
     from smolbench.induction import repro
 
@@ -745,23 +686,19 @@ def check_induction_prompts(
     - ``intens``: byte-identical to the released prompts.
     - ``extens``: equals the released prompt with the rules block of the
       question's ``intens`` prompt inserted before the listing, byte for byte.
-    - ``noise_intens``: padded to this branch's matching ``extens`` prompt, so
-      its text differs from the released one; its token count under
-      ``tokenizer`` must match that ``extens`` prompt's.
-    - ``related_intens``: has no released prompt; ``check_related_prompts``
-      checks it against this branch's ``intens`` and ``extens`` prompts.
+    - ``noise_intens``: has the token count of this branch's matching
+      ``extens`` prompt, to which it is padded; its text differs from the
+      released one and is not compared.
+    - ``related_intens``: has no released prompt; see ``check_related_prompts``.
 
     Args:
         mine: Arm to questions with a ``.prompt`` (``induction_quizzes(seed,
-            key)``), in question order. Needs ``intens``, ``extens``,
-            ``noise_intens`` and ``related_intens``.
-        released: Arm to released prompt strings (``released_queries``). Needs
-            ``intens`` and ``extens``; ``noise_intens`` is not compared.
+            key)``), in question order.
+        released: Arm to released prompt strings (``released_queries``).
         tokenizer: The model's own tokenizer, with ``count(text) -> int``.
 
     Returns:
-        ``check_related_prompts`` report for the ablation arm (one dict with
-        ``added_lines`` and ``pad_tokens`` per question, in question order).
+        The ``check_related_prompts`` report of the ablation arm.
 
     Raises:
         AssertionError: On the first mismatch, naming the arm and question
@@ -829,11 +766,11 @@ def check_induction_prompts(
 
 
 def _permitted_labels(length: int, real_labels: Sequence[str]) -> int:
-    """Count the lowercase labels that may be added next to ``real_labels``.
+    """Count the lowercase labels of ``length`` that may be added.
 
-    The labels counted are those of ``length``. A label is permitted when it is
-    not a real label and neither contains nor is contained in one. Enumerated,
-    not derived: it is the check's own statement of the generator's rule.
+    A label is permitted when it is not a real label and neither contains nor is
+    contained in one. Enumerated, not derived: it is the check's own statement
+    of the generator's rule.
     """
     count = 0
     for chars in itertools.product(string.ascii_lowercase, repeat=length):
@@ -851,47 +788,38 @@ def check_related_prompts(
 ) -> list[dict]:
     """Check one replicate's ``related_intens`` prompts from their text alone.
 
-    Parses prompts directly without calling the generator. A ``related_intens``
-    prompt is the ``intens`` prompt with irrelevant rule lines (``Every {k}
-    positions write {label}.``) and a whitespace pad inserted before the
-    question. Checks, in order:
+    The generator is not called. A ``related_intens`` prompt is the ``intens``
+    prompt with irrelevant rule lines (``Every {k} positions write {label}.``)
+    and a whitespace pad inserted before the question. Checks, in order, after
+    the number of prompts; per question:
 
-    - the three sequences have the same length;
-    - per question, real rules in the ``intens`` prompt before the question
-      exist and share one label length ``L0``;
-    - the prompt starts with that text and ends with the ``intens`` prompt's
-      question text, with only added rule lines and then whitespace between
-      them;
-    - each added line has a real period and a lowercase label of length at least
-      ``L0`` that is not a real label and neither contains nor is contained in
-      one;
+    - the real rules exist and share one label length;
+    - only added rule lines and then whitespace are inserted;
+    - each added line has a real period and a label that is no shorter than a
+      real one and neither equals, contains nor is contained in one;
     - no ``(period, label)`` pair repeats;
     - label lengths do not decrease, and a longer label appears only after every
-      permitted pair of each shorter length is used (enumerated via
-      ``26**length`` strings only when a longer label appears).
+      permitted pair of each shorter length is used.
 
-    Across all questions, every added-lines block must be a prefix of the
-    longest one (the stream is shared). Then per question, the token count must
-    match ``extens``, and the whitespace pad must be at most ``_MAX_PAD_LINES``
-    lines' worth of tokens (the generator drops back at most 3 lines when the
-    pad cannot hit the target).
+    Then, across the questions, every block of added lines is a prefix of the
+    longest one (the stream is shared). Then, per question, the token count is
+    that of ``extens`` and the pad is at most ``_MAX_PAD_LINES`` lines' worth of
+    tokens.
 
     Args:
-        intens: Questions with a ``.prompt``, in question order, of the same
-            replicate.
+        intens: Questions with a ``.prompt``, in question order.
         extens: Matching ``extens`` questions of the same replicate.
         related: Matching ``related_intens`` questions of the same replicate.
         tokenizer: The model's own tokenizer, with ``count(text) -> int``.
 
     Returns:
-        Per question in order: ``{"added_lines": int, "pad_tokens": int}``
-        giving the count of added rule lines and the tokens in the whitespace
-        pad.
+        Per question ``{"added_lines": int, "pad_tokens": int}``: the added rule
+        lines and the tokens in the whitespace pad.
 
     Raises:
         AssertionError: On the first failed check, prefixed with
-            ``related_intens[i]: `` (or ``related_intens: `` for the length
-            check).
+            ``related_intens[i]: `` (or ``related_intens: `` for the number of
+            prompts).
     """
     _need(
         len(intens) == len(extens) == len(related),
@@ -1012,15 +940,13 @@ def check_related_prompts(
 def induction_reasoning_report(
     results_dir: Path = RESULTS_DIR,
 ) -> dict[tuple[str, str], dict]:
-    """Return per-(model, arm) counts.
+    """Count per (model, arm) what ``results_dir/induction`` holds.
 
-    The counts are of replicates, marks, reasoning, scores, and compliance.
-    Reads ``results_dir/induction`` and counts ``replicates``, ``marks``,
-    ``unreasoned``, ``null_score``, ``empty_response`` (reasoned but blank
-    response), and ``compliance:<value>``.
+    The counts are ``replicates``, ``marks``, ``unreasoned``, ``null_score``,
+    ``empty_response`` (reasoned but blank response), and
+    ``compliance:<value>``.
     """
-    # Late: only the functions that call it need ``induction.repro``; importing
-    # this module must not load it.
+    # Late: importing this module must not load ``induction.repro``.
     # pylint: disable-next=import-outside-toplevel
     from smolbench.induction import repro
 
@@ -1065,23 +991,16 @@ def render_horn_rung(
     rungs_dir: Path = RUNGS_DIR,
     arms: Sequence[str] = HORN_ARMS,
 ) -> Path:
-    """Render rung ``m<m>`` and verify it against ICLR digests.
+    """Render rung ``m<m>`` and verify it against the ICLR digests.
 
-    Renders the rung for ``seeds`` and ``arms``. Writes
-    ``<rung>/s<seed:04d>/<arm>/prompt.md`` for every requested arm and for the
-    four paper arms (which the digest check always reads). Existing arms are
-    kept; missing arms are rendered into the existing seed folder. Rebuilds the
-    theory from the protocol's parameters via ``cli.write_seed`` so the paper
-    arms remain byte-identical to the ICLR rung.
-
-    Args:
-        m: Chain length.
-        seeds: Theory seeds.
-        rungs_dir: Folder holding ``m<m>``.
-        arms: Arms to render; any of ``render.ALL_ARMS``.
+    Writes ``<rung>/s<seed:04d>/<arm>/prompt.md`` for every requested arm and
+    for the four paper arms (which the digest check always reads). Existing arms
+    are kept; missing arms are rendered into the existing seed folder. The
+    theory is rebuilt from the protocol's parameters, so the paper arms stay
+    byte-identical to the ICLR rung.
 
     Returns:
-        The rung folder.
+        The rung folder, ``<rungs_dir>/m<m>``.
 
     Raises:
         ValueError: If an arm is not one of ``render.ALL_ARMS``.
@@ -1094,8 +1013,7 @@ def render_horn_rung(
 
     for arm in arms:
         horn_render.check_arm(arm)
-    # The digest check below reads the four paper arms, so they are rendered
-    # with any request.
+    # The digest check below reads the paper arms.
     arms = tuple(dict.fromkeys([*arms, *horn_render.ARMS]))
     rung = rungs_dir / f"m{m}"
     repro.render_rung(rung, m, list(seeds), arms, keep_existing=True)
@@ -1116,28 +1034,13 @@ def horn_rows_path(
 ) -> Path:
     """Return the path of one model's rows file, or of a labelled working copy.
 
-    Reports read ``horn/<key>.jsonl``. With ``label``, returns
-    ``horn/<key>--<label>.jsonl`` so a second process for the same model can
-    hold its own ``run_horn`` rows lock.
-
-    Args:
-        key: Roster key of the model.
-        results_dir: Local mirror root.
-        label: ``None`` for the main file; otherwise only ``A-Za-z0-9._-`` (no
-            separator).
-
-    Returns:
-        Path to the rows file; neither it nor its parent directory is created.
+    Reports read ``horn/<key>.jsonl``. A second process for the same model uses
+    ``horn/<key>--<label>.jsonl``, so that it holds its own ``run_horn`` rows
+    lock. Nothing is created.
 
     Raises:
         ValueError: If ``label`` is empty or contains characters outside
             ``A-Za-z0-9._-``.
-
-    Examples:
-        >>> horn_rows_path("m", Path("r")).as_posix()
-        'r/horn/m.jsonl'
-        >>> horn_rows_path("m", Path("r"), "east-2").as_posix()
-        'r/horn/m--east-2.jsonl'
     """
     if label is None:
         return results_dir / "horn" / f"{key}.jsonl"
@@ -1152,9 +1055,8 @@ def horn_rows_path(
 def _dump_row(row: dict) -> str:
     """Serialize one row as a JSON line safe for ``str.splitlines`` readers.
 
-    Such a reader cannot split the line. ``json.dumps`` (``ensure_ascii=False``)
-    leaves U+0085, U+2028 and U+2029 raw inside strings, where such a reader
-    would cut the row in two.
+    ``json.dumps`` (``ensure_ascii=False``) leaves U+0085, U+2028 and U+2029 raw
+    inside strings, where such a reader would cut the row in two.
     """
     line = json.dumps(row, ensure_ascii=False)
     for ch in ("\x85", "\u2028", "\u2029"):
@@ -1172,10 +1074,7 @@ def _horn_parts(client: Any, bucket: str, prefix: str) -> list[str]:
 
 
 def _open_horn_prefix(s3_uri: str, key: str) -> tuple[Any, str, str]:
-    """Return a new S3 client, the bucket and one model's key prefix.
-
-    The key prefix is that of the model's row parts.
-    """
+    """Return a new S3 client, the bucket and the prefix of a model's parts."""
     bucket, base = parse_s3_uri(s3_uri)
     return (
         objects.fresh_client(RESULTS_S3_REGION),
@@ -1215,13 +1114,7 @@ def pull_horn_rows(
     (cost grows with the bucket) and appends each line not already present
     locally (exact match, so lines shared by two parts are appended once). If
     the existing file lacks a trailing newline (a crash mid-write), writes one
-    first.
-
-    Args:
-        key: Roster key of the model.
-        s3_uri: ``s3://bucket[/prefix]`` of the results store.
-        results_dir: Local mirror root; sets the default ``out``.
-        out: Target rows file; defaults to ``horn_rows_path(key, results_dir)``.
+    first. ``out`` defaults to ``horn_rows_path(key, results_dir)``.
 
     Returns:
         Number of lines appended.
@@ -1248,16 +1141,10 @@ def pull_horn_rows(
 def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
     """Upload one model's local rows missing from the bucket as one new part.
 
-    Writes ``<prefix>/deduction/horn/<key>/rows--<stamp>.jsonl`` using
-    ``format_run_ts(utcnow())``, advancing the stamp one second at a time on
-    collision so nothing is overwritten. Downloads every existing part to
-    deduplicate. Drops an unterminated trailing line (a crash mid-write) because
-    the bucket is append-only.
-
-    Args:
-        key: Roster key of the model.
-        s3_uri: ``s3://bucket[/prefix]`` of the results store.
-        out: Source rows file.
+    Writes ``<prefix>/deduction/horn/<key>/rows--<stamp>.jsonl``, advancing the
+    stamp (now) one second at a time on collision so nothing is overwritten.
+    Downloads every existing part to deduplicate. Drops an unterminated trailing
+    line (a crash mid-write) because the bucket is append-only.
 
     Returns:
         The key written, or ``None`` (with no upload) when no new whole lines
@@ -1292,22 +1179,19 @@ def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
 
 
 def count_horn_duplicates(key: str, s3_uri: str, rows: Sequence[dict]) -> int:
-    """Count rows that duplicate another bucket row for the same cell.
+    """Count the rows in ``rows`` that duplicate another bucket row.
 
-    Only rows in ``rows`` are counted. A row is a duplicate when the bucket
-    holds a different line with the same ``(model, rung, arm, seed, rep)`` and a
-    verdict other than ``exception`` (which ``sweep.done_keys`` retries).
-    Downloads every part for ``key``; non-JSON-object lines are ignored. If both
-    rows of a pair are in ``rows``, each counts.
+    A row is a duplicate when the bucket holds a different line with the same
+    ``(model, rung, arm, seed, rep)`` and a verdict other than ``exception``
+    (which ``sweep.done_keys`` retries). Downloads every part for ``key``;
+    non-JSON-object lines are ignored. If both rows of a pair are in ``rows``,
+    each counts.
 
     Args:
         key: Roster key of the model.
         s3_uri: ``s3://bucket[/prefix]`` of the results store.
-        rows: Already-pushed rows with the ``provider`` field, as returned by
-            ``run_horn``. Rows absent from the bucket are not counted.
-
-    Returns:
-        Number of rows in ``rows`` that are duplicates.
+        rows: Already-pushed rows as ``run_horn`` returns them, with the
+            ``provider`` field.
     """
     by_cell: dict[tuple, list[str]] = collections.defaultdict(list)
     for line in _remote_horn_lines(*_open_horn_prefix(s3_uri, key)):
@@ -1326,28 +1210,23 @@ def count_horn_duplicates(key: str, s3_uri: str, rows: Sequence[dict]) -> int:
 
 
 def _ramp_clock() -> float:
-    """Return monotonic seconds for ``_Ramp``.
-
-    Factored out so tests can observe it.
-    """
+    """Return monotonic seconds for ``_Ramp``; tests replace this name."""
     return time.monotonic()
 
 
 class _Ramp:
-    """A limit on cells in flight that starts low and doubles at intervals.
+    """A limit on cells in flight that starts low and doubles every interval.
 
-    The interval is fixed. ``acquire`` is called by a pool thread that is about
-    to start a cell. It waits until fewer than ``limit()`` cells are in flight,
-    or until the stop flag is set or the deadline has passed. ``limit()`` is
-    ``start * 2 ** n`` (at most ``ceiling``) after ``n`` whole intervals since
-    construction, so the first ``interval_s`` seconds run at most ``start``
-    cells.
+    ``acquire`` is called by a pool thread that is about to start a cell. It
+    waits until fewer than ``limit()`` cells are in flight, or until the stop
+    flag is set or the deadline has passed. The first ``interval_s`` seconds run
+    at most ``start`` cells.
 
     Design: a condition variable, not polling. A waiter sleeps until a cell
     finishes (``release``), the next doubling, the deadline or ``wake`` (the
     stop flag), whichever is first, so it neither spins nor starts a cell late.
     The pool keeps ``ceiling`` threads; a limit on the pool size alone could not
-    shrink or grow while it runs.
+    grow while it runs.
     """
 
     #: Added to a computed sleep so that a waiter wakes just after a boundary,
@@ -1368,10 +1247,7 @@ class _Ramp:
         return min(self.ceiling, self.start * 2 ** min(steps, 62))
 
     def _seconds_to_next_step(self) -> Optional[float]:
-        """Return seconds until the limit next doubles.
-
-        Returns ``None`` at ``ceiling``.
-        """
+        """Return seconds to the next doubling, or ``None`` at ``ceiling``."""
         if self.limit() >= self.ceiling:
             return None
         return (
@@ -1383,12 +1259,11 @@ class _Ramp:
     def acquire(
         self, stop: threading.Event, deadline: Optional[datetime]
     ) -> bool:
-        """Wait for a free slot and take it.
+        """Wait for a free slot and take it; the caller must ``release`` it.
 
         Returns:
-            ``True`` with a slot taken (caller must ``release`` it), or
-            ``False`` with no slot when ``stop`` is set or ``deadline`` has
-            passed.
+            ``False``, with no slot taken, when ``stop`` is set or ``deadline``
+            has passed.
         """
         with self._cond:
             while True:
@@ -1425,9 +1300,9 @@ class HornRunStopped(RuntimeError):
     """``run_horn`` stopped early because consecutive cells failed.
 
     Raised after the cells not yet started were dropped, the running ones
-    finished and the final push was made, so every row collected is on disk and
-    in the bucket. The message carries the failure count and the error text of
-    the last failed row.
+    finished and the final push was tried (a failed one is printed), so every
+    row collected is on disk. The message carries the failure count and the
+    error text of the last failed row.
     """
 
 
@@ -1458,29 +1333,22 @@ def run_horn(
     With ``s3_uri``, pulls bucket rows into ``out`` under the per-file rows
     lock, pushes new rows periodically, and pushes again in a ``finally`` block.
     Do not call ``pull_horn_rows`` on a locked ``out`` file (pull does not take
-    the lock). Prints a pre-run count of already-done cells, a post-push
-    duplicate count (when ``s3_uri`` is set), and any unstarted cell count.
+    the lock). Prints how many cells were already done and left unstarted, and
+    with ``s3_uri`` how many rows are duplicates.
 
     ``rep_indices`` and a distinct ``out`` (``horn_rows_path(key, label=...)``)
     allow parallel processes for one model on disjoint cells.
 
     Args:
-        model: Model to run.
-        region: Bedrock region.
-        reasoning_args: Reasoning fields to send.
-        rung: Rendered rung directory from ``render_horn_rung``.
-        seeds: Theory seeds.
-        reps: Replicates per ``(arm, seed)``.
-        concurrency: Parallel requests.
+        rung: Rung folder from ``render_horn_rung``; needs a prompt for every
+            arm and seed.
         out: Local rows file; defaults to ``horn_rows_path(model.key)``.
-        arms: Arms to run; each needs a rendered prompt for every seed.
         s3_uri: ``s3://bucket[/prefix]`` of the store of record; ``None`` keeps
             rows local.
         push_every: New rows per periodic push; at least 1.
         max_tokens: Requested output cap; ``sweep.run_cell`` cuts it per cell to
             fit ``HORN_CONTEXT_LENGTH``.
-        deadline: Timezone-aware stop instant for starting new cells; ``None``
-            means none.
+        deadline: Timezone-aware instant from which no new cell starts.
         max_consecutive_failures: Consecutive ``exception`` rows (in write
             order) that stop the run; at least 0, and ``0`` disables the check.
         rep_indices: Replicate indices within ``range(reps)`` to run; ``None``
@@ -1747,8 +1615,8 @@ def run_horn(
 def horn_breakdown(paths: Sequence[Path]) -> dict[tuple[str, str], dict]:
     """Map (model, arm) to row, verdict, finish-reason, and unreasoned counts.
 
-    Finish reasons and unreasoned counts exclude rows with verdict
-    ``"exception"``. Malformed JSON lines are skipped.
+    The last two exclude rows with verdict ``"exception"``. Malformed JSON lines
+    are skipped.
     """
     out: dict[tuple[str, str], dict] = collections.defaultdict(
         collections.Counter
@@ -1769,14 +1637,9 @@ def horn_reference(
 ) -> dict[tuple[str, str], dict]:
     """Return pass rate and output length of published Bedrock Horn cells.
 
-    Both are per (model, arm). Cells in ``path`` ran via the Converse API in
-    us-east-2 with ``HORN_MAX_TOKENS``, cut to fit ``HORN_CONTEXT_LENGTH``.
-
-    Args:
-        keys: Roster keys. Models absent from ``path`` (Gemma 4 ran on vLLM) are
-            omitted.
-        path: Per-cell CSV with columns ``model``, ``m``, ``arm``, ``verdict``,
-            and ``completion_tokens``.
+    Cells in ``path`` ran via the Converse API in us-east-2 with
+    ``HORN_MAX_TOKENS``, cut to fit ``HORN_CONTEXT_LENGTH``. Models absent from
+    ``path`` (Gemma 4 ran on vLLM) are omitted.
 
     Returns:
         Mapping of ``(model, arm)`` to ``cells``, ``m``, ``pass`` (percent),

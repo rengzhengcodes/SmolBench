@@ -1,6 +1,4 @@
-"""Plot the mean prompt entropy per model, study and condition.
-
-The means are plotted with 95% intervals.
+"""Plot the mean prompt entropy per model, study and condition, with intervals.
 
 Usage::
 
@@ -67,11 +65,9 @@ class PlotRun(RunModel):
 
 
 def recompute(models: tuple[tuple[str, str, str], ...] = MODELS) -> None:
-    """Bootstrap intervals from the capture mirror and write them as JSON.
+    """Bootstrap intervals from the capture mirror into one JSON file per model.
 
-    Writes one JSON file per model. Reads results/attention-v2 via
-    attention_replay.read_entropy_table and writes
-    results/attention_ci--<model>.json. Requires the cached model configuration.
+    Requires the cached model configuration.
     """
     # Late on purpose: plotting from the stored intervals must not load the
     # replay driver, which brings in the Bedrock and GPU-serving modules.
@@ -111,10 +107,7 @@ def load_intervals(key: str) -> dict[str, dict[str, float]]:
 
 
 def plot(out_dir: Path = FIGURES_DIR) -> list[Path]:
-    """Draw entropy_ci.pdf and entropy_ci.png under out_dir.
-
-    Return their paths.
-    """
+    """Draw ``entropy_ci.pdf`` and ``entropy_ci.png``; return their paths."""
     use_agg()
     intervals = [load_intervals(key) for key, _, _ in MODELS]
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -145,10 +138,7 @@ def plot(out_dir: Path = FIGURES_DIR) -> list[Path]:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Run the plot that the arguments describe and return the exit status.
-
-    The arguments are ``[<config.yaml> [<run-name>]]``.
-    """
+    """Run the plot that ``[<config.yaml> [<run-name>]]`` describes."""
     if run_from_argv(PlotRun, argv).recompute:
         recompute()
     for path in plot():

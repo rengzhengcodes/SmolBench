@@ -1,26 +1,13 @@
-"""Run one study of the Bedrock protocol for one model.
-
-A YAML run file describes the study.
-
-``bedrock_trio.ipynb`` runs models sequentially at low concurrency, which is too
-slow for the full protocol (2,400 Horn cells per model, some 15 minutes long).
-Running one study and one model per process lets models run side by side with
-independent concurrency, deadlines, and failure limits::
+"""Run one study of the Bedrock protocol for one model, from a YAML run file.
 
     python notebooks/ablations/run_protocol.py <config.yaml> <run-name>
 
-One file describes an experiment, one entry under ``runs`` per process;
-``InductionRun`` and ``HornRun`` list the keys and their defaults,
-``configs/protocol.yaml`` holds the published protocol, and leaving out the run
-name lists the runs::
-
-    defaults: {region: us-east-1,
-               deadline: "2026-11-16T10:30:00Z"}   # under every run; optional
-    runs:
-      gemma-a: {study: horn, model: gemma-4-31b, rep_indices: [0, 2],
-                rows_label: a}
-      gemma-b: {study: horn, model: gemma-4-31b, rep_indices: [1],
-                rows_label: b, region: us-east-2}
+``bedrock_trio.ipynb`` runs models sequentially at low concurrency, which is too
+slow for the full protocol (2,400 Horn cells per model, some 15 minutes long).
+Here one process runs one study of one model, with its own concurrency, deadline
+and failure limit. ``InductionRun`` and ``HornRun`` list the keys and their
+defaults, ``configs/protocol.yaml`` holds the published protocol, and leaving
+out the run name lists the runs.
 
 Each run checks the results bucket, mints a Bedrock token belonging to this
 process, finds the reasoning arguments with one small billed request (refusing
@@ -28,17 +15,15 @@ to proceed if the model does not reason), and runs the study. Both studies
 resume from the bucket, so rerunning the same entry continues after a deadline
 stop or repeated failures.
 
-Two processes can collect one model's cells concurrently (for example, across
-two Bedrock regions without confounding arm with region) by giving each disjoint
-cells (``rep_indices``) and its own local rows file (``rows_label``, naming
-``horn/<model>--<label>.jsonl``; the rows lock is per file). Each process pulls
-bucket rows before choosing cells and pushes only rows the bucket lacks. A
-labelled file is a working copy; reports read ``horn/<model>.jsonl``, refreshed
-from the bucket by ``bedrock_trio.pull_horn_rows``. The caller keeps cells
-disjoint; ``run_horn`` prints how many were already done at start and how many
-were covered twice at the end. ``ramp_start: K`` caps in-flight cells at K and
-doubles every ``ramp_minutes`` (default 30) up to ``concurrency``, avoiding
-Bedrock 503 responses when load more than doubles within 30 minutes.
+Two processes can collect one model's cells concurrently (the README has an
+example over two Bedrock regions) if the caller gives each disjoint cells
+(``rep_indices``) and its own local rows file (``rows_label``; the rows lock is
+per file). Each process pulls bucket rows before choosing cells, pushes only
+rows the bucket lacks, and prints how many cells were already done and how many
+were covered twice. A labelled file is a working copy; reports read
+``horn/<model>.jsonl``, refreshed from the bucket by
+``bedrock_trio.pull_horn_rows``. ``ramp_start`` avoids the 503 responses that
+Bedrock sends when load more than doubles within 30 minutes.
 
 Exit codes: 0 when the run finishes or stops at its deadline; 2 when
 ``run_horn`` stops after consecutive failures (``bedrock_trio.HornRunStopped``,
@@ -168,10 +153,7 @@ class HornRun(_Run):
 
     @model_validator(mode="after")
     def _check_against_each_other(self) -> HornRun:
-        """Repeat two checks of ``bt.run_horn``.
-
-        There they come after the reasoning probe has been billed.
-        """
+        """Repeat two checks ``bt.run_horn`` makes after the billed probe."""
         if self.rep_indices is not None and max(self.rep_indices) >= self.reps:
             raise ValueError(
                 f"rep_indices: {self.rep_indices} must lie in range(reps), "
@@ -192,11 +174,7 @@ ProtocolRun = Annotated[
 
 
 def _seed_text(seeds: Sequence[int]) -> str:
-    """Format seeds as ``start-end`` or as a comma list.
-
-    Consecutive seeds are formatted as ``start-end`` and non-consecutive ones as
-    a comma list.
-    """
+    """Format consecutive seeds as ``start-end``, others as a comma list."""
     if len(seeds) > 1 and list(seeds) == list(
         range(seeds[0], seeds[0] + len(seeds))
     ):
@@ -205,10 +183,7 @@ def _seed_text(seeds: Sequence[int]) -> str:
 
 
 def _horn_scope_text(args: HornRun) -> str:
-    """Format Horn scoping and ramp options for the start line.
-
-    The text always includes ramp status.
-    """
+    """Format the Horn scope and the ramp (or ``none``) for the start line."""
     text = ""
     if args.rep_indices is not None:
         text += f", rep indices {",".join(map(str, args.rep_indices))}"
@@ -229,9 +204,7 @@ def _prepare(
 ) -> tuple[bt.BedrockModel, dict]:
     """Authenticate and probe reasoning arguments (notebook cells 3 and 5).
 
-    Checks the bucket when ``s3_uri`` is set, drops any inherited
-    ``AWS_BEARER_TOKEN_BEDROCK`` before minting a token for this process, and
-    runs one small billed reasoning probe.
+    Checks the bucket when ``s3_uri`` is set and runs one small billed probe.
 
     Returns:
         ``(model, reasoning_args)``.
@@ -308,8 +281,8 @@ def _print_horn_summary(
 ) -> None:
     """Print verdict and finish-reason counts for the process's rows file.
 
-    When ``rows_label`` is set, notes that the file is a working copy and
-    prints the command to refresh the main rows file that reports read.
+    For a labelled file (a working copy), also prints the command that refreshes
+    the main rows file that reports read.
     """
     path = bt.horn_rows_path(args.model, results, args.rows_label)
     if args.rows_label is not None:
@@ -380,16 +353,7 @@ def _run_horn(args: HornRun, s3_uri: Optional[str], results: Path) -> int:
 
 
 def run(args: ProtocolRun) -> int:
-    """Run the selected study and return the exit code.
-
-    Args:
-        args: The run, checked and with its defaults filled in.
-
-    Returns:
-        0 on completion or passed deadline, 2 on ``HornRunStopped``, or 1 on
-        any other error (unknown model, unreachable bucket, unreasoning model,
-        etc.).
-    """
+    """Run the selected study; the exit codes are in the module docstring."""
     if args.model not in bt.TRIO:
         print(
             f"unknown model {args.model!r}: choose one of {", ".join(bt.TRIO)}",
@@ -436,14 +400,9 @@ def run(args: ProtocolRun) -> int:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Run the command-line entry point.
+    """Run the command-line entry point and return the exit code.
 
-    Args:
-        argv: ``<config.yaml> <run-name>``; defaults to ``sys.argv[1:]``.
-
-    Returns:
-        Exit code as documented in the module docstring. Errors in the run file
-        raise ``SystemExit`` with code 1.
+    An error in the run file raises ``SystemExit`` with code 1.
     """
     args = run_from_argv(ProtocolRun, argv)
     logging.basicConfig(
