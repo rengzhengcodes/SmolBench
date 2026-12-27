@@ -4323,45 +4323,24 @@ def replay_model(
             workers=audit_workers,
         )
         report.record_audit(audit.items())
-        # A manifest failure must not discard the capture results: they are
-        # the only record of what the box just did. It is recorded on the
-        # report (the manifests written so far are already on it) and is not
-        # the primary error.
-        try:
-            # One manifest per run that had at least one job sent in this
-            # invocation.
-            sent, client = verified_set | set(result.failed), make_s3()
-            for items in _group_by_run(planned).values():
-                if any(item.job.job_id in sent for item in items):
-                    _write_run_manifest(
-                        client,
-                        bucket,
-                        prefix,
-                        spec,
-                        items,
-                        report,
-                        sel,
-                        gates=result.gates,
-                        tp=tp,
-                        mode=sel.mode,
-                    )
-        except (
-            # Recorded on the report, not hidden; the capture results must
-            # survive it.
-            Exception  # pylint: disable=broad-exception-caught
-        ) as manifest_exc:
-            report.manifest_error = (
-                f"{type(manifest_exc).__name__}: {manifest_exc}"
-            )
-            logging.error(
-                (
-                    "attention_replay: writing the manifests failed after %s "
-                    "were written; the capture results are kept on the report: "
-                    "%s"
-                ),
-                len(report.manifests),
-                report.manifest_error,
-            )
+        # One manifest per run that had at least one job sent in this
+        # invocation.
+        sent = verified_set | set(result.failed)
+        _write_run_manifests(
+            make_s3,
+            bucket,
+            prefix,
+            [
+                items
+                for items in _group_by_run(planned).values()
+                if any(item.job.job_id in sent for item in items)
+            ],
+            report,
+            sel,
+            gates=result.gates,
+            tp=tp,
+            mode=sel.mode,
+        )
     # Logged or raised again; a failed shutdown (a box may still be billing) is
     # raised below.
     except BaseException as late_exc:  # pylint: disable=broad-exception-caught
@@ -4456,12 +4435,11 @@ def _group_by_run(planned: Sequence[PlannedJob]) -> dict[Run, list[PlannedJob]]:
     return by_run
 
 
-def _write_run_manifest(
-    client: Any,
+def _write_run_manifests(
+    make_s3: Callable[[], Any],
     bucket: str,
     prefix: str,
-    spec: Mapping[str, Any],
-    items: Sequence[PlannedJob],
+    runs: Sequence[Sequence[PlannedJob]],
     report: ReplayReport,
     sel: ReplaySelection,
     *,
@@ -4470,79 +4448,95 @@ def _write_run_manifest(
     mode: str,
     post_hoc_audit: bool = False,
 ) -> None:
-    """Write the manifest of the one run that owns `items`.
+    """Write one manifest for each of `runs`, the planned jobs of one run each.
 
-    Its key goes on ``report.manifests``. Shared by ``replay_model`` and
-    ``audit_existing``. Each job's entry has the shape ``read_captures`` reads;
-    its status is ``report.status_of`` and its gate figure comes from `gates`
-    (null when absent). A job that an earlier manifest recorded as failed and
-    that this run verified is plainly ``"verified"`` here: the reader takes the
-    union of the verified entries of all manifests of a folder.
+    The keys go on ``report.manifests``. A failure must not discard the capture
+    results, the only record of what the box did: it ends the writing, and is
+    logged and recorded in ``report.manifest_error`` instead of raised.
 
-    `mode` is the capture mode of the run's jobs (``"mass"``, ``"summary"``, or
-    ``"mixed"`` from ``audit_existing`` when one run directory holds both). Keys
-    that are absent unless they apply, so that the other manifests are
-    unchanged: ``"post_hoc_audit"``, ``"label_added_lines"``,
-    ``"label_answer_tokens"`` (each ``True``) and ``"serve"`` (the run's
-    effective ``serve_settings``; ``audit_existing`` has none, because the
-    settings of the original run are unknown to it).
+    A job that an earlier manifest recorded as failed and that this run verified
+    is plainly ``"verified"`` here: ``read_captures`` takes the union of the
+    verified entries of all manifests of a folder. `gates` holds the box's gate
+    figure by job id (null when absent). `mode` is ``"mixed"`` when one run
+    directory holds both modes. The flag keys (``True``) and ``"serve"`` (the
+    effective ``serve_settings``, unknown to ``audit_existing``) are absent
+    unless they apply, so that the other manifests are unchanged.
     """
-    run, horn = items[0].run, sel.study == "horn"
-    payload: dict[str, Any] = {
-        "model": report.model,
-        "run": {
-            "arm": run.arm,
-            "source_file": run.path.name,
-            **(
-                {"study": "horn", "rung": run.rung}
-                if horn
-                else {"seed": run.seed, "stamp": run.stamp}
-            ),
-        },
-        "tp": tp,
-        "instance_type": report.instance_type,
-        "served_model_name": report.served_model_name,
-        "hf_repo": spec["hf_model_id"],
-        "hf_revision": tokenization.pinned_revision(spec),
-        "capture": attention.CAPTURE_MARKER,
-        "mode": mode,
-        "jobs": [
-            {
-                "job_id": item.job.job_id,
-                "n_tokens": item.job.n_tokens,
-                "query_start": item.job.query_start,
-                "status": report.status_of(item.job.job_id),
-                "gate_max_rel": gates.get(item.job.job_id),
-                "notes": list(item.notes),
-                **(
-                    {
-                        "row_index": item.mark_index,
-                        "seed": item.seed,
-                        "rep": item.rep,
-                        "prompt_sha256": item.prompt_sha256,
-                    }
-                    if horn
-                    else {"mark_index": item.mark_index}
-                ),
-            }
-            for item in items
-        ],
-        "approximations": list(APPROXIMATIONS),
-        # Induction marks carry no usage; a deduction row carries its own (see
-        # approximation 10).
-        "bedrock_token_counts": _HORN_BEDROCK_COUNTS_NOTE if horn else None,
-    }
+    horn, spec = sel.study == "horn", specs.EC2_DEPLOY_SPECS[report.model]
     flags = {
         "post_hoc_audit": post_hoc_audit,
         "label_added_lines": sel.label_added_lines,
         "label_answer_tokens": sel.label_answer_tokens,
     }
-    payload.update({name: True for name, on in flags.items() if on})
+    optional: dict[str, Any] = {name: True for name, on in flags.items() if on}
     if report.serve_settings is not None:
-        payload["serve"] = report.serve_settings
-    report.manifests.append(
-        write_manifest(client, bucket, run_prefix(prefix, run), payload)
-    )
+        optional["serve"] = report.serve_settings
+    folder = prefix
+    try:
+        client = make_s3()
+        for items in runs:
+            run = items[0].run
+            folder = run_prefix(prefix, run)
+            payload = {
+                "model": report.model,
+                "run": {
+                    "arm": run.arm,
+                    "source_file": run.path.name,
+                    **(
+                        {"study": "horn", "rung": run.rung}
+                        if horn
+                        else {"seed": run.seed, "stamp": run.stamp}
+                    ),
+                },
+                "tp": tp,
+                "instance_type": report.instance_type,
+                "served_model_name": report.served_model_name,
+                "hf_repo": spec["hf_model_id"],
+                "hf_revision": tokenization.pinned_revision(spec),
+                "capture": attention.CAPTURE_MARKER,
+                "mode": mode,
+                "jobs": [
+                    {
+                        "job_id": item.job.job_id,
+                        "n_tokens": item.job.n_tokens,
+                        "query_start": item.job.query_start,
+                        "status": report.status_of(item.job.job_id),
+                        "gate_max_rel": gates.get(item.job.job_id),
+                        "notes": list(item.notes),
+                        **(
+                            {
+                                "row_index": item.mark_index,
+                                "seed": item.seed,
+                                "rep": item.rep,
+                                "prompt_sha256": item.prompt_sha256,
+                            }
+                            if horn
+                            else {"mark_index": item.mark_index}
+                        ),
+                    }
+                    for item in items
+                ],
+                "approximations": list(APPROXIMATIONS),
+                # Induction marks carry no usage; a deduction row carries its
+                # own (see approximation 10).
+                "bedrock_token_counts": (
+                    _HORN_BEDROCK_COUNTS_NOTE if horn else None
+                ),
+                **optional,
+            }
+            report.manifests.append(
+                write_manifest(client, bucket, folder, payload)
+            )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        report.manifest_error = f"{type(exc).__name__}: {exc}"
+        logging.error(
+            "attention_replay: writing the manifest of %s failed after %s were "
+            "written; no other is written, the results are kept on the report: "
+            "%s",
+            folder,
+            len(report.manifests),
+            report.manifest_error,
+        )
 
 
 # ----------------------------------------------------- audit of stored captures
@@ -4552,7 +4546,7 @@ def _is_audit_outcome(status: Any) -> bool:
     """Return whether a manifest job status records a content audit's result.
 
     ``"verified"`` and ``"audit_failed: ..."`` do. The other statuses
-    ``_write_run_manifest`` writes (``failed:``, ``skipped_existing``,
+    ``_write_run_manifests`` writes (``failed:``, ``skipped_existing``,
     ``not_sent``, ``excluded_over_context``) say the job was NOT audited by that
     run, so a job that carries one of them still needs ``audit_existing``.
     """
@@ -4575,7 +4569,7 @@ def _audited_job_ids(
 
     Raises:
         ValueError: When a manifest is invalid JSON or lacks the ``jobs``
-            entries written by ``_write_run_manifest``.
+            entries written by ``_write_run_manifests``.
     """
     audited: set = set()
     for key in manifest_keys:
@@ -4709,7 +4703,6 @@ def audit_existing(
             f"{model_key}: nothing to audit, the plan failed: {plan.errors[0]}"
         )
     config = sel.audit_config(model_key)
-    spec = specs.EC2_DEPLOY_SPECS[model_key]
     report = ReplayReport(model_key, plan=plan)
     if not planned:
         return report
@@ -4819,41 +4812,23 @@ def audit_existing(
         # "mixed" like a directory that holds both modes; the reader does not
         # use this field.
         tps, modes = {fmt[0] for fmt in groups}, {fmt[2] for fmt in groups}
-        try:
-            # The box's gate figure is not known afterwards (the audit only
-            # checks that it is within tolerance), so it is recorded as null.
-            _write_run_manifest(
-                make_s3(),
-                bucket,
-                prefix,
-                spec,
-                candidates,
-                report,
-                sel,
-                gates={},
-                tp=tps.pop() if len(tps) == 1 else None,
-                mode=modes.pop() if len(modes) == 1 else "mixed",
-                post_hoc_audit=True,
-            )
-        except (
-            # Recorded on the report, not hidden; the finished audits must
-            # survive it.
-            Exception  # pylint: disable=broad-exception-caught
-        ) as manifest_exc:
-            report.manifest_error = (
-                f"{type(manifest_exc).__name__}: {manifest_exc}"
-            )
-            logging.error(
-                "attention_replay: writing the manifest of %s failed after "
-                "%s were written; no further run is audited: %s",
-                run_keys_prefix,
-                len(report.manifests),
-                report.manifest_error,
-            )
-            return report
-        verified_count = sum(
-            1 for item in candidates if outcome[item.job.job_id] is None
+        # The box's gate figure is not known afterwards (the audit only checks
+        # that it is within tolerance), so it is recorded as null.
+        _write_run_manifests(
+            make_s3,
+            bucket,
+            prefix,
+            [candidates],
+            report,
+            sel,
+            gates={},
+            tp=tps.pop() if len(tps) == 1 else None,
+            mode=modes.pop() if len(modes) == 1 else "mixed",
+            post_hoc_audit=True,
         )
+        if report.manifest_error is not None:
+            return report  # no further run is audited
+        verified_count = list(outcome.values()).count(None)
         print(
             f"attention_replay: audited {len(candidates)} job(s) of "
             f"{run_keys_prefix}: {verified_count} verified"
