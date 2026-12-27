@@ -176,10 +176,19 @@ def test_synth_draws_once_when_iid_and_hits_the_clustered_deff() -> None:
     assert 2.5 <= median_deff(stats.CLUSTER_SD) <= 4.0
 
 
-def _nulls(n_sim: int, seed: int, **kwargs: Any) -> list[dict]:
+def _nulls(
+    n_sim: int, seed: int, r: int, alpha: float, mei: float | None = None
+) -> list[dict]:
     """True nulls without clustering and with the study's, on equal streams."""
     return [
-        stats.true_null(sd, n_sim, gen=np.random.default_rng(seed), **kwargs)
+        stats.true_null(
+            sd,
+            n_sim,
+            r=r,
+            alpha=alpha,
+            gen=np.random.default_rng(seed),
+            mei=mei,
+        )
         for sd in (0.0, stats.CLUSTER_SD)
     ]
 
