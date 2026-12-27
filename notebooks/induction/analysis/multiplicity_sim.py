@@ -261,7 +261,8 @@ def part3(
         thr = norm.ppf(p)
         hits = np.zeros(2, dtype=np.int64)
         phis = []
-        for done in range(0, n_sims, chunk):
+        done = 0
+        while done < n_sims:
             s = min(chunk, n_sims - done)
             normal = functools.partial(rng.standard_normal, dtype=np.float32)
             u_a = normal((s, N_REPLICATES, 1))
@@ -277,6 +278,7 @@ def part3(
                 phis.append(_binary_phi(ma))
             st = cmh_stat(ma.sum(axis=1), mb.sum(axis=1), N_REPLICATES)
             hits += (st[:, None] > crits).sum(axis=0)
+            done += s
         t05, tb = (count / n_sims for count in hits.tolist())
         row = {
             "p": p,
