@@ -374,6 +374,13 @@ class Handler(BaseHTTPRequestHandler):
             vllm_args = [str(a) for a in payload.get("vllm_args", [])]
             env = dict(payload.get("env") or {})  # -> docker -e NAME=value
             files = dict(payload.get("files") or {})  # -> HF_CACHE/<relpath>
+            # Here, while the old container still serves; this agent runs as root.
+            for v in [*env.values(), *files.values()]:
+                if not isinstance(v, str):
+                    raise TypeError("env/files must map str to str")
+            for rel in files:
+                if rel.startswith("/") or ".." in rel:
+                    raise ValueError("files path escapes the cache: %s" % rel)
         except (KeyError, TypeError, ValueError) as exc:
             self._reply(400, {"error": "bad payload: %s" % (exc,)})
             return

@@ -79,8 +79,10 @@ def fixture_agent(
     mod = _load(tmp_path)
     cache = tmp_path / "hf-cache"
     mod.HF_CACHE, mod.ATTN_DIR = str(cache), str(cache / "attn")
-    mod.docker = lambda *args, **kw: SimpleNamespace(
-        stdout="", stderr="", returncode=int(args[0] == "inspect")
+    mod.docker = Mock(
+        side_effect=lambda *args, **kw: SimpleNamespace(
+            stdout="", stderr="", returncode=int(args[0] == "inspect")
+        )
     )
     mod.launched = []
 
@@ -294,16 +296,25 @@ def _without(payload, key):
         ),
         ("_serve", _without(SERVE, "hf_model_id")),
         ("_serve", SERVE | {"tp": "two"}),
+        ("_serve", SERVE | {"env": {"A": 1}}),
+        ("_serve", SERVE | {"env": {"A": None}}),
+        ("_serve", SERVE | {"files": {"a": None}}),
+        ("_serve", SERVE | {"files": {"../escape.py": "x"}}),
+        ("_serve", SERVE | {"files": {"/etc/passwd": "x"}}),
+        ("_serve", SERVE | {"files": {"ok/../../escape.py": "x"}}),
     ],
 )
-def test_bad_payloads_are_refused_without_starting_anything(
-    agent, method, payload
+def test_bad_payloads_are_refused_without_starting_or_stopping_anything(
+    agent, tmp_path, method, payload
 ) -> None:
     h = handler(agent)
     getattr(h, method)(payload)
     assert h.replies[0][0] == 400
     assert agent.ATTN["running"] is False and agent.ATTN_THREAD is None
     assert agent.launched == []
+    # A refused request leaves the container that serves now alone.
+    agent.docker.assert_not_called()
+    assert not (tmp_path / "escape.py").exists()
 
 
 #: Field of the 5-token job q0 -> values the plugin cannot read (no done file,
