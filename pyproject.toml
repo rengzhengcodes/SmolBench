@@ -92,9 +92,11 @@ notebook = [
     "smolbench[aws]",
     # The analysis scripts under notebooks/induction/analysis/ import
     # scipy.stats for reference distributions; power_analysis.py also imports
-    # statsmodels for its optional omnibus interaction test. Both
-    # must stay declared: `uv sync` strips anything undeclared, and those
-    # scripts then fail on ModuleNotFoundError partway through a run.
+    # statsmodels for its optional omnibus interaction test and patsy for that
+    # test's design matrices. All three must stay declared: `uv sync` strips
+    # anything undeclared, and those scripts then fail on ModuleNotFoundError
+    # partway through a run.
+    "patsy>=1.0",
     "scipy>=1.15",
     "statsmodels>=0.14",
 ]

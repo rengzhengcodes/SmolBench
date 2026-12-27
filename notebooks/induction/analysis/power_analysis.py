@@ -16,12 +16,14 @@ import functools
 import sys
 import warnings
 from collections.abc import Mapping
+from itertools import product
 from pathlib import Path
 from types import MappingProxyType
 from typing import Optional
 
 import numpy as np
 import statsmodels.api as sm
+from patsy import dmatrix
 from scipy.stats import fisher_exact, norm
 from statsmodels.tools.sm_exceptions import PerfectSeparationWarning
 
@@ -335,29 +337,16 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
     """
     # Isolate diagnostic draws from sizing draws.
     rng = np.random.default_rng(SEED + 1)
-    # Dummy-coded designs, fixed across simulations: one row per cell,
-    # model-major and harmonic-minor; dropping column 0 of each block makes
-    # level 0 the reference.
-    cells = [
-        (m, i, k) for m in MODELS for i in INFOS for k in range(N_HARMONICS)
-    ]
-    m_idx, i_idx, k_idx = np.array(
-        [(MODELS.index(m), INFOS.index(i), k) for m, i, k in cells]
-    ).T
-    model = np.eye(len(MODELS))[m_idx, 1:]
-    info = np.eye(N_INFOS)[i_idx, 1:]
-    harmonic = np.eye(N_HARMONICS)[k_idx, 1:]
-    x_null = np.column_stack([np.ones(m_idx.size), model, info, harmonic])
-    model_by_info = (model[:, :, None] * info[:, None, :]).reshape(
-        m_idx.size, -1
+    # Treatment-coded designs, fixed across simulations: one row per cell; the
+    # first level of each factor in roster order is the reference.
+    cells = list(product(MODELS, INFOS, range(N_HARMONICS)))
+    factors = dict(zip(("model", "info", "harmonic"), zip(*cells)))
+    model, info = "C(model, levels=MODELS)", "C(info, levels=INFOS)"
+    additive = f"{model} + {info} + C(harmonic)"
+    x_null, x_full = (
+        np.asarray(dmatrix(formula, factors))
+        for formula in (additive, f"{additive} + {info}:{model}")
     )
-    x_full = np.column_stack([x_null, model_by_info])
-    df_extra = x_full.shape[1] - x_null.shape[1]
-    if df_extra != DF_INTERACTION:
-        raise RuntimeError(
-            f"interaction design gained {df_extra} df, expected "
-            f"DF_INTERACTION={DF_INTERACTION}"
-        )
     cell_rates = np.array([rates[(m, i)][k] for m, i, k in cells])
 
     lr = []
@@ -373,7 +362,7 @@ def omnibus_interaction_power(rates: CellVectors, n_reps: int) -> float:
                 for x in (x_null, x_full)
             )
         lr.append(2 * (llf_full - llf_null))
-    return reject_rate(np.array(lr), ALPHA, df_extra)
+    return reject_rate(np.array(lr), ALPHA, DF_INTERACTION)
 
 
 #: A `Contrast` with its R per power target under the shrunk, then the pooled,
