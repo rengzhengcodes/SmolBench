@@ -362,6 +362,8 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     endpoint = {"endpoint": "http://h/v1"}
     openai = {"backend": "openai", "thinking": "off", **endpoint}
     argv = _argv(tmp_path, **keys | openai, stream=False)
+    # The three keys that sweep_run sets itself are never passed on twice.
+    assert not calibrate.SWEEP_KEYS & {"arms", "rung_dir", "out"}
     script, run = calibrate.sweep_run(
         load_run(*argv, calibrate.CalibrationRun), 6
     )

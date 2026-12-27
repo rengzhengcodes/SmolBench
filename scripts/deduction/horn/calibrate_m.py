@@ -52,11 +52,12 @@ from smolbench.experiments.run_config import RunModel, run_from_argv
 # pylint: enable=wrong-import-position
 
 #: The keys of either sweep. Those that a calibration run has too are passed on
-#: as they are; a null one is left to the sweep's default.
+#: as they are; a null one is left to the sweep's default. `sweep_run` sets the
+#: other three.
 SWEEP_KEYS = {
     *bedrock_sweep.BedrockRun.model_fields,
     *sweep.EndpointRun.model_fields,
-}
+} - {"arms", "rung_dir", "out"}
 
 
 class CalibrationRun(RunModel):
