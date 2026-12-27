@@ -422,21 +422,9 @@ def _mass_for(layer, q3, k3, query_start, classes):
     """
     import torch
 
-    n = q3.shape[0]
-    heads = layer.num_heads
-    has_sink = getattr(layer.impl, "sinks", None) is not None and getattr(layer, "has_sink", False)
-    total = n - query_start
-    mass = torch.empty(total, heads, N_CLASSES, dtype=torch.float16, device=q3.device)
-    entropy = torch.empty(total, heads, dtype=torch.float16, device=q3.device)
-    prompt_entropy = torch.empty(total, heads, dtype=torch.float16, device=q3.device)
-    sink = torch.empty(total, heads, dtype=torch.float16, device=q3.device) if has_sink else None
-    for lo, hi, m, ent, sk, pe, _pe_c in _row_chunks(layer, q3, k3, query_start, classes):
-        mass[lo:hi] = m.to(torch.float16)
-        entropy[lo:hi] = ent.to(torch.float16)
-        prompt_entropy[lo:hi] = pe.to(torch.float16)
-        if sink is not None:
-            sink[lo:hi] = sk.to(torch.float16)
-    return mass, entropy, sink, prompt_entropy
+    chunks = [[None if x is None else x.to(torch.float16) for x in stats]
+              for _lo, _hi, *stats, _pe_c in _row_chunks(layer, q3, k3, query_start, classes)]
+    return tuple(None if parts[0] is None else torch.cat(parts) for parts in zip(*chunks))
 
 
 def _plogp(x):
