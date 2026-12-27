@@ -110,64 +110,35 @@ def test_a_well_formed_file_loads_once_per_file(
     assert sc.load_study_config(None) is sc.load_study_config()
 
 
+FAM, TAG_A, TAG_B = 'fam = ["a", "b"]\n', 'a = "a_tag"\n', 'b = "b_tag"\n'
+TAG_C = TAG_B + 'c = "c_tag"\n'
+
+
 @pytest.mark.parametrize(
     "expected, edits",
     [
         ("fleet", {"[fleet]": "[fleet_typo]"}),
         ("tag_prefix", {'tag_prefix = "scaling-"\n': ""}),
-        (
-            "c",
-            {'fam = ["a", "b"]': 'fam = ["a", "c"]'},
-        ),  # a family checkpoint needs a tag
-        (
-            "z",
-            {'b = "b_tag"': 'b = "b_tag"\nz = "z_tag"'},
-        ),  # every tag needs a family checkpoint
-        (
-            "a_tag",
-            {'b = "b_tag"': 'b = "a_tag"'},
-        ),  # colliding tags would share results directories
-        (
-            "unequal rung counts",
-            {
-                'fam = ["a", "b"]': 'fam = ["a", "b"]\nsolo = ["c"]',
-                'b = "b_tag"': 'b = "b_tag"\nc = "c_tag"',
-            },
-        ),
-        (
-            "more than one",
-            {
-                'fam = ["a", "b"]': 'fam = ["a", "b"]\nother = ["b", "c"]',
-                'b = "b_tag"': 'b = "b_tag"\nc = "c_tag"',
-            },
-        ),
-        (
-            "at least two rungs",
-            {'fam = ["a", "b"]': 'fam = ["a"]', 'b = "b_tag"\n': ""},
-        ),
-        (
-            "no family",
-            {
-                'fam = ["a", "b"]\n': "",
-                'a = "a_tag"\n': "",
-                'b = "b_tag"\n': "",
-            },
-        ),
+        # A family checkpoint needs a tag, and every tag a family checkpoint.
+        ("c", {FAM: 'fam = ["a", "c"]\n'}),
+        ("z", {TAG_B: TAG_B + 'z = "z_tag"\n'}),
+        # Colliding tags would share results directories.
+        ("a_tag", {TAG_B: 'b = "a_tag"\n'}),
+        ("unequal rung counts", {FAM: FAM + 'solo = ["c"]\n', TAG_B: TAG_C}),
+        ("more than one", {FAM: FAM + 'other = ["b", "c"]\n', TAG_B: TAG_C}),
+        ("at least two rungs", {FAM: 'fam = ["a"]\n', TAG_B: ""}),
+        ("no family", {FAM: "", TAG_A: "", TAG_B: ""}),
         ("n_replicates", {"n_replicates = 30": "n_replicates = 0"}),
         ("seed", {"seed = 0\nalpha": "seed = -1\nalpha"}),
-        (
-            "seed",
-            {"seed = 0\nalpha": "seed = true\nalpha"},
-        ),  # ``true`` is a typo, not a seed
+        # ``true`` is a typo, not a seed.
+        ("seed", {"seed = 0\nalpha": "seed = true\nalpha"}),
         ("base_seed", {"base_seed = 0": "base_seed = -1"}),
         ("alpha", {"alpha = 0.05": "alpha = 1.5"}),
         ("power_targets", {"[0.80, 0.90]": "[0.90, 0.80]"}),  # levels ascend
         ("in (0, 1)", {"[0.10, 0.15, 0.20]": "[0.10, 1.5]"}),
         ("equivalence_deltas", {"[0.10, 0.15, 0.20]": "[]"}),
-        (
-            "exactly two",
-            {"[0.80, 0.90]": "[0.80]"},
-        ),  # the sizing tables print two power columns
+        # The sizing tables print two power columns.
+        ("exactly two", {"[0.80, 0.90]": "[0.80]"}),
     ],
 )
 def test_a_malformed_config_raises_naming_the_defect(
