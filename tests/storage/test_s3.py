@@ -8,7 +8,7 @@ from botocore.exceptions import EndpointConnectionError
 
 from smolbench.io import objects
 from smolbench.storage import s3
-from tests.fakes import FakeAws, client_error, raiser, set_fake_key
+from tests.fakes import client_error, set_fake_key
 
 
 @pytest.fixture(autouse=True)
@@ -89,23 +89,3 @@ def test_error_code_degrades_instead_of_raising(response):
     err = RuntimeError("boom")
     err.response = response
     assert s3.error_code(err) == ""
-
-
-def test_listing_error_returns_aws_errors_and_raises_the_rest(monkeypatch):
-    client = FakeAws({"p/k": b"x"})
-    monkeypatch.setattr(s3, "fresh_client", client.fresh)
-    assert objects.listing_error("b", "p/", "us-west-2") is None
-    assert client.sent("list_objects_v2") == [
-        {"Bucket": "b", "Prefix": "p/", "MaxKeys": 1}
-    ]
-    denied = client_error("AccessDenied")
-    monkeypatch.setattr(
-        client, "list_objects_v2", raiser(denied), raising=False
-    )
-    assert objects.listing_error("b", "p/", "us-west-2") is denied
-    # A client that cannot be built is the same answer; a bug is not.
-    monkeypatch.setattr(s3, "fresh_client", raiser(denied))
-    assert objects.listing_error("b", "p/", "us-west-2") is denied
-    monkeypatch.setattr(s3, "fresh_client", raiser(TypeError("bug")))
-    with pytest.raises(TypeError):
-        objects.listing_error("b", "p/", "us-west-2")

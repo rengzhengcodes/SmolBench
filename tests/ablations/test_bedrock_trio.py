@@ -581,8 +581,30 @@ def test_horn_s3_uploads_parts_and_a_fresh_machine_resumes_with_no_requests(
     assert fake_s3.objects == stored
 
 
+def test_horn_requests_ignore_the_provider_overrides(mantle, monkeypatch, horn):
+    """A leftover override must not redirect or re-key the Horn runs."""
+    for name in (
+        "AWS_INFERENCE_BASE_URL",
+        "AWS_INFERENCE_API_KEY",
+        "AWS_INFERENCE_BODY_MODEL",
+    ):
+        monkeypatch.setenv(name, "http://127.0.0.1:1/other")
+    (row,) = horn("kept", arms=("lem",))
+    assert row["verdict"] == "success"
+    (request,) = mantle.requests
+    assert request["body"]["model"] == NEMO.bedrock_id
+    assert request["headers"]["Authorization"] == "Bearer tok"
+    # A missing token is an error, not an empty bearer, and no other key stands
+    # in for it.
+    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK")
+    (row,) = horn("refused", arms=("lem",))
+    assert row["verdict"] == "exception"
+    assert "AWS_BEARER_TOKEN_BEDROCK" in json.dumps(row)
+    assert len(mantle.requests) == 1
+
+
 def test_push_file_refuses_an_existing_key_and_check_bucket_reports_failures(
-    fake_s3, tmp_path
+    fake_s3, tmp_path, monkeypatch
 ):
     probe = tmp_path / "probes.json"
     probe.write_text("{}\n")
@@ -600,6 +622,13 @@ def test_push_file_refuses_an_existing_key_and_check_bucket_reports_failures(
     denied = client_error("AccessDenied", "ListObjectsV2")
     fake_s3.list_objects_v2 = raiser(denied)
     with pytest.raises(RuntimeError, match="cannot list s3://.*AccessDenied"):
+        bt.check_bucket(URI)
+    # A client that cannot be built is the same answer; a bug is not.
+    monkeypatch.setattr(objects, "fresh_client", raiser(denied))
+    with pytest.raises(RuntimeError, match="cannot list s3://.*AccessDenied"):
+        bt.check_bucket(URI)
+    monkeypatch.setattr(objects, "fresh_client", raiser(TypeError("bug")))
+    with pytest.raises(TypeError, match="bug"):
         bt.check_bucket(URI)
 
 

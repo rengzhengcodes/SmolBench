@@ -62,6 +62,7 @@ from smolbench.io.results_store import (
     utcnow,
 )
 from smolbench.serving import bedrock
+from smolbench.serving.client import ChatClient
 from smolbench.serving.tokenization import WHITESPACE_UNITS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -376,10 +377,12 @@ def check_bucket(s3_uri: str) -> None:
         ValueError: If ``s3_uri`` is malformed.
     """
     bucket, base = parse_s3_uri(s3_uri)
-    err = objects.listing_error(
-        bucket, f"{base}/" if base else "", RESULTS_S3_REGION
-    )
-    if err is not None:
+    try:
+        objects.fresh_client(RESULTS_S3_REGION).list_objects_v2(
+            Bucket=bucket, Prefix=f"{base}/" if base else "", MaxKeys=1
+        )
+    # A client that cannot be built is the same answer.
+    except objects.aws_errors() as err:
         raise RuntimeError(
             f"cannot list {s3_uri} in {RESULTS_S3_REGION}: "
             f"{type(err).__name__}: {err}. "
@@ -1379,11 +1382,14 @@ def run_horn(
         max_retries=8,
         system_prompt=None,
     )
-    client = bedrock.mantle_client(
-        base_url(model, region),
+    url = f"{base_url(model, region)}/chat/completions"
+    client = ChatClient(
         name="horn-bedrock",
         env_prefix="HORN",
-        context_length=HORN_CONTEXT_LENGTH,
+        # The token is read on each attempt, and from this variable only: the
+        # AWS_INFERENCE_* overrides of the provider do not apply.
+        connection=lambda _: (url, os.environ["AWS_BEARER_TOKEN_BEDROCK"]),
+        context_length=lambda _: HORN_CONTEXT_LENGTH,
         retry_backoff_s=30,
         read_timeout_s=st.timeout,
     )

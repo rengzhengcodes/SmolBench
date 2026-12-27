@@ -16,7 +16,7 @@ from conftest import chat_completion
 
 from smolbench.common import Numeric, ToF
 from smolbench.serving import ec2, provider
-from smolbench.serving.client import ChatClient, collect_stream, metadata_get
+from smolbench.serving.client import ChatClient, collect_stream, model_ids
 from smolbench.serving.vllm import MINISTRAL_THINK_SYSTEM
 from tests.fakes import raiser
 
@@ -404,12 +404,8 @@ def test_evaluate_restores_quiz_order_under_parallel_fan_out(stub_server):
     assert marks.correct == ORDER_N
 
 
-def test_metadata_get_auth_and_check_status(stub_server):
-    """Bearer auth; only check_status=True raises on an HTTP error."""
-    url = f"{stub_server.base_url}/models"
-    assert metadata_get(url, "sekret-key", check_status=False) == {
-        "data": [{"id": "stub-model"}]
-    }
+def test_model_ids_sends_the_key_and_raises_on_an_http_error(stub_server):
+    assert model_ids(stub_server.base_url, "sekret-key") == ["stub-model"]
     request = stub_server.requests[-1]
     assert (request["path"], request["headers"]["Authorization"]) == (
         "/v1/models",
@@ -417,6 +413,5 @@ def test_metadata_get_auth_and_check_status(stub_server):
     )
     error = {"error": {"message": "denied"}}
     stub_server.reply = lambda _body: (500, error)
-    assert metadata_get(url, "k", check_status=False) == error
     with pytest.raises(requests.exceptions.HTTPError):
-        metadata_get(url, "k", check_status=True)
+        model_ids(stub_server.base_url, "k")

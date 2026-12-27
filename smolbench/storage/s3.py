@@ -279,21 +279,6 @@ def presign_put(
     return url
 
 
-def listing_error(bucket: str, prefix: str, region: str) -> Optional[Exception]:
-    """Return the AWS error of one listing under ``prefix``, or ``None``.
-
-    Covers a client that cannot be built, no credentials, no access, a wrong
-    region and no network. The listing uses ``MaxKeys=1``.
-    """
-    try:
-        fresh_client("s3", region).list_objects_v2(
-            Bucket=bucket, Prefix=prefix, MaxKeys=1
-        )
-    except aws_errors() as err:
-        return err
-    return None
-
-
 #: S3 error codes that mean "this session cannot read the store", not "the
 #: object is bad".
 _ACCESS_ERROR_CODES = frozenset({

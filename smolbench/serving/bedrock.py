@@ -1,8 +1,7 @@
 """Reach models on Amazon Bedrock: the one module that builds Bedrock clients.
 
-Two transports. ``complete``/``evaluate`` and ``mantle_client`` use an
-OpenAI-compatible endpoint; ``converse_client`` uses the Converse API of
-``bedrock-runtime``.
+Two transports. ``complete``/``evaluate`` use an OpenAI-compatible endpoint;
+``converse_client`` uses the Converse API of ``bedrock-runtime``.
 
 OpenAI-compatible: configures ``smolbench.serving.client`` with AWS endpoint and
 auth resolution. The default is Bedrock's bedrock-mantle Chat Completions
@@ -152,32 +151,6 @@ def list_mantle_models(region: str, path: str = "/v1") -> list[str]:
         mantle_url(region, path),
         os.environ["AWS_BEARER_TOKEN_BEDROCK"],
         timeout_s=60,
-    )
-
-
-def mantle_client(
-    base_url: str,
-    *,
-    name: str,
-    env_prefix: str,
-    context_length: int,
-    retry_backoff_s: int,
-    read_timeout_s: int,
-) -> ChatClient:
-    """Return a chat client bound to one bedrock-mantle base URL.
-
-    See ``mantle_url`` for the base URL. The bearer token is read from
-    ``AWS_BEARER_TOKEN_BEDROCK`` on each attempt. The other arguments are the
-    ``ChatClient`` fields of the same names.
-    """
-    url = f"{base_url}/chat/completions"
-    return ChatClient(
-        name=name,
-        env_prefix=env_prefix,
-        connection=lambda _: (url, os.environ["AWS_BEARER_TOKEN_BEDROCK"]),
-        context_length=lambda _: context_length,
-        retry_backoff_s=retry_backoff_s,
-        read_timeout_s=read_timeout_s,
     )
 
 

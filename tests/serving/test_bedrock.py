@@ -1,4 +1,4 @@
-"""The Bedrock adapter: Converse, and calls bound to one mantle path."""
+"""The Bedrock adapter: Converse, and listing one mantle path."""
 
 import functools
 from unittest import mock
@@ -84,47 +84,25 @@ def test_the_provider_client_names_the_missing_key(stub_server, monkeypatch):
     assert not stub_server.requests
 
 
-def test_a_bound_mantle_client_ignores_the_provider_overrides(
+def test_the_mantle_listing_ignores_the_provider_overrides(
     stub_server, monkeypatch
 ):
-    """A leftover override must not redirect or re-key the Horn runs.
-
-    They name their own endpoint.
-    """
     monkeypatch.setattr(
         bedrock,
         "MANTLE_URL",
-        stub_server.base_url.removesuffix("/v1") + "/{region}{path}",
+        stub_server.base_url.removesuffix("/v1") + "{path}",
     )
-    for name in (
-        "AWS_INFERENCE_BASE_URL",
-        "AWS_INFERENCE_API_KEY",
-        "AWS_INFERENCE_BODY_MODEL",
-    ):
+    for name in ("AWS_INFERENCE_BASE_URL", "AWS_INFERENCE_API_KEY"):
         monkeypatch.setenv(name, "http://127.0.0.1:1/other")
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok")
-    client = bedrock.mantle_client(
-        bedrock.mantle_url("us-east-2", "/openai/v1"),
-        name="n",
-        env_prefix="BOUND_TEST",
-        context_length=10,
-        retry_backoff_s=0,
-        read_timeout_s=5,
-    )
-    client.complete("p", "served-id", 1)
+    assert bedrock.list_mantle_models("us-east-2") == ["stub-model"]
     (request,) = stub_server.requests
-    assert request["path"] == "/us-east-2/openai/v1/chat/completions"
-    assert request["body"]["model"] == "served-id"
     assert request["headers"]["Authorization"] == "Bearer tok"
     # A missing token is an error, not an empty bearer, and no other key stands
     # in for it.
     monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK")
-    for call in (
-        lambda: client.complete("p", "m", 1),
-        lambda: bedrock.list_mantle_models("us-east-2"),
-    ):
-        with pytest.raises(KeyError, match="AWS_BEARER_TOKEN_BEDROCK"):
-            call()
+    with pytest.raises(KeyError, match="AWS_BEARER_TOKEN_BEDROCK"):
+        bedrock.list_mantle_models("us-east-2")
     assert len(stub_server.requests) == 1
 
 
@@ -157,11 +135,12 @@ def test_mantle_models_are_listed_on_the_named_path(monkeypatch):
 def test_a_listing_without_data_is_an_error_and_an_empty_one_is_not(
     monkeypatch, list_models
 ):
-    replies = [{"data": []}, {"error": {"message": "denied"}}]
-    monkeypatch.setattr(
-        "smolbench.serving.client.metadata_get",
-        lambda url, key, **kw: replies.pop(0),
-    )
+    get = mock.Mock()
+    get.return_value.json.side_effect = [
+        {"data": []},
+        {"error": {"message": "denied"}},
+    ]
+    monkeypatch.setattr("smolbench.serving.client.requests.get", get)
     for name in ("AWS_BEARER_TOKEN_BEDROCK", "EC2_VLLM_API_KEY"):
         monkeypatch.setenv(name, "tok")
     monkeypatch.setenv("EC2_INFERENCE_BASE_URL", "http://box/v1")

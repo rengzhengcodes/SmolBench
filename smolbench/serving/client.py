@@ -23,48 +23,29 @@ from smolbench.common.quiz import COMPLIANT
 METADATA_TIMEOUT_S: int = 120
 
 
-def metadata_get(
-    url: str,
-    api_key: str,
-    *,
-    check_status: bool,
-    timeout_s: int = METADATA_TIMEOUT_S,
-) -> Any:
-    """Return a bearer-authenticated metadata GET's parsed JSON response body.
-
-    Args:
-        url: Metadata endpoint URL.
-        api_key: Bearer token for the request.
-        check_status: When True, raise before parsing (``model_ids``).
-        timeout_s: Connect and read timeout, in seconds.
-
-    Raises:
-        requests.exceptions.HTTPError: On 4xx/5xx when ``check_status`` is True.
-        requests.exceptions.RequestException: On connection-level failure.
-        requests.exceptions.JSONDecodeError: On non-JSON body, even on a 2xx.
-    """
-    response = requests.get(
-        url=url,
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=timeout_s,
-    )
-    if check_status:
-        response.raise_for_status()
-    return response.json()
-
-
 def model_ids(
     base_url: str, api_key: str, *, timeout_s: int = METADATA_TIMEOUT_S
 ) -> list[str]:
     """Return the ``data[].id`` values of ``GET {base_url}/models``.
 
+    The GET carries ``api_key`` as a bearer token; ``timeout_s`` bounds the
+    connect and the read, in seconds.
+
     Raises:
-        requests.exceptions.RequestException: As ``metadata_get`` does.
+        requests.exceptions.HTTPError: On 4xx/5xx.
+        requests.exceptions.RequestException: On connection-level failure.
+        requests.exceptions.JSONDecodeError: On non-JSON body, even on a 2xx.
         RuntimeError: When the reply has no ``data`` key, such as an error
             object sent with status 200. An empty list means no models.
     """
     url = f"{base_url}/models"
-    listing = metadata_get(url, api_key, check_status=True, timeout_s=timeout_s)
+    response = requests.get(
+        url=url,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout_s,
+    )
+    response.raise_for_status()
+    listing = response.json()
     models = listing.get("data")
     # A null ``data`` stays a TypeError: ``serve_model`` swaps the model on a
     # RuntimeError.

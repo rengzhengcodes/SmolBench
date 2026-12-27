@@ -17,7 +17,6 @@ is_access_failure = s3.is_access_failure
 key_exists = s3.key_exists
 list_keys = s3.list_keys
 list_objects = s3.list_objects
-listing_error = s3.listing_error
 mirror_objects = s3.mirror_objects
 presign_put = s3.presign_put
 provision_bucket = s3.provision_bucket
