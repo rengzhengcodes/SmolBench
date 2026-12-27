@@ -1466,32 +1466,29 @@ EXTENS_ARM: str = "extens"
 
 
 def _related_pad_span(
-    intens_query: str, related_query: str, arm: str = RELATED_ARM
+    intens_query: str, query: str, arm: str = RELATED_ARM
 ) -> tuple[int, int]:
-    """Return the range a query adds after the rules.
+    """Return the range `query` adds between the rules and the question.
 
-    The range is found by comparison with the query's ``intens`` query. Both
-    arms located this way match the ``intens`` query up to the end of the real
-    rule lines (the head, before ``bt.QUESTION_START``), then add lines before
-    the question. ``related_intens`` adds irrelevant rule lines and whitespace
-    (its pad); ``extens`` adds the position listing, one line per position with
-    its newline. The range spans from the head to the last ``QUESTION_START``
-    (matching ``bedrock_trio.check_related_prompts``), leaving the newline that
-    opens ``QUESTION_START`` outside.
+    Both arms located this way start with the rule lines of their ``intens``
+    query (the head, before ``bt.QUESTION_START``) and add lines before the
+    question: ``related_intens`` irrelevant rule lines and whitespace (its pad),
+    ``extens`` the position listing, one line per position with its newline
+    (``smolbench.induction.periodic``). The newline that opens
+    ``QUESTION_START`` is outside, as in ``bedrock_trio.check_related_prompts``.
 
     Args:
         intens_query: The ``intens`` query of the same seed and question.
-        related_query: The query of `arm`.
-        arm: Arm name used in error messages.
+        query: The query of `arm`.
+        arm: ``RELATED_ARM`` or ``EXTENS_ARM``.
 
     Returns:
-        Half-open ``[start, end)`` slice of `related_query` with
-        ``0 < start < end``.
+        Half-open ``[start, end)`` slice of `query` with ``0 < start < end``.
 
     Raises:
-        ValueError: When `intens_query` lacks ``QUESTION_START``, or
-            `related_query` does not start with the head, lacks
-            ``QUESTION_START`` after it, or has nothing between them.
+        ValueError: When `intens_query` lacks ``QUESTION_START``, or `query`
+            does not start with the head, lacks ``QUESTION_START`` after it, has
+            nothing between them, or (``extens``) asks another question.
     """
     cut = intens_query.find(bt.QUESTION_START)
     if cut < 0:
@@ -1499,56 +1496,31 @@ def _related_pad_span(
             f"the intens query has no {bt.QUESTION_START!r}; "
             "cannot find the head"
         )
-    head = intens_query[:cut]
-    if not related_query.startswith(head):
-        raise ValueError(
-            f"the {arm} query does not start with the intens query's rules"
-        )
-    end = related_query.rfind(bt.QUESTION_START)
-    if end < len(head):
-        raise ValueError(
-            f"the {arm} query has no {bt.QUESTION_START!r} after the rules"
-        )
-    if end == len(head):
-        raise ValueError(
-            f"the {arm} query has an empty pad "
-            "(nothing between rules and question)"
-        )
-    return len(head), end
-
-
-def _extens_listing_span(
-    intens_query: str, extens_query: str
-) -> tuple[int, int]:
-    """Return the range of the position listing in an ``extens`` query.
-
-    The listing is the class-1 lines. An ``extens`` prompt places the listing
-    between the ``intens`` rules and the question
-    (``smolbench.induction.periodic``: ``intensional + extensional``). Uses
-    ``_related_pad_span`` and additionally checks that the text from
-    ``QUESTION_START`` onward matches `intens_query`.
-
-    Args:
-        intens_query: The ``intens`` query of the same seed and question.
-
-    Returns:
-        Half-open ``[start, end)`` slice of `extens_query` covering every
-        listing line with its own newline, with ``0 < start < end``.
-
-    Raises:
-        ValueError: As ``_related_pad_span`` (naming ``extens``), or when the
-            question text differs from `intens_query`.
-    """
-    start, end = _related_pad_span(intens_query, extens_query, EXTENS_ARM)
-    if (
-        extens_query[end:]
-        != intens_query[intens_query.find(bt.QUESTION_START) :]
+    end = query.rfind(bt.QUESTION_START)
+    for bad, problem in (
+        (
+            not query.startswith(intens_query[:cut]),
+            " does not start with the intens query's rules",
+        ),
+        (end < cut, f" has no {bt.QUESTION_START!r} after the rules"),
+        (
+            end == cut,
+            " has an empty pad (nothing between rules and question)",
+        ),
+        (
+            arm == EXTENS_ARM and query[end:] != intens_query[cut:],
+            "'s question differs from the intens query's; "
+            "cannot locate the listing",
+        ),
     ):
-        raise ValueError(
-            "the extens query's question differs from the intens query's; "
-            "cannot locate the listing"
-        )
-    return start, end
+        if bad:
+            raise ValueError(f"the {arm} query{problem}")
+    return cut, end
+
+
+def _extens_listing_span(intens_query: str, query: str) -> tuple[int, int]:
+    """Return the range of the position listing in an ``extens`` query."""
+    return _related_pad_span(intens_query, query, EXTENS_ARM)
 
 
 @dataclass
