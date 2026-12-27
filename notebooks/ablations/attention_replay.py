@@ -1,9 +1,10 @@
 """Replay stored ablation transcripts through an open-weights attention capture.
 
-The Bedrock ablation collected its induction and deduction (Horn) arms from
-hosted models that expose no attention, and stored only text: the query,
-reasoning and response. This module rebuilds each transcript's token sequence,
-sends it to a spot GPU box running the vLLM attention-capture plugin
+The Bedrock ablation collected its induction arms (``intens``, ``noise_intens``,
+``extens``, ``related_intens``) and its deduction (Horn) arms from three hosted
+models that expose no attention, and stored only text: the query, reasoning and
+response. This module rebuilds each transcript's token sequence, sends it to a
+spot GPU box running the vLLM attention-capture plugin
 (``smolbench.experiments.attention`` is the store-agnostic client half), and
 stores the attention arrays in a private S3 bucket. ``README.md`` beside this
 file describes the measures and the results.
@@ -26,7 +27,9 @@ Studies (the ``study`` keyword of the entry points):
     reads the model's JSONL rows file (``horn_rows=``, default
     ``bt.horn_rows_path(model)``) and the rendered cells
     ``<rungs_dir>/<rung>/s<seed:04d>/<arm>/{prompt,system}.md`` (default
-    ``bt.RUNGS_DIR``), and ignores ``results_root``.
+    ``bt.RUNGS_DIR``), and ignores ``results_root``. A row holds ``content``,
+    ``reasoning``, the token counts and ``ts``; its manifest entry adds
+    ``seed``, ``rep``, ``prompt_sha256`` and ``row_index``.
 
 Capture modes:
     ``mass`` stores per-row arrays, ``summary`` their sums over the response
@@ -142,7 +145,8 @@ INSTANCE_TYPES: dict[str, tuple[str, ...]] = {
 
 #: Models whose serving on the pinned vLLM image is not verified, with the
 #: reason. ``replay_model`` refuses them (``ServeUnverified``) unless told
-#: otherwise; they can still be planned.
+#: otherwise; they can still be planned. Capture supports them: the plugin wraps
+#: vLLM's ``Attention.forward`` and its multi-head latent attention (MLA) path.
 SERVE_UNVERIFIED: dict[str, str] = {
     "deepseek-v3.1": (
         "on 2026-09-19, on the vLLM image pinned as EC2_VLLM_IMAGE in the EC2 "
@@ -171,12 +175,15 @@ def resolve_capture_max_model_len(
     else ``spec["max_model_len"]``.
 
     Args:
-        spec: Deploy spec; its ``max_model_len`` is the ceiling of `override`.
+        spec: Deploy spec; its ``max_model_len`` is the ceiling of `override`,
+            and may be absent only for a ``CAPTURE_MAX_MODEL_LEN`` model without
+            an override.
         override: ``ReplaySelection.capture_max_model_len``, or ``None``.
 
     Raises:
         ValueError: When `override` is not an integer (bools are refused)
-            satisfying ``0 < value <= spec["max_model_len"]``.
+            satisfying ``0 < value <= spec["max_model_len"]``. The message names
+            ``capture_max_model_len``.
 
     Examples:
         >>> resolve_capture_max_model_len(
@@ -202,8 +209,8 @@ def resolve_capture_max_model_len(
 
 #: How a rebuilt capture can differ from the hosted generation. Plans and
 #: manifests carry this text, so it is frozen. One effect of item 7 that it
-#: leaves out: a longer whitespace run elsewhere in the query is labelled
-#: instead of the pad.
+#: leaves out: the rule takes the longest run, so a longer whitespace run
+#: elsewhere in the query is labelled instead of the pad.
 APPROXIMATIONS: tuple[str, ...] = (
     "1. token ids are re-encoded from stored text; the sampler's own token "
     "split is unknown",
@@ -297,11 +304,13 @@ _PE_CHAIN_REL_TOL: float = 2e-3
 #: The loosest self-consistency tolerance a capture may declare in its meta
 #: (``gate_tol``); the audit refuses a rank above it. The audit compares the
 #: gate figure with the declared tolerance, so without a cap a capture could
-#: certify itself. 0.05 was approved for the recapture of jobs that lost one
-#: rank at a figure of 0.031 to 0.040.
+#: certify itself; that is why the cap is here and not only in the serve call.
+#: 0.05 was approved for the recapture of jobs that lost one rank at a figure of
+#: 0.031 to 0.040, against the default ``PLUGIN_DEFAULT_GATE_TOL``.
 MAX_GATE_TOL: float = 0.05
 #: The plugin's tolerance when ``SMOLBENCH_ATTN_GATE_TOL`` is unset, that is for
-#: a run that passed no ``gate_tol`` (a test pins it to the plugin source).
+#: a run that passed no ``gate_tol`` (the string ``"3e-2"`` in the plugin
+#: source; a test pins the two together).
 PLUGIN_DEFAULT_GATE_TOL: float = 0.03
 #: Capture modes of the replay: ``attention.CAPTURE_MODES`` without ``rows``,
 #: which has no key classes.
@@ -313,8 +322,8 @@ MODES: tuple[str, ...] = ("mass", "summary")
 #: Summary: 3 is what is stored in the bucket, without the class split; 4 added
 #: ``sum_prompt_entropy_by_class`` and is audited further (``_summary_checks``).
 ACCEPTED_VERSIONS = {"mass": (1, 2), "summary": (3, 4)}
-#: Number of eight-byte values a version-4 summary npz holds per (layer, head):
-#: 26, as the ``est_basis`` text of ``_estimate_bytes`` says.
+#: Number of eight-byte values (float64 or int64) a version-4 summary npz holds
+#: per (layer, head): 26, as the ``est_basis`` text of ``_estimate_bytes`` says.
 _SUMMARY_VALUES_PER_HEAD: int = sum(
     math.prod(tail)
     for tail in (
@@ -337,10 +346,12 @@ _SUMMARY_VALUES_PER_HEAD: int = sum(
 #: allowance does, and is still far below any difference between classes.
 _BY_CLASS_IDENTITY_RTOL: float = 1e-3
 #: Absolute part of that tolerance, in nats per row with a defined prompt
-#: entropy: it covers a cell whose prompt entropy is near 0.
+#: entropy: it covers a cell whose prompt entropy is near 0 (every row a point
+#: mass), where the relative part vanishes.
 _BY_CLASS_IDENTITY_ATOL_PER_ROW: float = 1e-6
 
-#: The two studies this driver replays.
+#: The two studies this driver replays; every entry point defaults to
+#: ``"induction"``.
 STUDIES: tuple[str, ...] = ("induction", "horn")
 
 
@@ -355,7 +366,8 @@ def _resolve_mode(mode: Optional[str], study: str = "induction") -> str:
     """Return `mode`, or the study's default when `mode` is ``None``.
 
     Deduction defaults to ``"summary"`` because its responses reach 131072
-    tokens; induction keeps ``"mass"``.
+    tokens; induction keeps ``"mass"``, so that a caller that names no mode gets
+    what it got before summary mode existed.
 
     Raises:
         ValueError: When `mode` is neither ``None`` nor in ``MODES`` (``"rows"``
@@ -470,8 +482,9 @@ def check_reasoning_format(
     """Validate a model's thinking delimiters.
 
     The leading ``<...>`` token of every delimiter must be a single vocabulary
-    entry (``"<|channel>thought\\n"`` checks ``"<|channel>"``; a plain-text
-    delimiter is skipped), and every string of ``prompt_markers`` must appear in
+    entry (``tokenizer.token_to_id`` is not ``None``;
+    ``"<|channel>thought\\n"`` checks ``"<|channel>"``; a plain-text delimiter
+    is skipped), and every string of ``prompt_markers`` must appear in
     `prompt_text`.
 
     Args:
@@ -512,9 +525,11 @@ def check_reasoning_format(
 class ChatTemplate:
     """Chat template compiled in a re-implemented HF rendering environment.
 
-    Rebuilds Hugging Face's immutable sandboxed Jinja environment because
-    ``transformers`` is not installed here (approximation item 2). Anything
-    outside this environment fails on compile or render.
+    Rebuilds Hugging Face's immutable sandboxed Jinja environment
+    (``trim_blocks``, ``lstrip_blocks``, the loop-control extension,
+    ``raise_exception``, ``strftime_now``, and a ``tojson`` that keeps non-ASCII
+    text) because ``transformers`` is not installed here (approximation item 2).
+    Anything outside this environment fails on compile or render.
 
     Args:
         source: Jinja source of the template.
@@ -578,6 +593,8 @@ class ChatTemplate:
         **template_kwargs: Any,
     ) -> str:
         """Render `messages` to the prompt text, as the template emits it.
+
+        The text is not stripped, and no BOS is added beyond the template's own.
 
         Args:
             messages: Chat turns, each with ``role`` and ``content``.
@@ -697,8 +714,9 @@ def load_chat_template(
         TemplateUnavailable: When the deploy spec pins no revision, when no
             template or no text for ``bos_token`` or ``eos_token`` can be read,
             or when fetching ``chat_template.jinja`` fails without a confirmed
-            "not in the repository" answer (a file that is only not cached
-            included).
+            "not in the repository" answer (which offline, as with
+            `local_files_only`, is the cache marker ``_CACHED_NO_EXIST``; a file
+            that is only not cached is refused).
     """
     # Late: as in ``_hub_text``.
     # pylint: disable-next=import-outside-toplevel
@@ -804,9 +822,10 @@ def load_model_config(model: str) -> tuple[dict[str, Any], str]:
 def attention_shape(config: Mapping[str, Any]) -> tuple[int, int]:
     """Return ``(n_attention_layers, n_heads)`` for a parsed ``config.json``.
 
-    Reads ``text_config`` when present (multimodal configs). Layers are the
-    count of ``"*"`` in ``hybrid_override_pattern`` when present (state-space
-    blocks do not call the capture plugin), else ``num_hidden_layers``.
+    Reads ``text_config`` when present (multimodal configs). Heads come from
+    ``num_attention_heads``. Layers are the count of ``"*"`` in
+    ``hybrid_override_pattern`` when present and not empty (state-space blocks
+    do not call the capture plugin), else ``num_hidden_layers``.
 
     Raises:
         ValueError: When the head or layer count cannot be read or the layer
@@ -977,13 +996,19 @@ def rebuild_sequence(
         template: ``ChatTemplate``-like object with ``render``.
         fmt: Model thinking delimiters and template kwargs.
         pad_query_span: Half-open ``[start, end)`` pad range inside `query`; its
-            tokens must tile the query. An empty one marks no class-1 token.
-            ``None`` selects the longest whitespace run by rule.
+            tokens must tile the query. It is shifted when the template
+            stripped `query`. An empty one marks no class-1 token and leaves the
+            note ``"no pad class (deduction)"``. ``None`` selects the longest
+            whitespace run by rule.
         system: Optional system message rendered before the user turn; the
             template may trim or move it.
         pad_query_spans: Half-open pad ranges inside `query`, in place of
             `pad_query_span`; they may touch, and tokens may overlap.
         label_answer: Whether to label answer tokens class 4.
+
+    Returns:
+        The sequence, with one class per prompt and completion token:
+        ``len(classes) == len(prompt_ids) + len(completion_ids)``.
 
     Raises:
         TemplateMismatch: When `query` is empty/whitespace-only or does not
@@ -1193,8 +1218,8 @@ def _int_set(
 ) -> Optional[frozenset[int]]:
     """Return `values` as a frozen set; ``None`` (select all) stays ``None``.
 
-    Refuses strings and bools so ``seeds="01"`` or ``reps=[True]`` cannot
-    silently mis-filter.
+    An empty sequence gives an empty set, which selects nothing. Refuses strings
+    and bools so ``seeds="01"`` or ``reps=[True]`` cannot silently mis-filter.
 
     Raises:
         ValueError: When an entry is not an integer; names the filter `name`.
@@ -1211,6 +1236,9 @@ def _int_set(
 
 def run_prefix(s3_prefix: str, run: Run) -> str:
     """Return the key prefix (with trailing ``/``) holding one run's captures.
+
+    Below `s3_prefix` it is ``induction/<model>/seed=<seed>/<arm>--<stamp>/`` or
+    ``deduction/horn/<model>/<rung>/<arm>/``.
 
     Args:
         s3_prefix: Key prefix above ``induction/`` or ``deduction/`` (no
@@ -1237,7 +1265,8 @@ class PlannedJob:
     #: index in the rows file.
     mark_index: int
     notes: tuple[str, ...]
-    #: Induction: always ``None`` (approximation 10). Deduction:
+    #: Induction: always ``None``, because the stored marks carry no token
+    #: counts to compare the rebuilt length with (approximation 10). Deduction:
     #: ``{"prompt_tokens": ..., "completion_tokens": ...}`` as the service
     #: counted them.
     bedrock_token_counts: Optional[dict[str, int]] = None
@@ -1254,6 +1283,8 @@ def looks_misdecoded(text: Optional[str]) -> bool:
 
     Such text survives a Latin-1 encode and UTF-8 decode, and changes. Genuine
     Latin-1 characters that happen to form valid UTF-8 also return ``True``.
+    ``None``, empty text, pure ASCII and text whose round trip raises
+    ``UnicodeError`` return ``False``.
 
     Examples:
         >>> looks_misdecoded("a \\u00e2\\u0086\\u0092 b")
@@ -1860,8 +1891,14 @@ def _horn_cell_inputs(
 ) -> _Inputs:
     """Check a selected deduction row against its cell; return rebuild inputs.
 
-    The first failed check is the cell's plan error. By default the pad span is
-    empty. With ``sel.label_added_lines``, the pad spans come from
+    The first failed check is the cell's plan error. In order: ``spec_key`` is
+    the model; ``provider_system_prompt`` is falsy (its text is not stored);
+    ``prompt.md`` and ``system.md`` exist; the first 16 hex digits of the
+    SHA-256 of the ``prompt.md`` bytes are ``prompt_sha256``; ``content`` and
+    ``reasoning`` are text or ``None`` and not mis-decoded; ``prompt_tokens``
+    and ``completion_tokens`` are integers, not bools. Both files are read as
+    UTF-8 with ``Path.read_text``. By default the pad span is empty. With
+    ``sel.label_added_lines``, the pad spans come from
     ``_horn_added_line_spans`` (cached in `theories`), and every arm except
     ``lem`` must produce at least one class-1 token.
 
@@ -1977,8 +2014,10 @@ def _horn_added_line_spans(
     lists shown rule keys in order, and a line is added when its key is not a
     lemma key (a derivation-tree slot; the docstring of the ``horn.render``
     module says what each arm puts there). The prompt text verifies the mapping:
-    its library block, its lemma lines (against the ``lem`` arm's, position by
-    position) and the count of its added lines must be what the theory gives.
+    the library heading occurs once, and the shown lines, a blank line and a
+    ``## `` heading follow it; the lemma lines equal the ``lem`` arm's, position
+    by position (after ``horn_render.LEMMA_TAG`` in ``marked-lemma``); and every
+    arm but ``lem`` has ``len(theory.tree_keys())`` added lines.
 
     Args:
         rungs_dir: Root holding
@@ -3038,8 +3077,9 @@ def _summary_checks(
 
     The checks are against the job and config. They apply the mass audit's rules
     to the sums and counts over the ``P = n_tokens - query_start`` response
-    rows; each phase states its rule. Pure; memory is a few float64 copies of
-    ``[L, H_local]`` arrays (no row axis).
+    rows; each phase states its rule. The checks run in a fixed order, and a
+    failure names the array and its first offending cell in C order. Pure;
+    memory is a few float64 copies of ``[L, H_local]`` arrays (no row axis).
 
     Args:
         arrays: Loaded npz (``np.load`` result or mapping of arrays).
@@ -3325,7 +3365,14 @@ def _answer_checks(
     """Yield checks of version-4 sums over answer rows.
 
     Answer rows are response rows whose own token is class 4. The checks run
-    after phase 5b of ``_summary_checks``.
+    after phase 5b of ``_summary_checks``, in this order: ``rows_answer`` is
+    their count in `row_classes`; ``n_prompt_entropy_answer`` is the number of
+    them among the first ``expected_pe[l]`` rows; the sums are at least
+    ``-1e-3 * n_prompt_entropy_answer`` (prompt entropy) or
+    ``-1e-3 * rows_answer`` (entropy, mass); the sums over no rows are 0; each
+    sum is at most its all-rows counterpart plus
+    ``1e-9 * max(|counterpart|, 1)``; and the class split adds up to
+    ``sum_prompt_entropy_answer`` (``_by_class_identity``).
     """
     answer_idx = np.flatnonzero(row_classes == attention.ANSWER_CLASS)
     rows_answer = int(stored["rows_answer"])
@@ -3408,7 +3455,8 @@ def _audit_job(
 
     With `mode` ``None``, each rank is audited by its own meta mode (``"mass"``
     or ``"summary"``); otherwise every rank must match `mode`. All ranks of a
-    job must agree on the mode.
+    job must agree on the mode. A rank with ``gate_tol > MAX_GATE_TOL`` is
+    refused, and ``"npz_put": "existing"`` skips only the npz size comparison.
     """
     if n_heads % tp != 0:
         return (
@@ -3688,7 +3736,9 @@ def write_manifest(
     Raises:
         TypeError: When `payload` holds a value that JSON cannot encode.
         FileExistsError: When the key already exists (two writers within one
-            microsecond); ``objects.put_new`` never overwrites.
+            microsecond): ``objects.put_new`` lists the key first
+            (``list_objects_v2``), and its ``IfNoneMatch="*"`` makes S3 refuse a
+            later one with HTTP 412.
     """
     key = (
         f"{run_key_prefix}manifest--"
@@ -3784,9 +3834,11 @@ def run_tag(
 ) -> str:
     """Return the EC2 experiment tag of one replay run.
 
-    It names the study (deduction only), the model and `run_label`, so
-    concurrent runs each provision and terminate their own box. The state file
-    is named after it. Characters outside ``A-Za-z0-9._-`` become ``-``.
+    That is ``EC2_TAG-<model>[-<label>]``, or ``EC2_TAG-horn-<model>[-<label>]``
+    for deduction. It names the study (deduction only), the model and
+    `run_label`, so concurrent runs each provision and terminate their own box.
+    The state file is named after it. Characters outside ``A-Za-z0-9._-`` become
+    ``-``.
 
     Raises:
         ValueError: When `study` is neither ``"induction"`` nor ``"horn"``.
@@ -3876,7 +3928,11 @@ def replay_model(
 ) -> ReplayReport:
     """Capture one model's stored transcripts on one spot box (billed).
 
-    The phases are numbered in the body. A job with any object in the bucket is
+    The phases are numbered in the body: the refusals that need no plan, the
+    offline plan and launch summary, the approval gate and the other refusals,
+    the skipped jobs, the box with its batches, its termination, and last the
+    audit and the manifests, so that the box does not bill during the downloads
+    (about 3.5 min/GB in a pilot). A job with any object in the bucket is
     not sent (fill mode sends the compatible incomplete ones), and nothing is
     provisioned when no job remains. The box is terminated in a ``finally``
     block however the capture ends. Only when the batches returned are the
@@ -3911,7 +3967,7 @@ def replay_model(
             `batch_timeout_s`.
         audit_arrays: ``"all"`` or ``"sample"`` (see ``audit_captures``).
         audit_workers: Jobs audited concurrently after shutdown (at least 1;
-            peak memory scales with it).
+            peak memory scales with it), each with its own S3 client.
         run_label: Distinguishes concurrent runs of one model in the tag and
             state file name.
         ec2: Provider module or fake; defaults to
@@ -4352,7 +4408,8 @@ def _default_s3_factory() -> Any:
     """Return a fresh S3 client in ``bt.RESULTS_S3_REGION``.
 
     It uses Signature V4 because V2 presigned URLs silently drop
-    ``IfNoneMatch``. A new one per call picks up rotated credentials.
+    ``IfNoneMatch``. Each call builds a new boto3 ``Session``, which picks up
+    rotated credentials.
     """
     return objects.signing_client(bt.RESULTS_S3_REGION)
 
@@ -4802,11 +4859,15 @@ def pull_captures(
 ) -> int:
     """Mirror a study's captures and manifests from S3 for ``read_captures``.
 
-    Copies the rank files (``.npz`` and ``.json``) and manifests of
-    ``<prefix>/induction/<model>/`` or ``<prefix>/deduction/horn/<model>/``, and
-    ignores other objects (such as ``_probe/``); ``_STUDY_FILES`` holds the
-    exact names. Read-only on S3. A local file of the listed size is kept, and
-    an interrupted copy leaves no partial file (``objects.mirror_objects``).
+    Copies ``seed=<s>/<arm>--<stamp>/q<i>.r<rank>.{npz,json}`` below
+    ``<prefix>/induction/<model>/`` or
+    ``<rung>/<arm>/s<seed>.rep<rep>.r<rank>.{npz,json}`` below
+    ``<prefix>/deduction/horn/<model>/``, with the ``manifest--*.json`` of each
+    folder, and ignores other objects (such as ``_probe/``). Read-only on S3,
+    with one listing per model, or one for all when `models` is ``None``. A
+    local file of the listed size is kept; another is written as
+    ``<name>.<random>.part`` and renamed, so an interrupted copy leaves no
+    partial file under its final name.
 
     Args:
         s3_uri: ``s3://<bucket>[/<prefix>]`` source; normally
