@@ -1006,8 +1006,8 @@ def test_two_ranks_concatenate_to_the_full_model(monkeypatch, tmp_path, kind):
     )
 
 
-#: case -> (attribute of the first MLA layer, bad value, failed guard and
-#: detail). ``meta`` is the layer's forward metadata.
+#: case -> (attribute of the first MLA layer, bad value, failed guard). ``meta``
+#: is the layer's forward metadata.
 _GUARD_CASES = {
     "decode-tokens": ("meta.num_decode_tokens", 3, "prefill-only"),
     "no-prefill": ("meta.prefill", None, "prefill-only"),
@@ -1029,20 +1029,12 @@ _GUARD_CASES = {
     "sparse": ("use_sparse", True, "sparse"),
     "sliding-window": ("sliding_window", 3, "sliding-window"),
     "output-dtype": ("out_dtype", torch.float16, "output-dtype"),
-    "scale-disagrees": ("impl.scale", 0.5, "scale"),
-} | {
-    f"scale-{value!r}": ("impl.scale", value, "scale failed", detail)
-    for detail, values in (
-        ("not a finite positive number", (math.nan, math.inf, 0.0, -0.37)),
-        ("is not a number", ("abc", None, [0.37])),
-    )
-    for value in values
 }
 
 
 @pytest.mark.parametrize("case", _GUARD_CASES)
 def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
-    path, value, guard, *detail = _GUARD_CASES[case]
+    path, value, guard = _GUARD_CASES[case]
     layers = [_mla(0), _mla(1)]
     if path is None:
         del StubMLAAttention.metadata[layers[0].layer_name]
@@ -1052,7 +1044,25 @@ def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
     box.arm("g", 16, [15])
     # The forward pass itself completed.
     assert _run(layers, 16, seed=6)
-    box.failed("g", f"MLA guard {guard}", *detail)
+    box.failed("g", f"MLA guard {guard}")
+
+
+@pytest.mark.parametrize(
+    "scale, error",
+    [
+        *((s, "gate failed") for s in (0.5, math.nan, math.inf, 0.0, -0.37)),
+        ("abc", "ValueError"),
+        (None, "TypeError"),
+    ],
+)
+def test_a_wrong_mla_scale_fails_the_job_without_a_guard(
+    box, scale, error
+) -> None:
+    layers = [_mla(0), _mla(1)]
+    layers[0].impl.scale = scale
+    box.arm("g", 16, [15])
+    _run(layers, 16, seed=6)
+    box.failed("g", error)
 
 
 def test_mla_keys_keep_their_dtype_when_k_pe_has_another(box) -> None:
@@ -1063,22 +1073,22 @@ def test_mla_keys_keep_their_dtype_when_k_pe_has_another(box) -> None:
     assert torch.equal(k[..., 4:], k_pe.bfloat16().expand(6, 2, 2))
 
 
-#: case -> (sizes differing from 16 tokens of a 2-head, qk 4+2, v 3, lora 5
-#: layer, detail or None).
+#: case -> sizes differing from 16 tokens of a 2-head, qk 4+2, v 3, lora 5
+#: layer.
 _SHAPE_CASES = {
-    "q": ({"q": (16, 2, 7)}, "q.shape="),
-    "kv_c-too-few-rows": ({"kv_c": (15, 5)}, "kv_c_normed.shape="),
-    "kv_c-wrong-width": ({"kv_c": (16, 6)}, "kv_c_normed.shape="),
-    "k_pe-too-few-rows": ({"k_pe": (15, 1, 2)}, "k_pe.shape="),
-    "k_pe-wrong-numel": ({"k_pe": (16, 1, 3)}, "k_pe.shape="),
-    "output": ({"numel": 16 * 2 * 3 + 1}, "output.numel()="),
-    "well-formed-control": ({}, None),
+    "q": {"q": (16, 2, 7)},
+    "kv_c-too-few-rows": {"kv_c": (15, 5)},
+    "kv_c-wrong-width": {"kv_c": (16, 6)},
+    "k_pe-too-few-rows": {"k_pe": (15, 1, 2)},
+    "k_pe-wrong-numel": {"k_pe": (16, 1, 3)},
+    "output": {"numel": 16 * 2 * 3 + 1},
+    "well-formed-control": {},
 }
 
 
 @pytest.mark.parametrize("case", _SHAPE_CASES)
-def test_every_mla_shape_guard_fails_the_job_loudly(box, case) -> None:
-    sizes, detail = _SHAPE_CASES[case]
+def test_a_wrong_mla_shape_fails_the_job_with_torchs_error(box, case) -> None:
+    sizes = _SHAPE_CASES[case]
     shapes = {"q": (16, 2, 6), "kv_c": (16, 5), "k_pe": (16, 1, 2)}
     shapes |= {"numel": 16 * 2 * 3} | sizes
     layer = _mla(0)
@@ -1086,8 +1096,8 @@ def test_every_mla_shape_guard_fails_the_job_loudly(box, case) -> None:
     gen = torch.Generator().manual_seed(3)
     box.arm("sh", 16, [15])
     _call_mla(layer, *(_bf16(gen, *shape) for shape in shapes.values()))
-    if detail:
-        box.failed("sh", "MLA guard shape failed", detail)
+    if sizes:
+        box.failed("sh", "RuntimeError")
     else:
         # Every guard passes; only the gate fails, on the stub's zero output.
         assert "MLA guard" not in box.failed("sh", "gate failed")["error"]

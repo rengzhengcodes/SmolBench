@@ -37,9 +37,9 @@ these keys, so an ``_MLAView`` carries the per-head shapes and the scale (read
 from the layer, never recomputed) into the shared row, mass and gate code.
 Every condition under which the rebuilt keys could differ from the kernel's
 (decode tokens in the batch, chunked context, FP8 prefill, context parallelism,
-sparse attention, a sliding window, a quantised output, an inconsistent scale or
-unexpected shapes) fails the job through its done file; the reason starts with
-``MLA guard <name>``. The meta then records ``attention`` ("mha", "mla" or
+sparse attention, a sliding window, a quantised output) fails the job through its
+done file; the reason starts with ``MLA guard <name>``. A wrong scale or shape
+fails it too, in the gate or with PyTorch's own error. The meta then records ``attention`` ("mha", "mla" or
 "mixed"); a job with MLA layers also records ``qk_head_dim``, ``v_head_dim``,
 ``kv_lora_rank`` and ``head_order`` (how the ranks' heads concatenate).
 
@@ -90,7 +90,6 @@ serving continues.
 """
 import io
 import json
-import math
 import os
 import re
 import threading
@@ -772,7 +771,7 @@ def _mla_layer_metadata(name):
     return md
 
 
-def _mla_guard(layer, q, kv_c_normed, k_pe, output, n):
+def _mla_guard(layer, q, output):
     """First failed MLA guard as ``(guard_name, detail)``, or None when every guard passes.
 
     Each guard names a condition under which the keys rebuilt from the latent
@@ -811,28 +810,6 @@ def _mla_guard(layer, q, kv_c_normed, k_pe, output, n):
         return "sliding-window", "sliding_window=%r" % (layer.sliding_window,)
     if output.dtype != torch.bfloat16:
         return "output-dtype", "output is %s, expected torch.bfloat16" % (output.dtype,)
-    scale = getattr(layer.impl, "scale", None)
-    try:
-        scale = float(scale)
-    except (TypeError, ValueError):
-        return "scale", "impl.scale=%r is not a number" % (scale,)
-    if not (math.isfinite(scale) and scale > 0):
-        return "scale", "impl.scale=%r is not a finite positive number" % (scale,)
-    layer_scale = getattr(layer, "scale", None)
-    if layer_scale is not None and abs(float(layer_scale) - scale) > 1e-6 * scale:
-        return "scale", "layer.scale=%r differs from impl.scale=%r" % (layer_scale, scale)
-    heads = int(layer.num_heads)
-    p, r = int(layer.qk_nope_head_dim), int(layer.qk_rope_head_dim)
-    v_dim, lora = int(layer.v_head_dim), int(layer.kv_lora_rank)
-    if tuple(q.shape) != (n, heads, p + r):
-        return "shape", "q.shape=%s, expected %s" % (tuple(q.shape), (n, heads, p + r))
-    if kv_c_normed.shape[0] < n or kv_c_normed.shape[-1] != lora:
-        return "shape", "kv_c_normed.shape=%s, expected [>=%d, %d]" % (tuple(kv_c_normed.shape), n, lora)
-    if k_pe.shape[0] < n or k_pe[:n].numel() != n * r:
-        return "shape", "k_pe.shape=%s, expected [>=%d, 1, %d] or [>=%d, %d]" % (
-            tuple(k_pe.shape), n, r, n, r)
-    if output.numel() != n * heads * v_dim:
-        return "shape", "output.numel()=%d, expected %d" % (output.numel(), n * heads * v_dim)
     return None
 
 
@@ -847,7 +824,7 @@ def _mla_adapter(layer, job, session, n, q, kv_c_normed, k_pe, output):
     """
     import torch
 
-    failed = _mla_guard(layer, q, kv_c_normed, k_pe, output, n)
+    failed = _mla_guard(layer, q, output)
     if failed is not None:
         session["failed"] = "MLA guard %s failed at %s: %s" % (failed[0], layer.layer_name, failed[1])
         _log(session["failed"])
