@@ -14,17 +14,12 @@ from scipy.stats import chi2
 
 from smolbench.common import study_config
 from smolbench.io.result_files import read_marks, write_marks
-from tests.analysis._trees import (
-    FIRST_CELL,
-    INFOS,
-    MODELS,
-    N_HARMONICS,
-    N_PRIMARY,
-    N_REPLICATES,
-    build_tree,
-    power_analysis,
-    study_design,
-)
+from tests.analysis._trees import build_tree, power_analysis, study_design
+
+INFOS, MODELS = study_design.INFOS, study_design.MODELS
+N_HARMONICS, N_PRIMARY = study_design.N_HARMONICS, study_design.N_PRIMARY
+N_REPLICATES = study_design.N_REPLICATES
+FIRST_CELL = (MODELS[0], INFOS[0])
 
 
 def test_design_comes_from_the_study_config() -> None:
