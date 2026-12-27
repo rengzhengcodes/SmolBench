@@ -224,26 +224,9 @@ def _rows_for(layer, q3, k3, positions):
     """
     import torch
 
-    n = q3.shape[0]
-    heads = layer.num_heads
-    kv_heads = layer.num_kv_heads
-    group = heads // kv_heads
+    n, heads = q3.shape[0], layer.num_heads
     pos = torch.tensor(positions, device=q3.device, dtype=torch.long)
-    qp = q3[pos].float()                                   # [P, H, D]
-    qp = qp.view(len(positions), kv_heads, group, -1)       # [P, Hkv, g, D]
-    kf = k3.float().permute(1, 0, 2)                        # [Hkv, T, D]
-    scale = float(getattr(layer.impl, "scale", layer.head_size ** -0.5))
-    logits = torch.einsum("pkgd,knd->pkgn", qp, kf) * scale  # [P, Hkv, g, T]
-    logits = logits.reshape(len(positions), heads, n)       # [P, H, T]
-    cap = float(getattr(layer.impl, "logits_soft_cap", 0) or 0)
-    if cap > 0:
-        logits = cap * torch.tanh(logits / cap)
-    j = torch.arange(n, device=q3.device)
-    mask = j[None, :] > pos[:, None]                        # future keys
-    window = layer.sliding_window
-    if window is not None and int(window) > 0:
-        mask |= j[None, :] < (pos[:, None] - (int(window) - 1))
-    logits = logits.masked_fill(mask[:, None, :], float("-inf"))
+    logits = _logits_for(layer, q3, k3, pos)                # [P, H, T]
     sinks = getattr(layer.impl, "sinks", None) if getattr(layer, "has_sink", False) else None
     if sinks is not None:
         s = sinks.detach().float().view(1, heads, 1).expand(len(positions), heads, 1)
