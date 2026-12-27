@@ -90,6 +90,7 @@ import json
 import logging
 import math
 import numbers
+import posixpath
 import re
 import signal
 import sys
@@ -1523,10 +1524,7 @@ def run_prefix(s3_prefix: str, run: Run) -> str:
         ... )
         'a/b/deduction/horn/m/m64/lem/'
     """
-    return (
-        "/".join(part for part in (s3_prefix.strip("/"), run.key_dir) if part)
-        + "/"
-    )
+    return posixpath.join(s3_prefix.strip("/"), run.key_dir, "")
 
 
 @dataclass(frozen=True)
