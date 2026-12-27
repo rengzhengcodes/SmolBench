@@ -308,14 +308,10 @@ def omnibus_power(
     Returns:
         Estimated omnibus-gate rejection fraction over `N_SIMS` simulations.
     """
-    rungs = FAMILIES[family]
     # (N_RUNGS, K) with the K strata ordered info-major, harmonic-minor.
     cell_rates = np.array(
-        [
-            np.concatenate([rates[(rung, info)] for info in INFOS])
-            for rung in rungs
-        ]
-    )
+        [[rates[rung, info] for info in INFOS] for rung in FAMILIES[family]]
+    ).reshape(N_RUNGS, N_INFOS * N_HARMONICS)
     succ = rng.binomial(n_reps, cell_rates, size=(N_SIMS, *cell_rates.shape))
     return reject_rate(gcmh_stat(succ, n_reps), ALPHA_OMNIBUS, N_RUNGS - 1)
 
