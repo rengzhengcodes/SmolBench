@@ -3851,10 +3851,8 @@ def _record_partial(
         else "rank 0 only (tp is unknown, so the higher ranks were not checked)"
     )
     logging.warning(
-        (
-            "attention_replay: %s has %s key(s) but is missing %s expected "
-            "object(s) (%s); inspect it by hand. Missing keys: %s"
-        ),
+        "attention_replay: %s has %s key(s) but is missing %s expected "
+        "object(s) (%s); inspect it by hand. Missing keys: %s",
         job.job_id,
         len(present),
         len(missing),
@@ -4237,10 +4235,8 @@ def replay_model(
             # flight.
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 logging.error(
-                    (
-                        "attention_replay: shutdown_instance FAILED%s; a "
-                        "billed instance may still be running: %r"
-                    ),
+                    "attention_replay: shutdown_instance FAILED%s; a "
+                    "billed instance may still be running: %r",
                     (
                         " while another error was propagating"
                         if primary is not None
@@ -4272,10 +4268,8 @@ def replay_model(
     report.engine_died = result.engine_died
     if result.engine_died is not None:
         logging.warning(
-            (
-                "attention_replay: the serving engine died (%s); %s job(s) "
-                "were not sent%s"
-            ),
+            "attention_replay: the serving engine died (%s); %s job(s) "
+            "were not sent%s",
             result.engine_died,
             len(result.not_sent),
             (
@@ -4334,19 +4328,15 @@ def replay_model(
             raise
         if not isinstance(late_exc, Exception):
             logging.error(
-                (
-                    "attention_replay: interrupted during the audit; "
-                    "shutdown_instance had FAILED and a billed instance may "
-                    "still be running: %r"
-                ),
+                "attention_replay: interrupted during the audit; "
+                "shutdown_instance had FAILED and a billed instance may "
+                "still be running: %r",
                 shutdown_exc,
             )
             raise
         logging.error(
-            (
-                "attention_replay: the audit raised after the shutdown had "
-                "failed; the shutdown failure is raised instead: %r"
-            ),
+            "attention_replay: the audit raised after the shutdown had "
+            "failed; the shutdown failure is raised instead: %r",
             late_exc,
         )
     if shutdown_exc is not None:
