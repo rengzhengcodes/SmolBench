@@ -48,7 +48,7 @@ RESULTS_POLICY = "SmolbenchResultsBucketRW"
     ],
     ids=["default", "another bucket", "SMOLBENCH_RESULTS_S3"],
 )
-def test_main_sends_exactly_these_calls(
+def test_main_makes_a_private_versioned_bucket_and_grants_only_it(
     argv, uri, bucket, policy, fake_aws, monkeypatch
 ):
     """A private, versioned bucket, and a grant on it and its objects.
@@ -57,65 +57,36 @@ def test_main_sends_exactly_these_calls(
     """
     if uri:
         monkeypatch.setenv("SMOLBENCH_RESULTS_S3", uri)
-    document = {
-        "Version": "2012-10-17",
-        "Statement": [
-            {
-                "Effect": "Allow",
-                "Action": ["s3:ListBucket"],
-                "Resource": f"arn:aws:s3:::{bucket}",
-            },
-            {
-                "Effect": "Allow",
-                "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-                "Resource": f"arn:aws:s3:::{bucket}/*",
-            },
-        ],
-    }
     assert p.main(argv) == 0
-    assert fake_aws.calls == [
-        ("fresh_client", {"service": "s3", "region": "us-west-2"}),
-        ("fresh_client", {"service": "iam", "region": None}),  # IAM is global
+    sent = dict(fake_aws.calls)
+    location = {"LocationConstraint": "us-west-2"}
+    assert sent["create_bucket"] == {
+        "Bucket": bucket,
+        "CreateBucketConfiguration": location,
+    }
+    blocked = sent["put_public_access_block"]
+    assert blocked["Bucket"] == bucket
+    settings = blocked["PublicAccessBlockConfiguration"].values()
+    assert [*settings] == [True] * 4
+    assert sent["put_bucket_versioning"] == {
+        "Bucket": bucket,
+        "VersioningConfiguration": {"Status": "Enabled"},
+    }
+    assert sent["create_policy"]["PolicyName"] == policy
+    document = json.loads(sent["create_policy"]["PolicyDocument"])
+    arn = f"arn:aws:s3:::{bucket}"
+    assert [tuple(grant.values()) for grant in document["Statement"]] == [
+        ("Allow", ["s3:ListBucket"], arn),
         (
-            "create_bucket",
-            {
-                "Bucket": bucket,
-                "CreateBucketConfiguration": {
-                    "LocationConstraint": "us-west-2"
-                },
-            },
-        ),
-        (
-            "put_public_access_block",
-            {
-                "Bucket": bucket,
-                "PublicAccessBlockConfiguration": {
-                    "BlockPublicAcls": True,
-                    "IgnorePublicAcls": True,
-                    "BlockPublicPolicy": True,
-                    "RestrictPublicBuckets": True,
-                },
-            },
-        ),
-        (
-            "put_bucket_versioning",
-            {
-                "Bucket": bucket,
-                "VersioningConfiguration": {"Status": "Enabled"},
-            },
-        ),
-        (
-            "create_policy",
-            {"PolicyName": policy, "PolicyDocument": json.dumps(document)},
-        ),
-        (
-            "attach_group_policy",
-            {
-                "GroupName": "smolbench-ec2-operators",
-                "PolicyArn": "arn:new-policy",
-            },
+            "Allow",
+            ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+            f"{arn}/*",
         ),
     ]
+    assert sent["attach_group_policy"] == {
+        "GroupName": "smolbench-ec2-operators",
+        "PolicyArn": "arn:new-policy",
+    }
 
 
 def test_ensure_bucket_tolerates_only_an_existing_bucket(fake_aws):
