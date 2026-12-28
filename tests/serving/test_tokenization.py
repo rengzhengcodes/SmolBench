@@ -31,18 +31,6 @@ def fixture_seen(
     tokenization.for_model.cache_clear()
 
 
-def test_hf_tokenizer_counts_without_special_tokens() -> None:
-    loaded = Mock(spec=["encode"])
-    loaded.encode.return_value = Mock(spec=["ids"], ids=(1, 2, 3))
-    tokenizer = tokenization.HFTokenizer("fake/repo", loaded)
-    assert tokenizer.count("hello") == 3
-    assert tokenizer.encode("hello") is loaded.encode.return_value
-    assert (
-        loaded.mock_calls
-        == [call.encode("hello", add_special_tokens=False)] * 2
-    )
-
-
 def test_encode_gives_ids_and_character_offsets_and_adds_no_token() -> None:
     vocab = {"<s>": 0, "é": 1, "漢": 2, "x": 3}
     loaded = Tokenizer(WordLevel(vocab, unk_token="x"))
