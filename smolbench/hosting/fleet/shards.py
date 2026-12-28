@@ -46,12 +46,10 @@ class ShardRun(ChildRun):
 
     def adopt(self) -> bool:
         """Take over this shard's live process, if one is running."""
-        self.adopted_pid = find_adoptable(
-            self.job.process_pattern, self.job.process_env
-        )
-        if self.adopted_pid is None:
+        found = find_adoptable(self.job.process_pattern, self.job.process_env)
+        if found is None:
             return False
-        self.launch_id = _environ(self.adopted_pid).get(_aws.LAUNCH_ID_ENV)
+        self.adopted_pid, self.launch_id = found
         logging.info("%s: adopted live pid %s", self.key, self.adopted_pid)
         return True
 
@@ -135,13 +133,14 @@ def _environ(pid: int) -> dict[str, str]:
 
 def find_adoptable(
     pattern: str, env: Mapping[str, Optional[str]]
-) -> Optional[int]:
-    """Return the PID of a live process to adopt, or ``None``.
+) -> Optional[tuple[int, Optional[str]]]:
+    """Return the PID and launch id of a live process to adopt, or ``None``.
 
     The process is one that ``pgrep -f pattern`` finds and ``env`` fits.
     Compares each variable of ``env`` (None means unset) with
     ``/proc/<pid>/environ``; first match wins because launch discipline permits
-    at most one process per shard.
+    at most one process per shard. The launch id, None if the process has none,
+    comes from the same read: the process may end before a second one.
     """
     try:
         pids = subprocess.run(
@@ -155,7 +154,7 @@ def find_adoptable(
     for pid in map(int, pids):
         kv = _environ(pid)
         if kv and all(kv.get(name) == value for name, value in env.items()):
-            return pid
+            return pid, kv.get(_aws.LAUNCH_ID_ENV)
     return None
 
 

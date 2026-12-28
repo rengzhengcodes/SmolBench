@@ -662,8 +662,11 @@ def test_an_adopted_shard_lost_only_a_box_that_its_own_launch_saved(
         # /proc shows no environment until the program has started.
         proc.stdin.write(b"up")
         assert proc.stdout.read(2) == b"up"
-        monkeypatch.setattr(shardruns, "find_adoptable", lambda *_a: proc.pid)
-        assert shard.adopt()
+        with monkeypatch.context() as patch:
+            pgrep = SimpleNamespace(stdout=f"{proc.pid}\n")
+            patch.setattr(subprocess, "run", lambda *_a, **_k: pgrep)
+            assert shard.adopt()
+        assert shard.adopted_pid == proc.pid
     _fake_launches(monkeypatch, rc=None)
     _save_box(
         shard.job.state_file, {LAUNCH_ID_ENV: "adopted" if own else "earlier"}
@@ -671,6 +674,21 @@ def test_an_adopted_shard_lost_only_a_box_that_its_own_launch_saved(
     supervisor.step()
     want = (0, 1) if own else (1, 0)
     assert (shard.crash_relaunches, shard.reclaim_relaunches) == want
+
+
+def test_a_shard_that_ends_during_its_adoption_keeps_its_launch_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without the id, the loss of its box would count as a crash."""
+    shard, _ = _shard_fleet(tmp_path)
+    env = {**shard.job.process_env, LAUNCH_ID_ENV: "adopted"}
+    # /proc shows the process once, and then it is gone.
+    monkeypatch.setattr(shardruns, "_environ", Mock(side_effect=[env, {}]))
+    monkeypatch.setattr(
+        subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout="7\n")
+    )
+    assert shard.adopt()
+    assert (shard.adopted_pid, shard.launch_id) == (7, "adopted")
 
 
 @pytest.mark.parametrize("state", ["", "{}", "null", "[]", "1", '["region"]'])
@@ -1001,11 +1019,11 @@ def test_allowed_fleet_prefix_tag_launches_every_shard_not_already_live(
 ) -> None:
     launches = _fake_launches(monkeypatch, rc=0)
     # A process that ends before the first poll.
-    pids = {"1/3": 2**30}
+    found = {"1/3": (2**30, None)}
     monkeypatch.setattr(
         shardruns,
         "find_adoptable",
-        lambda pattern, env: pids.get(env["INDUCTION_SHARD"]),
+        lambda pattern, env: found.get(env["INDUCTION_SHARD"]),
     )
     (tmp_path / "gemma-4-12b-s1of3.log").write_text(_DONE)
     monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
@@ -1405,7 +1423,7 @@ def test_an_adopted_shard_infers_its_exit_from_the_log_and_terminates_its_box(
     monkeypatch.setattr(shardruns.ShardRun, "shutdown", shutdown)
     launches = _fake_launches(monkeypatch, rc=0)
     # No such process.
-    monkeypatch.setattr(shardruns, "find_adoptable", lambda *_a: 2**30)
+    monkeypatch.setattr(shardruns, "find_adoptable", lambda *_a: (2**30, None))
     shard, supervisor = _shard_fleet(tmp_path)
     shard.log.write_text(log_text)
     assert shard.adopt()
@@ -1891,7 +1909,7 @@ def test_only_a_live_driver_of_the_same_shard_is_adopted(
                 adopted = shardruns.find_adoptable(
                     job.process_pattern, job.process_env
                 )
-                matches.append(adopted == proc.pid)
+                matches.append(adopted == (proc.pid, None))
         finally:
             proc.kill()
     # An unsharded run is the one with no shard variable at all.
