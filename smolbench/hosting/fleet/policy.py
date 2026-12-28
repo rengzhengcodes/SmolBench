@@ -13,11 +13,8 @@ from typing import Any, Optional
 
 # Words of a launch that ended without a box. Excludes routine provisioning logs
 # (a hunt logs "spot quota exhausted" and may launch in the next region), so
-# crashes do not receive reclaim retries.
-# Excludes the driver's "agent unreachable ... in a row" and "endpoint
-# unreachable" deaths too: AWS is not asked there, so the box may still run and
-# could stay billed through twelve relaunches. The supervisor asks AWS itself: a
-# box that is gone is a reclaim without any marker.
+# crashes do not receive reclaim retries. Needs no words for the loss of a saved
+# box: `classify_exit` reads the log only of a launch that saved none.
 RECLAIM_RE = re.compile(
     r"InsufficientInstanceCapacity"
     r"|MaxSpotInstanceCountExceeded"

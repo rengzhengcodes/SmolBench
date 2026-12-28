@@ -740,6 +740,39 @@ def test_a_dead_runs_box_is_looked_up_before_the_verdict(
     )
 
 
+@pytest.mark.usefixtures("clock")
+@pytest.mark.parametrize(
+    "answer, saves, relaunches",
+    [
+        (_LISTED, True, policy.MAX_CRASH_RELAUNCHES),
+        (client_error("RequestExpired"), True, policy.MAX_CRASH_RELAUNCHES),
+        ({"Reservations": []}, True, policy.MAX_RECLAIM_RELAUNCHES),
+        # Only the box of an earlier launch is on record: this one got none.
+        (_LISTED, False, policy.MAX_RECLAIM_RELAUNCHES),
+    ],
+    ids=["live", "no-answer", "gone", "leftover"],
+)
+def test_no_word_in_the_log_gives_a_box_that_may_run_the_long_relaunches(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_s3: FakeAws,
+    answer: Any,
+    saves: bool,
+    relaunches: int,
+) -> None:
+    monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
+    fake_s3.replies["describe_instances"] = answer
+    shard, supervisor = _shard_fleet(tmp_path)
+    box = shard.job.state_file
+    _save_box(box, {LAUNCH_ID_ENV: "earlier"})
+    launches = _fake_launches(
+        monkeypatch, 1, log_text=_DROUGHT, state_file=box if saves else None
+    )
+    supervisor.launch([shard.key])
+    supervisor.supervise()
+    assert len(launches) == 1 + relaunches
+
+
 def test_a_slow_lookup_delays_no_shutdown_and_shortens_no_backoff(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
