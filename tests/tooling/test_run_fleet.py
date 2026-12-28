@@ -571,6 +571,17 @@ def test_a_crash_while_aws_does_not_answer_is_not_a_reclaim(
     assert run.crash_relaunches == policy.MAX_CRASH_RELAUNCHES + 1
 
 
+@pytest.mark.parametrize("state", ["", "{}", "null", "[]", "1", '["region"]'])
+def test_an_unreadable_state_file_counts_as_a_box_that_may_run(
+    tmp_path: Path, fake_s3: FakeAws, state: str
+) -> None:
+    lanes = _lane_fleet(tmp_path, "glm-4.7")
+    path = tmp_path / ".ec2_state_scaling_glm-4.7.json"
+    path.write_text(state, encoding="utf-8")
+    assert lanes.present("glm-4.7") is True
+    assert not fake_s3.calls
+
+
 @pytest.mark.parametrize(
     "answer, verdict",
     [

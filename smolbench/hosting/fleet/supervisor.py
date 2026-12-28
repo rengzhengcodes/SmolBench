@@ -202,7 +202,13 @@ def box_may_run(key: str, state_file: Path) -> bool:
             _aws.ec2_client(state["region"]),
             {"Name": "instance-id", "Values": [state["instance_id"]]},
         )
-    except (OSError, ValueError, KeyError, *s3.aws_errors()) as exc:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        *s3.aws_errors(),
+    ) as exc:
         logging.warning("%s: cannot tell if its box runs (%r)", key, exc)
         return True
     return bool(live)
