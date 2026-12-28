@@ -19,7 +19,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 from conftest import import_run_study
 
 from smolbench.hosting import instances
@@ -220,7 +220,7 @@ def _fake_fleet(
     monkeypatch.setattr(
         subprocess, "run", lambda cmd, env, **_k: shutdowns.append((cmd, env))
     )
-    monkeypatch.setattr(status, "fleet_rows", lambda: ([], []))
+    monkeypatch.setattr(status, "fleet_rows", lambda **_kwargs: ([], []))
     monkeypatch.setattr(
         fleet,
         "build_results_store",
@@ -1186,6 +1186,43 @@ def test_a_failed_lookup_does_not_make_a_running_box_look_gone(
     lanes.ticks = laneruns.DESCRIBE_EVERY_N_TICKS - 1  # the next tick sweeps
     lanes.tick()
     assert "instance is gone" not in capsys.readouterr().out
+
+
+def test_the_sweep_asks_every_region_with_the_short_time_limits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It runs before finished boxes are shut down, which it must not delay."""
+    quick = defaultdict(
+        lambda: FakeAws(replies={"describe_instances": _LISTED})
+    )
+    monkeypatch.setattr(laneruns._aws, "quick_ec2_client", quick.__getitem__)
+    monkeypatch.setattr(
+        laneruns._aws, "ec2_client", raiser(RuntimeError("default limits"))
+    )
+    lanes = _lane_fleet(tmp_path, "glm-4.7")
+    lanes.sweep()
+    assert sorted(quick) == sorted(status.FLEET.regions)
+    assert all(len(c.sent("describe_instances")) == 1 for c in quick.values())
+    assert lanes.sighted == {"glm-4.7"}
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_sweep_without_an_answer_does_not_keep_a_finished_box_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeAws
+) -> None:
+    fake_s3.replies["describe_instances"] = ReadTimeoutError(
+        endpoint_url="https://ec2.us-east-2.amazonaws.com/"
+    )
+    lanes, run = _dying_lane(monkeypatch, tmp_path, rc=0)
+    shutdowns: list[Any] = []
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **_kwargs: shutdowns.append(cmd)
+    )
+    lanes.tick()
+    swept = fake_s3.sent("describe_instances")
+    assert len(swept) == len(status.FLEET.regions), "the first tick sweeps"
+    assert shutdowns == [run.job.shutdown_command]
+    assert run.done and lanes.ticks == 1
 
 
 def test_a_region_without_an_answer_is_reported_by_listing_and_teardown(

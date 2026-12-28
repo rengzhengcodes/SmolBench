@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from smolbench.hosting import aws as _aws
 from smolbench.hosting.fleet import status
 from smolbench.hosting.fleet.jobs import LaneJob
 from smolbench.hosting.fleet.supervisor import ChildRun, Supervisor, box_may_run
@@ -244,10 +245,16 @@ class LaneFleet(Supervisor):
         return box_may_run(run, run.job.state_file)
 
     def sweep(self) -> None:
-        """Refresh `gone`; only an answer of every region can fill it."""
+        """Refresh `gone`; only an answer of every region can fill it.
+
+        It runs before `step` shuts finished boxes down, so it asks AWS with
+        the short limits of `aws.quick_ec2_client`.
+        """
         self.gone = set()
         try:
-            rows, unanswered = status.fleet_rows()
+            rows, unanswered = status.fleet_rows(
+                client_factory=_aws.quick_ec2_client
+            )
         # One bad sweep is logged and must not end the monitor loop of every
         # lane.
         except Exception as exc:  # pylint: disable=broad-exception-caught

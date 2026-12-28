@@ -26,7 +26,7 @@ def _fake_iam(monkeypatch, raises):
     return fake, sleeps
 
 
-def test_only_the_lookup_of_a_dead_runs_box_has_short_time_limits(
+def test_only_the_supervisors_client_has_short_time_limits(
     monkeypatch,
 ):
     set_fake_key(monkeypatch)

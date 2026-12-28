@@ -34,10 +34,12 @@ def ec2_client(region: str) -> Any:
 def quick_ec2_client(region: str) -> Any:
     """Return an EC2 client that gives up after two attempts of seconds.
 
-    It is for the fleet's lookup of a dead run's box: with botocore's defaults
-    one lookup can take minutes, in which no other run is supervised. The retry
-    keeps one throttled or lost request from making a reclaim a crash. At worst
-    a lookup takes 2 * (4 + 6) s and the wait between the attempts, up to 1 s.
+    It is for the calls of a fleet supervisor: the lookup of a dead run's box,
+    and the sweep of each region. With botocore's defaults one call can take
+    minutes, in which no run is supervised and no finished box is shut down. The
+    retry keeps one throttled or lost request from making a reclaim a crash. At
+    worst a call takes 2 * (4 + 6) s and the wait between the attempts, up to
+    1 s.
     """
     config = s3.client_config(
         connect_timeout=4, read_timeout=6, retries={"total_max_attempts": 2}
