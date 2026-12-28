@@ -1584,20 +1584,15 @@ class CaptureSettings(BaseModel):
         model = payload["served_model_name"]
         vllm_args = list(payload["vllm_args"])
         flags = parse_vllm_flags(vllm_args)
-        if "--enforce-eager" not in flags:
-            vllm_args.append("--enforce-eager")
         vllm_args += ["--max-num-batched-tokens", str(payload["max_model_len"])]
         if self.gpu_memory_utilization is not None:
-            # Replace the spec's own value, never repeat the flag. The appends
+            # Replace the spec's own value, never repeat the flag. The append
             # above left its span where it was.
             share = [
                 "--gpu-memory-utilization",
                 str(float(self.gpu_memory_utilization)),
             ]
-            if "--gpu-memory-utilization" in flags:
-                vllm_args[flags["--gpu-memory-utilization"].span] = share
-            else:
-                vllm_args += share
+            vllm_args[flags["--gpu-memory-utilization"].span] = share
         # Container-side paths. The agent resolves `files` relpaths against
         # its /opt/hf-cache, which is bind-mounted at the container's
         # /root/.cache/huggingface -- one tree, two names -- so what the

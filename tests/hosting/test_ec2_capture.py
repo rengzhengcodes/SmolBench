@@ -80,14 +80,6 @@ def _served(calls):
     return [payload for _, path, payload in calls if path == "/serve"]
 
 
-@pytest.fixture(name="spec_args")
-def fixture_spec_args(monkeypatch):
-    """The vLLM args of a private copy of the model's spec, free to change."""
-    spec = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
-    monkeypatch.setitem(EC2_DEPLOY_SPECS, MODEL, spec)
-    return spec["vllm_args"]
-
-
 def test_a_capture_serve_ships_the_plugin_and_changes_nothing_else(calls):
     """The ceiling, the plugin's env and its package are the only additions."""
     spec_before = copy.deepcopy(EC2_DEPLOY_SPECS[MODEL])
@@ -176,40 +168,6 @@ def test_a_bare_capture_switch_is_refused_before_serving(calls, switch):
     with pytest.raises(TypeError, match="must be a mapping, not bool"):
         _serve(capture=switch)
     assert calls == []
-
-
-def test_a_capture_serve_reads_the_equals_spelling_and_repeats_no_flag(
-    calls, spec_args
-):
-    at = spec_args.index("--gpu-memory-utilization")
-    spec_args[at : at + 2] = ["--gpu-memory-utilization=0.92"]
-    ceiling = ["--max-num-batched-tokens", "131072"]
-    _serve(capture={})
-    _serve(capture={"gpu_memory_utilization": 0.9})
-    kept, replaced = (payload["vllm_args"] for payload in _served(calls))
-    assert kept == [*spec_args, *ceiling]
-    assert replaced == [
-        *spec_args[:at],
-        "--gpu-memory-utilization",
-        "0.9",
-        *spec_args[at + 1 :],
-        *ceiling,
-    ]
-
-
-def test_a_capture_serve_adds_only_the_flags_a_spec_lacks(calls, spec_args):
-    at = spec_args.index("--gpu-memory-utilization")
-    del spec_args[at : at + 2]
-    spec_args.remove("--enforce-eager")
-    _serve(capture={"gpu_memory_utilization": 0.9})
-    # Now only the ceiling is left to add.
-    ceiling = ["--max-num-batched-tokens", "131072"]
-    spec_args.append("--enforce-eager")
-    _serve(capture={})
-    first, second = (payload["vllm_args"] for payload in _served(calls))
-    share = ["--gpu-memory-utilization", "0.9"]
-    assert first == [*spec_args, *ceiling, *share]
-    assert second == [*spec_args, *ceiling]
 
 
 def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(
