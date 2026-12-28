@@ -42,6 +42,8 @@ class ChildRun:
     job: Job
     log_dir: Path
     proc: Optional[subprocess.Popen] = None
+    #: `saved_at` of the box's state file just before the last launch.
+    state_before: Optional[int] = None
     #: Crash relaunch count for policy caps.
     crash_relaunches: int = 0
     #: Reclaim relaunch count for policy caps.
@@ -189,13 +191,25 @@ class ChildRun:
         return self.since_launch(self.tail())
 
 
-def box_may_run(key: str, state_file: Path) -> bool:
+def saved_at(state_file: Path) -> Optional[int]:
+    """Return when a state file was last written, or None without one."""
+    try:
+        return state_file.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def box_may_run(run: ChildRun, state_file: Path) -> bool:
     """Ask AWS now whether the box that a run's state file names is live.
 
     It counts as live without an answer: the exit is then a crash, which has few
-    relaunches, because the box may still be billed. Without a state file the
-    run had no box to lose, so that is a crash too.
+    relaunches, because the box may still be billed. A launch that saved no
+    state had no box to lose, so that is a crash too: a file it left as it was
+    names the box of an earlier launch.
     """
+    if saved_at(state_file) == run.state_before:
+        logging.warning("%s: its last launch saved no box", run.key)
+        return True
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         live = _aws.live_instances(
@@ -209,7 +223,7 @@ def box_may_run(key: str, state_file: Path) -> bool:
         TypeError,
         *s3.aws_errors(),
     ) as exc:
-        logging.warning("%s: cannot tell if its box runs (%r)", key, exc)
+        logging.warning("%s: cannot tell if its box runs (%r)", run.key, exc)
         return True
     return bool(live)
 

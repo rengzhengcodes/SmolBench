@@ -22,6 +22,7 @@ from smolbench.hosting.fleet.supervisor import (
     ChildRun,
     Supervisor,
     box_may_run,
+    saved_at,
 )
 
 #: Seconds between passes; policy controls relaunch delays.
@@ -84,6 +85,7 @@ class ShardRun(ChildRun):
 
         From here on this shard owns a real process handle.
         """
+        self.state_before = saved_at(self.job.state_file)
         super().launch()
         self.adopted_pid = None
 
@@ -119,7 +121,8 @@ class ShardFleet(Supervisor):
 
     def present(self, key: str) -> bool:
         """Return whether the box in the shard's state file may be live."""
-        return box_may_run(key, self.runs[key].job.state_file)
+        run = self.runs[key]
+        return box_may_run(run, run.job.state_file)
 
 
 def find_adoptable(

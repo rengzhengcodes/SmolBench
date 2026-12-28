@@ -170,11 +170,12 @@ def _fake_launches(
     rc: int | None,
     log_text: str = "",
     scripts: dict[str, list[tuple[int, str]]] | None = None,
+    state_file: Path | None = None,
 ) -> list[str]:
     """Replace each child process by one that logs `log_text` and exits `rc`.
 
     List the models. `scripts` gives a model its own (rc, log text) per launch;
-    the last one repeats.
+    the last one repeats. Each child saves its box in `state_file`, if given.
     """
     launches: list[str] = []
 
@@ -192,6 +193,10 @@ def _fake_launches(
         code, text = script[min(launches.count(model), len(script) - 1)]
         launches.append(model)
         stdout.write(text.encode())
+        if state_file is not None:
+            state_file.write_text(json.dumps(_BOX), encoding="utf-8")
+            # Two fast launches could else share one tick of the file clock.
+            os.utime(state_file, ns=(0, len(launches)))
         return _proc(code)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
@@ -519,14 +524,13 @@ def _dying_lane(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rc: int | None = 1
 ) -> tuple[Any, Any]:
     """A launched lane with a box, whose child logs a crash and exits `rc`."""
-    _fake_launches(monkeypatch, rc=rc, log_text=_CRASH)
+    state_file = tmp_path / ".ec2_state_scaling_glm-4.7.json"
+    _fake_launches(monkeypatch, rc=rc, log_text=_CRASH, state_file=state_file)
     monkeypatch.setattr(
         fleet, "build_results_store", raiser(RuntimeError("no store"))
     )
     lanes = _lane_fleet(tmp_path, "glm-4.7")
     (run,) = lanes.runs.values()
-    state = tmp_path / ".ec2_state_scaling_glm-4.7.json"
-    state.write_text(json.dumps(_BOX), encoding="utf-8")
     lanes.launch([run.key])
     return lanes, run
 
@@ -571,6 +575,30 @@ def test_a_crash_while_aws_does_not_answer_is_not_a_reclaim(
     assert run.crash_relaunches == policy.MAX_CRASH_RELAUNCHES + 1
 
 
+@pytest.mark.usefixtures("clock")
+@pytest.mark.parametrize("kind", ["lane", "shard"])
+def test_a_child_that_never_had_a_box_did_not_lose_the_one_of_an_earlier_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeAws, kind: str
+) -> None:
+    """A teardown leaves the state file, and a broken child never clears it."""
+    monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        fleet, "build_results_store", raiser(RuntimeError("no store"))
+    )
+    fake_s3.replies["describe_instances"] = {"Reservations": []}
+    launches = _fake_launches(monkeypatch, rc=1, log_text=_CRASH)
+    if kind == "lane":
+        supervisor = _lane_fleet(tmp_path, "glm-4.7")
+    else:
+        _, supervisor = _shard_fleet(tmp_path)
+    (run,) = supervisor.runs.values()
+    run.job.state_file.write_text(json.dumps(_BOX), encoding="utf-8")
+    supervisor.launch([run.key])
+    supervisor.supervise()
+    assert (run.crash_relaunches, run.reclaim_relaunches) == (3, 0)
+    assert len(launches) == 1 + policy.MAX_CRASH_RELAUNCHES
+
+
 @pytest.mark.parametrize("state", ["", "{}", "null", "[]", "1", '["region"]'])
 def test_an_unreadable_state_file_counts_as_a_box_that_may_run(
     tmp_path: Path, fake_s3: FakeAws, state: str
@@ -601,18 +629,19 @@ def test_a_dead_runs_box_is_looked_up_before_the_verdict(
     answer: Any,
     verdict: str,
 ) -> None:
-    _fake_launches(monkeypatch, rc=1, log_text="endpoint unreachable\n")
     monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
     fake_s3.replies["describe_instances"] = answer
     if kind == "lane":
         supervisor = _lane_fleet(tmp_path, "glm-4.7")
-        state_file = tmp_path / ".ec2_state_scaling_glm-4.7.json"
     else:
-        shard, supervisor = _shard_fleet(tmp_path)
-        state_file = shard.job.state_file
+        _, supervisor = _shard_fleet(tmp_path)
     (run,) = supervisor.runs.values()
-    if answer is not None:
-        state_file.write_text(json.dumps(_BOX), encoding="utf-8")
+    _fake_launches(
+        monkeypatch,
+        rc=1,
+        log_text="endpoint unreachable\n",
+        state_file=None if answer is None else run.job.state_file,
+    )
     supervisor.launch([run.key])
     supervisor.step()
     want = (1, 0) if verdict == "reclaim" else (0, 1)

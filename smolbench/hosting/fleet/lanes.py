@@ -26,6 +26,7 @@ from smolbench.hosting.fleet.supervisor import (
     ChildRun,
     Supervisor,
     box_may_run,
+    saved_at,
 )
 
 # Match serve_model's ready line, not its earlier in-flight line.
@@ -58,6 +59,7 @@ class LaneRun(ChildRun):
 
     def launch(self) -> None:
         """Start the child and stamp the lane's first launch."""
+        self.state_before = saved_at(self.job.state_file)
         super().launch()
         if self.lane_started_at is None:
             self.lane_started_at = time.monotonic()
@@ -244,7 +246,8 @@ class LaneFleet(Supervisor):
 
         The sweep does not tell: it can be minutes old.
         """
-        return box_may_run(key, self.runs[key].job.state_file)
+        run = self.runs[key]
+        return box_may_run(run, run.job.state_file)
 
     def sweep(self) -> None:
         """Refresh `gone`; only an answer of every region can fill it."""
