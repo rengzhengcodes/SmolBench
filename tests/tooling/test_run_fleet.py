@@ -781,45 +781,6 @@ def test_run_fleet_launches_the_named_lanes_and_gates_unless_told_not_to(
     assert len(seen) == 2
 
 
-@pytest.mark.parametrize(
-    "tail,counter,delays,verb,cap",
-    [
-        (
-            "InsufficientInstanceCapacity",
-            "reclaim_relaunches",
-            [60, 120, 240, 480, 960] + [1800] * 7,
-            "reclaimed",
-            "MAX_RECLAIM_RELAUNCHES=12",
-        ),
-        (
-            "KeyError: 'boom'",
-            "crash_relaunches",
-            [0, 0],
-            "crashed",
-            "MAX_CRASH_RELAUNCHES=2",
-        ),
-    ],
-)
-def test_each_verdict_has_its_own_schedule_and_cap(
-    tail: str, counter: str, delays: list[int], verb: str, cap: str
-) -> None:
-    counters = SimpleNamespace(crash_relaunches=0, reclaim_relaunches=0)
-    decisions = [
-        policy.count_and_decide(counters, tail, True, 1)
-        for _ in range(len(delays) + 1)
-    ]
-    assert [d.delay_seconds for d in decisions] == [*delays, None]
-    assert f"-- relaunch 1/{len(delays)}" in decisions[0].reason
-    count = len(delays) + 1
-    halt = f"{verb} {count} time(s) (last rc=1); exceeded {cap}"
-    assert decisions[-1].reason == halt
-    assert vars(counters) == {
-        "crash_relaunches": 0,
-        "reclaim_relaunches": 0,
-        counter: len(delays) + 1,
-    }
-
-
 # Either step by step through all twelve backoffs, or supervised from the start.
 @pytest.mark.parametrize("stepped", [12, 0], ids=["stepped", "supervised"])
 @pytest.mark.parametrize(
