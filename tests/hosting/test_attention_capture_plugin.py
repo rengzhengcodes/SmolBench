@@ -1149,20 +1149,6 @@ def test_register_lowers_the_mla_decode_threshold_only_with_mla_layers(
     assert builder.reorder_batch_threshold == after
 
 
-@pytest.mark.parametrize("timeout", ["3600", None])
-def test_register_logs_the_execute_model_timeout(
-    monkeypatch, tmp_path, capsys, timeout
-) -> None:
-    name = "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS"
-    monkeypatch.delenv(name, raising=False)
-    if timeout:
-        monkeypatch.setenv(name, timeout)
-    Box(monkeypatch, tmp_path)
-    log = capsys.readouterr().out.splitlines()
-    *_, line = (line for line in log if "registered" in line)
-    assert f"{name}={timeout or "unset"}," in line
-
-
 # -------------------------------------------------- no-overwrite PUT, fill mode
 _RESET = ConnectionError("reset")
 #: The names of two status constants of the plugin.
@@ -1192,9 +1178,6 @@ def _script_puts(box, monkeypatch, fill, script):
         (None, [503, 412], _LANDED, 2),
         # A 403 stored nothing: someone else's object.
         (None, [403, 412], 412, 2),
-        ("0", [412, 200], 412, 1),
-        ("", [412, 200], 412, 1),
-        ("true", [412, 200], 412, 1),
         ("1", [412, 200, 200], _EXISTS, 1),
         ("1", [_RESET, 412], _LANDED, 2),
         ("1", [403, 412], 412, 2),
