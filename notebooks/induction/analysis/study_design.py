@@ -1,7 +1,7 @@
 """Pre-registered induction design.
 
-Roster, contrast tiers, the CMH/McNemar/GCMH/sign-flip kernels the tiers are
-evaluated with, and the marks loader.
+Roster, contrast tiers, the CMH/GCMH/sign-flip kernels the tiers are evaluated
+with, and the marks loader.
 """
 
 import math
@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 import numpy as np
-from scipy.stats import binom, chi2
+from scipy.stats import chi2
 
 from smolbench.common.paths import repo_root
 from smolbench.io.results_store import LocalResultsStore, ReplicateAddress
@@ -60,22 +60,6 @@ N_SECONDARY = N_RUNGS * math.comb(N_FAMILIES, 2)
 CellKey = tuple[str, str]
 #: ``(label, cell_a, cell_b)``: the two cells a pairwise contrast compares.
 Contrast = tuple[str, CellKey, CellKey]
-
-
-def mcnemar_exact_p(
-    b: Union[int, np.ndarray], c: Union[int, np.ndarray]
-) -> Union[float, np.ndarray]:
-    """Return two-sided exact conditional McNemar p-values.
-
-    ``b`` and ``c`` are the discordant counts; the p-value is 1.0 when there
-    are no discordant pairs.
-    """
-    nd = b + c
-    # NumPy evaluates both branches.
-    p = 2.0 * binom.cdf(np.minimum(b, c), np.maximum(nd, 1), 0.5)
-    # Doubling the one-sided tail exceeds 1 when b == c. Indexing with ()
-    # preserves scalar output for serialization.
-    return np.where(nd == 0, 1.0, np.minimum(p, 1.0))[()]
 
 
 def cmh_stat(
@@ -366,39 +350,3 @@ def design_effect(
     if not np.isfinite(assumed) or assumed <= 0:
         return None
     return float(observed / assumed)
-
-
-def labeled_rows(marks: CellMarks, contrasts: Iterable[Contrast]) -> list[dict]:
-    """Compute every paired statistic of a contrast family.
-
-    Returns:
-        One dict per contrast with keys ``label``, ``key_a``, ``key_b``, ``n``,
-        ``acc_a``, ``acc_b``, ``b``, ``c``, ``disc``, ``seeds`` (sorted common
-        seeds), ``n_seeds``, ``p_item`` (exact McNemar), ``p_unpaired``
-        (harmonic-stratified CMH), ``p_cluster`` (seed sign-flip), and ``de``
-        (``design_effect``).
-    """
-    rows = []
-    for label, key_a, key_b in contrasts:
-        a, b, sidx, hidx = aligned(marks, key_a, key_b)
-        nb, nc = int((a & ~b).sum()), int((~a & b).sum())
-        rows.append(
-            {
-                "label": label,
-                "key_a": key_a,
-                "key_b": key_b,
-                "n": a.size,
-                "acc_a": float(a.mean()),
-                "acc_b": float(b.mean()),
-                "b": nb,
-                "c": nc,
-                "disc": (nb + nc) / a.size,
-                "seeds": common_seeds(marks, key_a, key_b),
-                "n_seeds": int(np.unique(sidx).size),
-                "p_item": mcnemar_exact_p(nb, nc),
-                "p_unpaired": cmh_unpaired_p(a, b, hidx),
-                "p_cluster": signflip_exact_p(seed_diffs(a, b, sidx)),
-                "de": design_effect(a, b, sidx, hidx),
-            }
-        )
-    return rows

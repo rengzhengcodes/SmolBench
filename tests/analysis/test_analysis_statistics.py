@@ -86,9 +86,8 @@ def test_aligned_pairs_cells_on_their_common_seeds() -> None:
     assert b.tolist() == [*cells[key_b][1], *cells[key_b][2]]
     assert seed_idx.tolist() == [0] * N_HARMONICS + [1] * N_HARMONICS
     assert harm_idx.tolist() == [*range(N_HARMONICS)] * 2
-    row = study_design.labeled_rows(marks, [("x", key_a, key_b)])[0]
-    assert (row["seeds"], row["n"]) == ([1, 2], 2 * N_HARMONICS)
-    assert row["de"] is None  # two seeds: unmeasurable
+    # Two seeds: unmeasurable.
+    assert study_design.design_effect(a, b, seed_idx, harm_idx) is None
     with pytest.raises(SystemExit, match="No common seeds"):
         study_design.aligned(marks, key_a, key_c)
 

@@ -1,7 +1,7 @@
 """Pin the statistical kernels against brute force and reference libraries."""
 
 import numpy as np
-from scipy.stats import binomtest, permutation_test
+from scipy.stats import permutation_test
 from statsmodels.duration.survfunc import survdiff
 from statsmodels.stats.contingency_tables import StratifiedTable
 
@@ -58,20 +58,6 @@ def test_gcmh_stat_matches_the_stratified_log_rank_test() -> None:
         )[0]
         ours = study_design.gcmh_stat(succ, n)[0]
         assert np.isclose(ours, reference, atol=1e-8), (ours, reference, succ)
-
-
-def test_mcnemar_exact_p_matches_binomtest() -> None:
-    rng = np.random.default_rng(3)
-    b = np.append(rng.integers(0, 40, 300), [0, 4, 0])
-    c = np.append(rng.integers(0, 40, 300), [0, 4, 5])
-    expected = [
-        1.0 if n == 0 else binomtest(int(x), int(n), 0.5).pvalue
-        for x, n in zip(b, b + c)
-    ]
-    np.testing.assert_allclose(
-        study_design.mcnemar_exact_p(b, c), expected, atol=1e-12
-    )
-    assert study_design.mcnemar_exact_p(0, 0) == 1.0
 
 
 def test_paired_signal_reductions() -> None:
