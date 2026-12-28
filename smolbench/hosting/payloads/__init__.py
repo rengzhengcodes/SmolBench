@@ -56,8 +56,9 @@ WATCHDOG_PY: str = _asset("watchdog.py.txt")
 # to its delimiter, which keeps render_user_data's truncation guard simple.
 USER_DATA_TEMPLATE: str = _asset("user_data.sh")
 
-# vLLM attention-capture plugin. A capture serve ships it inside the control
-# agent's /serve payload (``files``), written to
+# vLLM attention-capture plugin, described in ATTENTION_CAPTURE_CONTRACT.md
+# beside this file. A capture serve ships it inside the control agent's /serve
+# payload (``files``), written to
 # /opt/hf-cache/attn_plugin/smolbench_attn/__init__.py. It never rides in
 # cloud-init user-data, so the 16 KB cap does not bind and it may import torch.
 ATTENTION_CAPTURE_PLUGIN_PY: str = _asset("attention_capture_plugin.py.txt")

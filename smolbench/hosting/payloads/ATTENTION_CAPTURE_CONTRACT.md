@@ -1,495 +1,444 @@
 # Attention capture inside vLLM's prefill -- the interface contract
 
-Decided 2026-09-25. Supersedes the earlier HF-transformers replay
-container, which is not shipped on this branch, for the induction
-regeneration of Nemotron-3, Gemma-4 and gpt-oss WITH attention scores.
+This file is the one description of the capture protocol. The code is, with paths below
+`smolbench/` except the last:
 
-## Why capture inside vLLM
+| Part | Where |
+|---|---|
+| Plugin inside vLLM | `hosting/payloads/attention_capture_plugin.py.txt` (its docstrings only point here) |
+| Agent on the box | `hosting/payloads/agent.py.txt` (`/attn`, `/serve`, `/status`) |
+| Capture serve | `hosting/lifecycle.py` (`CaptureSettings`, `serve_model`) |
+| Jobs, batches, URLs | `experiments/attention.py`, `serving/capture.py` |
+| Reader | `experiments/attention_analysis.py` |
+| Caller, key layout, audit | `notebooks/ablations/attention_replay.py` |
 
-Generation runs the study's exact serving config with `return_token_ids`, so
-every mark stores vLLM's exact prompt and completion token ids. Capture then
-teacher-forces that exact sequence through the SAME checkpoint in the SAME
-serving stack (same kernels, same precision -- MXFP4 gpt-oss stays MXFP4) as
-one prefill (`max_tokens=1`), and a vLLM *general plugin* wrapping
-`Attention.forward` computes the softmax rows of the completion tokens from the
-post-RoPE queries and keys the layer receives. Causal attention at a position
-depends only on the prefix, so these rows are the attention of generation.
+## Principle
 
-## The two serves of one checkpoint
+One prefill (`max_tokens=1`) of a stored token sequence, prompt + completion, runs
+through the checkpoint in the serving stack that also generates (same kernels, same
+precision). A vLLM general plugin wraps the attention layers' `forward` and computes
+the softmax rows of the completion tokens from the post-RoPE queries and keys that
+each layer receives. Causal attention at a position depends only on the prefix, so
+the rows of the prefill are the rows a token-by-token run of that sequence has. No
+`T x T` matrix is stored: the plugin reduces each row on the GPU. The present caller
+replays re-encoded text of a hosted model, so its rows are not exactly those of the
+original generation; its `APPROXIMATIONS` list the differences.
 
-1. **Generation serve**: unchanged study args (`--no-enable-prefix-caching`,
-   `--max-num-seqs 1`, ...). Requests carry `return_token_ids: true`.
-2. **Capture serve** (`ec2.serve_model(model, capture={})`): the same
-   spec plus `--max-num-batched-tokens <max_model_len>` (one un-chunked
-   prefill is what puts the whole sequence's queries and keys in one
-   `Attention.forward`), and the container env
-   `PYTHONPATH=/root/.cache/huggingface/attn_plugin`,
-   `VLLM_PLUGINS=smolbench_attn`,
-   `SMOLBENCH_ATTN_DIR=/root/.cache/huggingface/attn`.
-   Every study spec already has `--enforce-eager`, which the capture needs: a
-   Python wrapper with tensor math and file IO cannot live inside vLLM's
-   fullgraph compile.
-   The agent's `/serve` payload gains optional `env: {NAME: value}` (each
-   becomes `-e NAME=value`), and optional `files: {relpath: text}` written
-   under `/opt/hf-cache/<relpath>` before `docker run` (the plugin package).
-   `--kv-sharing-fast-prefill` must never be set (Gemma-4 shared layers
-   would skip the query positions we need).
+## The capture serve
 
-## Plugin package on the box (written by the client via `/serve files`)
+`provider.serve_model(model, capture={...})` serves the generation spec with these
+changes (`CaptureSettings.apply`):
+
+* `--max-num-batched-tokens <max_model_len>`: one un-chunked prefill puts the whole
+  sequence into a single `forward`.
+* `--gpu-memory-utilization` is replaced when the caller sets it.
+* The plugin package goes to the box in `files`, and `env` holds:
+
+| Variable | Value |
+|---|---|
+| `PYTHONPATH` | `/root/.cache/huggingface/attn_plugin` |
+| `VLLM_PLUGINS` | `smolbench_attn` |
+| `SMOLBENCH_ATTN_DIR` | `/root/.cache/huggingface/attn`, also the plugin's default |
+| `SMOLBENCH_ATTN_MODEL` | the served model name; it becomes `model` in the meta |
+| `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS` | vLLM's bound on one model step: 3600 by default, never below 300. vLLM's own 300 s killed the engine during a capture of about 87K tokens |
+| `SMOLBENCH_ATTN_GATE_TOL` | only when the caller sets a tolerance; the plugin's default is `3e-2` |
+| `SMOLBENCH_ATTN_FILL` | `1` in fill mode, otherwise absent |
+
+Every spec already carries `--enforce-eager` and `--max-num-seqs 1`, and no spec may
+carry `--kv-sharing-fast-prefill`. Eager mode is needed because a Python wrapper with
+tensor math and file IO cannot live inside vLLM's fullgraph compile; without
+CUDA-graph padding, and with one sequence at a time, `query.shape[0] == n_tokens`
+identifies the job's forward. Fast prefill would make KV-shared layers (Gemma-4) skip
+query positions that the capture needs.
+
+### Plugin package
+
+`/serve` takes `env` (`{NAME: value}`, each `docker run -e NAME=value`) and `files`
+(`{relpath: text}`, written under `/opt/hf-cache/` before `docker run`; the container
+sees that folder as `/root/.cache/huggingface/`). Both must map text to text, and a
+relpath may not start with `/` or contain `..`. The files are:
 
 ```
-/opt/hf-cache/attn_plugin/smolbench_attn/__init__.py          (ATTENTION_CAPTURE_PLUGIN_PY)
-/opt/hf-cache/attn_plugin/smolbench_attn-0.1.dist-info/METADATA
-/opt/hf-cache/attn_plugin/smolbench_attn-0.1.dist-info/entry_points.txt
+attn_plugin/smolbench_attn/__init__.py                    (ATTENTION_CAPTURE_PLUGIN_PY)
+attn_plugin/smolbench_attn-0.1.dist-info/METADATA
+attn_plugin/smolbench_attn-0.1.dist-info/entry_points.txt
     [vllm.general_plugins]
     smolbench_attn = smolbench_attn:register
 ```
-`importlib.metadata` discovers the dist-info on `PYTHONPATH`; vLLM loads
-general plugins in every process, including tensor-parallel workers.
 
-## Job trigger: one file per job, one request at a time
+`importlib.metadata` finds the dist-info on `PYTHONPATH`; vLLM loads general plugins
+in every process, tensor-parallel workers included. The plugin is not part of the
+user-data that launches the box.
 
-The agent writes `<SMOLBENCH_ATTN_DIR>/current.json` atomically (tmp +
-rename) BEFORE posting the request, then posts
-`POST /v1/completions {"model": name, "prompt": <ids>, "max_tokens": 1,
-"temperature": 0}` to the local vLLM (bearer `VLLM_API_KEY`), then waits for
-`<SMOLBENCH_ATTN_DIR>/done/<job_id>.r<rank>.json` from every rank
-(`tp` files), then moves to the next job. `--max-num-seqs 1` and
-`--enforce-eager` (no CUDA-graph padding) make `query.shape[0] == n_tokens`
-an identity check for "this forward is that job".
-
-```json
-{"job_id": "q3", "seq": 17, "n_tokens": 31877, "positions": [31870, 31871],
- "mode": "summary", "query_start": 21883, "classes": [0, 0, "...", 3, 3],
- "put_urls": ["<presigned PUT for rank 0 .npz>", "..."],
- "meta_put_urls": ["<presigned PUT for rank 0 .json>", "..."]}
-```
-`positions` index into prompt + completion ids. `seq` is a monotonically
-increasing counter so a re-written file with the same job id is a new job.
-`mode` is `"mass"` or `"summary"` (the sections below). The agent refuses a job
-with another or no `mode`, a `classes` that is absent, has a value outside 0..4
-or not exactly `n_tokens` entries, or a `query_start` or a gate position outside
-`0 .. n_tokens - 1`: it records the error for that job at once and sends no
-request. The plugin checks only the mode again. It cannot report a job file that
-it cannot read, and the agent would wait 1,800 s for that report.
-
-## What each rank captures and uploads
-
-Rank `r` (tensor-parallel shard `r` of `tp`) computes, for every `Attention`
-layer it runs (and every `MLAAttention` layer, see the last section; Mamba
-blocks never call in and are absent; the captured layer indices are
-recorded), rows
-`softmax(scale * q_p . k_j [+ softcap] )` over `j <= p`, with the layer's
-sliding window (vLLM convention: keys `j >= p - (w - 1)`), grouped-query
-head mapping, `logits_soft_cap` (tanh) when the impl has one, and, for
-layers with attention sinks (gpt-oss), the per-head sink logit as one extra
-softmax column whose mass is stored separately so the row over tokens is
-exactly what the kernel used. For KV-shared layers (Gemma-4: `key is None`,
-`kv_sharing_target_layer_name` set) the target layer's keys/values are used.
-
-Self-consistency gate, per layer, every job: `rows @ V` at the captured
-positions vs the kernel's own output rows from the same forward; max abs and
-max relative difference are recorded in the meta and the job FAILS (no
-upload, `ok: false`) above `SMOLBENCH_ATTN_GATE_TOL` (default 3e-2, bf16).
-The tolerance is an env var of the capture serve on purpose: a systematic
-small drift on one family (a kernel that accumulates differently) can be
-assessed by loosening it deliberately and recording the measured
-`gate_max_rel`, instead of failing every job silently-alike. It can be set per serve; the
-client side caps the tolerance a capture may declare at 0.05 in the audit.
-
-Upload (per rank, via the presigned URLs in the job file):
-* `.npz`: the statistics of the job's mode, `layers` int32 `[L]` (model layer
-  index), `positions` int32 (the gate positions), `has_sink` bool `[L]`,
-  `sliding_window` int32 `[L]` (0 = full), `kv_shared_from` int32 `[L]`
-  (-1 = own KV).
-* `.json` meta: `job_id, rank, tp, n_tokens, positions, layers, num_heads_local,
-  num_kv_heads_local, head_size, capture_version (2; 4 for summary mode, 3 for earlier summary captures; absent = 1), attention ("mha" | "mla" | "mixed"; see
-  the last section), dtype ("float16"; "float64" for summary mode), gate: {layer: {max_abs,
-  max_rel}}, gate_tol, vllm_commit, model, bytes, wall_s`.
-* then `<SMOLBENCH_ATTN_DIR>/done/<job_id>.r<rank>.json`:
-  `{"ok": bool, "error": str|null, "gate_max_rel": float, "bytes": int,
-  "uploaded": bool, "http_status": [npz_status, json_status]}`; each entry is
-  an int or one of the strings `"412-landed-earlier"` and `"412-exists"` (the
-  latter only in fill mode, see below).
-
-Order: the `.npz` is PUT first, and the `.json` meta only when the npz PUT
-succeeded (a 2xx, `"412-landed-earlier"` or, in fill mode, `"412-exists"`). When the npz PUT fails, no meta
-PUT is attempted, the done file has `ok: false`, `uploaded: false` and
-`http_status` holds the npz status alone (one entry). Reason: a meta without
-its npz would be a permanently partial job in an append-only bucket.
-
-Every PUT carries `If-None-Match: *`, signed into the presigned URL, so S3
-answers 412 instead of replacing an existing key. A 412 on the first attempt
-means the key already existed: a failure, not retried. A 412 on a retry,
-after an attempt that raised or returned >= 500 (the object may have been
-stored without a usable answer), is recorded as `"412-landed-earlier"` and
-counts as uploaded; a 412 after only clear failures (e.g. 403) stays 412.
-These rules hold unless fill mode is on.
-
-### Fill mode: completing a partly stored job
-
-Some jobs are stored only partly (for example 7 of 8 ranks hold both objects
-and the 8th holds nothing, or one rank's npz landed and its meta did not). The
-recapture goes under the SAME keys: the replay is a deterministic teacher-forced
-prefill, so objects that already exist stay as they are and only the missing
-ones are added. The capture serve is started with `SMOLBENCH_ATTN_FILL=1` for
-such a run.
-
-* The variable is read at each PUT. Only the exact string `1` enables fill mode;
-  `0`, empty, `true` and unset keep the behaviour above.
-* In fill mode a 412 on the FIRST attempt means an earlier run stored the
-  object. It is not retried, is recorded as `"412-exists"` in `http_status`, and
-  counts as stored. Existing objects are never replaced (the `If-None-Match: *`
-  condition still applies to every PUT). Every other path is unchanged: a 412
-  after an unclear attempt is still `"412-landed-earlier"`, and a 412 after a
-  clear refusal (e.g. 403) is still 412.
-* The meta of a rank whose npz answered `"412-exists"` carries
-  `npz_put: "existing"`; a fresh npz upload adds no such key. `bytes` stays the
-  size of the blob this run built, while the stored npz comes from an earlier
-  run and its size may differ. A consumer skips only the npz size-equality check
-  for such a rank; every other check, array content included, still applies.
-* The meta PUT may also answer `"412-exists"`, which counts as stored.
-* Why a serve env var and not a job field: the agent copies a fixed set of job
-  keys into `current.json`, so a new job field would need an agent change.
-
-### Serve-time variable `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS`
-
-vLLM bounds one model step by this variable; its default of 300 s killed the
-engine during a capture of about 300 s on a cell of about 87K tokens. The
-client's capture serve sets it (default 3600, never below 300). The plugin logs
-its value (or `unset`) and the fill mode in the final `registered (...)` line,
-so the server log shows which bound the engine ran under.
-
-S3 keys (beside the marks run, invisible to the marks-log parser):
-`<exp>/<model>/seed=<seed>/attn/<info>--<run_ts>/q<idx>.r<rank>.npz` and
-`.r<rank>.json`; one `index.json` per address once verified. Analysis
-concatenates ranks along the head axis in rank order (`tp` from the index).
-
-The key layout is chosen by the client that mints the presigned URLs; the
-agent and plugin only PUT to the URLs they are given. The ablation replay
-(`notebooks/ablations/attention_replay.py`) files captures under
-`bedrock-trio/attention/induction/<model>/seed=<s>/<arm>--<stamp>/q<idx>.r<rank>.{npz,json}`.
+`register()` wraps `Attention.forward` and `MLAAttention.forward` once per process. A
+vLLM from which `MLAAttention` cannot be imported gets the `Attention` wrapper alone.
+Its last log line, `registered (...)`, states the attention directory, the gate
+tolerance, the wrapped classes, the step bound (or `unset`) and the fill mode.
 
 ## Agent endpoint `/attn`
 
-`POST /attn {"served_model_name": str, "tp": int, "jobs": [job, ...]}`
-(a job = `job_id, prompt_token_ids, completion_token_ids, positions, mode,
-query_start, classes, put_urls, meta_put_urls`) starts a background thread that runs the trigger
-loop above; replies 202. `/status["attn"]` reports
-`{"running": bool, "total": n, "done": n, "current": job_id|null,
-  "results": {job_id: {"<rank>": done-json}}, "error": str|null}`.
-The client polls `/status` (which also feeds the idle watchdog) and takes each
-rank's done-json as the result; it reads no upload back while the instance is
-up. The caller audits every rank's objects after the instance is terminated,
-before anything counts as verified, and writes the address `index.json`. The longest sequence of a
-model is sent FIRST so an out-of-memory prefill fails before hours of work.
-
-## Mode `mass` (added 2026-09-26): every response token's attention by key class
-
-The analysis the user wants: for the noise arm, do the RESPONSE tokens put
-less attention mass on the whitespace padding than the uniform-dispersion
-prediction `|pad| / d` (d = the causal context length)? That needs, for
-every completion query position, the row's mass summed over key CLASSES --
-not the T x T matrix (a single 40k-token mark would be ~1.8 GB per
-layer-head; infeasible at 22k marks). The job therefore carries a class
-label per token and the plugin reduces each row on the box.
-
-Job file additions (the agent copies them from the `/attn` job verbatim):
+`POST /attn {"served_model_name": str, "tp": int, "jobs": [job, ...]}`; a job is
 
 ```json
-{"mode": "mass", "query_start": 21883, "classes": [0, 0, ..., 1, 1, ..., 3, 3],
- "positions": [22000, 30000, 40010]}
+{"job_id": "q3", "prompt_token_ids": [1, 2], "completion_token_ids": [3, 4],
+ "positions": [2, 3], "mode": "summary", "query_start": 2, "classes": [0, 0, 3, 3],
+ "put_urls": ["<presigned PUT of rank 0's .npz>", "..."],
+ "meta_put_urls": ["<presigned PUT of rank 0's .json>", "..."]}
 ```
-* `classes`: uint8 per token of prompt + completion:
-  `0` prompt token carrying information, `1` prompt whitespace PAD token
-  (the appended `pad_unit * n` run of the noise arm: a whitespace-only
-  token inside the prompt's longest whitespace run of >= 32 characters),
-  `2` other prompt whitespace / template token (short structural
-  whitespace, chat-template specials), `3` completion token (reasoning +
-  response), and optionally `4` answer token (a completion token of the stored
-  response after the reasoning; see "Answer tokens" below). The client derives them from the stored token ids with the
-  served tokenizer's per-token decode; they are stored in the npz so the
-  uniform baseline `n_c(p) / (p + 1)` (class counts over the causal prefix)
-  is computable offline for every query.
-* `query_start`: first completion index; queries are `query_start .. T-1`.
-* `positions`: the GATE positions (a few completion indices, always including
-  `T-1`): full rows are computed there, checked by `rows @ V` against the
-  kernel output, and not stored.
 
-Per rank the plugin computes, in query chunks sized to keep the float32
-logits under ~1 GB, `A = softmax(...)` for the chunk and reduces it with the
-one-hot class matrix, storing:
-* `mass` float16 `[L, P, H_local, 4]` -- attention mass per class (with
-  sinks: over the token columns only, so the four classes plus `sink` sum
-  to 1),
-* `entropy` float16 `[L, P, H_local]` -- row entropy in nats over tokens
-  (+ the sink column when present), the dispersion statistic itself,
-* `sink` float16 `[L, P, H_local]` (all-zero where a layer has no sink),
-* `prompt_entropy` float16 `[L, P, H_local]` -- entropy in nats of the row's
-  attention restricted to the prompt keys `[0, query_start)` and renormalized
-  to 1 (computed as a softmax over those keys' logits; see the 2026-11-16
-  note below),
-* `classes` uint8 `[T]`, `query_start` int32, `positions` int32 (the gate
-  positions), `layers`, `has_sink`, `sliding_window`, `kv_shared_from` as
-  above. `P = T - query_start`.
-Meta json gains `mode`, `query_start`, `n_classes` and
-`capture_version`. The caller's audit checks `mass.shape[1] == n_tokens -
-query_start` and `mass.shape[-1] == 4`.
+The reply is 202 (a background thread runs the jobs in the order sent), 400 for a
+malformed body, or 409 while a batch runs. `/status["attn"]` is
 
-## Prompt entropy and `capture_version` (added 2026-11-16)
+```json
+{"running": true, "total": 16, "done": 3, "current": "q3", "error": null,
+ "results": {"q0": {"0": "<done file of rank 0>", "1": "..."}, "q1": {"error": "..."}}}
+```
 
-Mass mode also stores `prompt_entropy`, the statistic a paper defines as: for
-each response token, renormalize the attention weights on the input prompt to
-1 and take the Shannon entropy. Per row and head it is the entropy in nats of
-the attention restricted to prompt keys `[0, query_start)` and renormalized to
-1, computed as a softmax over those keys' logits (never by dividing stored
-low-precision probabilities). The sink column is excluded: the sink is not a
-prompt key. Masked keys contribute exactly 0.
+A job's result holds the done file of each rank, or one `error` if the agent refused
+the job, its request failed, or a rank did not report. One failed job does not stop
+the batch. The client polls `/status`, which also feeds the idle watchdog. It sends
+the longest sequences of a run first, so an out-of-memory prefill fails early.
 
-On sliding-window layers it renormalizes over the in-window prompt keys only.
-The window admits keys `j >= p - (w - 1)`, so completion row
-`i = p - query_start` sees a prompt key iff `i < w - 1`. The value is NaN where
-the row has no attendable prompt key: sliding-window rows with `i >= w - 1`,
-and every row when `query_start == 0`. On such rows the stored prompt mass
-(classes 0+1+2) is exactly 0.
+For each job the agent:
 
-The meta json carries `capture_version`: 2 for mass captures (3 for
-summary captures, see the next section); a meta without the field is version 1.
-Version 2 added `prompt_entropy` and the field itself.
+1. removes old done files of that job id;
+2. refuses the job before any request unless `mode` is `"mass"` or `"summary"`,
+   `classes` has one value in `0..4` per token, `query_start` and every gate position
+   are in `0 .. n_tokens - 1`, and there is at least one gate position. The plugin
+   cannot report a job file that it cannot read, and captures some bad jobs wrongly;
+3. writes `<attn dir>/current.json` atomically (temporary file, then rename);
+4. posts `/v1/completions` to the local vLLM with `prompt` = the ids,
+   `max_tokens: 1`, `temperature: 0` and `seed: 0` (timeout 1,200 s);
+5. waits up to 1,800 s for `<attn dir>/done/<job_id>.r<rank>.json` of all `tp` ranks.
 
-A new masking rule (a layer type that masks prompt keys other than causally or
-by the sliding window) must encode its geometry in the npz: the audit derives
-which rows must be NaN from `sliding_window` and `query_start` alone.
+`current.json` is removed after the batch. Every `/serve` removes it too, with all
+done files, so a job of the last serve cannot fire in the next one.
 
-## Mode `summary` (added 2026-11-16): the mass statistics summed on the box
+## Job file
 
-Mass mode stores `[L, P, H_local, ...]` arrays, so its size grows with P, the
-number of completion rows. Deduction responses run to 10k-120k tokens, which
-makes those arrays too large to store per mark. Summary mode keeps what an
-analysis needs from them: sums over the rows, per layer and local head.
+`current.json` holds `job_id`, `positions`, `mode`, `query_start`, `classes`,
+`put_urls` and `meta_put_urls` as sent, `n_tokens` (the length of prompt +
+completion), and `seq`, a counter that starts at the agent's start time and rises by 1
+for each job. The agent copies this fixed set of keys, so a new job field needs an
+agent change. The plugin reads the file again when its modification time changes, and
+skips a `seq` that is not above the last one it finished. It checks only the mode; a
+file that it cannot read is logged, disarms the plugin and is not read again until it
+changes.
 
-Job fields: the same as mass mode (`mode: "summary"`, `query_start`, `classes`,
-`positions`); the agent forwards them unchanged, so no agent change is needed.
-`classes` must have `n_tokens` entries and `0 <= query_start < n_tokens`, as in
-mass mode; the client's `mass_job` and the agent check this. The gate runs
-exactly as in mass mode, at `positions`.
+* `query_start`: index of the first completion token. The rows of the queries
+  `query_start .. n_tokens - 1` are reduced; `P` is their number.
+* `positions`: the gate positions, indices into prompt + completion. The client
+  (`mass_gate_positions`) sends up to three completion positions, always with the last
+  token.
+* `classes`: one label per token of prompt + completion. The client
+  (`token_classes`, `mass_job`) derives them and refuses a job in which a prompt token
+  is not 0..2, or the completion is not a run of 3s followed by a run of 4s (either
+  may be absent).
 
-npz layout (stacked over layers in layer order; `P = n_tokens - query_start`):
-* float64 `[L, H_local]`: `sum_entropy`, `sum_prompt_entropy`, `sum_sink`,
-  `sum_pad_ratio`, `sum_m_hp`, `sum_chain_hi`, `sum_chain_lo`.
-* float64 `[L, H_local, 4]`: `sum_mass`.
-* int64 `[L, H_local]`: `n_prompt_entropy`, `n_pad_ratio`.
-* `rows` int64, a 0-d scalar holding `P`; `capture_version` int32, a 0-d scalar
-  holding 3.
-* `classes` uint8 `[T]`, `query_start` int32, `positions` int32, `layers`,
-  `has_sink`, `sliding_window`, `kv_shared_from` as in mass mode.
-* Version 4 (added 2026-11-19, what the plugin writes): float64
-  `[L, H_local, 3]` `sum_prompt_entropy_by_class`, and the answer-row arrays
-  `sum_prompt_entropy_answer`, `sum_entropy_answer` (float64 `[L, H_local]`),
-  `n_prompt_entropy_answer` (int64 `[L, H_local]`),
-  `sum_prompt_entropy_by_class_answer` (float64 `[L, H_local, 3]`),
-  `sum_mass_answer` (float64 `[L, H_local, 4]`) and `rows_answer` (int64, 0-d).
-  `capture_version` holds 4.
-* It holds no `mass`, `entropy`, `prompt_entropy` or `sink` array.
+| Class | Token |
+|---|---|
+| 0 | prompt token with a character that is not whitespace, unless the caller labels it 1 |
+| 1 | prompt padding: by rule a whitespace-only token inside the prompt's longest whitespace run, if that has 32 or more characters; or the lines that the caller labels as added |
+| 2 | other prompt token without such a character: structural whitespace, or a token that decodes to nothing (chat-template specials) |
+| 3 | completion token |
+| 4 | answer token: a completion token after the reasoning block and its closing delimiter |
 
-Definitions. Row `i` (`i = 0 .. P-1`) is the query at absolute position
-`p = query_start + i`. Let `m` = the row's mass of classes 0+1+2, `r` = its
-class-3 mass, `s` = its sink mass (0 on a layer without a sink), `H` = the
-whole-row entropy, `Hp` = the prompt entropy (as defined above; NaN where
-undefined) and `plogp(x) = x ln x` with `plogp(0) = 0`, so that no row gives
-`0 * -inf = NaN`. Let `G = -(plogp(m) + plogp(r) + plogp(s))`.
-* `sum_entropy`: sum of `H` over all `P` rows.
-* `sum_prompt_entropy`, `n_prompt_entropy`: sum and count of `Hp` over the rows
-  where `Hp` is finite. A row where it is NaN adds exactly 0 to both.
-* `sum_mass` `[H_local, 4]`: sum over rows of the per-class mass. `sum_sink`:
-  sum over rows of the sink mass (all zeros without a sink).
-* `sum_pad_ratio`, `n_pad_ratio`: the per-row quantity that `whitespace_ratio`
-  averages. `baseline(p)` = (number of class-1 entries in `classes[:p+1]`) /
-  `(p + 1)`. For rows with `baseline > 0` the ratio is the row's class-1 mass
-  divided by `baseline`; the sum is over those rows and the count is their
-  number (the same for every head).
-* Over the rows where `Hp` is finite: `sum_m_hp` = sum of `m * Hp`;
-  `sum_chain_hi` = sum of `H - G`; `sum_chain_lo` = sum of
-  `H - G - r * ln(i + 1)`. An offline audit can check the grouping rule
-  `sum_chain_lo <= sum_m_hp <= sum_chain_hi` from these three sums without the
-  rows.
-* `sum_prompt_entropy_by_class` `[H_local, 3]` (version 4): over the same rows
-  as `sum_prompt_entropy`, the sum of `Hp_c = - sum over prompt keys j of class c
-  of p_j ln p_j`, c = 0, 1, 2, where `p_j` is the row's attention renormalized
-  over the attendable prompt keys (`0 ln 0 = 0`; masked keys contribute 0). A row
-  where `Hp` is NaN adds exactly 0. Since `Hp_0 + Hp_1 + Hp_2 = Hp`,
-  `sum_prompt_entropy_by_class.sum(-1) == sum_prompt_entropy` up to float32
-  summation order: both come from the same float32 `p ln p` values of each row
-  (the prompt entropy as a `torch.sum` over the keys, the split as a matmul with
-  the `[query_start, 3]` class one-hot), cast to float64 and summed over rows.
-  Measured on the CPU (1000 response rows, 3000 and 11000 prompt keys) the stored
-  sums agree to 1.5e-9 and 5.4e-9 relative; the offline audit
-  allows `1e-3 * |sum_prompt_entropy| + 1e-6 * n_prompt_entropy`, which also
-  covers TF32 matmuls (`VLLM_FLOAT32_MATMUL_PRECISION` other than its default
-  `highest`). Every value is >= 0 exactly (each term is `-p ln p` with
-  `0 < p <= 1`). The prompt keys must be classes 0..2 (the client's
-  `token_classes` guarantees it); a class-3 or class-4 prompt key would be left
-  out of the split and fail that identity.
-* Answer rows (version 4): rows whose own token (`classes[query_start + i]`) is
-  class 4. `sum_prompt_entropy_answer` / `n_prompt_entropy_answer` and
-  `sum_prompt_entropy_by_class_answer` are the sums above over the answer rows
-  where `Hp` is finite; `sum_entropy_answer` and `sum_mass_answer` sum `H` and
-  the per-class mass over every answer row; `rows_answer` counts the answer rows.
-  All zero when the job has no class-4 token. Each `_answer` sum is the sum of a
-  subset of the non-negative terms of its all-rows counterpart (same order, the
-  other terms replaced by 0), so it never exceeds it; `n_prompt_entropy_answer
-  <= n_prompt_entropy` and `rows_answer <= rows`.
-* Every chunk of rows contributes; none is skipped.
+Class 4 labels rows, not keys: every statistic counts it as key class 3, so the class
+axis keeps 4 columns. It changes only the stored `classes` and, in summary mode, the
+`_answer` arrays.
 
-Precision: the sums are float64 and are accumulated from the float32 chunk
-values (cast to float64, never through float16), so they carry no float16
-rounding. Counts are exact int64 integers, so an audit can compare them with
-the window geometry: `n_prompt_entropy` is `P` on a global layer with
-`query_start > 0`, `min(P, w - 1)` on a layer with window `w`, and 0 when
-`query_start == 0`.
+## Rows
 
-One reduction: summary and mass mode both consume the same row reduction in the
-plugin (`_row_chunks`). A summary is the sum of the rows that mass mode would
-have stored, taken before mass mode's float16 rounding.
+A rank computes, for each layer it runs and for its own heads, with
+`x_j = scale * (q_p . k_j)`:
 
-Meta json: as for mass mode except `mode: "summary"`, `capture_version: 4` (3 for captures made before 2026-11-19),
-`dtype: "float64"` and `rows_shape: [L, P, H_local, 4]`. `rows_shape` is the
-shape of the per-row statistics that were summed (what mass mode would have
-stored), not the shape of any stored array; it keeps the shape check of the
-offline audit reading the same field. `n_classes` is 4 and `query_start` is the
-job's.
+* the row over the tokens `j <= p`: `softmax(x)`, in float32;
+* `scale` is `layer.impl.scale`, or `head_size ** -0.5` where the impl has none;
+* soft cap, if `impl.logits_soft_cap > 0`: `x_j` becomes `cap * tanh(x_j / cap)`;
+* sliding window `w`, if set and positive: only keys `j >= p - (w - 1)` (vLLM's
+  convention);
+* grouped queries: head `h` uses key head `h // (num_heads // num_kv_heads)`;
+* sinks (gpt-oss), if `has_sink`: the head's sink logit joins the softmax as one more
+  column. Its mass is kept apart, so the row over the tokens is the one the kernel
+  used;
+* KV sharing (Gemma-4, `key is None`): the keys and values of
+  `kv_sharing_target_layer_name`, kept from earlier in the same forward. A target
+  that was not seen fails the job.
 
-`capture_version` by kind:
+`MLAAttention` layers differ only in how the keys and values are made (last section).
+Mamba blocks never call in and are absent. Layer indices come from `.layers.<i>.` in
+the layer name (-1 without one). A second forward of a captured layer for the same job
+is ignored. The job is complete when every layer of the wrapped classes in vLLM's
+forward context has been captured; a layer there that never runs (for example a
+multi-token-prediction drafter) keeps it from completing, and the job fails only when
+the agent's wait ends.
+
+### Self-consistency gate
+
+At each layer, `rows @ V` at the gate positions is compared with the kernel's own
+output of the same forward. `max_abs` is the largest absolute difference and `max_rel`
+is `max_abs / (largest absolute output value there + 1e-6)`. If `max_rel` is not
+`<= SMOLBENCH_ATTN_GATE_TOL` (a NaN is not), the job fails at that layer and uploads
+nothing. The gate shows that the wrapper read the right tensors with the right mask,
+sinks and scale; without it a wrong capture would look like a right one. The tolerance
+can be set per serve because one family can drift by a small systematic amount; the
+audit refuses a rank whose meta declares more than 0.05 (`MAX_GATE_TOL`).
+
+### Statistics of one row
+
+Both modes use one reduction (`_row_chunks`), so they cannot drift apart. It takes the
+queries in chunks of at most 2^28 float32 logits (1 GiB; at least one row), over all
+local heads and keys:
+
+* `mass`, 4 values: the row's attention on the keys of each class. The sink is not
+  included, so the four masses and the sink mass add up to 1.
+* `entropy`: `-sum p ln p` in nats over the tokens, and the sink column if there is one.
+* `sink`: the sink mass.
+* `prompt_entropy`: the entropy in nats of the row's attention restricted to the
+  prompt keys `[0, query_start)` and renormalized to 1. It is computed as a
+  log-softmax over those keys' logits, never by dividing low-precision probabilities.
+  The sink is not a prompt key. A masked key adds exactly 0.
+
+`prompt_entropy` is NaN where the row has no attendable prompt key. Row
+`i = p - query_start` sees a prompt key iff `i < w - 1` on a layer with window `w`, so
+these are the rows `i >= w - 1` there, and every row when `query_start == 0`. The mass
+of classes 0, 1 and 2 is exactly 0 on such a row. A masking rule other than causal or
+sliding-window must put its geometry into the npz: the audit derives the NaN rows from
+`sliding_window` and `query_start` alone.
+
+## Mode `mass`
+
+The npz of one rank holds the statistics of every row, rounded to float16 (`L`
+captured layers, `H` local heads, `T = n_tokens`):
+
+| Array | Type and shape |
+|---|---|
+| `mass` | float16 `[L, P, H, 4]` |
+| `entropy`, `prompt_entropy` | float16 `[L, P, H]` |
+| `sink` | float16 `[L, P, H]`; all 0 for a layer without a sink |
+
+Both modes also store:
+
+| Array | Type and shape |
+|---|---|
+| `classes` | uint8 `[T]` |
+| `query_start` | int32 scalar |
+| `positions` | int32, the gate positions |
+| `layers` | int32 `[L]`, ascending model layer indices |
+| `has_sink` | bool `[L]` |
+| `sliding_window` | int32 `[L]`, 0 = no window |
+| `kv_shared_from` | int32 `[L]`, layer whose keys and values were used, -1 = its own |
+
+`classes` makes the uniform baseline `n_c(p) / (p + 1)` (class count over the causal
+prefix) computable offline.
+
+## Mode `summary`
+
+Mass arrays grow with `P`, and deduction responses run to 10k-120k tokens. Summary
+mode stores the sums of the same rows instead, per layer and head, taken before the
+float16 rounding. The job fields are the same.
+
+| Array | Type and shape |
+|---|---|
+| `sum_entropy`, `sum_prompt_entropy`, `sum_sink`, `sum_pad_ratio`, `sum_m_hp`, `sum_chain_hi`, `sum_chain_lo` | float64 `[L, H]` |
+| `sum_mass` | float64 `[L, H, 4]` |
+| `sum_prompt_entropy_by_class` | float64 `[L, H, 3]` |
+| `n_prompt_entropy`, `n_pad_ratio` | int64 `[L, H]` |
+| `sum_entropy_answer`, `sum_prompt_entropy_answer` | float64 `[L, H]` |
+| `sum_mass_answer` | float64 `[L, H, 4]` |
+| `sum_prompt_entropy_by_class_answer` | float64 `[L, H, 3]` |
+| `n_prompt_entropy_answer` | int64 `[L, H]` |
+| `rows`, `rows_answer` | int64 scalars |
+| `capture_version` | int32 scalar |
+
+Definitions, for row `i` at position `p = query_start + i`: `m` is its mass of classes
+0+1+2, `r` its class-3 mass, `s` its sink mass (0 without a sink), `H` its entropy,
+`Hp` its prompt entropy, `0 ln 0 = 0`, and `G = -(m ln m + r ln r + s ln s)`.
+
+* `rows` is `P`. `sum_entropy`, `sum_mass` and `sum_sink` sum over all rows.
+* `sum_prompt_entropy` and `n_prompt_entropy`: sum and number over the rows where `Hp`
+  is defined. The other rows add exactly 0 to both. The number is `P` on a layer
+  without a window, `min(P, w - 1)` with window `w`, and 0 when `query_start == 0`.
+* `sum_prompt_entropy_by_class`: over the same rows, the sum of
+  `Hp_c = -sum p_j ln p_j` over the prompt keys `j` of class `c = 0, 1, 2`, with `p_j`
+  the renormalized prompt attention. Every value is `>= 0`, and the three add up to
+  `sum_prompt_entropy` up to the order of float32 sums. The audit allows
+  `1e-3 * |sum_prompt_entropy| + 1e-6 * n_prompt_entropy`, which also covers TF32
+  matmuls (`VLLM_FLOAT32_MATMUL_PRECISION` other than its default `highest`). On the
+  CPU, 1,000 rows of 11,000 prompt keys agreed to 5.4e-9 relative. A prompt key of
+  class 3 or 4 would be left out of the split.
+* `sum_pad_ratio` and `n_pad_ratio`: the class-1 mass divided by the uniform baseline
+  (the share of class 1 in `classes[:p + 1]`), summed and counted over the rows where
+  the baseline is above 0. The number is the same for every head.
+* Over the rows where `Hp` is defined: `sum_m_hp` sums `m * Hp`, `sum_chain_hi` sums
+  `H - G`, and `sum_chain_lo` sums `H - G - r ln(i + 1)`. The grouping rule
+  `sum_chain_lo <= sum_m_hp <= sum_chain_hi` can so be audited without the rows.
+* The `_answer` arrays are the same sums over the answer rows, that is the rows whose
+  own token (at `p`) is class 4, and `rows_answer` is the number of those rows. All
+  are 0 for a job without class 4. Each is the sum of a subset of its counterpart's
+  non-negative terms in the same order, so it does not exceed it.
+
+The sums are float64 over the float32 row values, never through float16. The numbers
+are exact integers, because the audit compares them with the window geometry.
+
+Memory: the class split reuses the `p ln p` tensor `[rows in chunk, H, query_start]`
+that the prompt entropy is summed from, reduced with a `[query_start, 3]` one-hot, so
+it adds no tensor of the chunk's size. The prompt-sized tensors are freed before the
+softmax over all keys. The answer sums select rows of the reduced `[rows in chunk, H]`
+values. Mass mode does not compute the split.
+
+## Meta json
+
+| Field | Value |
+|---|---|
+| `job_id`, `seq`, `n_tokens`, `positions`, `mode`, `query_start` | from the job file |
+| `rank`, `tp` | this rank; the number of `put_urls` |
+| `capture_version` | see the table below |
+| `layers` | the npz array as a list |
+| `num_heads_local`, `num_kv_heads_local`, `head_size` | of the last captured layer |
+| `attention` | `"mha"`, `"mla"` or `"mixed"` |
+| `qk_head_dim`, `v_head_dim`, `kv_lora_rank`, `head_order` | only with an MLA layer |
+| `dtype` | `"float16"` (mass) or `"float64"` (summary) |
+| `rows_shape` | `[L, P, H, 4]`: the shape of `mass`, in summary mode that of the rows that were summed |
+| `n_classes` | 4 |
+| `gate` | `{layer name: {"max_abs", "max_rel"}}` |
+| `gate_tol`, `gate_max_rel` | the tolerance; the largest `max_rel` |
+| `model`, `vllm_commit` | `SMOLBENCH_ATTN_MODEL` and `VLLM_BUILD_COMMIT`, null if unset |
+| `wall_s` | seconds from the job's first captured layer |
+| `bytes` | size of the npz this run built |
+| `npz_put` | only `"existing"`, see fill mode |
 
 | `capture_version` | Kind |
 |---|---|
 | 1 (field absent) | mass without `prompt_entropy` |
-| 2 | mass with `prompt_entropy` |
-| 3 | summary |
-| 4 | summary with `sum_prompt_entropy_by_class` and the answer-row arrays |
+| 2 | mass; what the plugin writes |
+| 3 | summary without `sum_prompt_entropy_by_class`, `rows_answer` and the `_answer` arrays |
+| 4 | summary; what the plugin writes |
 
-Memory (version 4): the class split reuses the `p ln p` tensor
-`[rows in chunk, H_local, query_start]` the prompt entropy is summed from and
-reduces it with the `[query_start, 3]` one-hot, so no further chunk-sized tensor
-exists; `logp` and `pp` are freed before that reduction and the `p ln p` tensor
-before the softmax, so the chunk's peak is the one of version 3 (set while the
-`p ln p` tensor is built) and the softmax stage holds two prompt-sized tensors
-fewer than before. The answer sums select rows of the already-reduced `[rows in
-chunk, H_local]` values with a `[rows in chunk]` mask.
+Versions 1 and 3 exist only in stored captures.
 
-## Answer tokens: class 4 (added 2026-11-19)
+## Upload and done file
 
-A job may label completion tokens class 4: the answer, i.e. the tokens of the
-stored response after the reasoning block and its closing delimiter (the
-client's `token_classes(answer_start=...)`; completion classes are a run of 3s
-followed by a run of 4s). The client's `mass_job` and the agent refuse a class
-value outside 0..4. Class
-4 is a label of rows, not a key class: every statistic counts it as class 3, so
-`mass` keeps 4 columns, `n_classes` stays 4, and a capture with class-4 labels
-holds exactly the arrays of one without them, except the stored `classes` and
-(summary mode) the `_answer` arrays. Mass mode adds nothing: its per-row arrays
-and `classes` already allow the answer rows to be selected offline.
+Rank `r` puts to `put_urls[r]` and `meta_put_urls[r]`. The client that signs the URLs
+chooses the keys, `<stem>.r<rank>.npz` and `<stem>.r<rank>.json`. Consumers
+concatenate the ranks in rank order along the head axis: local head `j` of rank `r` is
+global head `r * num_heads_local + j`.
+
+The npz goes first, and the meta only when the npz is stored. Objects are never
+replaced, so a meta that landed without its npz would keep stating the `bytes` of an
+object that is not there, and an npz added later could differ from it. An npz without
+its meta fails the audit and is reported, and fill mode can add the meta.
+
+Every PUT carries `If-None-Match: *`, signed into the URL, so S3 answers 412 instead
+of replacing an object. A PUT is tried up to three times, each with
+a 900 s timeout:
+
+| Answer | Recorded status | Stored |
+|---|---|---|
+| 2xx | the status | yes |
+| 412 on the first try | `412` at once; in fill mode `"412-exists"` | no; in fill mode yes |
+| 412 later, after a try that raised or got a status >= 500 | `"412-landed-earlier"` | yes |
+| 412 later, after clear refusals only (such as 403) | `412` | no |
+| anything else on the last try | the status, `-1` if it raised | no |
+
+`<attn dir>/done/<job_id>.r<rank>.json` is written last, atomically:
+`{"ok", "error", "gate_max_rel", "bytes", "uploaded", "http_status", "seq", "rank"}`.
+
+* `ok` and `uploaded` are true only when both objects are stored.
+* `http_status` is `[npz]` or `[npz, meta]`, and null when nothing was put.
+* `gate_max_rel` is null when the job failed before a gate, and the failing layer's
+  figure when the gate failed. `bytes` is 0 when no npz was built.
+* A rank without a URL in the job file fails after the gate: `ok` is false, `error` names
+  the rank, and `bytes` and `gate_max_rel` are set.
+
+The plugin never raises into vLLM. An unexpected error is logged, and it fails the job
+through the done file once the job's first layer has been matched; before that it is
+only logged, and the agent's wait ends the job.
+
+The box reads nothing back, and a job that every rank reports as `ok` is not yet
+verified: after the box is shut down, the caller audits the objects
+(`audit_captures`) and records the outcome in a manifest beside them.
+
+### Fill mode
+
+The replay is a deterministic teacher-forced prefill, so a job that is stored only
+partly (a rank is missing, or an npz has no meta) is captured again under the same
+keys, and only the missing objects are added. The client sends such a job only if a
+stored meta has the run's mode, `capture_version` and `tp` (`fill_refusal`). The
+capture serve sets `SMOLBENCH_ATTN_FILL=1`. It is a serve variable and not a job field because the agent
+copies a fixed set of job keys.
+
+* The variable is read at the PUT. Only the exact string `1` enables fill mode.
+* It changes one rule: a 412 on the first try counts as stored, as in the table.
+  Nothing is ever replaced.
+* If the npz answered `"412-exists"`, the meta carries `npz_put: "existing"`. `bytes`
+  is then the size of the new blob, which can differ from the stored npz. A consumer
+  skips only that size comparison; every other check applies.
 
 ## Multi-head latent attention (DeepSeek-V3.1)
 
-The plugin also wraps `MLAAttention.forward(q, kv_c_normed, k_pe,
-output_shape=None, q_dcp_replicated=None)` from
-`vllm.model_executor.layers.attention.mla_attention`, in addition to
-`Attention.forward`. The import is defensive: a vLLM without the module
-captures `Attention` layers only. Both wrappers share one class tuple, so a
-job finalizes only after every layer of either class has been captured. Job
-protocol, upload, gate and done file are as above.
+`MLAAttention.forward(q, kv_c_normed, k_pe, ...)` of
+`vllm.model_executor.layers.attention.mla_attention` is wrapped too, with the same job
+protocol, reductions, gate and upload. The first three arguments are read by position
+or keyword. A rank sees, per layer (`P`, `R`, `V` = nope, rope and value dims of a
+head, `K` = latent rank):
 
-Tensors a rank sees per layer (`T` tokens, `H` local heads, `P` = nope dim,
-`R` = rope dim, `V` = value dim, `L` = latent rank):
 * `q [T, H, P+R]`, post-RoPE;
-* `kv_c_normed [T, L]`;
-* `k_pe [T, 1, R]`, shared by all heads, post-RoPE;
-* output `[T, H*V]`, before `o_proj`.
+* `kv_c_normed [T, K]`;
+* `k_pe [T, 1, R]`, post-RoPE, shared by all heads;
+* the output `[T, H*V]`, before `o_proj`.
 
-For DeepSeek-V3.1: `P=128`, `R=64`, `V=128`, `L=512`, 128 heads, `tp=8` so
-`H=16` per rank, 61 attention layers.
+DeepSeek-V3.1 has `P=128`, `R=64`, `V=128`, `K=512`, 128 heads (`H=16` at `tp=8`) and
+61 layers.
 
-### Keys and values
+**Keys and values.** `kv_b_proj(kv_c_normed)[0].view(T, H, P+V)` splits into
+`k_nope | v`, and the key is `[k_nope | k_pe]` with `k_pe` broadcast over the heads.
+That is vLLM's prefill path (`forward_mha`, `mla_attention.py:2851-2855` at vLLM
+commit `8efa13b7`), so the keys come from the same GEMM as the kernel's. The absorbed
+`W_UK_T`/`W_UV` of the decode path are not used.
 
-Rebuilt from the layer's own `kv_b_proj(kv_c_normed)[0].view(T, H, P+V)`,
-split into `k_nope | v`; the key is `[k_nope | k_pe broadcast over heads]`.
-This is vLLM's prefill path (`forward_mha`, `mla_attention.py:2851-2855` at
-vLLM commit `8efa13b7`), not the decode path's absorbed `W_UK_T`/`W_UV`. Why:
-it is the same FP8 block GEMM the kernel's keys came from.
+**Shapes and scale.** Every head has its own rebuilt key, so `num_kv_heads_local ==
+num_heads_local` and `head_size` is `P+R` (192). The layer's own `num_kv_heads` (1) and
+`head_size` (576) describe the latent cache; the shared code gets a view (`_MLAView`)
+instead of the layer. There is no window, sink or soft cap. `scale` is read from
+`layer.impl.scale` and never recomputed. For DeepSeek-V3.1 it should be
+`192**-0.5 * mscale**2` with YaRN `mscale = 0.1*ln(40) + 1`, about 0.1352 (derived, not
+measured).
 
-### Logits
-
-`logit(p, j) = scale * (q_nope[p,h] . k_nope[j,h] + q_pe[p,h] . k_pe[j])` for
-`j <= p`, `-inf` otherwise. No soft cap, window, sinks or ALiBi. `scale` is
-read from `layer.impl.scale` (which must equal `layer.scale`), never
-recomputed. For DeepSeek-V3.1 the design derivation is
-`192**-0.5 * mscale**2` with YaRN `mscale = 0.1*ln(40) + 1`, about 0.1352
-(derived, not measured).
-
-The gate is unchanged: `rows @ rebuilt v` against the layer's output at the
-gate positions. `prompt_entropy` and the mass statistics are produced for MLA
-layers by the same code as for `Attention` layers.
-
-### Head order across ranks
-
-Local head `j` of rank `r` is global head `r * num_heads_local + j` (`16r + j`
-for `tp=8`). Concatenate the ranks' arrays in rank order along the head axis,
-as for `Attention`.
+**Short sequences.** vLLM's FLASH_ATTN_MLA metadata builder treats a sequence of up to
+`reorder_batch_threshold = 512` tokens as decode, which is served from latents.
+`register()` sets that class attribute to 1, the value of vLLM's other MLA builders. A
+builder reads it when it is constructed, which is after plugins load. A vLLM without
+that builder is left alone; the `prefill-only` guard still protects the capture.
 
 ### Guards
 
-Each guard fails the job: `ok: false`, nothing uploaded, error
-`MLA guard <name> failed at <layer>: <detail>` in the done file. None skips
-silently. Guards run only on the job's forward (never on a warm-up or
-other-length forward), in this order, first failure wins:
+Each guard names a condition under which the rebuilt keys could differ from the
+kernel's while the gate still passes or says nothing. A failed guard fails the job with
+`MLA guard <name> failed at <layer>: <detail>` in the done file. Guards run only on the
+job's own forward, in this order; the first failure wins.
 
-| guard | fails when | why it exists |
+| Guard | Fails when | Reason |
 |---|---|---|
-| `prefill-only` | no attention metadata for the layer, `num_decode_tokens != 0`, or no prefill part | a sequence that vLLM classifies as decode is served from latents, not from the keys rebuilt here; such a job fails loudly instead of being captured from the wrong path. vLLM's FLASH_ATTN_MLA builder classifies sequences of up to `reorder_batch_threshold = 512` tokens as decode, so `register()` sets that class attribute to 1 (the value of vLLM's other MLA builders) before any builder exists; short sequences then take the prefill path |
-| `chunked-context` | `prefill.chunked_context` is not None | the prefill reads context in chunks, not the one pass reconstructed here |
-| `fp8-prefill` | `layer.kv_cache_dtype != "auto"`, or `prefill.q_data_type` differs from `q.dtype` | an FP8 prefill uses quantized queries/keys the rebuild would not reproduce |
-| `dcp` | `layer.dcp_q_replicate` set, or `impl.dcp_world_size != 1` | decode context parallelism changes what a rank holds |
-| `pcp` | `layer.use_pcp` set | prefill context parallelism changes what a rank holds |
-| `sparse` | `layer.use_sparse` set | sparse attention does not attend to all causal keys |
-| `sliding-window` | `layer.sliding_window` is not None | the logit formula has no window |
-| `output-dtype` | output dtype is not `torch.bfloat16` | the gate compares against a bf16 output; a quantized output would make it meaningless |
-| `scale` | `impl.scale` not a finite positive number, or `layer.scale` differs from it by more than relative 1e-6 | the gate would pass a scale that is wrong by less than its tolerance, and any scale that the kernel used too |
+| `prefill-only` | the forward context has no attention metadata for the layer, `num_decode_tokens != 0`, or there is no prefill part | a decode step is served from latents, not from these keys |
+| `chunked-context` | `prefill.chunked_context` is set | the prefill reads its context in chunks |
+| `fp8-prefill` | `layer.kv_cache_dtype != "auto"`, or `prefill.q_data_type` is set and is not `q.dtype` | an FP8 prefill uses quantized queries and keys |
+| `dcp` | `layer.dcp_q_replicate` is set, or `impl.dcp_world_size != 1` | decode context parallelism changes what a rank holds |
+| `pcp` | `layer.use_pcp` is set | prefill context parallelism does too |
+| `sparse` | `layer.use_sparse` is set | not every causal key is attended |
+| `sliding-window` | `layer.sliding_window` is not None | the MLA view has no window |
+| `output-dtype` | the output is not `torch.bfloat16` | the gate compares with a bf16 output |
+| `scale` | `impl.scale` is not finite and positive, or `layer.scale` is set and differs from it by more than 1e-6 relative | the gate passes a scale that is wrong by less than its tolerance, and any scale that the kernel used too |
 
-A scale that is not a number or a tensor of another shape has no guard: the job
-fails with Python's or PyTorch's own error in the done file.
-
-### Meta
-
-* `attention`: `"mha"`, `"mla"` or `"mixed"`; present for every job, plain
-  `Attention` jobs included.
-* Only when an MLA layer was captured: `qk_head_dim`, `v_head_dim`,
-  `kv_lora_rank`, `head_order` (the head-order rule above, as text).
-* For MLA, `num_kv_heads_local == num_heads_local` and `head_size == P+R`
-  (192), not the layer's latent-cache attributes (`num_kv_heads = 1`,
-  `head_size = 576`).
-* In a `"mixed"` job the head counts and `head_size` describe the last
-  captured layer (the plugin reads them from that layer's view).
-* `capture_version` is not changed by MLA: the new fields are additive (2 for mass, 4 for summary).
-
-### Limits
-
-The design's optional `n_layers` job field (to fail fast when a never-called
-MLA layer, e.g. a multi-token-prediction drafter, sits in the forward
-context) is NOT implemented, because it needs an agent change. Such a layer
-keeps the job from ever finalizing: no rank uploads and the job fails only
-when the agent's per-job wait expires, on a billed box. (The replay audit's
-layer-count check covers the different case of a capture that finalized with
-fewer layers than the model has.)
+Wrong shapes, or a scale that is no number, have no guard: the job fails with PyTorch's
+or Python's own error in the done file.
 
 ### Not verified live
 
-DeepSeek-V3.1 was captured on EC2 in November 2026, and every stored capture
-passed the gate (`notebooks/ablations/README.md`). Still not checked on their
-own:
+DeepSeek-V3.1 was captured on EC2 in November 2026, and every stored capture passed the
+gate (`notebooks/ablations/README.md`). Not checked on their own:
 
-* That repeated `kv_b_proj` calls are bit-identical.
-* That `prefill.q_data_type` equals the bf16 query dtype in the default
-  config.
-* That the pinned image's vLLM matches the source clone (only the version
-  string was matched).
+* that repeated `kv_b_proj` calls are bit-identical;
+* that `prefill.q_data_type` is the bf16 query dtype in the default config;
+* that the pinned image's vLLM is the source the line numbers above refer to (only the
+  version string was matched).
