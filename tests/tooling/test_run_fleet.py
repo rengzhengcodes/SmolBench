@@ -1441,6 +1441,17 @@ def _verdict(run: Any) -> str:
     return policy.classify_exit(run.exit_evidence(), instance_present=None)
 
 
+def test_no_fleet_source_names_the_results_bucket() -> None:
+    """The bucket comes from the environment, so a redirected run stays so."""
+    sources = [
+        *(SCRIPTS / "fleet").glob("*.py"),
+        *Path(status.__file__).parent.glob("*.py"),
+    ]
+    assert sources and not [
+        s.name for s in sources if "smolbench-results-" in s.read_text()
+    ]
+
+
 def test_how_far_back_a_reclaim_marker_counts(tmp_path: Path) -> None:
     """In a lane's last 40 lines, or in a shard's last 2,000 characters."""
     for run, inside, outside in (
