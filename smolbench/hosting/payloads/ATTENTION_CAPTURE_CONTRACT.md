@@ -329,9 +329,20 @@ replaced, so a meta that landed without its npz would keep stating the `bytes` o
 object that is not there, and an npz added later could differ from it. An npz without
 its meta fails the audit and is reported, and fill mode can add the meta.
 
-Every PUT carries `If-None-Match: *`, signed into the URL, so S3 answers 412 instead
-of replacing an object. A PUT is tried up to three times, each with
-a 900 s timeout:
+Every PUT carries two headers:
+
+| Header | npz | meta |
+|---|---|---|
+| `Content-Type` | `application/octet-stream` | `application/json` |
+| `If-None-Match` | `*` | `*` |
+
+With the second one S3 answers 412 instead of replacing an object. The client presigns
+each URL with Signature Version 4 and with both headers in the signature
+(`presign_put` in `storage/s3.py`, `signing_client` for the S3 client), so an upload with
+another value of either is refused. Version 2 would silently leave `If-None-Match` out;
+`presign_put` raises for a URL that does not sign it.
+
+A PUT is tried up to three times, each with a 900 s timeout:
 
 | Answer | Recorded status | Stored |
 |---|---|---|
