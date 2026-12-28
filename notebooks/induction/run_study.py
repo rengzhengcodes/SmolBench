@@ -166,8 +166,8 @@ def base_experiment_tag() -> str:
 CONTEXT_LIMIT: int
 (CONTEXT_LIMIT,) = {provider.get_model_context_length(key) for key in MODELS}
 
-#: The ``[study]`` section of study_config.toml, shared with the analysis chain
-#: (``study_design.py``) so the driver and the reports cannot restate it
+#: The ``[study]`` section of study_config.toml, shared with
+#: ``audit_run_completeness.py`` so the driver and the audit cannot restate it
 #: differently.
 STUDY: StudyParams = load_study_config().study
 BASE_SEED: int = STUDY.base_seed

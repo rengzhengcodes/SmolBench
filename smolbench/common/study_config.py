@@ -69,8 +69,8 @@ class RosterConfig:
             "analysis directory",
             tags,
         )
-        # One rung count for the whole ladder: the contrast tiers assume it, and
-        # a ladder contrast needs two rungs to compare.
+        # One rung count for the whole ladder, so that families compare rung by
+        # rung; a ladder needs two rungs to compare.
         counts = {name: len(rungs) for name, rungs in families.items()}
         _check(
             len(set(counts.values())) == 1 and min(counts.values()) >= 2,
@@ -81,18 +81,10 @@ class RosterConfig:
         object.__setattr__(self, "families", MappingProxyType(families))
         object.__setattr__(self, "tags", MappingProxyType(tags))
 
-    @property
-    def n_rungs(self) -> int:
-        """Rungs per family.
-
-        Every family lists this many, so it is one number.
-        """
-        return len(next(iter(self.families.values())))
-
 
 @dataclass(frozen=True)
 class StudyParams:
-    """Collection parameters the driver and the analysis chain share."""
+    """Collection parameters the driver and the completeness audit share."""
 
     n_replicates: int
     base_seed: int
@@ -105,50 +97,36 @@ class StudyParams:
 
 
 @dataclass(frozen=True)
-class AnalysisParams:
-    """Analysis-wide statistical knobs."""
-
-    seed: int
-    alpha: float
-    power_targets: "tuple[float, ...]"
-    equivalence_deltas: "tuple[float, ...]"
-
-    def __post_init__(self) -> None:
-        for name in ("power_targets", "equivalence_deltas"):
-            values = tuple(float(v) for v in getattr(self, name))
-            object.__setattr__(self, name, values)
-        # power_analysis._print_sizing_table hard-codes two R columns
-        # (POWER_TARGETS[0], POWER_TARGETS[1]).
-        _check(
-            len(self.power_targets) == 2,
-            "[analysis] power_targets must list exactly two levels",
-            list(self.power_targets),
-        )
-
-
-@dataclass(frozen=True)
 class StudyConfig:
     """The whole committed study config.
 
-    It holds the results bucket, fleet, roster, study, analysis.
+    It holds the results bucket, fleet, roster and study.
     """
 
     results: ResultsConfig
     fleet: FleetConfig
     roster: RosterConfig
     study: StudyParams
-    analysis: AnalysisParams
+
+
+#: Table of the TOML file -> the class that holds it; another table is refused.
+_TABLES = {
+    "results": ResultsConfig,
+    "fleet": FleetConfig,
+    "roster": RosterConfig,
+    "study": StudyParams,
+}
 
 
 def load_study_config() -> StudyConfig:
     """Load the committed study configuration.
 
     The cached configuration remains immutable because it is shared. The value
-    of a count, a seed or ``alpha`` is not checked.
+    of a count or a seed is not checked.
 
     Raises:
-        ValueError: If an entry is missing or unexpected, the roster is
-            inconsistent, or there are not exactly two power targets.
+        ValueError: If a table or an entry is missing or unexpected, or the
+            roster is inconsistent.
     """
     return _load_cached(_DEFAULT_CONFIG_PATH)
 
@@ -160,11 +138,7 @@ def _load_cached(path: Path) -> StudyConfig:
         data = tomllib.load(fh)
     try:
         return StudyConfig(
-            results=ResultsConfig(**data["results"]),
-            fleet=FleetConfig(**data["fleet"]),
-            roster=RosterConfig(**data["roster"]),
-            study=StudyParams(**data["study"]),
-            analysis=AnalysisParams(**data["analysis"]),
+            **{name: _TABLES[name](**table) for name, table in data.items()}
         )
     except (KeyError, TypeError) as err:
         raise ValueError(

@@ -33,21 +33,10 @@ b = "b_tag"
 n_replicates = 30
 base_seed = 0
 n_harmonics = 9
-[analysis]
-seed = 0
-alpha = 0.05
-power_targets = [0.80, 0.90]
-equivalence_deltas = [0.10, 0.15, 0.20]
 """
 
-#: The numbers of ``GOOD_TOML``, which are those of the committed file.
+#: The numbers of the committed file.
 STUDY = sc.StudyParams(n_replicates=30, base_seed=0, n_harmonics=9)
-ANALYSIS = sc.AnalysisParams(
-    seed=0,
-    alpha=0.05,
-    power_targets=(0.80, 0.90),
-    equivalence_deltas=(0.10, 0.15, 0.20),
-)
 
 
 def test_the_committed_config_is_the_studys(
@@ -56,7 +45,7 @@ def test_the_committed_config_is_the_studys(
     """Every section is pinned; no environment changes it."""
     config = sc.load_study_config()
     # The loader does not check these numbers, so a slip in the file ends here.
-    assert (config.study, config.analysis) == (STUDY, ANALYSIS)
+    assert config.study == STUDY
     assert config.results == sc.ResultsConfig(
         "smolbench-results-414266451290", "us-west-2", ""
     )
@@ -108,8 +97,9 @@ TAG_C = TAG_B + 'c = "c_tag"\n'
         ("more than one", {FAM: FAM + 'other = ["b", "c"]\n', TAG_B: TAG_C}),
         ("at least two rungs", {FAM: 'fam = ["a"]\n', TAG_B: ""}),
         ("no family", {FAM: "", TAG_A: "", TAG_B: ""}),
-        # The sizing tables print two power columns.
-        ("exactly two", {"[0.80, 0.90]": "[0.80]"}),
+        # A table that nothing reads is refused, not ignored.
+        ("analysis", {"[study]": "[analysis]\nalpha = 0.05\n[study]"}),
+        ("argument: 'study'", {GOOD_TOML[GOOD_TOML.index("[study]") :]: ""}),
     ],
 )
 def test_a_malformed_config_raises_naming_the_defect(

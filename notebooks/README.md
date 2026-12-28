@@ -11,11 +11,9 @@ notebooks/
   induction/                  family-ladder induction study
     run_study.py                the driver           <- fleet launches this by path
     induction_eval.ipynb        offline infrastructure check: prompts, padding, budgets
-    README.md                   task design, layout, the analysis chain
+    README.md                   task design, layout, how R was chosen
     results/                    S3-mirrored replicate YAMLs; gitignored  <- S3 key anchor
-    analysis/                   the study's design analyses and accuracy table
-      study_design.py             roster, contrast tiers, test kernels and marks loader
-      run_all.py                  runs power_analysis under a banner
+    analysis/                   the study's accuracy table
       induction_results.py        the accuracy table, from a fetched or local results folder
   deduction/                  Horn-rule deduction benchmark
     analysis/                   tables and figures from the released results
@@ -33,10 +31,8 @@ Neither rule below raises when broken; a bad move shows up as wrong data.
 mints the short S3 experiment prefix only from a repo-relative path of
 exactly three components shaped `notebooks/<study>/results`; anything else
 takes the full-path fallback and a different prefix. Scripts may sit at any
-depth: the write side takes `<study>` from the literal `notebook_dir="induction"`
-passed to `Experiment`, never from a `__file__`, and readers anchor
-through `study_design.RESULTS_DIR`, built from `repo_root()` and the literal
-study name.
+depth: `<study>` comes from the literal `notebook_dir="induction"` passed to
+`Experiment`, never from a `__file__`.
 
 **`notebooks/induction/run_study.py` is loaded and launched by literal path.**
 `scripts/fleet/study_paths.py` holds the path as `DRIVER`.
@@ -54,4 +50,5 @@ their own directory on `sys.path` first.
 
 ## Tests
 
-`tests/analysis/` covers the induction analysis chain and `run_all.py`.
+`tests/analysis/` checks that the induction analysis scripts load by path;
+`tests/induction/test_induction_repro.py` covers the accuracy table.

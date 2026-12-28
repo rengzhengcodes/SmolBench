@@ -11,7 +11,7 @@ induction/
   induction_eval.ipynb    the exploration notebook
   keys.env                the driver's own sibling (untracked)
   results/                S3-mirrored replicate YAMLs; not in the tree
-  analysis/               the published table and analysis chain
+  analysis/               the published table
 ```
 
 ## Layout
@@ -33,32 +33,16 @@ to the store, so a script's depth affects only where it reads from.
 
 - `run_study.py` -- headless driver for the study; derives the roster
   (`MODELS`, `COT_ARGS`) from `smolbench/common/study_config.toml` and owns
-  the sweep config. The analysis scripts do NOT use `run_study.py` -- they
-  take their own `MODELS` from `analysis/study_design.py`.
+  the sweep config.
 - `induction_eval.ipynb` -- the notebook for exploring and
   validating the study; framing cells document the as-served roster and the
   earliest-wins selection rule.
 
-## analysis/ -- the published table and analysis chain
+## analysis/ -- the published table
 
-Each script puts `analysis/` on `sys.path` for its sibling imports, so it runs and
-loads by path from any directory. Marks are read through
-`LocalResultsStore.load_marks`, never scraped. A lane with no replicates (for `power_analysis.py`,
-no pilot replicate) exits with a `sync_down()` hint, and an incomplete lane is
-compared on its common seeds.
-
-`run_all.py` runs the sizing report under a banner that names the script. It
-takes no arguments.
-
-| File | What it's for |
-| --- | --- |
-| `study_design.py` | The study design as read from `smolbench/common/study_config.toml` (roster, `[study]` parameters, `[analysis]` constants) and the contrast tiers. Also the CMH/GCMH/sign-flip kernels and the marks loader. Owns `MODELS`, `INFOS` and `RESULTS_DIR` for the whole `analysis/` chain. |
-| `power_analysis.py` | Sizing scans and the power report for the family-ladder scaling study. |
-| `run_all.py` | The driver: runs `power_analysis.py` under a banner. |
-
-`induction_results.py` stands outside the chain: it writes the paper's accuracy table
-from a results folder that the `fetch` run of `smolbench.induction.repro` downloads, not
-from `results/`. The root `README.md` explains how to run it.
+`induction_results.py` writes the paper's accuracy table from a results folder that the
+`fetch` run of `smolbench.induction.repro` downloads, not from `results/`. The root
+`README.md` explains how to run it.
 
 ## What determined the procedure
 
@@ -83,9 +67,11 @@ from the older development branches.
    item, which favours a paired test over the planned unpaired CMH.
 
 The stricter thresholds and the simulation study were removed on 2026-12-27 at the
-owner's ruling; commit `299e4af8` is the last with them. The code now tests at the
-uncorrected alpha of 0.05, so the power report no longer reproduces the sizing
-above. That holds for the 63 exploratory secondary contrasts too.
+owner's ruling; commit `299e4af8` is the last with them. The power analysis itself
+(`power_analysis.py`, `study_design.py`, `posterior_power.py` and
+`notebooks/statistical_analyses.ipynb`) was removed at the owner's decision too; commit
+`32f0767c` has it, but at the uncorrected alpha of 0.05, which does not reproduce the
+sizing above.
 
 The reports that applied this plan to the collected data (`paired_analysis.py`,
 `significance_report.py`, `extens_vs_noise.py`) did not determine the procedure

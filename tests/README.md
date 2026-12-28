@@ -3,7 +3,7 @@
 ## Running
 
 ```
-uv sync --all-extras          # the suite imports the notebook extra (dotenv, scipy, statsmodels)
+uv sync --all-extras          # the suite imports the notebook extra (dotenv, scipy)
 .venv/bin/python -m pytest tests/ -q
 ```
 
@@ -15,9 +15,8 @@ without a `tests/__init__.py`.
 
 Tests are grouped by subsystem under test:
 
-- `analysis/` -- the induction analysis chain (report rendering, statistics,
-  run_all driver) over synthetic result trees from `_trees.py`, and the shared
-  LaTeX tables and entropy figure.
+- `analysis/` -- the induction analysis scripts' imports, the shared LaTeX
+  tables and the entropy figure.
 - `tooling/` -- the import rules between layers, fleet and bucket provisioning,
   result audits and snapshots, and architecture tooling.
 - `common/` -- answer parsing and the study roster.

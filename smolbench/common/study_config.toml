@@ -1,6 +1,5 @@
 # Single committed source for the induction family-ladder study's results
-# bucket, fleet regions/tags, the 21-checkpoint roster, the study parameters
-# the driver and the analysis share, and the analysis-wide statistical knobs.
+# bucket, fleet regions/tags, the 21-checkpoint roster and the study parameters.
 #
 # Parsed by smolbench/common/study_config.py (stdlib tomllib; no new
 # dependency) and read by:
@@ -11,13 +10,9 @@
 #                                              [fleet].standalone_tag,
 #                                              [study] -> BASE_SEED, N_REPLICATES,
 #                                              N_HARMONICS)
-#   - notebooks/induction/analysis/study_design.py
-#                                             ([roster] -> MODELS, FAMILIES,
-#                                              rendered into analysis tags;
-#                                              [study] -> the collection
-#                                              constants every report imports)
-#   - notebooks/induction/analysis/study_design.py ([analysis] -> SEED, ALPHA,
-#                                              POWER_TARGETS, EQUIVALENCE_DELTAS)
+#   - scripts/results/audit_run_completeness.py
+#                                             ([roster] and [study] -> the grid
+#                                              of cells and seeds it expects)
 #
 # This file is the audit surface for the above: written to be read by a
 # human, hence the comments below. study_config.py reads NOTHING from the
@@ -54,10 +49,9 @@ standalone_tag = "induction-scaling"
 # entry except "qwen2.5-1.5b" (the cheap smoke-test spec, not a rung of any
 # family; the study has nothing to compare it against).
 [roster.families]
-# Declaration order IS the canonical ladder order: run_study.MODELS and
-# study_design.MODELS/FAMILIES both derive their iteration order from it.
-# Every family lists the same number of rungs; study_config.py checks that
-# and study_design derives N_RUNGS from it.
+# Declaration order IS the canonical ladder order: run_study.MODELS derives
+# its iteration order from it.
+# Every family lists the same number of rungs; study_config.py checks that.
 # Qwen3.5 (Alibaba, CN): 27B dense / 122B-A10B / 397B-A17B (official FP8)
 qwen35 = ["qwen3.5-27b", "qwen3.5-122b-a10b", "qwen3.5-397b-a17b"]
 # Nemotron 3 (NVIDIA, US): Nano-4B / Nano-30B-A3B / Super-120B-A12B, all BF16
@@ -100,12 +94,11 @@ ds     = ["deepseek-v4-flash", "deepseek-v3.1", "deepseek-v4-pro"]
 "deepseek-v3.1" = "ds_v31"
 "deepseek-v4-pro" = "ds_pro"
 
-# Study parameters the driver (run_study.py) and the analysis chain
-# (study_design.py) both read, so neither restates the other.
+# Study parameters the driver (run_study.py) and the completeness audit
+# (audit_run_completeness.py) both read, so neither restates the other.
 [study]
 # Replicates per (checkpoint, arm) cell. Every lane collects the same count so
-# no contrast compares unequal depths; the seed sign-flip's resolution floor is
-# 2/2**n_replicates.
+# no contrast compares unequal depths.
 n_replicates = 30
 # First replicate seed; seeds run base_seed .. base_seed + n_replicates - 1 and
 # are distinct from sibling studies' ranges.
@@ -113,17 +106,3 @@ base_seed = 0
 # Harmonics (one question each) per replicate: PeriodicConfig(n=n_harmonics).
 # Replicates are the sampling unit; more harmonics would change the task.
 n_harmonics = 9
-
-# Analysis-wide statistical knobs, read once by notebooks/induction/analysis/study_design.py.
-[analysis]
-# Fixed so every simulation and permutation stream is reproducible.
-seed = 0
-# Level of each test, uncorrected for the number of tests: two-sided for a
-# difference, per side for a TOST equivalence test.
-alpha = 0.05
-# Power levels the replicate-count scans report, ascending; the first sizes
-# the recommendation, the second is the stricter sensitivity column.
-power_targets = [0.80, 0.90]
-# TOST equivalence margins in accuracy points, ascending; the ceiling narrative
-# quotes the largest.
-equivalence_deltas = [0.10, 0.15, 0.20]
