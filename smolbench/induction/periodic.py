@@ -650,40 +650,6 @@ def get_periodic_prompts(
         yield RenderedQuery(prompts, token_counts, answer)
 
 
-# Fixed polarity count keeps quiz size stable across n.
-MAX_QUERIES_PER_POLARITY: int = 10
-
-
-def tof_membership_query_gen(
-    period_to_label: PeriodToLabel,
-    pos_to_compound: PosToCompound,
-    seed: int,
-) -> Iterable[tuple[dict[str, str], bool]]:
-    """Yield True/False queries on whether a label appears at a position.
-
-    The queries are of the form "Does label appear at position pos?".
-    """
-    rng = np.random.default_rng(seed)
-
-    pools: dict[bool, list[dict[str, str]]] = {True: [], False: []}
-    for pos in sorted(pos_to_compound):
-        for period, label in sorted(period_to_label.items()):
-            if (
-                period != 1
-            ):  # true for every position -- skip this trivial query
-                pools[pos % period == 0].append(
-                    {"pos": str(pos), "label": label}
-                )
-
-    n = min(*map(len, pools.values()), MAX_QUERIES_PER_POLARITY)
-
-    # True block then False block, unshuffled: each query is a separate prompt,
-    # so order leaks nothing.
-    for answer, pool in pools.items():
-        for idx in rng.choice(len(pool), n, replace=False):
-            yield pool[idx], answer
-
-
 def numeric_count_query_gen(
     period_to_label: PeriodToLabel,
     pos_to_compound: PosToCompound,

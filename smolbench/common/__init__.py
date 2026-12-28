@@ -5,4 +5,4 @@ import Marks`` works. Layout and rationale:
 ``smolbench/README.md``.
 """
 
-from smolbench.common.quiz import Answer, Mark, Marks, Numeric, QnA, Quiz, ToF
+from smolbench.common.quiz import Answer, Mark, Marks, Numeric, QnA, Quiz

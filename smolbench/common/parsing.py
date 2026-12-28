@@ -1,12 +1,9 @@
 """Separate "wrong" from "wrongly formatted" when extracting an answer.
 
-The eval prompts carry an explicit output contract ("exactly one of True/False
-and nothing else" for ToF quizzes, "exactly one integer and nothing else" for
-the periodic studies). The strict graders in ``smolbench.common.quiz`` conflate
-a wrong answer with a right answer in the wrong format, in both directions:
-``ToF.condition`` raises on ``"Answer: False"``, while ``Numeric.condition``
-takes the FIRST integer, silently scoring ``"2520 // 8 = 315\\n\\n315"`` as
-2520.
+The eval prompts carry an explicit output contract ("exactly one integer and
+nothing else"). A strict grader conflates a wrong answer with a right answer in
+the wrong format: accepting only a bare integer rejects ``"Answer: 315"``, while
+taking the FIRST integer silently scores ``"2520 // 8 = 315\\n\\n315"`` as 2520.
 
 This module extracts the answer robustly and reports the contract violation
 SEPARATELY (see the label constants below), so "how often was the model right?"
@@ -15,10 +12,8 @@ split is load-bearing for the induction benchmarks: the ``noise_intens`` arm's
 token-matched whitespace pad, meant to control only for LENGTH, measurably
 degrades instruction following too.
 
-Recovery is deliberately conservative: mining a verdict from anywhere would
-invent verdicts out of chains cut off by the completion budget, so a long
-response is mined only when it ENDS in a verdict and otherwise gets `TRUNCATED`.
-Repetition collapse gets its own `DEGENERATE` label for the same reason --
+A concluding integer wins over earlier ones, and a long response without any
+integer gets `TRUNCATED`. Repetition collapse gets its own `DEGENERATE` label --
 calling it a parse failure would misattribute the finding.
 """
 
@@ -28,26 +23,24 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from smolbench.common import Answer, Numeric, QnA, ToF
+from smolbench.common import Answer, Numeric, QnA
 
 # --- Violation labels -------------------------------------------------------
 # None means the response obeyed the contract exactly; every other label names
 # one specific way it did not, so the failure modes are counted separately
 # instead of collapsing into "invalid".
 
-#: Verdict behind a lead-in, e.g. ``"Answer: False"``. Violates "nothing else".
+#: Answer behind a lead-in, e.g. ``"Answer: 315"``. Violates "nothing else".
 PREFIXED = "prefixed"
-#: Right meaning, wrong words: ``"Yes"``/``"No"`` when True/False was demanded.
-WRONG_LEXICON = "wrong-lexicon"
 #: The answer is embedded in prose or reasoning rather than returned alone.
 VERBOSE = "verbose"
-#: Wrapped in markup/punctuation, e.g. ``\boxed{280}`` or ``**False**``.
+#: Wrapped in markup/punctuation, e.g. ``\boxed{280}`` or ``**42**``.
 MARKUP = "markup"
 #: Several candidate answers that disagree; the last one is taken.
 MULTIPLE_VALUES = "multiple-values"
 #: Repetition collapse -- a long response built from a handful of characters.
 DEGENERATE = "degenerate-repetition"
-#: A long response that never reaches a verdict (chain cut off mid-thought).
+#: A long response without any integer (chain cut off mid-thought).
 TRUNCATED = "truncated"
 #: Nothing at all came back.
 EMPTY = "empty"
@@ -59,8 +52,8 @@ UNPARSEABLE = "unparseable"
 #: while the model actually answered correctly.
 EXPRESSION = "unevaluated-expression"
 
-# Beyond this length a response is prose/reasoning, not an answer: only a
-# terminal verdict is trusted past it (see the module docstring).
+# Beyond this length a response is prose/reasoning, not an answer: it is
+# labelled `VERBOSE` or `TRUNCATED` rather than `PREFIXED` or `UNPARSEABLE`.
 _LONG_RESPONSE = 200
 #: How much of the tail counts as "the concluding statement".
 _TAIL_WINDOW = 60
@@ -97,7 +90,6 @@ _DEGENERATE_WORD_RATIO = 0.05
 #: digits than this is not an answer under any reading.
 _MAX_ANSWER_DIGITS = 40
 
-_TOF_TOKEN = re.compile(r"\b(true|false)\b", re.IGNORECASE)
 _INT = re.compile(r"(-?\d+)")
 _ANSWER_LEAD = re.compile(r"answer\s*[:\-=]*\s*\**\s*", re.IGNORECASE)
 
@@ -113,8 +105,6 @@ def _terminal(core: str) -> re.Pattern[str]:
     )
 
 
-_TERMINAL_TOF = _terminal(r"(true|false)")
-_TERMINAL_YES_NO = _terminal(r"(yes|no)")
 _TERMINAL_INT = _terminal(r"\\?boxed\{?\s*(-?\d+)\s*\}?\**")
 #: The multi-integer tail check: like ``_TERMINAL_INT`` but the ``boxed``
 #: markup itself is optional, so a plain concluding integer ("... = 315")
@@ -239,58 +229,6 @@ def _preamble(text: str) -> Optional[str]:
     return VERBOSE if len(text.strip()) > _LONG_RESPONSE else PREFIXED
 
 
-def parse_tof(text: str) -> ParseResult:
-    """Extract a True/False verdict and classify contract compliance.
-
-    The contract demands exactly ``True`` or ``False`` and nothing else, so any
-    extra material is reported as a violation even when the verdict is
-    recovered.
-    """
-    if not text or not text.strip():
-        return ParseResult(None, EMPTY)
-    if is_degenerate(text):
-        return ParseResult(None, DEGENERATE)
-
-    stripped = text.strip()
-
-    # Fully compliant: exactly the demanded token.
-    if stripped.lower() in ("true", "false"):
-        return ParseResult(stripped.lower() == "true", None)
-
-    # The bare token wearing punctuation or markup, e.g. "**False**" or
-    # '"True".' Still violates "nothing else", but only cosmetically, so it
-    # gets its own label.
-    if re.fullmatch(
-        r"[\s*_`\"'.]*(true|false)[\s*_`\"'.]*", stripped, re.IGNORECASE
-    ):
-        return ParseResult(
-            _TOF_TOKEN.search(stripped).group(1).lower() == "true", MARKUP
-        )
-
-    # A response that ENDS in a verdict did conclude, however much text came
-    # before it; failing that, a short one is mined for its last verdict. An
-    # earlier DIFFERENT verdict is the more informative violation to report
-    # than whatever wrapping the final verdict wore.
-    short = len(stripped) <= _LONG_RESPONSE
-    tokens = [t.lower() for t in _TOF_TOKEN.findall(stripped)]
-    terminal = _TERMINAL_TOF.search(stripped[-_TAIL_WINDOW:])
-    if terminal or (short and tokens):
-        # Not always the last token: "untrue" is a terminal match but no token.
-        verdict = terminal.group(1).lower() if terminal else tokens[-1]
-        violation = (
-            MULTIPLE_VALUES if len(set(tokens)) > 1 else _preamble(stripped)
-        )
-        return ParseResult(verdict == "true", violation)
-
-    # Right meaning, wrong vocabulary.
-    if short and (yes_no := _TERMINAL_YES_NO.search(stripped)):
-        return ParseResult(yes_no.group(1).lower() == "yes", WRONG_LEXICON)
-
-    # No verdict. Long text here is a chain cut off mid-thought, deliberately
-    # not mined for one -- see the module docstring.
-    return ParseResult(None, UNPARSEABLE if short else TRUNCATED)
-
-
 def parse_numeric(text: str) -> ParseResult:
     """Extract an integer answer and classify contract compliance.
 
@@ -347,14 +285,9 @@ def parse_numeric(text: str) -> ParseResult:
 def parse_for(question: QnA, text: str) -> ParseResult:
     """Parse ``text`` with the extractor matching ``question``'s answer type.
 
-    A ``QnA`` subclass this module does not special-case falls back to the
-    question's own strict ``condition`` rather than being mis-parsed.
+    Raises:
+        TypeError: If this module has no extractor for ``question``'s type.
     """
-    if isinstance(question, ToF):
-        return parse_tof(text)
     if isinstance(question, Numeric):
         return parse_numeric(text)
-    try:
-        return ParseResult(question.condition(text), None)
-    except ValueError:
-        return ParseResult(None, UNPARSEABLE)
+    raise TypeError(f"no answer parser for {type(question).__name__}")

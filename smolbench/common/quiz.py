@@ -1,12 +1,11 @@
 """Question and grading types for evaluations."""
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional, TypeAlias
 
-Answer: TypeAlias = bool | int | str
+Answer: TypeAlias = int | str
 
 
 @dataclass(frozen=True)
@@ -18,42 +17,9 @@ class QnA:
     #: Expected answer.
     answer: Answer
 
-    @staticmethod
-    def condition(ans: str) -> Answer:
-        """Convert a raw response."""
-        return ans
-
     def score(self, ans: Answer) -> bool:
         """Return whether `ans` is correct."""
         return ans == self.answer
-
-
-@dataclass(frozen=True)
-class ToF(QnA):
-    """A true/false question."""
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.answer, bool):
-            raise ValueError(
-                f"self.answer = {self.answer} of type {type(self.answer)} "
-                "not bool"
-            )
-
-    @staticmethod
-    def condition(ans: str) -> bool:
-        """Convert a raw response to a boolean.
-
-        Strips non-letters and accepts only ``true`` or ``false``.
-        """
-        # `isalpha` retains Unicode letters without a maintained charset.
-        cleaned_ans = "".join([char for char in ans if char.isalpha()])
-        match cleaned_ans.lower():
-            case "false":
-                return False
-            case "true":
-                return True
-            case _:
-                raise ValueError(f"'{ans}' is not a bool.")
 
 
 @dataclass(frozen=True)
@@ -63,17 +29,6 @@ class Numeric(QnA):
     def __post_init__(self) -> None:
         if not isinstance(self.answer, int):
             raise ValueError(f"self.answer = {self.answer} is not int")
-
-    @staticmethod
-    def condition(ans: str) -> int:
-        """Extract the first integer from ``ans``.
-
-        First-match handles responses that include working.
-        """
-        m = re.search(r"-?\d+", ans)
-        if m is None:
-            raise ValueError(f"No integer found in '{ans}'")
-        return int(m.group())
 
 
 Quiz: TypeAlias = Sequence[QnA]

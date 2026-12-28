@@ -9,16 +9,6 @@
     "intens": "ed9cd85894ed255d260cd1e3b60f36a5bb7fb0cb772a50726da2f06e91602dc9",
     "noise_intens": "899ba13a7018a49585a270d215d79874c63340476bd645fbf0cd461e3f018802"
   },
-  "periodic_tof_1776": {
-    "extens": "7cc4ab506f87b7f7bdc0e9bb5573ac6225bc4dae6a9f892d41bbedddbca28d61",
-    "intens": "959e0258405c71e2460964138f439b84a0f163cd4ecfdbbccc4afa26ae2a3de2",
-    "noise_intens": "da3eac279ee514aa0f1821dfc286494294912133f1ae49635926f837f99006d8"
-  },
-  "periodic_tof_1777": {
-    "extens": "9e2b6d9795477b439cd6cd0350ca4d01b703d94c9464f59f557e421e4ce02888",
-    "intens": "c7d2c6e376a6c8db2cfaae0f47be69a470ca25c8257d45d8cdeaa389b991355d",
-    "noise_intens": "bf8665820b3ce1a980a820d4123b1338c6594163ae4022b3c0f7e99a2426a0dc"
-  },
   "production_seed_0": {
     "extens": "e7b381724e5ca6d65feb31c34ced6fea7026ea8ace7c8dcc850076a5194258cf",
     "intens": "445d8b5d7b218b5611ab626d5dc66b7d339c6c63f8a6543abc181030b4213aa5",

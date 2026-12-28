@@ -11,7 +11,7 @@ import os
 # aws-bedrock-token-generator: declared in the project's `aws` extra.
 from aws_bedrock_token_generator import provide_token
 
-from smolbench.common import ToF
+from smolbench.common import Numeric
 from smolbench.serving import provider
 from smolbench.serving import bedrock as aws
 
@@ -38,10 +38,10 @@ preferred = [
 model = preferred[0] if preferred else models[0]
 print(f"evaluate model: {model}")
 
-how = "Answer with the single word True or False."
+how = "Answer with exactly one integer and nothing else."
 quiz = tuple(
-    ToF(prompt=f"Is {n} a prime number? {how}", answer=prime)
-    for n, prime in ((7, True), (8, False))
+    Numeric(prompt=f"What is {a} + {b}? {how}", answer=a + b)
+    for a, b in ((7, 8), (12, 30))
 )
 marks = provider.evaluate(
     quiz, model, seed=1776, max_parallel=2, show_progress=False

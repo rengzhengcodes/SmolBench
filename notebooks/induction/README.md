@@ -54,8 +54,7 @@ from the older development branches.
    TOST equivalence tests within +/-0.15 accuracy; they need up to R = 29. Both
    used per-test thresholds stricter than 0.05. One replicate of headroom gives
    30. The script's own headline of 59 is the requirement when every contrast is
-   a difference test, and was not used. The chromatic study (`4db8c838`) took its
-   R = 30 from the periodic one.
+   a difference test, and was not used.
 2. **The 21-model ladder kept that R.** `power_analysis.py` was its
    pre-registration sizing check (commit `90ded367`). The same commit fixed the
    three contrast tiers.

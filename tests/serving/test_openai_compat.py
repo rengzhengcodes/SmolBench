@@ -14,7 +14,7 @@ import pytest
 import requests
 from conftest import chat_completion
 
-from smolbench.common import Numeric, ToF
+from smolbench.common import Numeric
 from smolbench.serving import ec2, provider
 from smolbench.serving.client import ChatClient, collect_stream, model_ids
 from smolbench.serving.vllm import MINISTRAL_THINK_SYSTEM
@@ -181,9 +181,9 @@ def test_provider_dispatch_grades_and_orders(ec2_env, monkeypatch):
     ]
     quiz = (
         *(Numeric(prompt=f"q{i}", answer=7) for i in range(3)),
-        ToF(prompt="q", answer=True),
+        Numeric(prompt="q", answer=42),
     )
-    for text in ("7", "8", "no digits here", "True"):
+    for text in ("7", "8", "no digits here", "42"):
         ec2_env.queue_response(chat_completion(text))
     marks = provider.evaluate(
         quiz,

@@ -19,7 +19,7 @@ Intensional: "Every 2 positions write fizz. Every 3 positions write buzz."
 Extensional: the intensional rules, then "Position 2: fizz. Position 3: buzz.
 ... Position 6: fizz|buzz."
 
-Queries ask membership at a position or a count across one period.
+Queries ask how many positions carry a label.
 
 ## The experiment API
 

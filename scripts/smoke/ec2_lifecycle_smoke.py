@@ -14,7 +14,7 @@ import os
 import time
 from typing import Literal
 
-from smolbench.common import ToF
+from smolbench.common import Numeric
 from smolbench.experiments.run_config import RunModel, run_from_argv
 from smolbench.serving import provider
 
@@ -47,10 +47,10 @@ if STEP == "provision":
     )
 elif STEP == "serve_eval":
     os.environ["INFERENCE_PROVIDER"] = "ec2"
-    how = "Answer True or False only."
+    how = "Answer with exactly one integer and nothing else."
     quiz = tuple(
-        ToF(prompt=f"Is {n} a prime number? {how}", answer=prime)
-        for n, prime in ((7, True), (8, False), (11, True), (15, False))
+        Numeric(prompt=f"What is {a} + {b}? {how}", answer=a + b)
+        for a, b in ((7, 8), (12, 30), (5, 6), (21, 13))
     )
     with provider.serve_model("qwen2.5-1.5b"):
         log("model healthy; running 4-question seeded evaluate")

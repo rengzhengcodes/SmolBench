@@ -7,8 +7,6 @@ import pytest
 from conftest import StubTokenizer
 from tests._paths import FIXTURES
 from tests.induction._periodic import (
-    NUMERIC_PROMPTER,
-    TOF_PROMPTER,
     build_quizzes,
     load_tokenizer,
 )
@@ -43,10 +41,9 @@ def production_hashes(run_study, seed):
 @pytest.mark.parametrize("seed", (1776, 1777))
 def test_periodic_golden(seed):
     cfg = PeriodicConfig(n=9, labels=9, seed=seed)
-    for kind, arg in (("numeric", NUMERIC_PROMPTER), ("tof", TOF_PROMPTER)):
-        key = f"periodic_{kind}_{seed}"
-        hashes = quiz_hashes(build_quizzes(cfg, TOKENIZER, arg))
-        assert hashes == GOLDEN[key], f"generation drifted from golden {key}"
+    key = f"periodic_numeric_{seed}"
+    hashes = quiz_hashes(build_quizzes(cfg, TOKENIZER))
+    assert hashes == GOLDEN[key], f"generation drifted from golden {key}"
 
 
 def test_production_golden(run_study, monkeypatch):
