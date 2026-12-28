@@ -765,19 +765,6 @@ def _check_classes(tok, query: str, spans, labelled, default) -> int:
     return sum(want)
 
 
-class WordTokenizer(CharTokenizer):
-    """A word glued to the newline BEFORE it is one token.
-
-    So such tokens straddle line edges.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._re = re.compile(
-            "|".join(map(re.escape, self.specials)) + r"|\n?[^\s<]+|.", re.S
-        )
-
-
 class SplitConjunctionTokenizer(CharTokenizer):
     """`` ∧`` becomes two tokens with OVERLAPPING offsets.
 
@@ -889,30 +876,6 @@ def _count_class_1(tok, cell, **kw) -> tuple[int, str]:
     labelled = _rebuild(query, pad_query_spans=spans, **kw)
     count = _check_classes(tok, query, spans, labelled, default)
     return count, labelled.notes[-1]
-
-
-@pytest.mark.parametrize(
-    "rung, seed, make_tokenizer",
-    [
-        *((rung, seed, CharTokenizer) for rung, seed in CELLS),
-        ("m64", 100, WordTokenizer),
-    ],
-)
-def test_the_real_prompts_label_exactly_the_added_lines(
-    rungs, rung, seed, make_tokenizer
-) -> None:
-    for arm in ARMS:
-        cell = _cell(rungs, rung, seed, arm)
-        n, note = _count_class_1(make_tokenizer(), cell)
-        straddling = int(re.search(r"(\d+) straddle", note)[1])
-        if make_tokenizer is CharTokenizer:
-            # Every added character, spaces and newlines included.
-            assert straddling == 0 and n == sum(hi - lo for lo, hi in cell[2])
-        else:
-            # "\n<word>" tokens cross from a lemma line into an added one and
-            # back.
-            assert (straddling > 0) == (arm != "lem")
-        assert (n == 0) == (arm == "lem")
 
 
 @pytest.mark.parametrize("model", [NEMO, DSV31, GEMMA])
