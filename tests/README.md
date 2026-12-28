@@ -17,10 +17,10 @@ Tests are grouped by subsystem under test:
 
 - `analysis/` -- the induction analysis scripts' imports, the shared LaTeX
   tables and the entropy figure.
-- `tooling/` -- the import rules between layers, fleet and bucket provisioning,
+- `tooling/` -- the import rules between layers, fleet runs, one-time AWS set-up,
   result audits, and architecture tooling.
 - `common/` -- answer parsing and the study roster.
-- `storage/` -- the S3 bucket template and the weights cache bucket.
+- `storage/` -- the S3 bucket template and the look for the weights cache bucket.
 - `io/` -- result files and the results store.
 - `serving/` -- the OpenAI-compatible client, the provider, the Bedrock
   adapter, vLLM model roster, tokenizers, and attention-capture polling.

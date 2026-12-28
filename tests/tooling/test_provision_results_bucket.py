@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 from botocore.exceptions import ClientError
 
-from smolbench.storage import s3
 from tests._paths import SCRIPTS, load_by_path
 from tests.fakes import client_error
 
@@ -113,12 +112,12 @@ def test_ensure_bucket_tolerates_only_an_existing_bucket(fake_aws):
     fake_aws.replies["create_bucket"] = client_error(
         "BucketAlreadyOwnedByYou", "CreateBucket"
     )
-    s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
+    p.aws_setup.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
     # BucketAlreadyExists: another account owns the name.
     for code in ("BucketAlreadyExists", "InvalidBucketName"):
         fake_aws.replies["create_bucket"] = client_error(code, "CreateBucket")
         with pytest.raises(ClientError, match=code):
-            s3.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
+            p.aws_setup.ensure_bucket(fake_aws, "any-bucket", "us-west-2")
 
 
 def test_a_new_bucket_without_its_own_policy_name_is_refused(
@@ -144,7 +143,10 @@ def test_ensure_policy_reuses_an_existing_policy_without_new_versions(fake_aws):
     fake_aws.get_paginator = lambda op: SimpleNamespace(
         paginate=lambda **kwargs: [getattr(fake_aws, op)(**kwargs)]
     )
-    assert s3.ensure_policy(fake_aws, "any-bucket", RESULTS_POLICY) == existing
+    assert (
+        p.aws_setup.ensure_policy(fake_aws, "any-bucket", RESULTS_POLICY)
+        == existing
+    )
     # IAM caps a policy at 5 versions.
     assert not fake_aws.sent("create_policy_version")
 

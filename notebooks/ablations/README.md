@@ -237,7 +237,7 @@ in the bucket are skipped; uploads use `If-None-Match: *`, so they cannot replac
 object; a job with only some of its rank objects is reported as partial.
 
 The instance serves from the fleet's weight mirror (`EC2_S3_MODEL_CACHE`, which
-`run_attention.py` sets). `replay_model` refuses to launch without it: on 2026-11-16 an
+`run_attention.py` sets; `scripts/setup/provision_weights_cache.py` creates it). `replay_model` refuses to launch without it: on 2026-11-16 an
 instance without the mirror was billed for 15 minutes and vLLM failed at startup.
 
 `deepseek-v3.1`: vLLM serves it with multi-head latent attention. The plugin captures that

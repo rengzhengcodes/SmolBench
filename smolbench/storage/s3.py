@@ -1,7 +1,7 @@
 """The S3 bucket template every other layer uses.
 
-Clients, listing, mirroring, append-only writes, presigned uploads and bucket
-setup.
+Clients, listing, mirroring, append-only writes, presigned uploads and the look
+for the model-weights cache's bucket. ``scripts/setup/`` creates the buckets.
 
 Call these through the module (``s3.fresh_client(...)``), so that a test which
 replaces a name here reaches the caller. ``smolbench.io.objects`` looks up only
@@ -11,11 +11,10 @@ imported inside the functions so that inference paths need neither credentials
 nor the SDK.
 """
 
-import json
 import logging
 import shutil
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
@@ -311,105 +310,30 @@ def is_access_failure(exc: BaseException) -> bool:
     return isinstance(exc, transport_error)
 
 
-#: Access-denied `ClientError` codes.
-_ACCESS_DENIED_CODES = frozenset(
-    {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}
-)
+#: Creates the model-weights cache's bucket and its instances' role, once.
+WEIGHTS_CACHE_SETUP = "scripts/setup/provision_weights_cache.py"
 
 
-def policy_document(
-    bucket: str,
-    *,
-    object_actions: Sequence[str] = (
-        "s3:GetObject",
-        "s3:PutObject",
-        "s3:DeleteObject",
-    ),
-) -> dict:
-    """Build the IAM policy document for ``bucket``.
+def cache_bucket_exists(bucket: str, region: str) -> bool:
+    """Return whether the model-weights cache's bucket exists.
 
-    It grants list and object access. ``ListBucket`` requires the bucket ARN,
-    while object actions require ``/*``. Key order is pinned because reviewers
-    diff the rendered ``json.dumps`` against this shape.
-
-    Args:
-        object_actions: Actions allowed on every object, in the order they are
-            rendered. The default lets the grantee delete objects.
-    """
-    return {
-        "Version": "2012-10-17",
-        "Statement": [
-            {
-                "Effect": "Allow",
-                "Action": ["s3:ListBucket"],
-                "Resource": f"arn:aws:s3:::{bucket}",
-            },
-            {
-                "Effect": "Allow",
-                "Action": list(object_actions),
-                "Resource": f"arn:aws:s3:::{bucket}/*",
-            },
-        ],
-    }
-
-
-def ensure_bucket(client: Any, bucket: str, region: str) -> None:
-    """Create ``bucket`` in ``region`` unless this account already owns it.
-
-    Supplies ``LocationConstraint`` because ``create_bucket`` otherwise targets
-    ``us-east-1``.
+    The instances sync the cache themselves; this side only looks for its
+    bucket. ``WEIGHTS_CACHE_SETUP`` creates it.
 
     Raises:
-        ClientError: The bucket cannot be created, also when another account
-            owns the name (``BucketAlreadyExists``).
-    """
-    _, client_error = aws_errors()
-
-    try:
-        client.create_bucket(
-            Bucket=bucket,
-            CreateBucketConfiguration={"LocationConstraint": region},
-        )
-    except client_error as err:
-        if error_code(err) != "BucketAlreadyOwnedByYou":
-            raise
-
-
-def ensure_cache_bucket(uri: str, region: str) -> str:
-    """Return the model-weights cache's bucket, created in ``region`` if absent.
-
-    The instances sync the cache themselves; this side only makes sure that its
-    bucket exists. The instance profile that lets them in is IAM and stays in
-    ``hosting/aws.py``.
-
-    Args:
-        uri: ``s3://bucket/prefix``, the value of ``EC2_S3_MODEL_CACHE``.
-
-    Raises:
-        ValueError: ``uri`` is not an S3 URI.
         RuntimeError: The bucket exists but this account cannot use it.
     """
-    # Lazy: importing this module must not load ``smolbench.common``, which
-    # ``hosting.aws`` and ``io.objects`` do without.
-    # pylint: disable-next=import-outside-toplevel
-    from smolbench.common.paths import parse_s3_uri
-
-    try:
-        bucket = parse_s3_uri(uri)[0]
-    except ValueError as err:
-        raise ValueError(f"EC2_S3_MODEL_CACHE: {err}") from None
-
     _, client_error = aws_errors()
 
-    client = fresh_client("s3", region)
     try:
-        client.head_bucket(Bucket=bucket)
-        return bucket
+        fresh_client("s3", region).head_bucket(Bucket=bucket)
+        return True
     except client_error as err:
         code = error_code(err)
+        if code in ("404", "NoSuchBucket"):
+            return False
         # 403/301 is ambiguous: either the name exists in another account
-        # or region (surfaced here rather than failing confusingly at
-        # create), or HEAD is simply denied to scoped credentials (the
+        # or region, or HEAD is simply denied to scoped credentials (the
         # EC2-only operator key has no s3:*; instances reach the cache via
         # their instance profile, not the caller's). An account-id suffix
         # proves the bucket is ours, and sts:GetCallerIdentity needs no
@@ -418,135 +342,15 @@ def ensure_cache_bucket(uri: str, region: str) -> str:
             caller = fresh_client("sts", region).get_caller_identity()
             if bucket.endswith(caller["Account"]):
                 logging.info(
-                    "_ensure_bucket: HEAD s3://%s -> 403 under scoped "
+                    "cache_bucket_exists: HEAD s3://%s -> 403 under scoped "
                     "credentials; bucket name is suffixed with this account "
                     "(%s), proceeding",
                     bucket,
                     caller["Account"],
                 )
-                return bucket
-        if code not in ("404", "NoSuchBucket"):
-            raise RuntimeError(
-                f"S3 bucket {bucket!r} exists but is not accessible from this "
-                f"account/region (HEAD -> {code}); pick another "
-                "EC2_S3_MODEL_CACHE."
-            ) from err
-    kwargs: dict[str, Any] = {"Bucket": bucket}
-    if (
-        region != "us-east-1"
-    ):  # us-east-1 rejects an explicit LocationConstraint
-        kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
-    client.create_bucket(**kwargs)
-    logging.info("_ensure_bucket: created s3://%s in %s", bucket, region)
-    return bucket
-
-
-def ensure_policy(iam: Any, bucket: str, name: str) -> str:
-    """Create or reuse the managed policy for read/write access on ``bucket``.
-
-    Reuses an existing policy rather than updating it to preserve IAM's
-    five-version policy budget.
-
-    Returns:
-        Created or existing policy ARN.
-
-    Raises:
-        RuntimeError: If IAM reports ``EntityAlreadyExists`` but the policy is
-            absent from ``list_policies(Scope='Local')``.
-    """
-    _, client_error = aws_errors()
-
-    try:
-        response = iam.create_policy(
-            PolicyName=name,
-            PolicyDocument=json.dumps(policy_document(bucket)),
-        )
-        return response["Policy"]["Arn"]
-    except client_error as err:
-        if error_code(err) != "EntityAlreadyExists":
-            raise
-
-    for page in iam.get_paginator("list_policies").paginate(Scope="Local"):
-        for policy in page.get("Policies", []):
-            if policy["PolicyName"] == name:
-                return policy["Arn"]
-
-    raise RuntimeError(
-        f"IAM reported EntityAlreadyExists for policy {name!r}, but it is not "
-        f"present in list_policies(Scope='Local')"
-    )
-
-
-def provision_bucket(
-    bucket: str,
-    region: str,
-    policy_name: str,
-    group_name: str,
-    report: Callable[[str], None],
-) -> Optional[str]:
-    """Create a private, versioned bucket and grant an IAM group access to it.
-
-    The access is read/write. Every step is idempotent. ``report`` receives one
-    line before each step.
-
-    Returns:
-        The AWS operation that was denied, which ends the setup, or ``None``.
-    """
-    _, client_error = aws_errors()
-
-    client = fresh_client("s3", region)
-    iam = fresh_client("iam")
-
-    # (progress label, AWS operation for denial output, call on the previous
-    # step's result).
-    # The two ``ensure_*`` calls accept what the account already has; the rest
-    # are idempotent as they are.
-    steps = (
-        (
-            "ensure bucket",
-            "s3:CreateBucket",
-            lambda _: ensure_bucket(client, bucket, region),
-        ),
-        (
-            "block public access",
-            "s3:PutPublicAccessBlock",
-            lambda _: client.put_public_access_block(
-                Bucket=bucket,
-                PublicAccessBlockConfiguration={
-                    "BlockPublicAcls": True,
-                    "IgnorePublicAcls": True,
-                    "BlockPublicPolicy": True,
-                    "RestrictPublicBuckets": True,
-                },
-            ),
-        ),
-        (
-            "enable versioning",  # makes overwrites and deletes recoverable
-            "s3:PutBucketVersioning",
-            lambda _: client.put_bucket_versioning(
-                Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
-            ),
-        ),
-        (
-            "ensure IAM policy",
-            "iam:CreatePolicy",
-            lambda _: ensure_policy(iam, bucket, policy_name),
-        ),
-        (
-            "attach policy to group",
-            "iam:AttachGroupPolicy",
-            lambda policy_arn: iam.attach_group_policy(
-                GroupName=group_name, PolicyArn=policy_arn
-            ),
-        ),
-    )
-    result: Any = None
-    for label, operation, call in steps:
-        report(f"-> {label}")
-        try:
-            result = call(result)
-        except client_error as err:
-            if error_code(err) not in _ACCESS_DENIED_CODES:
-                raise
-            return operation
-    return None
+                return True
+        raise RuntimeError(
+            f"S3 bucket {bucket!r} exists but is not accessible from this "
+            f"account/region (HEAD -> {code}); pick another "
+            f"EC2_S3_MODEL_CACHE and run {WEIGHTS_CACHE_SETUP} for it."
+        ) from err

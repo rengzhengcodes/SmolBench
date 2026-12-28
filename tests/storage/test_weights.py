@@ -1,42 +1,48 @@
-"""The model-weights cache's bucket: found, created or refused, offline."""
+"""The model-weights cache's bucket: found, missing or refused, offline."""
 
+import logging
 from contextlib import nullcontext
 
 import pytest
 
 from smolbench.storage import s3 as weights
+from tests._paths import REPO_ROOT
 from tests.fakes import client_error
 
-_CACHE_BUCKET = "smolbench-model-cache-414266451290"
-_NEW_BUCKET = {
-    "Bucket": "some-new-bucket",
-    "CreateBucketConfiguration": {"LocationConstraint": "us-west-2"},
-}
+_BUCKET = "smolbench-model-cache-414266451290"
+_OWNER, _OTHER = "414266451290", "999999999999"
 
 
 @pytest.mark.parametrize(
-    "code,account,bucket,raises,created",
+    "head,account,found",
     [
-        ("403", "414266451290", _CACHE_BUCKET, False, []),
-        ("403", "999999999999", _CACHE_BUCKET, True, []),
-        ("404", "414266451290", "some-new-bucket", False, [_NEW_BUCKET]),
+        (None, _OWNER, True),
+        (client_error("403", "HeadBucket"), _OWNER, True),
+        (client_error("403", "HeadBucket"), _OTHER, None),
+        (client_error("301", "HeadBucket"), _OWNER, None),
+        (client_error("404", "HeadBucket"), _OWNER, False),
+        (client_error("NoSuchBucket", "HeadBucket"), _OWNER, False),
     ],
+    ids=["ours", "scoped-key", "foreign", "moved", "missing", "no-such"],
 )
-def test_ensure_cache_bucket(fake_s3, code, account, bucket, raises, created):
+def test_the_cache_bucket_exists_is_missing_or_is_refused(
+    fake_s3, caplog, head, account, found
+):
+    """Only the account id in its name excuses a bucket that says 403."""
     fake_s3.replies.update(
-        head_bucket=client_error(code, "HeadBucket"),
-        create_bucket=None,
-        get_caller_identity={"Account": account},
+        head_bucket=head, get_caller_identity={"Account": account}
     )
-    with pytest.raises(RuntimeError) if raises else nullcontext():
-        assert (
-            weights.ensure_cache_bucket(f"s3://{bucket}/hf", "us-west-2")
-            == bucket
-        )
-    assert fake_s3.sent("create_bucket") == created
+    refused = pytest.raises(RuntimeError, match="is not accessible")
+    with refused if found is None else nullcontext() as error:
+        with caplog.at_level(logging.INFO):
+            assert weights.cache_bucket_exists(_BUCKET, "us-west-2") is found
+    assert fake_s3.sent("head_bucket") == [{"Bucket": _BUCKET}]
+    denied_but_ours = found is True and head is not None
+    assert ("proceeding" in caplog.text) == denied_but_ours
+    if found is None:
+        assert "EC2_S3_MODEL_CACHE" in str(error.value)
+        assert weights.WEIGHTS_CACHE_SETUP in str(error.value)
 
 
-def test_a_cache_uri_that_is_not_s3_names_its_variable(fake_s3):
-    with pytest.raises(ValueError, match="^EC2_S3_MODEL_CACHE: "):
-        weights.ensure_cache_bucket("smolbench-model-cache/hf", "us-west-2")
-    assert fake_s3.calls == []
+def test_the_set_up_script_that_the_errors_name_exists():
+    assert (REPO_ROOT / weights.WEIGHTS_CACHE_SETUP).is_file()

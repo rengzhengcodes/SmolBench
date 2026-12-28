@@ -16,8 +16,10 @@ from botocore.exceptions import ClientError, WaiterError
 
 from smolbench.hosting.payloads import pack_user_data
 from smolbench.hosting import lifecycle as ec2
+from smolbench.hosting.fleet import policy
 from smolbench.serving import ec2 as client, provider
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
+from smolbench.storage import s3 as _s3
 from tests.fakes import FakeAws, client_error, raiser
 
 _SPOT = {
@@ -217,26 +219,145 @@ def test_a_capacity_block_launch_fits_the_block_and_packs_its_user_data(
     assert {c["region"] for c in fake_s3.sent("fresh_client")} == {"us-east-2"}
 
 
-def test_a_launch_with_a_weights_cache_prepares_its_bucket_and_profile(
-    fake_s3, block_launch, monkeypatch
-):
-    fake_s3.replies.update(_launch_replies(), head_bucket=None)
-    monkeypatch.setattr(ec2, "EC2_S3_MODEL_CACHE", "s3://cache-bucket/hf")
-    monkeypatch.setattr(ec2, "EC2_S3_CACHE_REGION", "us-west-2")
-    ensure = Mock(spec=(), return_value="the-profile")
-    monkeypatch.setattr(ec2._aws, "ensure_instance_profile", ensure)
-    state = block_launch()
-    assert fake_s3.sent("head_bucket") == [{"Bucket": "cache-bucket"}]
-    cache_client = {"service": "s3", "region": "us-west-2"}
-    assert cache_client in fake_s3.sent("fresh_client")
-    ensure.assert_called_once_with(
-        ec2.EC2_INSTANCE_ROLE_NAME, "cache-bucket", 12
+_PROFILE = {"InstanceProfile": {"Roles": [{"RoleName": "the-role"}]}}
+_NO_LOOK = client_error("403", "HeadBucket")
+
+
+@pytest.fixture(name="cache_launch")
+def fixture_cache_launch(block_launch, monkeypatch):
+    """Launch with a weights cache; the AWS clients of it, one per service.
+
+    A client answers any call, so an unwanted one shows up in its ``calls``.
+    """
+    clients = {
+        service: FakeAws(
+            replies=_launch_replies(), default=lambda _op, **_kw: {}
+        )
+        for service in ("ec2", "ssm", "s3", "iam", "sts")
+    }
+    clients["iam"].replies["get_instance_profile"] = _PROFILE
+    clients["sts"].replies["get_caller_identity"] = {"Account": "414266451290"}
+    monkeypatch.setattr(
+        _s3,
+        "fresh_client",
+        lambda service, region=None: clients[service].fresh(service, region),
     )
-    (request,) = fake_s3.sent("run_instances")
-    assert request["IamInstanceProfile"] == {"Name": "the-profile"}
-    assert state["s3_cache"] == "s3://cache-bucket/hf"
+    uri = "s3://cache-414266451290/hf"
+    monkeypatch.setattr(ec2, "EC2_S3_MODEL_CACHE", uri)
+    monkeypatch.setattr(ec2, "EC2_S3_CACHE_REGION", "us-west-2")
+    monkeypatch.setattr(ec2, "EC2_INSTANCE_ROLE_NAME", "the-role")
+    monkeypatch.setattr(ec2, "_my_public_ip", lambda: "203.0.113.7")
+    monkeypatch.setattr(ec2, "_adopt_existing", lambda _ip: None)
+    del block_launch  # Unused: requested for its environment.
+    return ec2.provision_spot_instance, clients
+
+
+def _operations(aws):
+    return [name for name, _ in aws.calls if name != "fresh_client"]
+
+
+@pytest.mark.parametrize(
+    "head,profile",
+    [
+        ({}, _PROFILE),
+        (_NO_LOOK, client_error("AccessDenied", "GetInstanceProfile")),
+    ],
+    ids=["allowed", "scoped-key"],
+)
+def test_a_launch_only_looks_at_its_weights_cache(
+    cache_launch, caplog, head, profile
+):
+    """No IAM or S3 call but the two looks; the scoped key may do neither."""
+    launch, clients = cache_launch
+    clients["s3"].replies["head_bucket"] = head
+    clients["iam"].replies["get_instance_profile"] = profile
+    with caplog.at_level("INFO"):
+        state = launch()
+    region = {"service": "s3", "region": "us-west-2"}
+    assert clients["s3"].calls == [
+        ("fresh_client", region),
+        ("head_bucket", {"Bucket": "cache-414266451290"}),
+    ]
+    assert clients["iam"].calls == [
+        ("fresh_client", {"service": "iam", "region": None}),
+        ("get_instance_profile", {"InstanceProfileName": "the-role"}),
+    ]
+    scoped = head is _NO_LOOK
+    assert _operations(clients["sts"]) == ["get_caller_identity"] * scoped
+    assert ("iam:GetInstanceProfile denied" in caplog.text) == scoped
+    (request,) = clients["ec2"].sent("run_instances")
+    assert request["IamInstanceProfile"] == {"Name": "the-role"}
+    assert state["s3_cache"] == "s3://cache-414266451290/hf"
     script = gzip.decompress(request["UserData"]).decode()
-    assert "S3_CACHE_URI=s3://cache-bucket/hf\n" in script
+    assert "S3_CACHE_URI=s3://cache-414266451290/hf\n" in script
+
+
+@pytest.mark.parametrize(
+    "service,operation,reply,words",
+    [
+        (
+            "s3",
+            "head_bucket",
+            client_error("404", "HeadBucket"),
+            "'cache-414266451290' of EC2_S3_MODEL_CACHE does not exist",
+        ),
+        (
+            "s3",
+            "head_bucket",
+            client_error("301", "HeadBucket"),
+            "is not accessible",
+        ),
+        (
+            "iam",
+            "get_instance_profile",
+            client_error("NoSuchEntity", "GetInstanceProfile"),
+            "'the-role' (EC2_INSTANCE_ROLE_NAME) does not exist",
+        ),
+        (
+            "iam",
+            "get_instance_profile",
+            {"InstanceProfile": {"Roles": []}},
+            "'the-role' (EC2_INSTANCE_ROLE_NAME) has no role",
+        ),
+    ],
+    ids=["no-bucket", "foreign-bucket", "no-profile", "no-role"],
+)
+def test_a_launch_without_its_set_up_names_the_script_and_requests_no_machine(
+    cache_launch, service, operation, reply, words
+):
+    launch, clients = cache_launch
+    clients[service].replies[operation] = reply
+    with pytest.raises(RuntimeError) as raised:
+        launch()
+    message = str(raised.value)
+    assert words in message
+    assert _s3.WEIGHTS_CACHE_SETUP in message
+    assert "EC2_S3_MODEL_CACHE" in message
+    # The supervisor must not wait for capacity that is not the problem.
+    assert policy.classify_exit(message, None) == "crash"
+    assert _operations(clients["ec2"]) == []
+    assert set(_operations(clients["s3"])) == {"head_bucket"}
+    assert set(_operations(clients["iam"])) <= {"get_instance_profile"}
+
+
+def test_a_failed_look_at_the_profile_is_not_taken_for_a_denied_one(
+    cache_launch,
+):
+    launch, clients = cache_launch
+    clients["iam"].replies["get_instance_profile"] = client_error("Throttling")
+    with pytest.raises(ClientError, match="Throttling"):
+        launch()
+    assert _operations(clients["ec2"]) == []
+
+
+def test_a_cache_uri_that_is_not_s3_names_its_variable(
+    cache_launch, monkeypatch
+):
+    launch, clients = cache_launch
+    monkeypatch.setattr(ec2, "EC2_S3_MODEL_CACHE", "smolbench-model-cache/hf")
+    with pytest.raises(ValueError, match="^EC2_S3_MODEL_CACHE: "):
+        launch()
+    assert not any(aws.calls for aws in clients.values())
 
 
 @pytest.mark.parametrize(

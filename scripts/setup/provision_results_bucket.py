@@ -21,9 +21,9 @@ from __future__ import annotations
 
 import sys
 
+import aws_setup
 from pydantic import Field, model_validator
 
-from smolbench.io import objects
 from smolbench.io.results_store import resolve_results_location
 from smolbench.experiments.run_config import RunModel, run_from_argv
 
@@ -64,18 +64,11 @@ def main(argv: list[str] | None = None) -> int:
     bucket, policy_name = run.bucket, run.policy_name
 
     print(f"Provisioning {bucket!r} in {REGION} (policy {policy_name!r})...")
-    denied = objects.provision_bucket(
+    denied = aws_setup.provision_bucket(
         bucket, REGION, policy_name, GROUP_NAME, report=print
     )
     if denied:
-        print(
-            f"ACCESS DENIED on {denied}.\n"
-            "The credentials in use are expired, or deliberately scoped-out: "
-            f"the {GROUP_NAME!r} operator key used for day-to-day eval runs is "
-            "EC2-only and cannot manage S3 or IAM. This script requires ADMIN "
-            "credentials -- authenticate with an admin-scoped profile "
-            "and re-run."
-        )
+        print(aws_setup.denied_message(denied))
         return 1
 
     return 0

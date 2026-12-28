@@ -1,8 +1,9 @@
 """Provide AWS provisioning primitives for the EC2 provider and the fleet.
 
-Includes the live-instance lookup by experiment tag, IAM role and
-instance-profile creation, and a poll retrier; clients, ``Error.Code``
-extraction and the bucket policy document come from ``smolbench.storage.s3``.
+Includes the live-instance lookup by experiment tag, the launch check of the
+weights cache, and a poll retrier; clients and ``Error.Code`` extraction come
+from ``smolbench.storage.s3``. Nothing here creates an IAM role or a bucket:
+``scripts/setup/`` does, once.
 There is deliberately no shared provision -> poll -> teardown framework: ``ec2``
 provisions one instance per experiment and tears down nothing on exit (an on-box
 idle watchdog plus a max-lifetime shutdown cover abandonment, since the instance
@@ -12,10 +13,9 @@ Functions import ``botocore`` lazily so inference paths do not
 require AWS credentials or the SDK.
 """
 
-import json
 import logging
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 import tenacity
 
@@ -83,103 +83,68 @@ def live_tagged_instances(client: Any, tag_value: str) -> list[dict[str, Any]]:
     )
 
 
-def ensure_instance_profile(
-    role_name: str, bucket: str, propagation_sleep_s: int
-) -> str:
-    """Return the EC2 instance-profile name for the S3 model cache.
+class WeightsCache(NamedTuple):
+    """The S3 model-weights cache that a launch gives its instance.
 
-    Creates it if absent. Grants the role S3 list on ``bucket``, get/put on its
-    objects, and ``AmazonSSMManagedInstanceCore`` (break-glass shell for
-    instances launched without an SSH key). ``put_role_policy`` overwrites
-    idempotently so the grant re-targets ``bucket`` even for a pre-existing
-    role.
+    Attributes:
+        role_name: Name of both the IAM role and the instance profile that let
+            the instance read and write the bucket.
+    """
 
-    Args:
-        role_name: Name used for both the IAM role and the instance profile;
-            returned as-is.
-        propagation_sleep_s: Seconds to sleep before returning only when the
-            role or profile is freshly created, so ``RunInstances`` sees the new
-            IAM object.
+    bucket: str
+    region: str
+    role_name: str
+
+
+def check_weights_cache(cache: WeightsCache) -> None:
+    """Refuse a launch whose weights cache was never set up.
+
+    Only reads. It does not compare the role's grant with the bucket.
 
     Raises:
-        botocore.exceptions.ClientError: On any IAM failure except
-            ``EntityAlreadyExists``
-            (``create_role``/``create_instance_profile``), ``LimitExceeded``
-            (``add_role_to_instance_profile``, meaning a role is already
-            attached), and ``AccessDenied`` on ``create_role`` (scoped
-            credentials; returns ``role_name`` optimistically).
+        RuntimeError: The bucket is missing or not accessible, or the instance
+            profile is missing or has no role.
+        botocore.exceptions.ClientError: IAM failed other than by denying the
+            look at the profile.
     """
     _, client_error = s3.aws_errors()
 
-    iam = s3.fresh_client("iam")
-    name = role_name
-    # Key order is fixed: tests pin the exact ``AssumeRolePolicyDocument``
-    # string.
-    trust = {
-        "Version": "2012-10-17",
-        "Statement": [
-            {
-                "Effect": "Allow",
-                "Principal": {"Service": "ec2.amazonaws.com"},
-                "Action": "sts:AssumeRole",
-            }
-        ],
-    }
-    created = False
-    try:
-        iam.create_role(
-            RoleName=name, AssumeRolePolicyDocument=json.dumps(trust)
+    run_setup = (
+        f"Run {s3.WEIGHTS_CACHE_SETUP} once with administrator credentials "
+        "and this EC2_S3_MODEL_CACHE, then launch again."
+    )
+    if not s3.cache_bucket_exists(cache.bucket, cache.region):
+        raise RuntimeError(
+            f"S3 bucket {cache.bucket!r} of EC2_S3_MODEL_CACHE does not exist. "
+            f"{run_setup}"
         )
-        created = True
+    try:
+        profile = s3.fresh_client("iam").get_instance_profile(
+            InstanceProfileName=cache.role_name
+        )["InstanceProfile"]
     except client_error as err:
-        if s3.error_code(err) == "AccessDenied":
-            # Scoped credentials (the EC2-only operator key) cannot manage IAM
-            # at all, and create_role is the first IAM call, so this fails even
-            # when the role/profile already exist from a prior
-            # admin-credentialed run (the common case: the name is fixed).
-            # Proceed optimistically -- if the profile genuinely does not
-            # exist, RunInstances fails cleanly when it references it.
+        code = s3.error_code(err)
+        if code == "AccessDenied":
+            # Scoped credentials (the EC2-only operator key) may not look at IAM
+            # at all. If the profile does not exist, RunInstances fails cleanly
+            # when it references it.
             logging.info(
-                "ensure_instance_profile: iam:CreateRole denied for scoped "
-                "credentials; assuming role/profile %r already exists",
-                name,
+                "check_weights_cache: iam:GetInstanceProfile denied for scoped "
+                "credentials; assuming role/profile %r exists",
+                cache.role_name,
             )
-            return name
-        if s3.error_code(err) != "EntityAlreadyExists":
+            return
+        if code != "NoSuchEntity":
             raise
-    # The instance role gets no DeleteObject, which policy_document's default
-    # would add.
-    cache_policy = s3.policy_document(
-        bucket, object_actions=["s3:GetObject", "s3:PutObject"]
-    )
-    # put_role_policy overwrites idempotently, so the grant tracks the bucket.
-    iam.put_role_policy(
-        RoleName=name,
-        PolicyName="smolbench-s3-model-cache",
-        PolicyDocument=json.dumps(cache_policy),
-    )
-    iam.attach_role_policy(
-        RoleName=name,
-        PolicyArn="arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
-    )
-    try:
-        iam.create_instance_profile(InstanceProfileName=name)
-        created = True
-    except client_error as err:
-        if s3.error_code(err) != "EntityAlreadyExists":
-            raise
-    try:
-        iam.add_role_to_instance_profile(
-            InstanceProfileName=name, RoleName=name
+        raise RuntimeError(
+            f"instance profile {cache.role_name!r} (EC2_INSTANCE_ROLE_NAME) "
+            f"does not exist. {run_setup}"
+        ) from err
+    if not profile["Roles"]:
+        raise RuntimeError(
+            f"instance profile {cache.role_name!r} (EC2_INSTANCE_ROLE_NAME) "
+            f"has no role. {run_setup}"
         )
-    except client_error as err:
-        if s3.error_code(err) != "LimitExceeded":  # role already attached
-            raise
-    if created:
-        time.sleep(
-            propagation_sleep_s
-        )  # let IAM propagate before RunInstances references it
-    return name
 
 
 def poller(timeout_s: float, interval_s: float) -> tenacity.Retrying:

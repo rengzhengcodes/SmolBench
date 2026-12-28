@@ -36,7 +36,7 @@ from smolbench.hosting.payloads import (
     render_user_data,
 )
 from smolbench.hosting.instances import derive_tp, gpu_info, parse_vllm_flags
-from smolbench.common.paths import repo_root
+from smolbench.common.paths import parse_s3_uri, repo_root
 from smolbench.storage import s3 as _s3
 from smolbench.common.study_config import load_study_config
 
@@ -137,8 +137,9 @@ EC2_MAX_CONNECTION_FAILURES: int = 10
 # Soft, post-hoc token guard for models that have no deploy spec.
 EC2_CONTEXT_LENGTH: int = 16384
 # Optional S3 model cache, e.g. s3://smolbench-model-cache-<acct>/hf. When
-# set, provisioning creates the bucket and an instance profile (S3 RW on the
-# bucket, plus SSM core); the agent pulls each checkpoint from S3 before
+# set, a launch checks that the bucket and an instance profile (S3 RW on the
+# bucket, plus SSM core) exist; scripts/setup/provision_weights_cache.py creates
+# both, once per bucket. The agent pulls each checkpoint from S3 before
 # launching vLLM (same-region S3-to-NVMe runs at multi-GB/s, versus 10-35 min
 # from HF) and serve_model uploads fresh weights back in the background, so
 # the mirror seeds itself and only the first instance pays the HF cost.
@@ -149,6 +150,27 @@ EC2_S3_CACHE_REGION: str = os.getenv("EC2_S3_CACHE_REGION", AWS_REGION)
 EC2_INSTANCE_ROLE_NAME: str = os.getenv(
     "EC2_INSTANCE_ROLE_NAME", "smolbench-ec2-role"
 )
+
+
+def weights_cache() -> Optional[_aws.WeightsCache]:
+    """Return the weights cache of the ``EC2_*`` settings, ``None`` if unset.
+
+    The launch and the set-up script both take it from here.
+
+    Raises:
+        ValueError: ``EC2_S3_MODEL_CACHE`` is not an S3 URI.
+    """
+    if not EC2_S3_MODEL_CACHE:
+        return None
+    try:
+        bucket, _ = parse_s3_uri(EC2_S3_MODEL_CACHE)
+    except ValueError as err:
+        raise ValueError(f"EC2_S3_MODEL_CACHE: {err}") from None
+    return _aws.WeightsCache(
+        bucket, EC2_S3_CACHE_REGION, EC2_INSTANCE_ROLE_NAME
+    )
+
+
 # EC2_INFERENCE_BASE_URL / EC2_VLLM_API_KEY bypass the state file and point
 # the inference path at any OpenAI-compatible server (the StubServer in
 # tests/conftest.py). They are read at call time, in
@@ -1182,7 +1204,7 @@ def _launch_fresh(
 
     Raises:
         RuntimeError: No ``(instance_type, region)`` combination yielded
-            capacity.
+            capacity, or the weights cache is not set up.
     """
     control_token = secrets.token_urlsafe(32)
     vllm_api_key = secrets.token_urlsafe(32)
@@ -1196,14 +1218,9 @@ def _launch_fresh(
             "provisioning."
         )
     iam_profile: Optional[str] = None
-    if EC2_S3_MODEL_CACHE:
-        bucket = _s3.ensure_cache_bucket(
-            EC2_S3_MODEL_CACHE, EC2_S3_CACHE_REGION
-        )
-        # Empirically, RunInstances sees a new role or profile after 12 s.
-        iam_profile = _aws.ensure_instance_profile(
-            EC2_INSTANCE_ROLE_NAME, bucket, 12
-        )
+    if cache := weights_cache():
+        _aws.check_weights_cache(cache)
+        iam_profile = cache.role_name
         logging.info(
             "provision_spot_instance: S3 model cache at %s "
             "(instance profile %s)",

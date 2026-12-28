@@ -1,29 +1,15 @@
 """The AWS primitives shared by the Bedrock and EC2 providers, offline."""
 
-import json
 from contextlib import nullcontext
 from unittest.mock import Mock, call
 
 import boto3
 import pytest
 import tenacity
-from botocore.exceptions import ClientError
 
 from smolbench.hosting import aws as _aws
 from smolbench.serving import bedrock as aws
-from smolbench.storage import s3
-from tests.fakes import FakeAws, client_error, set_fake_key
-
-ROLE, BUCKET = "smolbench-role", "smolbench-model-cache-000000000000"
-SSM_CORE = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
-
-
-def _fake_iam(monkeypatch, raises):
-    fake = FakeAws(replies=raises, default=lambda op, **kw: {})
-    monkeypatch.setattr(s3, "fresh_client", lambda service, region=None: fake)
-    sleeps = []
-    monkeypatch.setattr(_aws.time, "sleep", sleeps.append)
-    return fake, sleeps
+from tests.fakes import set_fake_key
 
 
 def test_only_the_supervisors_client_has_short_time_limits(
@@ -39,87 +25,6 @@ def _limits(client):
     config = client.meta.config
     attempts = (config.retries or {}).get("total_max_attempts")
     return config.connect_timeout, config.read_timeout, attempts
-
-
-_LIST = {
-    "Effect": "Allow",
-    "Action": ["s3:ListBucket"],
-    "Resource": f"arn:aws:s3:::{BUCKET}",
-}
-_CACHE_POLICY = {
-    "Version": "2012-10-17",
-    "Statement": [
-        _LIST,
-        {
-            **_LIST,
-            "Action": ["s3:GetObject", "s3:PutObject"],
-            "Resource": f"arn:aws:s3:::{BUCKET}/*",
-        },
-    ],
-}
-# A pinned literal: the policy's key order is part of the contract.
-_TRUST = {
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Principal": {"Service": "ec2.amazonaws.com"},
-            "Action": "sts:AssumeRole",
-        }
-    ],
-}
-_PROFILE_CALLS = [
-    (
-        "create_role",
-        {"RoleName": ROLE, "AssumeRolePolicyDocument": json.dumps(_TRUST)},
-    ),
-    (
-        "put_role_policy",
-        {
-            "RoleName": ROLE,
-            "PolicyName": "smolbench-s3-model-cache",
-            "PolicyDocument": json.dumps(_CACHE_POLICY),
-        },
-    ),
-    ("attach_role_policy", {"RoleName": ROLE, "PolicyArn": SSM_CORE}),
-    ("create_instance_profile", {"InstanceProfileName": ROLE}),
-    (
-        "add_role_to_instance_profile",
-        {"InstanceProfileName": ROLE, "RoleName": ROLE},
-    ),
-]
-_EXISTS = client_error("EntityAlreadyExists")
-
-
-@pytest.mark.parametrize(
-    "raises,want_sleeps,want_calls",
-    [
-        ({}, [12], _PROFILE_CALLS),
-        (
-            {
-                "create_role": _EXISTS,
-                "create_instance_profile": _EXISTS,
-                "add_role_to_instance_profile": client_error("LimitExceeded"),
-            },
-            [],
-            _PROFILE_CALLS,
-        ),
-        ({"create_role": _EXISTS}, [12], _PROFILE_CALLS),
-        ({"create_role": client_error("AccessDenied")}, [], _PROFILE_CALLS[:1]),
-    ],
-    ids=["fresh", "all-exist", "profile-new-only", "access-denied"],
-)
-def test_ensure_instance_profile(monkeypatch, raises, want_sleeps, want_calls):
-    fake, sleeps = _fake_iam(monkeypatch, raises)
-    assert _aws.ensure_instance_profile(ROLE, BUCKET, 12) == ROLE
-    assert fake.calls == want_calls
-    assert sleeps == want_sleeps
-
-
-def test_ensure_instance_profile_propagates_an_untolerated_error(monkeypatch):
-    _fake_iam(monkeypatch, {"create_role": client_error("Throttling")})
-    with pytest.raises(ClientError):
-        _aws.ensure_instance_profile(ROLE, BUCKET, 12)
 
 
 @pytest.mark.parametrize(

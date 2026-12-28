@@ -30,6 +30,7 @@ from types import ModuleType
 from typing import Any, ContextManager, Optional
 
 from smolbench.hosting import instances
+from smolbench.hosting.aws import WeightsCache
 from smolbench.hosting.fleet import jobs as _jobs
 from smolbench.hosting.fleet import lanes, shards, status
 from smolbench.serving import vllm
@@ -228,6 +229,14 @@ def model_cache_uri() -> str:
     Empty means there is none.
     """
     return _ec2().lifecycle.EC2_S3_MODEL_CACHE
+
+
+def weights_cache() -> Optional[WeightsCache]:
+    """Return the bucket, region and role that a launch checks for.
+
+    ``None`` means there is no weights cache. See ``lifecycle.weights_cache``.
+    """
+    return _ec2().lifecycle.weights_cache()
 
 
 # ---------------------------------------------------------------------------

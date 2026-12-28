@@ -2,7 +2,7 @@
 
 `scripts/arch/` documents roster architecture in its [README](arch/README.md).
 
-`scripts/` uses implicit namespace packages; fleet scripts load siblings by
+`scripts/` uses implicit namespace packages; fleet and set-up scripts load siblings by
 path to avoid collisions with test-loader module names.
 
 ## scripts/fleet/ -- launching and babysitting the family-ladder EC2 fleet
@@ -42,6 +42,13 @@ Run these once, with administrator credentials; every step is idempotent. The ro
 | File | What it's for |
 | --- | --- |
 | `provision_results_bucket.py` | Provisions the S3-backed results bucket, or another private bucket from a run file. |
+| `provision_weights_cache.py` | Creates the model-weights cache bucket if absent, and creates or updates the role and instance profile that let instances use it. Takes the bucket, region and role from the `EC2_*` settings of a launch, not from a run file. Run it again after changing `EC2_S3_MODEL_CACHE` or `EC2_INSTANCE_ROLE_NAME`. |
+| `aws_setup.py` | The calls that create buckets, policies and the role. Both scripts import it as a sibling. |
+
+This folder holds the only code that creates a bucket, an IAM policy, a role or an instance
+profile.
+A launch checks that the cache bucket and the instance profile exist, and names
+`provision_weights_cache.py` in its error if one does not.
 
 ## scripts/results/ -- results-store audit
 

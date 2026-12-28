@@ -82,39 +82,48 @@ relative to it.
 
 ## Set up AWS
 
-The code provisions these resources on first use when your credentials permit it:
+Two scripts in `scripts/setup/` create the buckets, the IAM policy and the IAM role, once.
+A launch creates none of these. Run the scripts with administrator credentials, from
+the repository root; every step is idempotent.
+
+| Script | Creates | Needed for |
+|---|---|---|
+| `scripts/setup/provision_results_bucket.py` | The results bucket, its policy, and the policy's attachment to the operator group (step 4) | The S3 results store |
+| `scripts/setup/provision_weights_cache.py` | The cache bucket, and the role and instance profile that let an instance use it (step 5) | Launches with `EC2_S3_MODEL_CACHE` set |
+
+A launch does two things in your account before it requests a machine:
 
 - In a launch region, `smolbench-inference` (`EC2_SECURITY_GROUP_NAME`) gets TCP
   ingress on ports 8000 and 9000 from the caller's current public IPv4 `/32`. Existing
   rules on a pre-existing group are not removed.
-- Only when `EC2_S3_MODEL_CACHE` is set, the code creates the cache bucket if absent
-  and the `smolbench-ec2-role` role/profile (`EC2_INSTANCE_ROLE_NAME`). The role gets
-  list/read/write access to that cache bucket and `AmazonSSMManagedInstanceCore`.
-- The AMI is resolved from the public Deep Learning AMI SSM parameter configured by
-  `EC2_AMI_SSM_PARAM`.
+- Only when `EC2_S3_MODEL_CACHE` is set, it checks that the cache bucket exists and that
+  the instance profile `smolbench-ec2-role` (`EC2_INSTANCE_ROLE_NAME`) exists with a role.
+  If not, it stops with an error that names `scripts/setup/provision_weights_cache.py`.
+
+The AMI is resolved from the public Deep Learning AMI SSM parameter configured by
+`EC2_AMI_SSM_PARAM`.
 
 What you set up yourself:
 
 1. **Credentials and IAM.** For EC2 and the results store, boto3's standard credential
    chain is used with fresh sessions/clients, so updated credentials files apply on the
-   next operation. First-time role creation needs `iam:CreateRole`,
-   `iam:AttachRolePolicy`, `iam:PutRolePolicy`, `iam:CreateInstanceProfile`, and
-   `iam:AddRoleToInstanceProfile`; grant these or pre-create the role named by
-   `EC2_INSTANCE_ROLE_NAME`. For the EC2 model-cache path, `AccessDenied` on
-   `iam:CreateRole` makes the code assume the role/profile already exist. Allow these
-   EC2 actions:
+   next operation. The operator who launches needs no right to create a bucket, role or
+   policy. Allow these EC2 actions:
    `ec2:DescribeInstances`, `ec2:DescribeSecurityGroups`, `ec2:DescribeVpcs`,
    `ec2:DescribeSubnets`, `ec2:DescribeSpotPriceHistory`,
    `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeInstanceAttribute`,
    `ec2:DescribeImages`, `ec2:DescribeCapacityReservations`, `ec2:RunInstances`,
    `ec2:TerminateInstances`, `ec2:CreateSecurityGroup`,
    `ec2:AuthorizeSecurityGroupIngress`, and `ec2:CreateTags` (`run_instances` uses
-   `TagSpecifications`). Also allow `ssm:GetParameter`, `sts:GetCallerIdentity`, and
-   `iam:PassRole` on `EC2_INSTANCE_ROLE_NAME` when the model cache is enabled. Results
-   storage needs `s3:ListBucket`, `s3:GetObject`, and `s3:PutObject` on your results
-   bucket (`ListBucket` on the bucket, `GetObject` and `PutObject` on its objects).
-   If the optional cache bucket must be created, the
-   caller also needs `s3:CreateBucket`; its `HeadBucket` check uses `s3:ListBucket`.
+   `TagSpecifications`). Also allow `ssm:GetParameter`. With the model cache enabled,
+   allow `iam:PassRole` on the role `EC2_INSTANCE_ROLE_NAME`, and for the two checks
+   `s3:ListBucket` on the cache bucket and `iam:GetInstanceProfile` on the instance
+   profile. A launch also works without the last two. A refused bucket check passes if
+   the bucket's name ends with your account id (`sts:GetCallerIdentity`, which needs no
+   permission). A refused profile check is logged and the profile is assumed to exist;
+   if it does not, EC2 refuses the launch. Results storage needs `s3:ListBucket`,
+   `s3:GetObject`, and `s3:PutObject` on your results bucket (`ListBucket` on the bucket,
+   `GetObject` and `PutObject` on its objects).
 2. **Networking.** Keep a default VPC with at least one subnet in every region you
    hunt. The provisioner looks up only the default VPC and its subnets; a region without
    either is skipped.
@@ -145,10 +154,31 @@ What you set up yourself:
    yourself. Point the store at it with `SMOLBENCH_RESULTS_S3=s3://<your-bucket>` and
    `SMOLBENCH_RESULTS_S3_REGION`, or set `[results].bucket` and `[results].region` in
    `smolbench/common/study_config.toml`.
-5. **Optional settings.** `EC2_KEY_NAME` names an existing key pair for SSH;
-   `HF_TOKEN` is needed only for gated models; `EC2_S3_MODEL_CACHE` is an `s3://` URI
-   for the model-weight cache.
-6. **Bedrock.** The current roster uses `us-east-2` for Bedrock models
+5. **Weights cache (optional).** `EC2_S3_MODEL_CACHE` is an `s3://` URI for the
+   model-weight cache, `EC2_S3_CACHE_REGION` its region (default `AWS_REGION`). Set it up
+   once, with the values that your launches will use:
+
+   ```
+   EC2_S3_MODEL_CACHE=s3://<your-bucket>/hf EC2_S3_CACHE_REGION=us-west-2 \
+       .venv/bin/python scripts/setup/provision_weights_cache.py
+   ```
+
+   The script takes the bucket, the region and the role name (`EC2_INSTANCE_ROLE_NAME`)
+   from the environment, by the same code as a launch, so it has no run-file keys. It does
+   not load a `keys.env`. It creates the bucket if absent, and creates or updates the role
+   and instance profile: list/read/write access to that one bucket (no delete) and
+   `AmazonSSMManagedInstanceCore`. It needs `s3:ListBucket`, `s3:CreateBucket`,
+   `iam:CreateRole`, `iam:PutRolePolicy`, `iam:AttachRolePolicy`,
+   `iam:CreateInstanceProfile`, `iam:AddRoleToInstanceProfile`, and `iam:PassRole` on the
+   role.
+
+   Run the script again whenever you change `EC2_S3_MODEL_CACHE` to another bucket or
+   change `EC2_INSTANCE_ROLE_NAME`. The role reaches only the bucket of the last run, and
+   a launch does not notice a role that points at another bucket: its instance then can't
+   use the cache and downloads the weights from Hugging Face.
+6. **Optional settings.** `EC2_KEY_NAME` names an existing key pair for SSH;
+   `HF_TOKEN` is needed only for gated models.
+7. **Bedrock.** The current roster uses `us-east-2` for Bedrock models
    (`bedrock_region` in `smolbench/deduction/horn/iclr.json`). Enable access in the
    Bedrock console for those model IDs in that region. The sweep
    `python -m smolbench.deduction.horn.bedrock_sweep` loads
