@@ -1,4 +1,4 @@
-"""The repository's path anchors, a script loader and a notebook-cell finder.
+"""The repository's path anchors and a script loader.
 
 Import the anchors instead of counting ``Path(__file__).resolve().parents[N]``,
 which silently breaks when a test file moves to another directory depth.
@@ -42,13 +42,3 @@ def load_by_path(
         sys.modules[name] = module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     return module
-
-
-def cell_source(nb: dict, needle: str) -> str:
-    """The one cell containing ``needle``; an index could silently drift."""
-    sources = ["".join(cell["source"]) for cell in nb["cells"]]
-    hits = [source for source in sources if needle in source]
-    assert (
-        len(hits) == 1
-    ), f"expected exactly one cell containing {needle!r}, got {len(hits)}"
-    return hits[0]

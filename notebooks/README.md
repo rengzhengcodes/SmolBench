@@ -1,7 +1,7 @@
 # notebooks/
 
-One directory per study, each holding that study's driver, its exploration
-notebook, and its analysis code grouped by job. Result trees
+One directory per study, each holding that study's driver and its analysis
+code grouped by job. Result trees
 (`notebooks/<study>/results/`) are gitignored; the induction tree mirrors the
 S3 results store. Each study's own README covers its task design, run
 instructions and contracts.
@@ -10,7 +10,6 @@ instructions and contracts.
 notebooks/
   induction/                  family-ladder induction study
     run_study.py                the driver           <- fleet launches this by path
-    induction_eval.ipynb        offline infrastructure check: prompts, padding, budgets
     README.md                   task design, layout, how R was chosen
     results/                    S3-mirrored replicate YAMLs; gitignored  <- S3 key anchor
     analysis/                   the study's accuracy table

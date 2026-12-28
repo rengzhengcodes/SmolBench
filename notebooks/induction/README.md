@@ -8,7 +8,6 @@ across both studies.
 ```
 induction/
   run_study.py            the driver          <- launched by literal path
-  induction_eval.ipynb    the exploration notebook
   keys.env                the driver's own sibling (untracked)
   results/                S3-mirrored replicate YAMLs; not in the tree
   analysis/               the published table
@@ -16,9 +15,8 @@ induction/
 
 ## Layout
 
-`run_study.py`, `induction_eval.ipynb` and `keys.env` stay at this study root,
-and `results/` stays directly beneath it, for the two reasons
-`notebooks/README.md` gives. `keys.env` carries the driver's AWS credentials
+`run_study.py` and `keys.env` stay at this study root, and `results/` stays
+directly beneath it, for the two reasons `notebooks/README.md` gives. `keys.env` carries the driver's AWS credentials
 plus any `EC2_*` / `INDUCTION_*` overrides (catalogued in `run_study.py`'s
 module docstring); it is untracked with no committed example, because
 credential-shaped files never enter the tree.
@@ -34,9 +32,6 @@ to the store, so a script's depth affects only where it reads from.
 - `run_study.py` -- headless driver for the study; derives the roster
   (`MODELS`, `COT_ARGS`) from `smolbench/common/study_config.toml` and owns
   the sweep config.
-- `induction_eval.ipynb` -- the notebook for exploring and
-  validating the study; framing cells document the as-served roster and the
-  earliest-wins selection rule.
 
 ## analysis/ -- the published table
 
