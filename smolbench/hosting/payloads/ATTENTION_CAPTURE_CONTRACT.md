@@ -346,9 +346,10 @@ a 900 s timeout:
 
 * `ok` and `uploaded` are true only when both objects are stored.
 * `http_status` is `[npz]` or `[npz, meta]`, and null when nothing was put.
-* `gate_max_rel` is the largest figure of a finished job, the failing layer's figure when
-  the gate failed, and null for any other failure (a guard, a missing KV target, an
-  unexpected error), also after layers that passed. `bytes` is 0 unless an npz was built.
+* `gate_max_rel` is the largest figure once every layer passed its gate, also when an
+  upload then failed or a URL was missing. It is the failing layer's figure when the gate
+  failed, and null for an earlier failure (a guard, a missing KV target, an unexpected
+  error), even after layers that passed. `bytes` is 0 unless an npz was built.
 * A rank without a URL in the job file fails after the gate: `ok` is false, `error` names
   the rank, and `bytes` and `gate_max_rel` are set.
 
