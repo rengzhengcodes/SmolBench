@@ -195,6 +195,7 @@ def _padded_to(target):
     "kwargs, match",
     [
         ({"range_free": None}, "range_free_template is None"),
+        ({"range_free": string.Template("$5")}, "Invalid placeholder"),
         # A token target absent from the mapping, or itself padded.
         (_padded_to("nope"), "nope"),
         (_padded_to("noise_intens"), "noise_intens"),
