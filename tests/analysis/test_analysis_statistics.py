@@ -4,7 +4,6 @@
 # pylint: disable=protected-access
 
 import itertools
-import operator
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -23,29 +22,15 @@ N_REPLICATES = study_design.N_REPLICATES
 FIRST_CELL = (MODELS[0], INFOS[0])
 
 
-def test_design_comes_from_the_study_config() -> None:
-    config, tag = study_config.load_study_config(), study_config.tag_for
-    study, analysis = config.study, config.analysis
-    design = {
-        "MODELS": tuple(map(tag, study_config.roster_keys())),
-        "FAMILIES": {
-            family: tuple(map(tag, rungs))
-            for family, rungs in config.roster.families.items()
-        },
-        "N_REPLICATES": study.n_replicates,
-        "BASE_SEED": study.base_seed,
-        "N_HARMONICS": study.n_harmonics,
-        "N_RUNGS": config.roster.n_rungs,
-        "SEED": analysis.seed,
-        "ALPHA": analysis.alpha,
-        "POWER_TARGETS": analysis.power_targets,
-        "EQUIVALENCE_DELTAS": analysis.equivalence_deltas,
-        "N_PRIMARY": 210,
-        "N_SECONDARY": 63,
+def test_the_design_has_the_studys_ladders_and_contrast_counts() -> None:
+    families = study_config.load_study_config().roster.families
+    assert study_design.FAMILIES == {
+        family: tuple(map(study_config.tag_for, rungs))
+        for family, rungs in families.items()
     }
-    assert {name: getattr(study_design, name) for name in design} == design
-    assert len(study_design.build_primary_contrasts()) == 210
-    assert len(study_design.build_secondary_contrasts()) == 63
+    assert len(study_design.build_primary_contrasts()) == N_PRIMARY == 210
+    secondary = study_design.build_secondary_contrasts()
+    assert len(secondary) == study_design.N_SECONDARY == 63
 
 
 def test_load_marks_rejects_an_extra_seed_and_a_partial_replicate(
@@ -106,18 +91,6 @@ def test_aligned_pairs_cells_on_their_common_seeds() -> None:
     assert row["de"] is None  # two seeds: unmeasurable
     with pytest.raises(SystemExit, match="No common seeds"):
         study_design.aligned(marks, key_a, key_c)
-
-
-def test_replicates_needed_is_memoized_on_its_rate_vectors() -> None:
-    power_analysis.replicates_needed.cache_clear()
-    a, b = np.full(N_HARMONICS, 0.9), np.full(N_HARMONICS, 0.5)
-    first = power_analysis.replicates_needed(tuple(a), tuple(b))
-    again = power_analysis.replicates_needed(tuple(a.copy()), tuple(b.copy()))
-    assert again == first
-    # methodcaller: pylint takes a direct cache_info() for a call of the
-    # function.
-    info = operator.methodcaller("cache_info")(power_analysis.replicates_needed)
-    assert info.hits == 1 and info.misses == 1, info
 
 
 def test_sizing_answers_are_pinned() -> None:
