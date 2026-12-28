@@ -6,10 +6,15 @@ from types import SimpleNamespace
 import pytest
 from botocore.exceptions import ClientError
 
-from scripts.results import provision_results_bucket as p
 from smolbench.storage import s3
-from tests._paths import SCRIPTS
+from tests._paths import SCRIPTS, load_by_path
 from tests.fakes import client_error
+
+p = load_by_path(
+    SCRIPTS / "setup" / "provision_results_bucket.py",
+    "provision_results_bucket",
+    on_path=True,
+)
 
 
 @pytest.fixture(name="fake_aws")
@@ -24,7 +29,7 @@ def fixture_fake_aws(fake_s3, monkeypatch):
     return fake_s3
 
 
-CONFIG = SCRIPTS / "results" / "configs" / "provision_results_bucket.yaml"
+CONFIG = SCRIPTS / "setup" / "configs" / "provision_results_bucket.yaml"
 REBUTTALS_BUCKET = "smolbench-rebuttals-414266451290"
 RESULTS_POLICY = "SmolbenchResultsBucketRW"
 

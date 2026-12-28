@@ -35,7 +35,7 @@ Call these functions on `smolbench.serving.provider`.
 
 `io/results_store.py` writes replicate YAMLs locally by default or to S3 when `SMOLBENCH_RESULTS_S3` is set. It reads this setting at call time because `run_study.py` loads `keys.env` after its imports. With the setting, a results directory outside `repo_root()` is refused.
 
-Create your own bucket, by hand or with `scripts/results/provision_results_bucket.py`; see the root [README's AWS setup](../README.md#set-up-aws).
+Create your own bucket, by hand or with `scripts/setup/provision_results_bucket.py`; see the root [README's AWS setup](../README.md#set-up-aws).
 
 - `SMOLBENCH_RESULTS_S3=s3://<bucket>[/<base-prefix>]` selects the S3 store.
 - `SMOLBENCH_RESULTS_S3_REGION` is the first-choice S3 client region.

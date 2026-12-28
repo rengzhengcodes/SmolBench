@@ -34,11 +34,19 @@ does not know which study it runs. It is in `smolbench/hosting/fleet/`:
 
 The Horn chain-length calibration and the demo live in [`scripts/deduction/horn/`](deduction/horn/); see the [Horn benchmark documentation](../smolbench/deduction/horn/README.md).
 
-## scripts/results/ -- results-store admin, grading, and audit tooling
+## scripts/setup/ -- one-time AWS set-up
+
+Run these once, with administrator credentials; every step is idempotent. The root
+[README's AWS setup](../README.md#set-up-aws) lists the permissions.
 
 | File | What it's for |
 | --- | --- |
-| `provision_results_bucket.py` | ADMIN-credentialed, one-time idempotent runbook that provisions the S3-backed results bucket, or another private bucket from a run file; see the root [README's AWS setup](../README.md#set-up-aws). |
+| `provision_results_bucket.py` | Provisions the S3-backed results bucket, or another private bucket from a run file. |
+
+## scripts/results/ -- results-store audit
+
+| File | What it's for |
+| --- | --- |
 | `audit_run_completeness.py` | Finds data faults that row/key counts miss. |
 
 ## scripts/smoke/ -- live AWS smoke tests

@@ -126,14 +126,14 @@ What you set up yourself:
    `EC2_REGIONS`.
 4. **Results bucket.** Create your own S3 bucket with Block Public Access enabled and
    versioning enabled, or run
-   `.venv/bin/python scripts/results/provision_results_bucket.py`.
+   `.venv/bin/python scripts/setup/provision_results_bucket.py`.
    With no arguments the script resolves the bucket from `SMOLBENCH_RESULTS_S3` or
    `[results].bucket`, creates it in `us-west-2` (tolerating an existing bucket), enables
    all four public-access blocks and versioning. It creates or reuses the
    `SmolbenchResultsBucketRW` policy (`ListBucket`, `GetObject`, `PutObject`, and
    `DeleteObject`) and attaches it to the existing `smolbench-ec2-operators` IAM group.
    A [run file](#run-files) with `bucket` and `policy_name`, such as
-   `scripts/results/configs/provision_results_bucket.yaml`, provisions another private
+   `scripts/setup/configs/provision_results_bucket.yaml`, provisions another private
    bucket of the same shape; the ablations bucket `smolbench-rebuttals-414266451290`
    (policy `SmolbenchRebuttalsBucketRW`) was created this way.
    Before running the script, have an IAM administrator create that group and add your
@@ -427,7 +427,8 @@ tests run offline once both are cached.
 | `scripts/deduction/horn/` | Chain-length calibration and the demo |
 | `notebooks/induction/` | The induction study driver and the induction table |
 | `scripts/fleet/` | Launch, supervise, list and terminate the induction study's EC2 fleet |
-| `scripts/results/` | Results-bucket provisioning and completeness audits |
+| `scripts/setup/` | One-time AWS set-up |
+| `scripts/results/` | Completeness audit of the results store |
 | `scripts/arch/` | The model-architecture facts pipeline |
 | `notebooks/deduction/analysis/` | Horn tables and figures |
 | `notebooks/ablations/` | Ablations over both studies: Bedrock serving, attention entropy, output cap |

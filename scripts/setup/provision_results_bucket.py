@@ -11,10 +11,10 @@ of the same shape. The policy is reused by name, so a new bucket needs its own
 policy name.
 
 Examples:
-    .venv/bin/python scripts/results/provision_results_bucket.py
+    .venv/bin/python scripts/setup/provision_results_bucket.py
 
-    .venv/bin/python scripts/results/provision_results_bucket.py \\
-        scripts/results/configs/provision_results_bucket.yaml rebuttals
+    .venv/bin/python scripts/setup/provision_results_bucket.py \\
+        scripts/setup/configs/provision_results_bucket.yaml rebuttals
 """
 
 from __future__ import annotations

@@ -21,7 +21,7 @@
 # study_config.py's module docstring for why that is deliberate.
 
 [results]
-# Provisioned once by scripts/results/provision_results_bucket.py. `region`
+# Provisioned once by scripts/setup/provision_results_bucket.py. `region`
 # is the region THAT BUCKET lives in -- resolve_store falls back to it only
 # for URIs naming THIS bucket; others resolve through boto3's own chain.
 bucket = "smolbench-results-414266451290"
