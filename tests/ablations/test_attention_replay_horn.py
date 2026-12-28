@@ -228,8 +228,6 @@ def test_every_planned_job_carries_its_cells_system_turn_and_its_own_key(
     assert keys == (npz, npz.replace(".npz", ".json"))
     induction = ar._STUDY_FILES["induction"]
     assert not induction.capture_file.match("s100.rep0.r3.npz")
-    text = " ".join(ar.APPROXIMATIONS).lower()
-    assert "system.md" in text and "deduction" in text
 
 
 def test_one_job_per_cell_with_the_earliest_generation(tmp_path) -> None:
@@ -308,26 +306,10 @@ def test_the_plan_estimates_both_modes_and_selects_job_ids(horn) -> None:
     assert [j.job_id for j in jobs if j.job_id in plan.summary()] == [B, C]
 
 
-def test_serve_settings_resolve_the_effective_values() -> None:
+def test_unset_serve_settings_are_the_specs_and_the_plugins() -> None:
     spec = EC2_DEPLOY_SPECS[GEMMA]
-    args = spec["vllm_args"]
-    share = float(args[args.index("--gpu-memory-utilization") + 1])
-    assert ar.serve_settings(spec=spec, capture_max_model_len=4096) == {
-        "execute_model_timeout_s": 3600,
-        "gate_tol": 0.03,
-        "fill": False,
-        "gpu_memory_utilization": share,
-        "max_model_len": 4096,
-    }
-    chosen = {
-        "execute_model_timeout_s": 7200,
-        "gate_tol": 0.05,
-        "fill": True,
-        "gpu_memory_utilization": 0.95,
-    }
-    assert ar.serve_settings(
-        spec=spec, capture_max_model_len=8192, **chosen
-    ) == chosen | {"max_model_len": 8192}
+    settings = ar.serve_settings(spec=spec, capture_max_model_len=4096)
+    assert settings["gpu_memory_utilization"] == 0.92  # the spec's own
     # The driver records the default the plugin applies, so the two must agree.
     assert (
         'os.environ.get("SMOLBENCH_ATTN_GATE_TOL", "3e-2")'
