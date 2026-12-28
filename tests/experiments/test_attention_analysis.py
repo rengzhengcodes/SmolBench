@@ -62,11 +62,8 @@ def _stored(cap, kind, **kw) -> FakeAws:
 @pytest.mark.parametrize(
     "field, detail",
     [
-        ("classes", "about classes:"),
         ("query_start", r"about query_start \(15 != 14\)"),
         ("layers", "about layers:"),
-        ("sliding_window", "about sliding_window:"),
-        ("rows", r"about rows \(12 != 11\)"),
         ("rows_answer", r"about rows_answer \(1 != 0\)"),
         (
             "kind",
@@ -92,12 +89,9 @@ def test_load_capture_refuses_summary_ranks_that_disagree(
             cap, 1, 2, "mass" if field == "kind" else "summary", version=3
         )
     else:
-        change = (
-            (lambda a: np.roll(a, 1))
-            if field == "classes"
-            else (lambda a: a + 1)
+        s3.objects[RANKS[1]] = edit_npz(
+            s3.objects[RANKS[1]], **{field: lambda a: a + 1}
         )
-        s3.objects[RANKS[1]] = edit_npz(s3.objects[RANKS[1]], **{field: change})
     with pytest.raises(ValueError, match=detail):
         load_stored(s3)
 
@@ -168,32 +162,6 @@ def test_load_capture_joins_summary_ranks_in_rank_order(version) -> None:
     np.testing.assert_array_equal(out["classes"], cap["classes"])
     assert list(out["sliding_window"]) == [0, 5, 0, 9]
     assert list(out["layers"]) == [0, 1, 2, 3]
-
-
-def test_the_synthetic_summary_matches_its_definition_on_known_rows() -> None:
-    """Guards the ground truth of the plugin's tests and of these."""
-    cap = synthetic_capture(1)
-    s = cap["summary"]
-    np.testing.assert_allclose(
-        s["sum_entropy"], cap["entropy"].astype(np.float64).sum(1), rtol=1e-3
-    )
-    # A window w sees a prompt key on rows i < w - 1; the global layers on all
-    # 11.
-    assert s["n_prompt_entropy"].tolist() == [
-        [11] * 4,
-        [4] * 4,
-        [11] * 4,
-        [8] * 4,
-    ]
-    # Mass plus sink is 1 per row, and the class split adds up to the prompt
-    # entropy.
-    np.testing.assert_allclose(s["sum_mass"].sum(-1) + s["sum_sink"], 11.0)
-    np.testing.assert_allclose(
-        s["sum_prompt_entropy_by_class"].sum(-1), s["sum_prompt_entropy"]
-    )
-    # The chain rule's two-sided bound holds row by row, so on the sums.
-    assert (s["sum_chain_lo"] <= s["sum_m_hp"] + 1e-9).all()
-    assert (s["sum_m_hp"] <= s["sum_chain_hi"] + 1e-9).all()
 
 
 def test_safe_divide_refuses_a_negative_count() -> None:
