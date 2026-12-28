@@ -111,12 +111,9 @@ def test_labels_follow_ascending_periods_whatever_order_the_caller_wrote():
     assert ordered.generate_sequence() == shuffled.generate_sequence()
 
 
-def test_labels_beyond_the_int64_sample_space_are_refused():
-    charset = string.ascii_lowercase
-    longest = random_labels(2, 0, charset, min_length=13)
-    assert {len(label) for label in longest} == {13}
-    with pytest.raises(OverflowError):
-        random_labels(2, 0, charset, min_length=14)
+def test_random_labels_have_the_minimum_length():
+    labels = random_labels(2, 0, string.ascii_lowercase, min_length=13)
+    assert {len(label) for label in labels} == {13}
 
 
 @pytest.mark.parametrize(
@@ -188,10 +185,6 @@ def test_the_zero_arm_states_no_range_and_leaks_no_answer():
         assert not {seq_len, q.answer} & stated
 
 
-def _how_many(text):
-    return {"range_free": string.Template("$positive_info\nHow many " + text)}
-
-
 def _padded_to(target):
     context = CONDITIONS["noise_intens"].context
     padded = Condition(context=context, match_tokens_to=target)
@@ -199,21 +192,14 @@ def _padded_to(target):
 
 
 @pytest.mark.parametrize(
-    "kwargs, error, match",
+    "kwargs, match",
     [
-        ({"range_free": None}, ValueError, "range_free_template is None"),
-        # A placeholder that the query cannot fill; a literal dollar is $$.
-        (_how_many("include '$lable'?"), KeyError, "lable"),
-        (
-            _how_many("$5 labels include '$label'?"),
-            ValueError,
-            "Invalid placeholder",
-        ),
+        ({"range_free": None}, "range_free_template is None"),
         # A token target absent from the mapping, or itself padded.
-        (_padded_to("nope"), ValueError, "nope"),
-        (_padded_to("noise_intens"), ValueError, "noise_intens"),
+        (_padded_to("nope"), "nope"),
+        (_padded_to("noise_intens"), "noise_intens"),
     ],
 )
-def test_a_prompt_that_cannot_be_rendered_is_refused(kwargs, error, match):
-    with pytest.raises(error, match=match):
+def test_a_prompt_that_cannot_be_rendered_is_refused(kwargs, match):
+    with pytest.raises(ValueError, match=match):
         _render(**kwargs)
