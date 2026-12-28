@@ -30,7 +30,7 @@ def test_only_the_lookup_of_a_dead_runs_box_has_short_time_limits(
     monkeypatch,
 ):
     set_fake_key(monkeypatch)
-    assert _limits(_aws.quick_ec2_client("us-east-2")) == (5, 10, 1)
+    assert _limits(_aws.quick_ec2_client("us-east-2")) == (4, 6, 2)
     default = boto3.session.Session().client("ec2", region_name="us-east-2")
     assert _limits(_aws.ec2_client("us-east-2")) == _limits(default)
 
