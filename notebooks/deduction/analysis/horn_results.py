@@ -24,8 +24,8 @@ the sd over seeds). A delta is the mean seed-paired difference in points with a
 (``smolbench.deduction.horn.stats.contrast``).
 
 Scoring: Each row holds its verdict under both scoring modes
-(``smolbench.deduction.horn.extract``): ``scoring: iclr`` uses the verdicts from
-the ICLR 2027 submission, and ``scoring: default`` uses the default extractor.
+(``smolbench.deduction.horn.extract``): ``"iclr"`` uses the verdicts from the
+ICLR 2027 submission, and ``"default"`` uses the default extractor.
 
 ``make_figures.py`` calls both once per scoring mode.
 """
