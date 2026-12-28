@@ -70,6 +70,7 @@ def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it():
         (KeyError("a bug"), "", 0, 0),
         (HTTPError(response="<html>not a dict"), "", 0, 0),
         (HTTPError(response={"Error": None}), "", 0, 0),
+        (HTTPError(response={}), "", 0, 0),
     ],
 )
 def test_an_access_failure_is_not_a_missing_key_or_a_bug(
