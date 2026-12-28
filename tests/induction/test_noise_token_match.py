@@ -88,3 +88,11 @@ def test_a_target_below_the_unpadded_prompt_raises(tokenizer):
         token_matched_noise_prompt(render, context, 1, tokenizer)
     # Naming the counts keeps a length failure distinct from a search failure.
     assert str(base) in str(over_long.value)
+
+
+def test_a_target_the_pad_unit_cannot_step_to_raises():
+    """Every pad length costs one token here, so no count reaches the target."""
+    with pytest.raises(ValueError, match="could not pad"):
+        token_matched_noise_prompt(
+            render, "Rule.\n", 5_000, MergeEverythingTokenizer(), unit=" \t"
+        )
