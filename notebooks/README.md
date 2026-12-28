@@ -8,7 +8,6 @@ instructions and contracts.
 
 ```
 notebooks/
-  statistical_analyses.ipynb  the induction study's replicate sizing and posterior power
   induction/                  family-ladder induction study
     run_study.py                the driver           <- fleet launches this by path
     induction_eval.ipynb        offline infrastructure check: prompts, padding, budgets
@@ -16,7 +15,6 @@ notebooks/
     results/                    S3-mirrored replicate YAMLs; gitignored  <- S3 key anchor
     analysis/                   the study's design analyses and accuracy table
       study_design.py             roster, contrast tiers, test kernels and marks loader
-      posterior_power.py          posterior-power and bootstrap estimators for the stats notebook
       run_all.py                  runs power_analysis under a banner
       induction_results.py        the accuracy table, from a fetched or local results folder
   deduction/                  Horn-rule deduction benchmark
@@ -57,5 +55,3 @@ their own directory on `sys.path` first.
 ## Tests
 
 `tests/analysis/` covers the induction analysis chain and `run_all.py`.
-`tests/tooling/test_stats_notebook_posterior.py` covers the notebook's posterior
-bootstrap and runs its cells.

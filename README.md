@@ -425,7 +425,6 @@ tests run offline once both are cached.
 | `smolbench/` | The Python package; [its README](smolbench/README.md) says what each part holds and may import |
 | `scripts/deduction/horn/` | Sweep drivers for vLLM and Bedrock, chain-length calibration, and the demo |
 | `notebooks/induction/` | The induction study driver, its analysis chain, and the induction table |
-| `notebooks/statistical_analyses.ipynb` | The induction study's cross-cutting statistics |
 | `scripts/fleet/` | Launch, supervise, list and terminate the induction study's EC2 fleet |
 | `scripts/results/` | Results-bucket provisioning, results sync, completeness audits, and analysis-data snapshots |
 | `scripts/arch/` | The model-architecture facts pipeline |

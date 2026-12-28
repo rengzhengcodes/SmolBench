@@ -19,8 +19,7 @@ Tests are grouped by subsystem under test:
   run_all driver) over synthetic result trees from `_trees.py`, and the shared
   LaTeX tables and entropy figure.
 - `tooling/` -- the import rules between layers, fleet and bucket provisioning,
-  result audits and snapshots, architecture tooling, and notebook/statistics
-  integration.
+  result audits and snapshots, and architecture tooling.
 - `common/` -- answer parsing and the study roster.
 - `storage/` -- the S3 bucket template and the weights cache bucket.
 - `io/` -- result files and the results store.

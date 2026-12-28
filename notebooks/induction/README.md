@@ -54,7 +54,6 @@ takes no arguments.
 | --- | --- |
 | `study_design.py` | The study design as read from `smolbench/common/study_config.toml` (roster, `[study]` parameters, `[analysis]` constants) and the contrast tiers. Also the CMH/GCMH/sign-flip kernels and the marks loader. Owns `MODELS`, `INFOS` and `RESULTS_DIR` for the whole `analysis/` chain. |
 | `power_analysis.py` | Sizing scans and the power report for the family-ladder scaling study. |
-| `posterior_power.py` | Posterior verdicts and paired bootstrap intervals for `notebooks/statistical_analyses.ipynb`. |
 | `run_all.py` | The driver: runs `power_analysis.py` under a banner. |
 
 `induction_results.py` stands outside the chain: it writes the paper's accuracy table
