@@ -86,7 +86,9 @@ a fresh checkout can report from the bucket alone.
 A run resumes from the bucket, not from the local files: a Horn run pulls the bucket's rows
 before it picks the cells to run, and induction asks the bucket whether a replicate exists.
 A run on a second machine therefore continues where the first stopped, without re-billing
-finished work. Horn rows are pushed every 200 new rows and when the run ends; on an
+finished work. The exception is a cap probe over the Converse API (`cap_probe.py`): it stores
+its rows in the bucket but skips only the cells in its local file, so a second machine bills
+them again. Horn rows are pushed every 200 new rows and when the run ends; on an
 interrupt the cells already running finish and their rows are kept and pushed.
 There is no local-only run: without access to the bucket a run stops before it bills anything.
 
