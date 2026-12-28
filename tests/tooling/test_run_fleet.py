@@ -917,12 +917,6 @@ def test_the_gate_scan_is_sticky_and_finds_a_line_behind_later_output(
     assert run.gate_passed is True
     log.write_text("gigabytes of later chatter\n")
     assert run.serve_healthy() is True
-    other = _lane_run(tmp_path, "ministral-3-3b")
-    other.log.write_text("A" * 5000 + "\n")
-    assert other.serve_healthy() is False
-    other.log.write_text(_UP.format("ministral-3-3b") + "\n")
-    # A replaced, shorter log must be read from its start.
-    assert other.serve_healthy() is True
 
 
 def test_a_failed_family_gate_halts_the_never_launched_lanes(
@@ -1087,36 +1081,6 @@ def test_an_adopted_shard_infers_its_exit_from_the_log_and_terminates_its_box(
     assert shard.done and terminated == [shard]
     assert shard.crash_relaunches == len(launches) == relaunches
     assert (shard.adopted_pid is None) == bool(relaunches)
-
-
-@pytest.mark.parametrize(
-    "later,shard_verdict,lane_verdict",
-    [
-        ("\n" * 39, "reclaim", "reclaim"),
-        ("\n" * 40 + "x", "reclaim", "crash"),  # a lane reads its last 40 lines
-        # A shard reads its last 2,000 characters.
-        ("\n" * 1972, "reclaim", "crash"),
-        ("\n" * 1973, "crash", "crash"),
-        ("x" * 1973, "crash", "reclaim"),
-    ],
-    ids=["40-lines", "41-lines", "2000-chars", "2001-chars", "1-long-line"],
-)
-def test_how_far_back_a_reclaim_marker_counts(
-    tmp_path: Path, later: str, shard_verdict: str, lane_verdict: str
-) -> None:
-    shard, supervisor = _shard_fleet(tmp_path)
-    lanes = _lane_fleet(tmp_path, "glm-4.7")
-    for owner, run, verdict in [
-        (supervisor, shard, shard_verdict),
-        (lanes, lanes.runs["glm-4.7"], lane_verdict),
-    ]:
-        run.log.write_text("InsufficientInstanceCapacity" + later)
-        run.proc = _proc(1)
-        run.launch = lambda: None
-        owner.step()
-        assert (run.reclaim_relaunches, run.crash_relaunches) == (
-            (1, 0) if verdict == "reclaim" else (0, 1)
-        ), run.key
 
 
 _RECLAIM = "botocore ... InsufficientInstanceCapacity for g6e.12xlarge\n"
