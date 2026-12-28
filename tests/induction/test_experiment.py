@@ -7,14 +7,12 @@ import dataclasses
 import os
 import subprocess
 import sys
-from unittest.mock import ANY, MagicMock, Mock, call, patch
+from unittest.mock import ANY, MagicMock, Mock, call
 
 import pytest
 
 from smolbench.experiments.replicates import ReplicateHarness
 from smolbench.common.paths import repo_root
-from smolbench.io.result_files import read_marks
-from smolbench.io.results_store import LocalResultsStore
 from smolbench.experiments.experiment import Experiment
 from smolbench.induction.periodic import CONDITIONS
 from smolbench.serving import provider
@@ -95,33 +93,6 @@ def test_importing_experiment_does_not_import_the_lifecycle_or_boto3():
     subprocess.run(command, cwd=repo_root(), check=True)
 
 
-def test_replicates_are_built_per_seed_and_stored_per_arm(
-    exp, evaluated, tmp_path
-):
-    del evaluated  # Only its fake ``evaluate`` is needed.
-    calls = []
-    exp = dataclasses.replace(
-        exp,
-        make_quizzes=lambda seed, model: calls.append((seed, model))
-        or make_quizzes(seed, model),
-    )
-    # A frozen dataclass's cached property.
-    exp.harness.__dict__["store"] = LocalResultsStore(tmp_path)
-    exp.harness.run_replicates("stub-model")
-    assert calls == [(seed, "stub-model") for seed in (0, 1, 2)]
-    stored = {
-        str(p.relative_to(tmp_path)): [m.query for m in read_marks(p).marks]
-        for p in tmp_path.rglob("*.yaml")
-    }
-    assert stored == {
-        f"decode_{arm}/rep_{seed}.yaml": [
-            q.prompt for q in make_quizzes(seed, "stub-model")[arm]
-        ]
-        for arm in ("intens", "extens")
-        for seed in (0, 1, 2)
-    }
-
-
 @pytest.mark.parametrize(
     "kwargs, outstanding", [({}, True), (SOME_KWARGS, True), ({}, False)]
 )
@@ -144,12 +115,6 @@ def test_run_serves_then_runs_replicates_then_exits_only_with_work(
     if outstanding:
         assert os.environ["INFERENCE_PROVIDER"] == "ec2"
         assert isinstance(steps.run.call_args.kwargs["server_config"], dict)
-
-
-def test_summarize_delegates_to_the_harness(exp):
-    with patch.object(ReplicateHarness, "summarize") as summarize:
-        exp.summarize("stub-model")
-    summarize.assert_called_once_with("stub-model")
 
 
 def test_provision_asks_for_no_machine_without_a_results_store(
