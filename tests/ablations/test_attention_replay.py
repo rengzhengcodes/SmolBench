@@ -1855,6 +1855,8 @@ def test_audit_existing_refuses_bad_arguments_and_an_unreadable_manifest(
     s3, jobs = _stored(tmp_path)
     with pytest.raises(ValueError, match="workers"):
         audit_existing(tmp_path, s3, workers=0)
+    with pytest.raises(TypeError, match="'mode'"):
+        audit_existing(tmp_path, s3, mode="mass")
     assert audit_existing(tmp_path, s3, seeds=[]).plan.jobs == 0
     assert not s3.calls
     folder = jobs[2].key.rsplit("/", 1)[0]
