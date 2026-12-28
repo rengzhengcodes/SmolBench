@@ -1257,6 +1257,17 @@ def _verdict(run: Any) -> str:
     return policy.classify_exit(run.exit_evidence(), instance_present=True)
 
 
+def test_how_far_back_a_reclaim_marker_counts(tmp_path: Path) -> None:
+    """In a lane's last 40 lines, or in a shard's last 2,000 characters."""
+    for run, inside, outside in (
+        (_lane_run(tmp_path, "glm-4.7"), "\n" * 39 + "x", "\n" * 40 + "x"),
+        (_shard_fleet(tmp_path)[0], "\n" * 1972, "\n" * 1973),
+    ):
+        for later, verdict in ((inside, "reclaim"), (outside, "crash")):
+            run.log.write_text("InsufficientInstanceCapacity" + later)
+            assert _verdict(run) == verdict, run.key
+
+
 @pytest.mark.parametrize("output", [_CRASH, ""], ids=["crash", "no-output"])
 def test_a_reclaim_marker_of_an_earlier_launch_does_not_count(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, output: str
