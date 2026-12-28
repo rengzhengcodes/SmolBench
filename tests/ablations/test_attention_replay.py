@@ -859,7 +859,7 @@ def test_read_captures_weights_every_job_equally_and_labels_its_mean(
 
     The captures are a long job and a short one.
     """
-    # Only the notebook extra brings pandas; its import fails here.
+    # pandas is no dependency; its import fails here.
     monkeypatch.setitem(sys.modules, "pandas", None)
     run = _run_dir(tmp_path, "intens", seed=7)
     for idx, rows, pe, entropy in ((0, 8, 1.0, 2.0), (1, 2, 3.0, 4.0)):

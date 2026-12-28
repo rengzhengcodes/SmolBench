@@ -68,6 +68,10 @@ dev = [
     # from the Hugging Face hub or its cache; the pin must RUN (not importorskip
     # away).
     "jinja2>=3.1",
+    # tests/hosting/test_attention_capture_plugin.py runs the capture plugin's
+    # tensor arithmetic on CPU. Declared so that an install from the lock file
+    # runs those tests; undeclared, they were skipped without a word.
+    "torch>=2.16",
 ]
 
 # AWS paths: S3 in smolbench/storage/, EC2 in smolbench/hosting/, the Converse
@@ -85,24 +89,15 @@ aws = [
     "python-dotenv>=1.0.1",
 ]
 
-# Jupyter kernel support for the checked-in notebooks under `notebooks/`,
-# exposed as its own extra rather than pulling in a full notebook server
-# stack.
+# The study drivers and analysis scripts under `notebooks/`.
 notebook = [
-    "ipykernel>=7.2.0",
-    # The checked-in notebooks load provider keys from keys.env with it.
+    # The drivers load provider keys from keys.env with it.
     "python-dotenv>=1.0.1",
-    # The notebooks provision AWS infrastructure (EC2 spot).
+    # The drivers provision AWS infrastructure (EC2 spot).
     "smolbench[aws]",
-    # The analysis scripts under notebooks/induction/analysis/ import
-    # scipy.stats for reference distributions; power_analysis.py also imports
-    # statsmodels for its optional omnibus interaction test and patsy for that
-    # test's design matrices. All three must stay declared: `uv sync` strips
-    # anything undeclared, and those scripts then fail on ModuleNotFoundError
-    # partway through a run.
-    "patsy>=1.0",
+    # notebooks/induction/analysis/induction_results.py imports scipy.stats.
+    # It must stay declared: `uv sync` strips anything undeclared.
     "scipy>=1.15",
-    "statsmodels>=0.14",
 ]
 
 [tool.uv]
@@ -111,6 +106,16 @@ notebook = [
 # reviewable: without it uv also locks win32/emscripten resolution forks and
 # every platform's wheels for every package.
 environments = ["sys_platform == 'linux'"]
+
+# The tests need torch on CPU only; the default wheel would lock the whole
+# CUDA stack.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [tool.setuptools]
 # This project is pure Python and ships only the package source under

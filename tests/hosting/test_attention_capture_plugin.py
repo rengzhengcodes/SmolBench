@@ -15,6 +15,7 @@ of them is caught only because the other disagrees.
 from __future__ import annotations
 
 import functools
+import importlib
 import io
 import itertools
 import json
@@ -33,7 +34,9 @@ from smolbench.hosting.payloads import ATTENTION_CAPTURE_PLUGIN_PY
 from tests._paths import load_by_path
 from tests.fakes import summarize_rows
 
-torch = pytest.importorskip("torch")
+# A declared test dependency: without it this file fails, it is not skipped.
+# Imported by name because pylint misreads torch's compiled members.
+torch = importlib.import_module("torch")
 
 
 def _name(i):
