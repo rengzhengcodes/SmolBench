@@ -3837,7 +3837,6 @@ def replay_model(
     run_label: Optional[str] = None,
     ec2: Any = None,
     s3_client_factory: Optional[Callable[[], Any]] = None,
-    allow_horn_mass: bool = False,
     fill: bool = False,
     gate_tol: Optional[float] = None,
     execute_model_timeout_s: Optional[int] = None,
@@ -3890,8 +3889,6 @@ def replay_model(
             ``smolbench.serving.provider``.
         s3_client_factory: Returns a new S3 client per call; defaults to
             ``_default_s3_factory``.
-        allow_horn_mass: Must be the singleton ``True`` for deduction mass mode
-            (responses reach 131072 tokens).
         fill: Exact ``bool`` requiring `job_ids`. Reuses the same append-only
             keys so only missing rank objects are written. Complete jobs go to
             ``skipped_existing``; partial jobs pass ``attention.fill_refusal``
@@ -3913,7 +3910,7 @@ def replay_model(
         ValueError: Before planning: `fill` without `job_ids`, non-bool `fill`,
             or invalid serve settings. At planning: unknown `job_ids` or a
             malformed line in the rows file. Right after approval: deduction
-            mass mode without ``allow_horn_mass=True`` (names the byte/GB
+            mass mode, whose responses reach 131072 tokens (names the byte/GB
             estimate). Before provisioning: no instance types, invalid batch
             args, `audit_workers` < 1, unknown ``tp_estimate`` in fill mode, or
             fill refusals.
@@ -3968,13 +3965,7 @@ def replay_model(
             "reading the launch summary above (it provisions a billed spot GPU "
             "box)"
         )
-    # The override follows the gate's rule: only the True singleton lifts the
-    # refusal, and a refused run costs nothing.
-    if (
-        sel.study == "horn"
-        and sel.mode == "mass"
-        and allow_horn_mass is not True
-    ):
+    if sel.study == "horn" and sel.mode == "mass":
         est = plan.est_capture_bytes
         size = "unknown (the config or the tp is not available)"
         if est is not None:
@@ -3982,8 +3973,7 @@ def replay_model(
         raise ValueError(
             f"{model_key}: a mass capture of the deduction cells is refused: "
             f"its estimated size is {size}, and it grows with the response "
-            "length. Use mode='summary' (the default for study='horn'), or "
-            "pass allow_horn_mass=True to capture the mass arrays anyway."
+            "length. Use mode='summary' (the default for study='horn')."
         )
     if not types:
         raise ValueError(

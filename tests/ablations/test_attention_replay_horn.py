@@ -450,10 +450,6 @@ def test_mass_mode_is_refused_for_the_deduction_replay_with_its_size(
     # box's.
     mass_bytes = horn_plan(horn, mode="mass").est_capture_bytes
     assert f"{mass_bytes} bytes" in str(info.value) and not box.calls
-    box = CaptureBox(FakeAws())
-    report = run(box, mode="mass", allow_horn_mass=True)
-    assert {line["mode"] for line in box.sent.values()} == {"mass"}
-    assert len(report.verified) == 4
 
 
 def test_pull_and_read_the_deduction_captures_and_the_two_study_table(
