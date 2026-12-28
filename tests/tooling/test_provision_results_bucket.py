@@ -58,6 +58,17 @@ def test_main_makes_a_private_versioned_bucket_and_grants_only_it(
     if uri:
         monkeypatch.setenv("SMOLBENCH_RESULTS_S3", uri)
     assert p.main(argv) == 0
+    assert fake_aws.calls[:2] == [
+        ("fresh_client", {"service": "s3", "region": "us-west-2"}),
+        ("fresh_client", {"service": "iam", "region": None}),
+    ]
+    assert [operation for operation, _ in fake_aws.calls[2:]] == [
+        "create_bucket",
+        "put_public_access_block",
+        "put_bucket_versioning",
+        "create_policy",
+        "attach_group_policy",
+    ]
     sent = dict(fake_aws.calls)
     location = {"LocationConstraint": "us-west-2"}
     assert sent["create_bucket"] == {
@@ -66,8 +77,12 @@ def test_main_makes_a_private_versioned_bucket_and_grants_only_it(
     }
     blocked = sent["put_public_access_block"]
     assert blocked["Bucket"] == bucket
-    settings = blocked["PublicAccessBlockConfiguration"].values()
-    assert [*settings] == [True] * 4
+    assert blocked["PublicAccessBlockConfiguration"] == {
+        "BlockPublicAcls": True,
+        "IgnorePublicAcls": True,
+        "BlockPublicPolicy": True,
+        "RestrictPublicBuckets": True,
+    }
     assert sent["put_bucket_versioning"] == {
         "Bucket": bucket,
         "VersioningConfiguration": {"Status": "Enabled"},
