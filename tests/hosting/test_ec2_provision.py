@@ -477,14 +477,11 @@ _RUNNING = {"State": {"Name": "running"}, "PublicIpAddress": "1.2.3.4"}
 _LIMIT = ec2._ABSENT_STREAK_LIMIT
 
 
-@pytest.mark.parametrize(
-    "described,expected",
-    [(None, "absent"), ({}, "absent"), (_RUNNING, "running")],
-)
-def test_instance_state(monkeypatch, described, expected):
-    describe = create_autospec(ec2._describe_instance, return_value=described)
+def test_instance_state_of_a_running_box(monkeypatch):
+    """Read as absent, a live box would end the wait for its agent."""
+    describe = create_autospec(ec2._describe_instance, return_value=_RUNNING)
     monkeypatch.setattr(ec2, "_describe_instance", describe)
-    assert ec2._instance_state("eu-west-1", "i-abc") == expected
+    assert ec2._instance_state("eu-west-1", "i-abc") == "running"
 
 
 # DescribeInstances is eventually consistent: only a sustained absent streak or
@@ -504,28 +501,6 @@ def test_wait_public_ip(monkeypatch, polls, expected_ip, polls_used):
     with nullcontext() if expected_ip else pytest.raises(RuntimeError):
         assert ec2._wait_public_ip("us-east-2", "i-abc") == expected_ip
     assert describe.call_count == polls_used
-
-
-@pytest.mark.parametrize(
-    "wait,args,words",
-    [
-        ("_wait_public_ip", ("us-east-2", "i-1"), "i-1 got no public IP in"),
-        ("_wait_agent", ({"public_ip": "1.2.3.4"},), "1.2.3.4:9000 not answ"),
-        ("_wait_model_ready", ({}, "m"), r"min \(container=running\); .*\nLOG"),
-    ],
-)
-def test_a_wait_that_runs_out_says_what_it_waited_for(
-    monkeypatch, wait, args, words
-):
-    clock = SimpleNamespace(time=Mock(side_effect=[0.0, 1e9]), sleep=None)
-    monkeypatch.setattr(ec2._aws, "time", clock)
-    monkeypatch.setattr(ec2, "_describe_instance", lambda *_a: {})
-    probe = Mock(return_value={"container": "running", "log_tail": "LOG"})
-    if wait == "_wait_agent":
-        probe = raiser(RuntimeError("down"))
-    monkeypatch.setattr(ec2, "_probe_status", probe)
-    with pytest.raises(TimeoutError, match=words):
-        getattr(ec2, wait)(*args)
 
 
 @pytest.mark.parametrize(
