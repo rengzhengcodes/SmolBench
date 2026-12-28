@@ -96,7 +96,9 @@ def test_fetch_reports_a_cache_miss_without_a_network_as_an_outage(
 
 
 def test_spec_revision_refuses_an_unpinned_spec() -> None:
-    pinned = {"hf_model_id": "r", "vllm_args": ["--revision", "abc123"]}
+    # A flag stands before the pin, so its place in the list matters.
+    args = ["--tp", "8", "--revision", "abc123"]
+    pinned = {"hf_model_id": "r", "vllm_args": args}
     assert faf.spec_revision(pinned) == "abc123"
     for unpinned in (["--tp", "8"], ["--revision"]):
         with pytest.raises(ValueError):
