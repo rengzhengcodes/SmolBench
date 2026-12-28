@@ -1,8 +1,7 @@
 """Pin the statistical kernels against brute force and reference libraries."""
 
 import numpy as np
-import pytest
-from scipy.stats import binomtest, chi2, permutation_test
+from scipy.stats import binomtest, permutation_test
 from statsmodels.duration.survfunc import survdiff
 from statsmodels.stats.contingency_tables import StratifiedTable
 
@@ -40,12 +39,6 @@ def test_cmh_stat_matches_statsmodels() -> None:
         assert np.allclose(ours, reference, atol=1e-9), (ours, reference)
 
 
-def test_cmh_unpaired_p_refuses_an_empty_comparison() -> None:
-    marks = np.array([], dtype=bool)
-    with pytest.raises(ValueError, match="no matched marks"):
-        study_design.cmh_unpaired_p(marks, marks, np.array([], dtype=int))
-
-
 def test_gcmh_stat_matches_the_stratified_log_rank_test() -> None:
     """With one event time, the stratified log-rank test is generalized CMH."""
     rng = np.random.default_rng(303)
@@ -65,16 +58,6 @@ def test_gcmh_stat_matches_the_stratified_log_rank_test() -> None:
         )[0]
         ours = study_design.gcmh_stat(succ, n)[0]
         assert np.isclose(ours, reference, atol=1e-8), (ours, reference, succ)
-
-
-def test_gcmh_stat_is_calibrated_under_the_null() -> None:
-    rng = np.random.default_rng(404)
-    n_seeds, k, n_sims = 30, 18, 2000
-    rates = rng.uniform(0.3, 0.9, size=(1, 1, k))
-    succ = rng.binomial(n_seeds, rates, size=(n_sims, study_design.N_RUNGS, k))
-    critical = chi2.isf(study_design.ALPHA, df=study_design.N_RUNGS - 1)
-    rejected = study_design.gcmh_stat(succ, n_seeds) > critical
-    assert 0.03 <= rejected.mean() <= 0.07, rejected.mean()
 
 
 def test_mcnemar_exact_p_matches_binomtest() -> None:

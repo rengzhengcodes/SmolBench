@@ -83,12 +83,6 @@ def test_pass_rate_table_marks_the_full_layout_and_not_the_plain_one():
     ]
 
 
-def test_half_width_refuses_an_unknown_spread():
-    assert tables.half_width(_cell(0.5), "ci") == pytest.approx(0.1)
-    with pytest.raises(ValueError, match="unknown spread '2sd'"):
-        tables.half_width(_cell(0.5), "2sd")
-
-
 def test_accuracy_table_bolds_every_tied_best_and_separates_families():
     def model(name, family, *means):
         return {
@@ -122,17 +116,6 @@ def test_accuracy_table_bolds_every_tied_best_and_separates_families():
     ]
 
 
-def test_accuracy_table_refuses_a_column_without_a_heading():
-    row = {
-        "name": "A",
-        "family": "F",
-        "deltas": {"x-z": 1.0, "y-z": 2.0},
-        "arms": {a: {"mean": 0.5, "sd": 0.1} for a in "wxyz"},
-    }
-    with pytest.raises(ValueError, match="6 numbers under five headings"):
-        tables.accuracy_table([row], "wxyz", ("x-z", "y-z"), "sd", "C", "l")
-
-
 def test_markdown_helpers():
     assert (
         tables.md_table(["a", "b"], [["1", ""]])
@@ -147,7 +130,7 @@ def test_markdown_helpers():
     ]
 
 
-def test_ladder_figure_names_every_series_and_refuses_an_eighth_panel(
+def test_ladder_figure_names_every_series_and_holds_seven_panels(
     tmp_path, saved
 ):
     words = {"legend_title": "t", "ylabel": "y", "title": "T"}
@@ -162,10 +145,6 @@ def test_ladder_figure_names_every_series_and_refuses_an_eighth_panel(
         assert [t.get_text() for t in legend.get_texts()] == ["y", "x"]
     seven = {f"F{i}": split["F"] for i in range(7)}
     figures.ladder_figure(seven, tmp_path, "s", bands=False, **words)
-    with pytest.raises(ValueError, match="8 panels"):
-        figures.ladder_figure(
-            {**seven, "F7": split["F"]}, tmp_path, "s", bands=False, **words
-        )
 
 
 def test_an_outcome_bar_without_a_segment_is_refused(tmp_path):

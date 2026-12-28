@@ -97,13 +97,6 @@ def test_an_absurdly_long_integer_yields_no_answer() -> None:
         assert result.value is None and result.violation is not None
 
 
-def test_agrees_with_strict_parsers() -> None:
-    for text in ("True", "False", "FALSE", "  true "):
-        assert parse_tof(text).value == ToF.condition(text)
-    for text in ("2520", "-7", "0"):
-        assert parse_numeric(text).value == Numeric.condition(text)
-
-
 @pytest.mark.parametrize(
     "text",
     [

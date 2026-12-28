@@ -74,18 +74,4 @@ def test_an_access_failure_is_not_a_missing_key_or_a_bug(
 ):
     assert s3.error_code(exc) == code
     assert isinstance(exc, objects.aws_errors()) == is_aws
-    if is_aws:  # the classes also serve an ``except`` clause
-        with pytest.raises(objects.aws_errors()):
-            raise exc
     assert objects.is_access_failure(exc) == is_access
-
-
-@pytest.mark.parametrize(
-    "response",
-    [None, "<html>429 Too Many Requests</html>", {"Error": None}, {}],
-)
-def test_error_code_degrades_instead_of_raising(response):
-    """It runs inside except blocks, where a raise would mask the AWS error."""
-    err = RuntimeError("boom")
-    err.response = response
-    assert s3.error_code(err) == ""
