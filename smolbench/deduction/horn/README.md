@@ -93,7 +93,7 @@ derive <atom> from <atom>[, <atom>]
 
 A step applies one library rule with `x` set to the constant; the atoms after `from` are
 that rule's body atoms, each a fact or an atom derived on an earlier line; the last line
-derives the goal. `examples/` holds a small rendered theory in every arm.
+derives the goal.
 
 ## 5. The checker
 
@@ -232,7 +232,6 @@ differ across GPU types and tensor-parallel layouts.
 | `sweep.py`, `bedrock_sweep.py` | the sweep over an OpenAI-compatible endpoint and over AWS Bedrock, started with `python -m`: run schemas, `run_cell`, `run_sweep`, the rows file |
 | `cli.py` | `render` (certifies and writes a rung) and `check` |
 | `repro.py`, `iclr.json` | the ICLR protocol record; `models`, `render`, `verify`, `command`, `report` |
-| `examples/` | one small theory rendered in every arm, with its designed proofs |
 | `../../../scripts/deduction/horn/` | the commands: calibration, `demo.py` |
 | `../../../notebooks/deduction/analysis/` | `make_figures.py` and the table, route and reasoning-length modules it runs |
 | `../../../tests/deduction/test_horn_*.py` | generator, checker, certificate, drivers, scoring modes, reproduction |
