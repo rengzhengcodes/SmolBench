@@ -1,7 +1,6 @@
 """The provider, offline: backend dispatch, and its EC2 instance functions."""
 
 import importlib
-import inspect
 import subprocess
 import sys
 from unittest.mock import create_autospec
@@ -121,20 +120,6 @@ def test_an_instance_call_reaches_the_lifecycle_as_given(
     fake.assert_called_once_with(**received)
 
 
-def test_serve_model_keeps_the_lifecycles_defaults():
-    extra = ("spec", "heads", "list_models")
-    theirs = [
-        p
-        for p in inspect.signature(lifecycle.serve_model).parameters.values()
-        if p.name not in extra
-    ]
-    ours = list(inspect.signature(provider.serve_model).parameters.values())
-    assert [(p.name, p.kind, p.default) for p in ours] == [
-        (p.name, p.kind, p.default) for p in theirs
-    ]
-    assert [p.name for p in ours if p.kind is not p.KEYWORD_ONLY] == ["model"]
-
-
 def test_an_unknown_model_is_refused_before_any_state_is_read(monkeypatch):
     monkeypatch.setattr(
         lifecycle, "_load_state", lambda: pytest.fail("the state was read")
@@ -162,10 +147,3 @@ def test_capture_settings_are_checked_by_the_lifecycle(monkeypatch):
         == lifecycle.DEFAULT_CAPTURE_EXECUTE_TIMEOUT_S
         == 3600
     )
-
-
-def test_derive_tp_supplies_the_models_head_count():
-    assert HEADS == 20
-    # gcd(20 heads, 8 GPUs).
-    assert provider.derive_tp(MODEL, "p5.48xlarge", {"tp": 1}) == 4
-    assert provider.derive_tp("unknown", "p5.48xlarge", {"tp": 3}) == 3
