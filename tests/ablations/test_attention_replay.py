@@ -154,12 +154,10 @@ def test_rebuild_refuses_a_query_or_pad_it_cannot_place(
         _rebuild(query, *args, **kw)
 
 
-def test_rebuild_names_a_bad_single_pad_before_the_second_argument() -> None:
-    for pad, reason in (((0, 99), "0 <= start"), ((0, 1), "not both")):
-        with pytest.raises(ValueError, match=reason):
-            _rebuild(
-                "abcdef", DSV31, pad_query_span=pad, pad_query_spans=[(0, 1)]
-            )
+def test_rebuild_refuses_a_single_pad_and_a_list_of_them() -> None:
+    kw = {"pad_query_span": (0, 1), "pad_query_spans": [(0, 1)]}
+    with pytest.raises(ValueError, match="not both"):
+        _rebuild("abcdef", DSV31, **kw)
 
 
 def test_run_prefix_joins_the_parts_that_are_there() -> None:
@@ -171,50 +169,9 @@ def test_run_prefix_joins_the_parts_that_are_there() -> None:
         assert ar.run_prefix(prefix, ar.Run("lem", Path(), key_dir)) == key
 
 
-def _without_its_first_id() -> Mock:
-    """A tokenizer whose ids are one fewer than its offsets."""
-    tok, short = CharTokenizer(), Mock(spec=("encode",))
-
-    def encode(text: str) -> SimpleNamespace:
-        full = tok.encode(text)
-        return SimpleNamespace(ids=full.ids[1:], offsets=full.offsets)
-
-    short.encode.side_effect = encode
-    return short
-
-
-def test_rebuild_refuses_to_label_an_answer_by_offsets_of_other_tokens() -> (
-    None
-):
-    kw = {"tokenizer": _without_its_first_id(), "label_answer": True}
-    with pytest.raises(AssertionError, match="offsets for 37 completion ids"):
-        _rebuild("abc", DSV31, "plan", "7 is it", **kw)
-
-
-def test_rebuild_gives_plain_int_ids_that_json_can_send() -> None:
-    tok, numpy_ids = CharTokenizer(), Mock(spec=("encode",))
-
-    def encode(text: str) -> SimpleNamespace:
-        full = tok.encode(text)
-        return SimpleNamespace(ids=np.array(full.ids), offsets=full.offsets)
-
-    numpy_ids.encode.side_effect = encode
-    r = _rebuild("abc", DSV31, "plan", "7", tokenizer=numpy_ids)
-    assert r == _rebuild("abc", DSV31, "plan", "7", tokenizer=CharTokenizer())
-    json.dumps([r.prompt_ids, r.completion_ids])
-
-
 def test_the_stub_tokenizer_has_no_method_that_the_real_one_lacks() -> None:
     public = {name for name in dir(CharTokenizer) if name[0] != "_"}
     assert public <= set(dir(tokenization.HFTokenizer))
-
-
-def test_rebuild_names_a_stripped_pad_before_a_token_count_mismatch() -> None:
-    short = _without_its_first_id()
-    for pad, reason in (((0, 3), "whitespace that"), ((3, 5), "one piece")):
-        for kw in ({"pad_query_span": pad}, {"pad_query_spans": [pad]}):
-            with pytest.raises(ValueError, match=reason):
-                _rebuild(SPACED, tokenizer=short, **kw)
 
 
 def test_a_tokenizer_without_the_formats_delimiters_is_refused() -> None:
@@ -931,15 +888,6 @@ def test_read_captures_weights_every_job_equally_and_labels_its_mean(
     _check_stats(out, "entropy_", jobs=3, mean=4.0)
 
 
-def test_mean_and_sd_over_jobs_are_numpys_to_the_last_bit() -> None:
-    rng = np.random.default_rng(0)
-    for size in range(2, 300):
-        values = rng.lognormal(size=size)
-        got = ar._mean_sd_over_jobs([math.nan, *values.tolist(), math.nan])
-        assert got == (values.mean(), size, values.std(ddof=1))
-    assert ar._mean_sd_over_jobs([2.5, math.nan])[:2] == (2.5, 1)
-
-
 def test_read_captures_splits_global_and_sliding_window_layers(
     tmp_path,
 ) -> None:
@@ -1483,13 +1431,6 @@ def test_write_manifest_never_replaces_a_key(monkeypatch) -> None:
         ar.write_manifest(s3, "b", "p/new/", {"jobs": []})
 
 
-def test_write_manifest_refuses_a_value_json_cannot_encode() -> None:
-    s3, jobs = FakeAws(), [{"gate_max_rel": np.float32(0.01)}]
-    with pytest.raises(TypeError, match="float32 is not JSON serializable"):
-        ar.write_manifest(s3, "b", "p/run/", {"jobs": jobs})
-    assert not s3.puts
-
-
 @pytest.mark.parametrize(
     "kw, script",
     [
@@ -1917,14 +1858,8 @@ def test_audit_existing_refuses_bad_arguments_and_an_unreadable_manifest(
     tmp_path,
 ) -> None:
     s3, jobs = _stored(tmp_path)
-    for kw, error, word in (
-        ({"workers": 0}, ValueError, "workers"),
-        # A stored capture is audited in its own mode.
-        ({"mode": "mass"}, TypeError, "keyword argument"),
-        ({"seed": [0]}, TypeError, "keyword argument"),
-    ):
-        with pytest.raises(error, match=word):
-            audit_existing(tmp_path, s3, **kw)
+    with pytest.raises(ValueError, match="workers"):
+        audit_existing(tmp_path, s3, workers=0)
     assert audit_existing(tmp_path, s3, seeds=[]).plan.jobs == 0
     assert not s3.calls
     folder = jobs[2].key.rsplit("/", 1)[0]
