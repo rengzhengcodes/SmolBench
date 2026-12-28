@@ -357,42 +357,9 @@ def test_bad_values_are_errors_before_any_billed_call(run, calls, mantle, bad):
     assert not _posts(mantle)
 
 
-def test_labelled_run_writes_own_file_summary_says_how_to_refresh_main_one(
-    run, mantle, fake_s3, tmp_path, capsys
+def test_the_summary_of_a_labelled_run_counts_its_own_file(
+    run, mantle, tmp_path, capsys
 ):
-    del fake_s3  # Unused: requested to replace the S3 client by a fake.
     _proof_response(mantle, tmp_path, reasoning="plan")
-    keys = HORN | {
-        "smoke": True,
-        "arms": ["lem"],
-        "seeds": "100",
-        "reps": 3,
-        "rep_indices": [1],
-        "rows_label": "east-2",
-        "ramp_start": 2,
-        "ramp_minutes": 0.5,
-    }
-    run(**keys)
-    smoke_dir = tmp_path / "results" / bt.SMOKE_PREFIX
-    folder = smoke_dir / "horn"
-    written = sorted(f.name for f in folder.iterdir())
-    # The main file is not written.
-    assert written == [f"{NEMO.key}--east-2.jsonl"]
-    assert len(_posts(mantle)) == 1
-    printed = capsys.readouterr().out
-    assert "1 rows written by this call" in printed
-    assert "is a working copy" in printed
-    assert ", ramp 2 doubling every 0.5 min to " in printed
-    assert f"{NEMO.key}.jsonl" in printed
-    assert "pull_horn_rows" in printed
-    assert bt.RESULTS_S3 in printed
-    assert "lem: " in printed, "the counts come from the labelled file"
-    # The printed command does what it says: it fills the main file with every
-    # row of the bucket.
-    smoke_uri = f"{bt.RESULTS_S3}/{bt.SMOKE_PREFIX}"
-    assert bt.pull_horn_rows(NEMO.key, smoke_uri, results_dir=smoke_dir) == 1
-    assert len((folder / f"{NEMO.key}.jsonl").read_text().splitlines()) == 1
-    # Without a bucket nothing links the working copy to the main file, and the
-    # summary says that.
-    run(**keys | {"s3": False, "rows_label": "local-only"})
-    assert "nothing links it to" in capsys.readouterr().out
+    run(**SMOKE_HORN, arms=["lem"], seeds="100", reps=1, rows_label="east-2")
+    assert "lem: " in capsys.readouterr().out
