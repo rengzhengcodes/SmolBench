@@ -199,17 +199,20 @@ def saved_at(state_file: Path) -> Optional[int]:
         return None
 
 
-def box_may_run(run: ChildRun, state_file: Path) -> bool:
-    """Ask AWS now whether the box that a run's state file names is live.
+def box_may_run(run: ChildRun, state_file: Path) -> Optional[bool]:
+    """Ask AWS now whether the box that a run's last launch saved is live.
 
-    It counts as live without an answer: the exit is then a crash, which has few
-    relaunches, because the box may still be billed. A launch that saved no
-    state had no box to lose, so that is a crash too: a file it left as it was
-    names the box of an earlier launch.
+    It counts as live without an answer, or if the file is unreadable: the exit
+    is then a crash, which has few relaunches, because the box may still be
+    billed.
+
+    Returns:
+        False only if AWS says that the box is gone. None if the launch saved
+        no box: a file it left as it was names the box of an earlier launch.
     """
     if saved_at(state_file) == run.state_before:
         logging.warning("%s: its last launch saved no box", run.key)
-        return True
+        return None
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         live = _aws.live_instances(
@@ -252,10 +255,11 @@ class Supervisor:
     def observe(self) -> None:
         """Inspect the runs before each tick's restart decisions."""
 
-    def present(self, key: str) -> bool:
+    def present(self, key: str) -> Optional[bool]:
         """Return whether the instance of `key` may still run.
 
-        `step` asks this once for each non-zero exit.
+        None means that its last launch saved no instance. `step` asks this once
+        for each non-zero exit.
         """
         del key
         return True

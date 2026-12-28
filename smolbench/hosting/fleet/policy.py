@@ -11,14 +11,15 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
-# Excludes routine provisioning logs so crashes do not receive reclaim retries.
+# Words of a launch that ended without a box. Excludes routine provisioning logs
+# (a hunt logs "spot quota exhausted" and may launch in the next region), so
+# crashes do not receive reclaim retries.
 # Excludes the driver's "agent unreachable ... in a row" and "endpoint
 # unreachable" deaths too: AWS is not asked there, so the box may still run and
 # could stay billed through twelve relaunches. The supervisor asks AWS itself: a
 # box that is gone is a reclaim without any marker.
 RECLAIM_RE = re.compile(
     r"InsufficientInstanceCapacity"
-    r"|spot quota exhausted"
     r"|MaxSpotInstanceCountExceeded"
     r"|SpotMaxPriceTooLow"
     r"|spot capacity"
@@ -29,19 +30,21 @@ RECLAIM_RE = re.compile(
 )
 
 
-def classify_exit(log_tail: str, instance_present: bool) -> str:
+def classify_exit(log_tail: str, instance_present: Optional[bool]) -> str:
     """Return "reclaim" (no usable box) or "crash" for a lane's non-zero exit.
 
-    Treats an absent instance or a reclaim marker as reclaim; otherwise crash,
-    avoiding abandoned interruptions or money-burning crash retries.
+    A box that may run is billed, so its exit is a crash whatever the log says,
+    and a box that is gone is a reclaim. The log decides only for a launch that
+    saved no box: there a reclaim marker means that AWS gave none.
 
     Args:
         log_tail: Recent child-process log output.
-        instance_present: Whether the lane's EC2 instance remains present.
+        instance_present: Whether the box that the launch saved may still run;
+            None if it saved none.
     """
-    if instance_present and not RECLAIM_RE.search(log_tail):
-        return "crash"
-    return "reclaim"
+    if instance_present is None:
+        return "reclaim" if RECLAIM_RE.search(log_tail) else "crash"
+    return "crash" if instance_present else "reclaim"
 
 
 MAX_CRASH_RELAUNCHES = 2
@@ -77,7 +80,10 @@ class Decision:
 
 
 def count_and_decide(
-    counters: Any, log_tail: str, instance_present: bool, rc: int | None
+    counters: Any,
+    log_tail: str,
+    instance_present: Optional[bool],
+    rc: int | None,
 ) -> Decision:
     """Classify a dead child's exit, bump the matching counter, and decide.
 
@@ -89,7 +95,7 @@ def count_and_decide(
         counters: Object with `crash_relaunches` and `reclaim_relaunches`
             attributes.
         log_tail: Recent child-process log output.
-        instance_present: Whether the lane's EC2 instance remains present.
+        instance_present: As for `classify_exit`.
         rc: Child-process exit status, used only in the reason.
 
     Returns:

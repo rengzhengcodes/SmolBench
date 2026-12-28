@@ -421,9 +421,11 @@ def test_the_reclaim_patterns_match_what_ec2_and_the_driver_log() -> None:
         f"ERROR:root:{produced}\n  g6e.12xlarge in us-east-2 -- no capacity",
         "botocore ... InsufficientInstanceCapacity for p5e.48xlarge\n",
     ):
-        assert policy.classify_exit(tail, True) == "reclaim"
-    for tail in (_CRASH, ""):
+        assert policy.classify_exit(tail, None) == "reclaim"
+        # A box that runs is billed, whatever its launch hunt logged before.
         assert policy.classify_exit(tail, True) == "crash"
+    for tail in (_CRASH, ""):
+        assert policy.classify_exit(tail, None) == "crash"
     gone = policy.classify_exit("nothing interesting here\n", False)
     assert gone == "reclaim"
 
@@ -468,7 +470,40 @@ def test_the_drivers_own_words_for_a_lost_or_refused_box_read_as_a_reclaim(
     with pytest.raises((RuntimeError, ClientError)) as raised:
         dies(*args)
     assert words in str(raised.value)
-    assert policy.classify_exit(str(raised.value), True) == "reclaim"
+    assert policy.classify_exit(str(raised.value), None) == "reclaim"
+
+
+def test_a_quota_refusal_that_a_launch_got_past_is_no_reclaim(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: SimpleNamespace,
+    fake_s3: FakeAws,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The box of the second region bills before the driver saves it."""
+    refusals = [client_error("MaxSpotInstanceCountExceeded")]
+
+    def run_instances(**_kwargs: Any) -> Any:
+        if refusals:
+            raise refusals.pop()
+        return {"Instances": [{"InstanceId": "i-1"}]}
+
+    pending = {"Instances": [{"State": {"Name": "pending"}}]}
+    fake_s3.replies.update(
+        describe_instances={"Reservations": [pending]},
+        describe_instance_type_offerings={"InstanceTypeOfferings": [{}]},
+        run_instances=run_instances,
+    )
+    pool = ec2._RegionResources([("subnet-1", "az")], "ami", "sda", "sg")
+    monkeypatch.setattr(ec2, "_region_resources", lambda *_a: pool)
+    monkeypatch.setattr(ec2, "EC2_S3_MODEL_CACHE", "")
+    monkeypatch.delenv("EC2_CAPACITY_RESERVATION", raising=False)
+    monkeypatch.setattr(ec2._aws, "time", clock)
+    types, _, *rest = _HUNT
+    with caplog.at_level(logging.INFO), pytest.raises(TimeoutError) as raised:
+        ec2._launch_fresh(types, ("us-east-1", "us-east-2"), *rest)
+    log = f"{caplog.text}{raised.value}"
+    assert "spot quota exhausted" in log and "no public IP" in log
+    assert policy.classify_exit(log, None) == "crash"
 
 
 @pytest.mark.parametrize(
@@ -610,13 +645,22 @@ def test_an_unreadable_state_file_counts_as_a_box_that_may_run(
     assert not fake_s3.calls
 
 
+_DROUGHT = "RuntimeError: No spot capacity for any (instance type, region)\n"
+
+
+@pytest.mark.parametrize(
+    "log_text",
+    ["endpoint unreachable\n", _DROUGHT],
+    ids=["no-marker", "marker"],
+)
 @pytest.mark.parametrize(
     "answer, verdict",
     [
         ({"Reservations": [{"Instances": [{"InstanceId": "i-1"}]}]}, "crash"),
         ({"Reservations": []}, "reclaim"),
         (client_error("RequestExpired"), "crash"),  # unknown: it may be billed
-        (None, "crash"),  # no state file
+        # No state file: only here do the words of the log decide.
+        (None, None),
     ],
     ids=["live", "gone", "no-answer", "no-state-file"],
 )
@@ -627,7 +671,8 @@ def test_a_dead_runs_box_is_looked_up_before_the_verdict(
     fake_s3: FakeAws,
     kind: str,
     answer: Any,
-    verdict: str,
+    verdict: str | None,
+    log_text: str,
 ) -> None:
     monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
     fake_s3.replies["describe_instances"] = answer
@@ -639,11 +684,12 @@ def test_a_dead_runs_box_is_looked_up_before_the_verdict(
     _fake_launches(
         monkeypatch,
         rc=1,
-        log_text="endpoint unreachable\n",
+        log_text=log_text,
         state_file=None if answer is None else run.job.state_file,
     )
     supervisor.launch([run.key])
     supervisor.step()
+    verdict = verdict or ("reclaim" if log_text is _DROUGHT else "crash")
     want = (1, 0) if verdict == "reclaim" else (0, 1)
     assert (run.reclaim_relaunches, run.crash_relaunches) == want
     asked = [{"Name": "instance-id", "Values": ["i-1"]}]
@@ -1059,7 +1105,7 @@ def test_tail_log_finds_a_reclaim_marker_in_a_large_log(tmp_path: Path) -> None:
     )
     assert log.stat().st_size > 1_000_000
     tail = _lane_run(tmp_path, "glm-4.7").tail()
-    assert policy.classify_exit(tail, True) == "reclaim"
+    assert policy.classify_exit(tail, None) == "reclaim"
     assert len(tail.splitlines()) <= 40
     # Not the whole file is read.
     assert len(tail) < log.stat().st_size // 4
@@ -1254,7 +1300,7 @@ _RECLAIM = "botocore ... InsufficientInstanceCapacity for g6e.12xlarge\n"
 
 
 def _verdict(run: Any) -> str:
-    return policy.classify_exit(run.exit_evidence(), instance_present=True)
+    return policy.classify_exit(run.exit_evidence(), instance_present=None)
 
 
 def test_how_far_back_a_reclaim_marker_counts(tmp_path: Path) -> None:
