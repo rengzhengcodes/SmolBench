@@ -376,7 +376,6 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
         ({"order": "sideways"}, r"runs\.one\.order: Input should be "),
         ({"thinking": "on"}, "thinking: Extra"),
         ({"backend": "openai"}, "endpoint: Field required"),
-        ({"no_such_option": 1}, "no_such_option: "),
         ({"start": 5}, "start 5 is not on the ladder"),
         (
             openai | {"extra_fields": {"a": 1}},

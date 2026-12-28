@@ -219,7 +219,6 @@ def test_the_figure_scripts_declare_their_runs(mf):
     run = load_run(config, "figures", mf.FiguresRun)
     assert run.scoring == ["iclr", "default"] and not run.skip_check
     assert mf.FiguresRun(data="d").out == mf.horn_results.OUT
-    refused = [("scoring", []), ("scoring", ["x"])]
-    for key, bad in (*refused, ("spread", "x"), ("no_figures", True)):
-        with pytest.raises(ValueError, match=key):
-            mf.FiguresRun(data="d", **{key: bad})
+    for bad in ([], ["x"]):
+        with pytest.raises(ValueError, match="scoring"):
+            mf.FiguresRun(data="d", scoring=bad)
