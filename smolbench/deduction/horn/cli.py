@@ -67,8 +67,8 @@ def build_theory(
     Contains m chain lemmas and alt_per_lemma * m open alternatives, with every
     derivation tree at depth height.
     """
-    if m < 1 or alt_per_lemma < 0:
-        raise ValueError("need m >= 1 and alt_per_lemma >= 0")
+    if m < 1 or alt_per_lemma < 0 or alt_per_lemma % 1:
+        raise ValueError("need m >= 1 and a whole alt_per_lemma >= 0")
     return generate(seed, m=m, height=height, n_extra=alt_per_lemma * m)
 
 

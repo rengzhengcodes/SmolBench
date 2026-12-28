@@ -90,6 +90,8 @@ def test_the_alternative_count_is_exact_and_a_rung_follows_from_m(tok):
     assert sizes == sorted(set(sizes))
     th = build_theory(2, m=4, alt_per_lemma=0)
     assert th.n_extra == 0 and certify(th, render(th, "both", tok)).ok
+    with pytest.raises(ValueError, match="a whole alt_per_lemma"):
+        build_theory(1, m=3, alt_per_lemma=0.5)
 
 
 def test_a_theory_short_of_alternatives_is_refused():
