@@ -342,6 +342,18 @@ def test_a_call_setting_below_one_is_refused(stub_server):
     assert not stub_server.requests
 
 
+@pytest.mark.parametrize("bad", ["0", "-1"])
+def test_a_fan_out_variable_below_one_is_refused(stub_server, monkeypatch, bad):
+    client = _client(f"{stub_server.base_url}/chat/completions")
+    var = f"{client.env_prefix}_MAX_PARALLEL_REQUESTS"
+    monkeypatch.setenv(var, bad)
+    with pytest.raises(
+        ValueError, match=f"{var} must be at least 1, got {bad}"
+    ):
+        client.evaluate((Numeric(prompt="q", answer=42),), "m", seed=1)
+    assert not stub_server.requests
+
+
 ORDER_N = 6  # quiz size and thread fan-out, so the reversal is total
 
 

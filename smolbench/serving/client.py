@@ -277,7 +277,16 @@ class ChatClient:
         )
 
     def default_max_parallel(self) -> int:
-        return int(os.getenv(f"{self.env_prefix}_MAX_PARALLEL_REQUESTS", "8"))
+        """Return ``{env_prefix}_MAX_PARALLEL_REQUESTS``, or 8 when unset.
+
+        Raises:
+            ValueError: If the variable is not an integer or is below 1.
+        """
+        var = f"{self.env_prefix}_MAX_PARALLEL_REQUESTS"
+        value = int(os.getenv(var, "8"))
+        if value < 1:
+            raise ValueError(f"{var} must be at least 1, got {value}")
+        return value
 
     def complete(
         self,
@@ -502,7 +511,8 @@ class ChatClient:
             Marks for every quiz question in quiz order.
 
         Raises:
-            ValueError: If ``max_parallel`` is given and is below 1.
+            ValueError: If ``max_parallel``, or the environment variable that
+                replaces it, is below 1.
         """
         ctx_len: int = self.context_length(model)
         total: int = len(quiz)
