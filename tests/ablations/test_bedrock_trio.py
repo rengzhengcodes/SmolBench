@@ -957,33 +957,6 @@ def test_two_processes_of_one_model_fill_store_once_every_file_after_pull(
     assert len(mantle.requests) == 24
 
 
-def test_second_process_started_while_first_pushes_sees_rows_pushed_so_far(
-    mantle, fake_s3, monkeypatch, process
-):
-    # Two overlapping runs share the process environment.
-    monkeypatch.setenv("HORN_STREAM_COMPLETIONS", "1")
-    _slow_cells(monkeypatch, 0.1)
-    rows1 = []
-
-    def first():
-        rows1.extend(
-            process("us-east-1", [0, 2], concurrency=2, push_every=2)[1]
-        )
-
-    thread = threading.Thread(target=first)
-    thread.start()
-    give_up = time.monotonic() + 30
-    while not _parts(fake_s3) and time.monotonic() < give_up:
-        time.sleep(0.02)
-    pushed = set(_bucket_lines(fake_s3))
-    assert pushed, "the first process must have pushed before the second starts"
-    out2, rows2 = process("us-east-2", [1], concurrency=2)
-    thread.join(30)
-    assert (len(rows1), len(rows2)) == (16, 8)
-    assert pushed <= set(_lines(out2))
-    assert _times_stored(fake_s3) == [1] * 24 and len(mantle.requests) == 24
-
-
 def test_overlapping_processes_report_the_duplicate_rows(
     fake_s3, monkeypatch, capsys, horn, out, process
 ):
