@@ -117,6 +117,9 @@ def test_label_validation():
     # It could state the length, which the zero arm withholds.
     with pytest.raises(ValueError, match="contains a digit"):
         PeriodicConfig(n=4, labels=("a", "b", "x12", "d"), seed=3)
+    # "Which positions include 'a'?" would count those of "ba" too.
+    with pytest.raises(ValueError, match="Label 'a' is part of another"):
+        PeriodicConfig(n=3, labels=("a", "ba", "c"), seed=3)
 
 
 def _render(

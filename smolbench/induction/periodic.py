@@ -185,6 +185,12 @@ class PeriodicConfig:
             )
         check(min(periods) >= 1, f"Periods must be positive, got {periods}.")
         for lbl in labels:
+            # A question asks which positions include a label, so a label inside
+            # another would be counted at the other's positions as well.
+            check(
+                not any(lbl in other for other in labels if other != lbl),
+                f"Label '{lbl}' is part of another label.",
+            )
             check(
                 self.sep not in lbl,
                 f"Label '{lbl}' contains the separator '{self.sep}'.",
