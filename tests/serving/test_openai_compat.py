@@ -336,8 +336,9 @@ def test_a_zero_call_setting_is_refused(stub_server):
     with pytest.raises(ValueError, match=r"Invalid timeout \(10\.0, 0\)"):
         client.complete("p", "m", seed=1, request_timeout=0)
     quiz = (Numeric(prompt="q", answer=42),)
-    with pytest.raises(ValueError, match="must be at least 1, got 0"):
-        client.evaluate(quiz, "m", seed=1, max_parallel=0)
+    for bad in (0, -1):
+        with pytest.raises(ValueError, match=f"must be at least 1, got {bad}"):
+            client.evaluate(quiz, "m", seed=1, max_parallel=bad)
     assert not stub_server.requests
 
 
