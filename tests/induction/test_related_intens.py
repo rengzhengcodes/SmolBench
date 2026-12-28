@@ -144,10 +144,13 @@ def test_a_rendered_prompt_continues_with_longer_labels():
         assert not set("abc") & set("".join(labels))
 
 
-def test_filler_lines_that_reach_the_target_exactly_all_fit():
-    state = periodic._FillerState(iter(["line"] * 200))
+@pytest.mark.parametrize("lines, fit", [(200, 100), (40, 40)])
+def test_filler_lines_that_reach_the_target_exactly_or_end_early_all_fit(
+    lines, fit
+):
+    state = periodic._FillerState(iter(["line"] * lines))
     assert (
-        periodic._largest_fitting_count("arm", lambda n: n, 100, state) == 100
+        periodic._largest_fitting_count("arm", lambda n: n, 100, state) == fit
     )
 
 
