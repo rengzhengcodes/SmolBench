@@ -117,6 +117,13 @@ def test_run_serves_then_runs_replicates_then_exits_only_with_work(
         assert isinstance(steps.run.call_args.kwargs["server_config"], dict)
 
 
+def test_summarize_delegates_to_the_harness(monkeypatch, exp):
+    summarize = Mock()
+    monkeypatch.setattr(ReplicateHarness, "summarize", summarize)
+    exp.summarize("stub-model")
+    summarize.assert_called_once_with("stub-model")
+
+
 def test_provision_asks_for_no_machine_without_a_results_store(
     monkeypatch, exp, tmp_path
 ):
