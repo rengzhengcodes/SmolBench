@@ -105,15 +105,45 @@ def test_spec_revision_refuses_an_unpinned_spec() -> None:
             faf.spec_revision({"hf_model_id": "r", "vllm_args": unpinned})
 
 
-def test_cross_check_reports_a_moved_pin() -> None:
-    moved = faf.collect(fetch=_fake_fetch([], resolved="f" * 40))["facts"]
-    problems = faf.cross_check(moved)
-    a_key = sorted(moved)[0]
-    assert any("pin moved or was deleted upstream" in p for p in problems)
-    assert any(p.startswith(f"{a_key}: pinned revision ") for p in problems)
+def test_cross_check_reports_a_moved_pin(outputs: tuple[Path, Path]) -> None:
+    bundle = faf.collect(fetch=_fake_fetch([], resolved="f" * 40))
+    outputs[0].write_text(json.dumps(bundle["raw"]))
+    problems = faf.cross_check(bundle["facts"])
+    assert len(problems) == len(bundle["facts"]) == 21
+    for key, problem in zip(sorted(bundle["facts"]), problems, strict=True):
+        assert problem.startswith(f"{key}: pinned revision ")
+        assert "pin moved or was deleted upstream" in problem
     held = faf.collect(fetch=_fake_fetch([]))["facts"]
-    held[a_key]["revision"] = None
-    assert any("missing revision" in p for p in faf.cross_check(held))
+    held["glm-4.7"]["revision"] = None
+    (problem,) = faf.cross_check(held)
+    assert problem.startswith("glm-4.7: missing revision ")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "num_attention_heads",
+        "num_key_value_heads",
+        "max_position_embeddings",
+        "linear_num_key_heads",
+        "linear_num_value_heads",
+    ],
+)
+def test_no_tracked_config_states_a_compared_field_twice(field: str) -> None:
+    """``_hoist`` and ``kv_budget._text_config`` differ on a collision.
+
+    The top level wins in the first and ``text_config`` in the second, so two
+    values of a field would pass ``cross_check`` and the deploy-spec tests on
+    different numbers.
+    """
+    tracked = json.loads(faf._RAW_PATH.read_text())
+    configs = {key: record["config"] for key, record in tracked.items()}
+    wrapped = {k: c for k, c in configs.items() if "text_config" in c}
+    assert wrapped, "premise: some checkpoints nest their text config"
+    for key, config in wrapped.items():
+        inner = config["text_config"]
+        if field in config and field in inner:
+            assert config[field] == inner[field], key
 
 
 def test_cross_check_reports_a_field_that_differs_from_the_tracked_config(
