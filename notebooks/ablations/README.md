@@ -303,10 +303,11 @@ python notebooks/ablations/plot_entropy.py notebooks/ablations/configs/plot_entr
 `bedrock-trio/smoke-2/attention/` holds the Gemma pilot on the second smoke (54 jobs). It
 predates the prompt entropy and the `related_intens` arm and is not read.
 
-The offline tests are in `tests/ablations/test_attention_replay.py` and
-`tests/experiments/test_attention*.py` and `tests/hosting/test_attention_capture_plugin.py`. The capture plugin tests need torch and are skipped by
-the default suite. In an environment with torch, run
-`python -m pytest tests/hosting/test_attention_capture_plugin.py`.
+The offline tests are in `tests/ablations/test_attention_replay.py`,
+`tests/experiments/test_attention*.py` and
+`tests/hosting/test_attention_capture_plugin.py`. The capture plugin tests need torch,
+which the `dev` extra installs (CPU build); they run in the default suite and fail
+without it.
 
 ## Run
 

@@ -1,6 +1,6 @@
 """The on-box vLLM capture plugin, run against a stub vLLM on CPU.
 
-Skipped without torch.
+Needs torch, a dev dependency, and fails without it.
 
 Two implementations of the attention arithmetic live here on purpose. The stub
 layers compute the kernel's OUTPUT, which the plugin's ``rows @ V`` gate checks;
