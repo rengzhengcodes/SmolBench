@@ -7,7 +7,7 @@ the induction and deduction token ratios). High density is the dotted line at 1.
 
 Induction ratios come from the means of the induction reasoning-length table
 (thousands of tokens). Deduction ratios come from the released Horn rows through
-``horn_results.run_pipeline``. Rows pair by ``PAPER_NAME``; a model without
+``horn_results.load_data``. Rows pair by ``PAPER_NAME``; a model without
 deduction rows is left out. No interval is drawn: the induction side has none.
 
 ``make_figures.py`` calls ``run`` once per scoring mode.
@@ -103,10 +103,10 @@ def figure(
     )
 
 
-def run(data: Path, scoring: str, out: Path) -> None:
+def run(models: dict[str, hr.ModelRows], out: Path) -> None:
     """Save the figure into ``out`` and print its ratios."""
     out.mkdir(parents=True, exist_ok=True)
-    detail = combined_ratios(hr.run_pipeline(data, scoring)[0])
+    detail = combined_ratios(models)
     figure(detail, out)
     heads = ["Model"]
     for label in ("+ irrelevant", "low density"):

@@ -1,7 +1,7 @@
 """Route choice and proof length per model and arm for the Horn bench.
 
-Reads the deduped released rows through ``horn_results.run_pipeline`` and
-writes ``horn_routes.md``, ``horn_routes.tex``, ``horn_routes.json``,
+Takes the deduped released rows of ``horn_results.load_data`` and writes
+``horn_routes.md``, ``horn_routes.tex``, ``horn_routes.json``,
 ``horn_routes.{png,pdf}``, ``horn_route_outcomes.{png,pdf}``,
 ``horn_route_outcomes5.{png,pdf}``, and
 ``horn_route_outcomes5_models.{png,pdf}`` into ``<out>/<scoring>/``.
@@ -566,9 +566,9 @@ def decomposition_markdown(stats: dict[str, dict]) -> str:
 # driver
 
 
-def run(data: Path, scoring: str, out: Path) -> None:
+def run(models: dict[str, hr.ModelRows], out: Path) -> None:
     """Write route tables and figures to ``out`` and print the markdown ones."""
-    stats = route_stats(hr.run_pipeline(data, scoring)[0])
+    stats = route_stats(models)
     out.mkdir(parents=True, exist_ok=True)
     slim = copy.deepcopy(stats)
     for s in slim.values():

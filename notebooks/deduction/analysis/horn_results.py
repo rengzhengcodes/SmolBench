@@ -1,17 +1,17 @@
 """Results tables and ladder figures of the Horn-rule deduction benchmark.
 
-Reads ``<data>/horn/rows/<model>.jsonl`` (one file per model with the 1,200
-cells behind the paper table) and writes under ``<out>/<scoring>/``:
+``load_data`` reads ``<data>/horn/rows/<model>.jsonl`` (one file per model with
+the 1,200 cells behind the paper table); ``run`` writes under
+``<out>/<scoring>/``:
     horn_table.tex: Paper table with one row per model in ladder order, pass
         rates for ``lem``, ``pad``, and ``both``, and the two seed-paired deltas
         against ``both`` as plain point values.
     horn_table_full.tex: Same table grouped by family, with ``m``, ``n``, the
         ``disc`` arm, and its delta.
     horn_table.md: Full markdown table with ``n`` per arm, followed by the
-        per-arm diagnostics table.
+        per-arm diagnostics table (verdict counts, output-cap hits, mean
+        tokens).
     horn_summary.json: All table values for downstream scripts.
-    horn_diagnostics.md: Verdict counts, output-cap hits, and mean tokens per
-        arm.
     horn_ladder_arms.{pdf,png}: Arm pass rates per family ladder.
     horn_ladder_deltas.{pdf,png}: The three deltas per family ladder with CI
         bands.
@@ -27,7 +27,7 @@ Scoring: Each row holds its verdict under both scoring modes
 (``smolbench.deduction.horn.extract``): ``scoring: iclr`` uses the verdicts from
 the ICLR 2027 submission, and ``scoring: default`` uses the default extractor.
 
-``make_figures.py`` calls ``run`` once per scoring mode.
+``make_figures.py`` calls both once per scoring mode.
 """
 
 from __future__ import annotations
@@ -499,28 +499,21 @@ def data_checks(summary: dict[str, dict], anomalies: list[str]) -> None:
             )
 
 
-def run_pipeline(
-    data: Path, scoring: str
-) -> tuple[
-    dict[str, ModelRows], dict[str, dict], dict[str, dict[str, dict]], list[str]
-]:
-    """Return rows, summary, diagnostics and notes without writing any files."""
-    models, anomalies = load_data(data, scoring)
+def run(models: dict[str, ModelRows], anomalies: list[str], out: Path) -> None:
+    """Write the tables and figures to ``out`` and print the markdown tables.
+
+    Args:
+        models: Rows per model, from ``load_data``.
+        anomalies: The load notes; the notes of ``data_checks`` are appended.
+    """
     summary = summarise(models)
     data_checks(summary, anomalies)
-    return models, summary, diagnostics(models), anomalies
-
-
-def run(data: Path, scoring: str, out: Path) -> None:
-    """Write the tables and figures to ``out`` and print the markdown tables."""
-    _, summary, diag, anomalies = run_pipeline(data, scoring)
+    diag = diagnostics(models)
     out.mkdir(parents=True, exist_ok=True)
-    diag_md = diagnostics_markdown(diag)
     texts = {
         "horn_table.md": markdown_table(summary)
         + "\n## Diagnostics per arm\n\n"
-        + diag_md,
-        "horn_diagnostics.md": diag_md,
+        + diagnostics_markdown(diag),
         "horn_table.tex": paper_table(summary),
         "horn_table_full.tex": full_table(summary),
         "horn_summary.json": json.dumps(

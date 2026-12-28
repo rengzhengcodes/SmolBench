@@ -49,10 +49,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"data: {a.data} matches its MANIFEST")
     for mode in SCORING_MODES:
-        for script in (horn_results, horn_routes, horn_reasoning_figure):
+        models, notes = horn_results.load_data(a.data, mode)
+        for script, args in (
+            (horn_results, (models, notes)),
+            (horn_routes, (models,)),
+            (horn_reasoning_figure, (models,)),
+        ):
             print(f"== {script.__name__} ({mode})", flush=True)
             use_agg()
-            script.run(a.data, mode, a.out / mode)
+            script.run(*args, a.out / mode)
     return 0
 
 
