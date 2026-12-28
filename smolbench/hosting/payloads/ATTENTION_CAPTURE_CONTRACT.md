@@ -111,10 +111,10 @@ For each job the agent:
 1. removes old done files of that job id;
 2. refuses the job before any request if one of the fields shown above is missing (a
    missing `classes` gives the `error` `"'classes'"`), or unless `mode` is `"mass"` or
-   `"summary"`,
-   `classes` has one value in `0..4` per token, `query_start` and every gate position
-   are in `0 .. n_tokens - 1`, and there is at least one gate position. The plugin
-   cannot report a job file that it cannot read, and captures some bad jobs wrongly;
+   `"summary"`, `classes` has one value in `0..4` per token, `query_start` and every gate
+   position are in `0 .. n_tokens - 1`, and there is at least one gate position. The
+   plugin cannot report a job file that it cannot read, and captures some bad jobs
+   wrongly;
 3. writes `<attn dir>/current.json` atomically (temporary file, then rename);
 4. posts `/v1/completions` to the local vLLM with `prompt` = the ids,
    `max_tokens: 1`, `temperature: 0` and `seed: 0` (timeout 1,200 s);
@@ -129,10 +129,16 @@ done files, so a job of the last serve cannot fire in the next one.
 `put_urls` and `meta_put_urls` as sent, `n_tokens` (the length of prompt +
 completion), and `seq`, a counter that starts at the agent's start time and rises by 1
 for each job. The agent copies this fixed set of keys, so a new job field needs an
-agent change. The plugin reads the file again when its modification time changes, and
-skips a `seq` that is not above the last one it finished. It checks only the mode; a
-file that it cannot read is logged, disarms the plugin and is not read again until it
-changes.
+agent change.
+
+The plugin looks at the file at every wrapped `forward`. It reads it again when its
+modification time (`st_mtime_ns`) changes, and skips a `seq` that is not above the last
+one it finished. Without the file no job is armed. On reading, `positions`, `n_tokens`,
+`seq`, `query_start` and `classes` are converted with `int()`, and `mode` must be one of
+the two modes; no other field and no range is checked. If the JSON is invalid, or one of
+these fields is missing or wrong, the plugin logs it, arms no job, writes no done file,
+and does not read the file again until it changes. The agent would then report only that
+its wait ended, so it refuses such a job before it writes the file.
 
 * `query_start`: index of the first completion token. The rows of the queries
   `query_start .. n_tokens - 1` are reduced; `P` is their number.
@@ -141,8 +147,8 @@ changes.
   token.
 * `classes`: one label per token of prompt + completion. The client
   (`token_classes`, `mass_job`) derives them and refuses a job in which a prompt token
-  is not 0..2, or the completion is not a run of 3s followed by a run of 4s (either
-  may be absent).
+  is not 0..2, or the completion is not a run of 3s followed by a run of 4s. Either
+  run may be absent, but not both: a completion has at least one token.
 
 | Class | Token |
 |---|---|
@@ -167,20 +173,21 @@ A rank computes, for each layer it runs and for its own heads, with
 * sliding window `w`, if set and positive: only keys `j >= p - (w - 1)` (vLLM's
   convention);
 * grouped queries: head `h` uses key head `h // (num_heads // num_kv_heads)`;
-* sinks (gpt-oss), if `has_sink`: the head's sink logit joins the softmax as one more
-  column. Its mass is kept apart, so the row over the tokens is the one the kernel
-  used;
-* KV sharing (Gemma-4, `key is None`): the keys and values of
-  `kv_sharing_target_layer_name`, kept from earlier in the same forward. A target
-  that was not seen fails the job.
+* sinks (gpt-oss), if `layer.has_sink` is true and `layer.impl.sinks` is not None: the
+  head's sink logit joins the softmax as one more column. Its mass is kept apart, so the
+  row over the tokens is the one the kernel used;
+* KV sharing (Gemma-4), if the layer gets no key or no value (either is None): the keys
+  and values of `kv_sharing_target_layer_name`, kept from earlier in the same forward. A
+  layer that names no target, or one that was not seen, fails the job.
 
 `MLAAttention` layers differ only in how the keys and values are made (last section).
 Mamba blocks never call in and are absent. Layer indices come from `.layers.<i>.` in
 the layer name (-1 without one). A second forward of a captured layer for the same job
-is ignored. The job is complete when every layer of the wrapped classes in vLLM's
-forward context has been captured; a layer there that never runs (for example a
-multi-token-prediction drafter) keeps it from completing, and the job fails only when
-the agent's wait ends.
+is ignored. The expected layers are those of the wrapped classes in vLLM's forward
+context (`get_forward_context().no_compile_layers`), listed when the job's first layer
+runs. The job is complete when all of them have been captured; a layer there that never
+runs (for example a multi-token-prediction drafter) keeps it from completing, and the
+job fails only when the agent's wait ends.
 
 ### Self-consistency gate
 
@@ -301,7 +308,7 @@ values. Mass mode does not compute the split.
 | Field | Value |
 |---|---|
 | `job_id`, `seq`, `n_tokens`, `positions`, `mode`, `query_start` | from the job file |
-| `rank`, `tp` | this rank; the number of `put_urls` |
+| `rank`, `tp` | this rank; the number of `put_urls`, one per rank (1 if there is none, but then the job fails and stores no meta) |
 | `capture_version` | see the table below |
 | `layers` | the npz array as a list |
 | `num_heads_local`, `num_kv_heads_local`, `head_size` | of the last captured layer |
@@ -351,7 +358,9 @@ each URL with Signature Version 4 and with both headers in the signature
 another value of either is refused. Version 2 would silently leave `If-None-Match` out;
 `presign_put` raises for a URL that does not sign it.
 
-A PUT is tried up to three times, each with a 900 s timeout:
+A PUT is tried up to three times, each with a 900 s timeout. An exception and every
+status other than 2xx and 412 are tried again, a 403 too. After failed try `n` = 1, 2, 3
+the plugin sleeps `2n` seconds, also after the last:
 
 | Answer | Recorded status | Stored |
 |---|---|---|
