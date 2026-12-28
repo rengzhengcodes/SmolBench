@@ -98,8 +98,6 @@ def test_local_layout_is_the_unchanged_analysis_tree(
     write_marks(RIGHT, reference)
     assert (cell / "rep_1776.yaml").read_bytes() == reference.read_bytes()
     assert store.exists(ADDR) and store.load_marks(ADDR) == RIGHT
-    LocalResultsStore(tmp_path, "one_hop_").dump_marks(RIGHT, ADDR, TS1)
-    assert (tmp_path / "one_hop_decode_intens" / "rep_1776.yaml").is_file()
     store.dump_marks(WRONG, at(model="model-b"), TS2)
     assert sorted(p.name for p in cell.glob("*")) == ["rep_1776.yaml"]
     assert store.load_marks(ADDR).marks[0].score == 0
@@ -201,25 +199,22 @@ def test_resolve_store(
     assert experiment_name(fake_repo / "somewhere/else") == "somewhere/else"
     local = resolve_store(tmp_path)
     assert isinstance(local, LocalResultsStore) and local.root == tmp_path
-    assert resolve_store(tmp_path, "one_hop_").prefix == "one_hop_"
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", URI)
     with pytest.raises(ValueError, match=f"{tmp_path}/results.*{fake_repo}"):
         resolve_store(tmp_path / "results")
-    for uri, rel, prefix, base, experiment in [
-        (URI, "notebooks/periodic_moe/results", "", "", "periodic_moe"),
-        (URI, "notebooks/divisor/results", "one_hop_", "", "divisor/one_hop"),
+    for uri, rel, base, experiment in [
+        (URI, "notebooks/periodic_moe/results", "", "periodic_moe"),
         # The folder need not exist.
-        (URI, "notebooks/brand_new/results", "", "", "brand_new"),
+        (URI, "notebooks/brand_new/results", "", "brand_new"),
         (
             f"{URI}/team/base",
             "notebooks/periodic/results",
-            "",
             "team/base",
             "periodic",
         ),
     ]:
         monkeypatch.setenv("SMOLBENCH_RESULTS_S3", uri)
-        store = resolve_store(fake_repo / rel, prefix)
+        store = resolve_store(fake_repo / rel)
         assert (store.bucket, store.base_prefix, store.experiment) == (
             BUCKET,
             base,
@@ -267,7 +262,7 @@ def test_sync_down_translates_and_guards(
     fake_s3: FakeAws,
     tmp_path: Path,
 ) -> None:
-    """Earliest run only, to ``{prefix}{tag}_{info}/rep_{seed}.yaml``."""
+    """Earliest run only, to ``{tag}_{info}/rep_{seed}.yaml``."""
     results = fake_repo / "notebooks/periodic/results"
     fake_s3.objects[log_key("gpt-oss-120b", 1776, "extens")] = BODY
     fake_s3.objects[log_key("stub-model", 1777, "intens")] = BODY
@@ -275,14 +270,6 @@ def test_sync_down_translates_and_guards(
     assert sync_down(results, TAGS) == 2
     assert (results / "moe_extens" / "rep_1776.yaml").read_bytes() == BODY
     assert (results / "decode_intens" / "rep_1777.yaml").read_bytes() == BODY
-    divisor = fake_repo / "notebooks/divisor/results"
-    for model, info in (("stub-model", "intens"), ("gpt-oss-120b", "extens")):
-        key = log_key(model, 1776, info, experiment="divisor/one_hop")
-        fake_s3.objects[key] = BODY
-    assert sync_down(divisor, TAGS, "one_hop_") == 2
-    for cell in ("decode_intens", "moe_extens"):
-        path = divisor / f"one_hop_{cell}" / "rep_1776.yaml"
-        assert path.read_bytes() == BODY
     # Refetch on unverifiable ETags or changed same-length regrades.
     assert len(RERUN) == len(BODY) and RERUN != BODY, "premise"
     for seed, local, suffix, downloads in [

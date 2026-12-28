@@ -91,11 +91,6 @@ def test_a_forced_seed_is_outstanding_without_a_store_probe(
     ).has_outstanding("stub-model")
 
 
-def test_the_store_takes_the_prefix_of_the_harness(harness):
-    prefixed = dataclasses.replace(harness, prefix="one_hop_")
-    assert prefixed.store.prefix == "one_hop_"
-
-
 def test_summarize_counts_only_owned_seeds(harness, capsys):
     """A shard's totals leave out stored replicates of another shard's seeds."""
     for seed in (1, 2):

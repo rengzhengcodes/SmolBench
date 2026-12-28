@@ -41,7 +41,6 @@ class Experiment:
             no default.
         n_replicates: Number of replicate seeds.
         base_seed: First replicate seed.
-        prefix: Result-directory namespace prefix.
         state_file: Repo-relative EC2 state-file name; defaults to
             ``.ec2_state_<experiment_tag>.json`` so distinct experiments never
             reattach to each other's instance. Tags are restricted to a
@@ -67,7 +66,6 @@ class Experiment:
     info_types: tuple[str, ...]
     n_replicates: int = 30
     base_seed: int = 0
-    prefix: str = ""
     state_file: Optional[str] = None
     experiment_tag: Optional[str] = None
     shard: Optional[tuple[int, int]] = None
@@ -133,7 +131,6 @@ class Experiment:
             make_quizzes=self.make_quizzes,
             seeds=self.seeds,
             info_types=self.info_types,
-            prefix=self.prefix,
             force_seeds=self.force_seeds,
         )
 

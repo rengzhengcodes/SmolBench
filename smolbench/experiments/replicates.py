@@ -36,15 +36,13 @@ class ReplicateHarness:
     seeds: Sequence[int]
     #: Required information types in serialization order.
     info_types: Sequence[str]
-    #: Optional result-directory namespace.
-    prefix: str = ""
     #: Seeds to recollect across all arms, superseding prior runs first.
     force_seeds: Optional[AbstractSet[int]] = None
 
     @functools.cached_property
     def store(self) -> ResultsStore:
         """Return the cached store for consistent environment resolution."""
-        return resolve_store(self.results_dir, self.prefix)
+        return resolve_store(self.results_dir)
 
     def _outstanding(self, model: str, seed: int) -> Iterator[str]:
         """Yield `seed`'s information types still to run.
@@ -190,6 +188,4 @@ class ReplicateHarness:
             RuntimeError: For a non-S3 store.
             ValueError: For an escaping path.
         """
-        return results_store.sync_down(
-            self.results_dir, self.archetype_tags, self.prefix
-        )
+        return results_store.sync_down(self.results_dir, self.archetype_tags)

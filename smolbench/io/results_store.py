@@ -105,7 +105,7 @@ def format_run_ts(when: datetime) -> str:
     return when.strftime("%Y%m%dT%H%M%S.%fZ")
 
 
-def experiment_name(results_dir: Path, prefix: str = "") -> str:
+def experiment_name(results_dir: Path) -> str:
     """Derive an S3 experiment segment from a repository results directory.
 
     Notebook result paths use the notebook name; the repository root maps to
@@ -113,8 +113,6 @@ def experiment_name(results_dir: Path, prefix: str = "") -> str:
 
     Args:
         results_dir: Results directory under ``repo_root()``.
-        prefix: Optional prefix folded into the experiment segment (trailing
-            ``"_"`` stripped).
 
     Raises:
         ValueError: If ``results_dir`` resolves outside ``repo_root()``.
@@ -122,11 +120,7 @@ def experiment_name(results_dir: Path, prefix: str = "") -> str:
     parts = results_dir.resolve().relative_to(repo_root()).parts
     if len(parts) == 3 and parts[0] == "notebooks" and parts[2] == "results":
         parts = parts[1:2]
-    base = "/".join(parts)
-    if not prefix:
-        return base
-    sub = prefix[:-1] if prefix.endswith("_") else prefix
-    return f"{base}/{sub}" if base else sub
+    return "/".join(parts)
 
 
 @dataclass(frozen=True)
@@ -221,18 +215,15 @@ class ResultsStore(abc.ABC):
 class LocalResultsStore(ResultsStore):
     """Store replicate results in local files, overwriting each address.
 
-    The files are ``{prefix}{tag}_{info}/rep_{seed}.yaml``.
+    The files are ``{tag}_{info}/rep_{seed}.yaml``.
     """
 
     #: Experiment results directory.
     root: Path
-    #: Namespace prefix for directory names.
-    prefix: str = ""
 
     def path(self, addr: ReplicateAddress) -> Path:
         """Return the replicate file path for ``addr``."""
-        lane = self.root / f"{self.prefix}{addr.tag}_{addr.info}"
-        return lane / f"rep_{addr.seed}.yaml"
+        return self.root / f"{addr.tag}_{addr.info}" / f"rep_{addr.seed}.yaml"
 
     def exists(self, addr: ReplicateAddress) -> bool:
         """Return whether the local result file exists."""
@@ -461,7 +452,7 @@ class S3ResultsStore(ResultsStore):
         return f"s3://{self.bucket}/{self.run_log.log_prefix}"
 
 
-def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
+def resolve_store(results_dir: Path) -> ResultsStore:
     """Resolve the local or S3 store for ``results_dir``.
 
     The store is local only when ``SMOLBENCH_RESULTS_S3`` is unset or blank.
@@ -472,8 +463,6 @@ def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
 
     Args:
         results_dir: Need not exist; resolved non-strictly.
-        prefix: Becomes ``LocalResultsStore.prefix``, or folds into
-            ``S3ResultsStore.experiment``.
 
     Raises:
         ValueError: If ``SMOLBENCH_RESULTS_S3`` is malformed, or is set while
@@ -481,10 +470,10 @@ def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
     """
     uri = os.environ.get("SMOLBENCH_RESULTS_S3", "").strip()
     if not uri:
-        return LocalResultsStore(results_dir, prefix)
+        return LocalResultsStore(results_dir)
 
     bucket, base_prefix = parse_s3_uri(uri)
-    experiment = experiment_name(results_dir, prefix)
+    experiment = experiment_name(results_dir)
 
     # Use configured region only for the configured bucket.
     results_config = load_study_config().results
@@ -500,9 +489,7 @@ def resolve_store(results_dir: Path, prefix: str = "") -> ResultsStore:
     )
 
 
-def sync_down(
-    results_dir: Path, tags: Mapping[str, str], prefix: str = ""
-) -> int:
+def sync_down(results_dir: Path, tags: Mapping[str, str]) -> int:
     """Copy earliest surviving S3 runs into the local analysis layout.
 
     Selects as ``load_marks`` does, from one listing per model. Skips only
@@ -513,8 +500,6 @@ def sync_down(
 
     Args:
         tags: ``{model: tag}`` mapping (an experiment's ``archetype_tags``).
-        prefix: Forwarded to ``experiment_name`` and used in each local
-            directory name.
 
     Returns:
         Count of objects actually downloaded, excluding those skipped as
@@ -525,7 +510,7 @@ def sync_down(
         ValueError: When ``resolve_store`` refuses ``results_dir``, or a run's
             destination is not inside it.
     """
-    store = resolve_store(results_dir, prefix)
+    store = resolve_store(results_dir)
     if not isinstance(store, S3ResultsStore):
         raise RuntimeError(
             f"sync_down: no S3 log for {results_dir}: it must be under "
@@ -533,7 +518,7 @@ def sync_down(
             f"set, e.g. SMOLBENCH_RESULTS_S3={default_results_uri()!r}."
         )
 
-    local = LocalResultsStore(results_dir.resolve(), prefix)
+    local = LocalResultsStore(results_dir.resolve())
     log = store.run_log
     client = log.client()
     downloaded = 0

@@ -41,7 +41,7 @@ Create your own bucket, by hand or with `scripts/results/provision_results_bucke
 - `SMOLBENCH_RESULTS_S3_REGION` is the first-choice S3 client region.
 - `AWS_REGION` is the fallback, followed by the configured project-bucket region and boto3's resolution chain.
 
-Sync writes each selected S3 log entry to `{prefix}{tag}_{info}/rep_{seed}.yaml`.
+Sync writes each selected S3 log entry to `{tag}_{info}/rep_{seed}.yaml`.
 
 ```
 <base-prefix>/<experiment>/<model>/seed=<seed>/<info>--<run_ts>.yaml

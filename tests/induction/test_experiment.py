@@ -46,15 +46,14 @@ def test_configuration_reaches_the_harness(exp):
         info_types=tuple(CONDITIONS),
         n_replicates=4,
         base_seed=100,
-        prefix="one_hop_",
         force_seeds=frozenset({100}),
     )
-    fields = ("archetype_tags", "seeds", "info_types", "prefix", "force_seeds")
+    fields = ("archetype_tags", "seeds", "info_types", "force_seeds")
     default = ({"stub-model": "decode"}, (0, 1, 2), ("intens", "extens"))
     chosen = ({"m": "decode"}, (100, 101, 102, 103), tuple(CONDITIONS))
     for experiment, notebook, values in (
-        (exp, "periodic", (*default, "", None)),
-        (custom, "divisor", (*chosen, "one_hop_", frozenset({100}))),
+        (exp, "periodic", (*default, None)),
+        (custom, "divisor", (*chosen, frozenset({100}))),
     ):
         results = repo_root() / "notebooks" / notebook / "results"
         assert (experiment.shard, experiment.results_dir) == (None, results)
