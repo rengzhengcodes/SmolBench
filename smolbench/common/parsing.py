@@ -20,6 +20,7 @@ calling it a parse failure would misattribute the finding.
 import ast
 import operator
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Optional
 
@@ -282,12 +283,21 @@ def parse_numeric(text: str) -> ParseResult:
     return ParseResult(_safe_int(digits), MULTIPLE_VALUES)
 
 
+def parser_for(question: QnA) -> Callable[[str], ParseResult]:
+    """Return the extractor matching ``question``'s answer type.
+
+    Raises:
+        TypeError: If this module has no extractor for ``question``'s type.
+    """
+    if isinstance(question, Numeric):
+        return parse_numeric
+    raise TypeError(f"no answer parser for {type(question).__name__}")
+
+
 def parse_for(question: QnA, text: str) -> ParseResult:
     """Parse ``text`` with the extractor matching ``question``'s answer type.
 
     Raises:
         TypeError: If this module has no extractor for ``question``'s type.
     """
-    if isinstance(question, Numeric):
-        return parse_numeric(text)
-    raise TypeError(f"no answer parser for {type(question).__name__}")
+    return parser_for(question)(text)

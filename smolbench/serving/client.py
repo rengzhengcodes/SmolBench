@@ -11,6 +11,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any, Optional
 
 import requests
@@ -136,6 +137,17 @@ def collect_stream(response: requests.Response) -> dict[str, Any]:
     }
 
 
+def _parsing() -> ModuleType:
+    """Return the answer parser module, imported at the first call.
+
+    Late, so that a teardown, which imports this module, never needs the parser.
+    """
+    # pylint: disable-next=import-outside-toplevel
+    from smolbench.common import parsing
+
+    return parsing
+
+
 def grade(
     quiz: Quiz,
     responses: list[tuple[str, Optional[str]]],
@@ -154,11 +166,7 @@ def grade(
     Raises:
         ValueError: If ``quiz`` and ``responses`` differ in length.
     """
-    # Late, so that a teardown, which imports this module, never needs the
-    # parser.
-    # pylint: disable-next=import-outside-toplevel
-    from smolbench.common.parsing import parse_for
-
+    parse_for = _parsing().parse_for
     mark_list: list[Mark] = []
     for q, (raw, reasoning) in zip(quiz, responses, strict=True):
         score: Optional[int] = None
@@ -511,9 +519,15 @@ class ChatClient:
             Marks for every quiz question in quiz order.
 
         Raises:
+            TypeError: If a question's type has no answer parser. Nothing is
+                sent.
             ValueError: If ``max_parallel``, or the environment variable that
                 replaces it, is below 1.
         """
+        # Before any request: ``grade`` would store the billed answers to such
+        # a question unscored, as "parser-error".
+        for question in quiz:
+            _parsing().parser_for(question)
         ctx_len: int = self.context_length(model)
         total: int = len(quiz)
         if max_parallel is None:

@@ -5,7 +5,7 @@
 
 import pytest
 
-from smolbench.common import Numeric, parsing
+from smolbench.common import Numeric, QnA, parsing
 from smolbench.serving import client as openai_compat
 from smolbench.common.parsing import (
     DEGENERATE,
@@ -150,6 +150,11 @@ def test_grade_records_scores_and_compliance() -> None:
         marks.incorrect,
         marks.invalid,
     ) == (3, 1, 1)
+
+
+def test_parse_for_refuses_a_question_type_without_a_parser() -> None:
+    with pytest.raises(TypeError, match="no answer parser for QnA"):
+        parse_for(QnA(prompt="q", answer="yes"), "yes")
 
 
 @pytest.mark.parametrize("n_responses", [1, 3])

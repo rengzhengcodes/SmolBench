@@ -14,7 +14,7 @@ import pytest
 import requests
 from conftest import chat_completion
 
-from smolbench.common import Numeric
+from smolbench.common import Numeric, QnA
 from smolbench.serving import ec2, provider
 from smolbench.serving.client import ChatClient, collect_stream, model_ids
 from smolbench.serving.vllm import MINISTRAL_THINK_SYSTEM
@@ -351,6 +351,17 @@ def test_a_fan_out_variable_below_one_is_refused(stub_server, monkeypatch, bad):
         ValueError, match=f"{var} must be at least 1, got {bad}"
     ):
         client.evaluate((Numeric(prompt="q", answer=42),), "m", seed=1)
+    assert not stub_server.requests
+
+
+def test_a_question_without_a_parser_is_refused_before_any_request(
+    stub_server,
+):
+    """The answerable question before it is not sent, and billed, either."""
+    client = _client(f"{stub_server.base_url}/chat/completions")
+    quiz = (Numeric(prompt="q", answer=42), QnA(prompt="q", answer="yes"))
+    with pytest.raises(TypeError, match="no answer parser for QnA"):
+        client.evaluate(quiz, "m", seed=1, max_parallel=1)
     assert not stub_server.requests
 
 
