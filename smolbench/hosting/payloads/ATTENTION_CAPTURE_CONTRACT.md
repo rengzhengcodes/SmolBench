@@ -20,14 +20,15 @@ depends only on the prefix, so these rows are the attention of generation.
 1. **Generation serve**: unchanged study args (`--no-enable-prefix-caching`,
    `--max-num-seqs 1`, ...). Requests carry `return_token_ids: true`.
 2. **Capture serve** (`ec2.serve_model(model, capture={})`): the same
-   spec plus
-   `--enforce-eager --max-num-batched-tokens <max_model_len>` (a Python
-   wrapper with tensor math and file IO cannot live inside vLLM's fullgraph
-   compile, and one un-chunked prefill is what puts the whole sequence's
-   queries and keys in one `Attention.forward`), and the container env
+   spec plus `--max-num-batched-tokens <max_model_len>` (one un-chunked
+   prefill is what puts the whole sequence's queries and keys in one
+   `Attention.forward`), and the container env
    `PYTHONPATH=/root/.cache/huggingface/attn_plugin`,
    `VLLM_PLUGINS=smolbench_attn`,
    `SMOLBENCH_ATTN_DIR=/root/.cache/huggingface/attn`.
+   Every study spec already has `--enforce-eager`, which the capture needs: a
+   Python wrapper with tensor math and file IO cannot live inside vLLM's
+   fullgraph compile.
    The agent's `/serve` payload gains optional `env: {NAME: value}` (each
    becomes `-e NAME=value`), and optional `files: {relpath: text}` written
    under `/opt/hf-cache/<relpath>` before `docker run` (the plugin package).
