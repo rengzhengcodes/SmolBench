@@ -290,7 +290,10 @@ def _without(payload, key):
         # One malformed entry would end the thread before the jobs after it.
         *(
             ("_attn", ATTN | {"jobs": jobs})
-            for jobs in (None, 1, {"q0": {}}, [{}, JOBS[1]], ["q0", JOBS[1]])
+            for jobs in (
+                *(None, 1, {}, "", {"q0": {}}),
+                *([{}, JOBS[1]], ["q0", JOBS[1]]),
+            )
         ),
         ("_serve", _without(SERVE, "hf_model_id")),
         ("_serve", SERVE | {"tp": "two"}),
