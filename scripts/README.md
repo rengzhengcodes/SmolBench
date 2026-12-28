@@ -12,7 +12,7 @@ path to avoid collisions with test-loader module names.
 | `run_fleet.py` | Fleet entry point: run file, lane selection, dry-run plan, preflight, gate lanes, and the check that a lane thinks. |
 | `lane_env.py` | Tiers and lanes, the job payload of each lane (command, environment, budget), and required `EC2_*` import order. |
 | `run_shards.py` | Launches direct induction shard fleets: one job payload per seed stride. |
-| `study_paths.py` | The induction driver path and fleet log folder that both entry points use. |
+| `study_paths.py` | The induction driver path, and the results and fleet log folders of an experiment, that both entry points use. |
 | `teardown.py` | Lists the live instances of `run_fleet.py` and changes nothing; with `--terminate` it terminates them, after a prompt that `--yes` skips. Exits 1 if a region gave no answer, for a plain listing too, or if the prompt is declined. |
 
 Keep these files together: they import each other as siblings. `teardown.py` takes no run file.

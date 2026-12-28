@@ -296,8 +296,7 @@ def test_lane_env_and_commands() -> None:
         laneenv.run_study.MODELS
     )
     assert len(tags) == len(states) == 21
-    # `LaneFleet.print_status` finds a lane in the sweep by its key: a tag that
-    # names it otherwise would raise a false alert.
+    # The key is all that tells an operator which lane a listed box serves.
     assert tags == {f"scaling-{key}" for key in laneenv.LANES}
     assert all(
         s.startswith(".ec2_state_scaling_") and s.endswith(".json")

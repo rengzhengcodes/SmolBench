@@ -40,7 +40,8 @@ A replicate regenerates the same quiz with a new seed. Shards partition the
 seed tuple by `r % count` and need separate EC2 state files and tags.
 
 Each seed drives quiz and decoding randomness. Recreate prompts with
-`make_quizzes(seed, model)`; the model controls noise-arm padding.
+`make_quizzes(seed, model)`; the model controls noise-arm padding. For a run on another
+pattern, pass its `PatternOptions` as `pattern` too: the default is the published one.
 
 ### Offline vs. billed methods
 

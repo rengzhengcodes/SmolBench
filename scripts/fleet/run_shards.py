@@ -197,7 +197,8 @@ def refuse_fleet_prefix_tag(plan: ShardPlan, allow: bool) -> None:
             "sit inside scripts/fleet/teardown.py --terminate's blast radius, "
             "so a "
             "routine fleet teardown would terminate them. Set a tag outside "
-            "that prefix (the default, 'induction-scaling', already is), or "
+            f"that prefix (the default, {plan.pattern.default_tag!r}, "
+            "already is), or "
             "pass --allow-fleet-prefix to launch anyway."
         )
 
