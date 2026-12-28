@@ -199,9 +199,9 @@ class AttentionRun(RunModel):
     #: Instance types to hunt, overriding the model's list.
     instance_types: Optional[_Names] = None
     #: Ceiling of one ``/attn`` batch, in seconds.
-    batch_timeout_s: int = 2400
+    batch_timeout_s: PositiveInt = 2400
     #: Presigned-URL lifetime in seconds; must exceed ``batch_timeout_s``.
-    url_ttl_s: int = 3600
+    url_ttl_s: PositiveInt = 3600
     #: Complete the stems that hold some but not all objects; needs ``job_ids``.
     fill: bool = False
     #: Tolerance of the capture gate, overriding the driver's default.
@@ -214,6 +214,16 @@ class AttentionRun(RunModel):
 
     #: Jobs audited at once; each holds one array (up to a few GB) in memory.
     audit_workers: PositiveInt = 8
+
+    @model_validator(mode="after")
+    def _urls_outlive_a_batch(self) -> AttentionRun:
+        """Refuse URLs that could expire while their batch still uploads."""
+        if self.url_ttl_s <= self.batch_timeout_s:
+            raise ValueError(
+                f"url_ttl_s={self.url_ttl_s} must exceed "
+                f"batch_timeout_s={self.batch_timeout_s}"
+            )
+        return self
 
     @model_validator(mode="after")
     def _refuse_keys_without_effect(self) -> AttentionRun:

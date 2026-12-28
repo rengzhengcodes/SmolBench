@@ -259,6 +259,33 @@ def test_a_bad_value_is_an_error_naming_the_key(
     assert isinstance(caught.value.code, str)
 
 
+@pytest.mark.parametrize("switches", [[], ["--approved"]])
+@pytest.mark.parametrize(
+    "key, others",
+    [
+        *(
+            (name, {name: bad})
+            for name in ("batch_timeout_s", "url_ttl_s")
+            for bad in (0, -1, 1.5, True)
+        ),
+        *(
+            ("url_ttl_s", {"url_ttl_s": ttl, "batch_timeout_s": 2400})
+            for ttl in (100, 2400)
+        ),
+        # Against the default of the other key.
+        ("url_ttl_s", {"url_ttl_s": 2400}),
+        ("url_ttl_s", {"batch_timeout_s": 3600}),
+    ],
+)
+def test_a_bad_time_limit_is_refused_by_a_plan_only_run_too(
+    cli, main, monkeypatch, switches, key, others
+) -> None:
+    for name in ("replay_model", "plan_replay"):
+        monkeypatch.setattr(cli.ar, name, raiser(RAN))
+    with pytest.raises(SystemExit, match=rf"\n  runs\.one\b.*\b{key}\b"):
+        main(*switches, **others)
+
+
 def test_the_committed_file_holds_the_documented_replays(cli) -> None:
     path = ABLATIONS / "configs" / "attention.yaml"
     horn = {
