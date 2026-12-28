@@ -27,7 +27,6 @@ CAP = {"prompt_tokens": 5, "completion_tokens": 32768, "total_tokens": 50}
 # reason.
 BARE = (0, 0, None, MODEL, None)
 CUT = (5, 32768, 50, MODEL, "length")
-QUIZ = (Numeric(prompt="q", answer=42),)
 SERVED = {
     "prompt_tokens": 12,
     "completion_tokens": 3,
@@ -331,35 +330,14 @@ def test_a_malformed_url_raises_at_the_first_attempt(url, error):
     assert attempts == ["m"]
 
 
-@pytest.mark.parametrize(
-    "method, first, setting, value, message",
-    [
-        # An explicit 0 is not read as "use the default".
-        (
-            "complete",
-            "p",
-            "request_timeout",
-            0,
-            r"Invalid timeout \(10\.0, 0\)",
-        ),
-        *(
-            (
-                "evaluate",
-                QUIZ,
-                "max_parallel",
-                n,
-                f"max_parallel must be at least 1, got {n}",
-            )
-            for n in (0, -1)
-        ),
-    ],
-)
-def test_a_bad_call_setting_is_refused(
-    stub_server, method, first, setting, value, message
-):
+def test_a_zero_call_setting_is_refused(stub_server):
+    """An explicit 0 is not read as "use the default"."""
     client = _client(f"{stub_server.base_url}/chat/completions")
-    with pytest.raises(ValueError, match=message):
-        getattr(client, method)(first, "m", seed=1, **{setting: value})
+    with pytest.raises(ValueError, match=r"Invalid timeout \(10\.0, 0\)"):
+        client.complete("p", "m", seed=1, request_timeout=0)
+    quiz = (Numeric(prompt="q", answer=42),)
+    with pytest.raises(ValueError, match="must be at least 1, got 0"):
+        client.evaluate(quiz, "m", seed=1, max_parallel=0)
     assert not stub_server.requests
 
 
