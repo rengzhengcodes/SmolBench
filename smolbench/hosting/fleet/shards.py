@@ -154,7 +154,7 @@ def find_adoptable(
     for pid in map(int, pids):
         kv = _environ(pid)
         if kv and all(kv.get(name) == value for name, value in env.items()):
-            return pid, kv.get(_aws.LAUNCH_ID_ENV)
+            return pid, kv.get(_aws.LAUNCH_ID_ENV) or None
     return None
 
 
