@@ -239,7 +239,7 @@ def test_main_reports_the_run_complete_at_its_two_clean_ends_only(
     assert done not in capsys.readouterr().out
 
 
-def test_only_the_driver_checks_the_shard_bounds(run_study, monkeypatch):
+def test_the_driver_refuses_a_shard_outside_its_bounds(run_study, monkeypatch):
     for raw in ("0/0", "2/2", "-1/1", "3/3", "-1/2", "5/3"):
         monkeypatch.setenv("INDUCTION_SHARD", raw)
         with pytest.raises(SystemExit, match="need count >= 1"):
