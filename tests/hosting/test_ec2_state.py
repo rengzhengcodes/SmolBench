@@ -8,6 +8,7 @@ import os
 import pytest
 
 from smolbench.hosting import lifecycle as ec2
+from smolbench.hosting.aws import LAUNCH_ID_ENV
 from tests._paths import REPO_ROOT
 
 STATE = {
@@ -37,6 +38,22 @@ def test_save_load_round_trip_and_mode_0600(state_file):
     # A file an older version left loose is re-tightened.
     state_file.chmod(0o666)
     ec2._save_state(STATE)
+    assert _mode(state_file) == 0o600
+
+
+def test_the_state_names_the_last_fleet_launch_that_saved_it(
+    state_file, monkeypatch
+):
+    monkeypatch.setenv(LAUNCH_ID_ENV, "first")
+    ec2._save_state(STATE)
+    assert ec2._load_state() == {**STATE, "launch_id": "first"}
+    # An operator who re-authorizes an address by hand does not take the box.
+    monkeypatch.delenv(LAUNCH_ID_ENV)
+    ec2._save_state(ec2._load_state())
+    assert ec2._load_state() == {**STATE, "launch_id": "first"}
+    monkeypatch.setenv(LAUNCH_ID_ENV, "second")
+    ec2._save_state(ec2._load_state())
+    assert ec2._load_state() == {**STATE, "launch_id": "second"}
     assert _mode(state_file) == 0o600
 
 

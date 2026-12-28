@@ -21,6 +21,10 @@ import tenacity
 
 from smolbench.storage import s3
 
+#: Variable that gives a fleet's child the id of its launch. The child writes it
+#: in the state file of its box; nothing sends it to AWS or to the box.
+LAUNCH_ID_ENV = "SMOLBENCH_LAUNCH_ID"
+
 
 def ec2_client(region: str) -> Any:
     """Return a fresh EC2 client for ``region``."""

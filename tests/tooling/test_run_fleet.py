@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from conftest import import_run_study
 
 from smolbench.hosting import instances
 from smolbench.hosting import lifecycle as ec2
+from smolbench.hosting.aws import LAUNCH_ID_ENV
 from smolbench.hosting.fleet import (
     jobs,
     lanes as laneruns,
@@ -165,6 +167,15 @@ def _clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return clock
 
 
+def _save_box(state_file: Path, env: Mapping[str, str]) -> None:
+    """Save a box as a child with `env` does, on a clock that stands still."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("EC2_STATE_FILE", str(state_file))
+        patch.setenv(LAUNCH_ID_ENV, env[LAUNCH_ID_ENV])
+        ec2._save_state(_BOX)
+    os.utime(state_file, ns=(0, 0))
+
+
 def _fake_launches(
     monkeypatch: pytest.MonkeyPatch,
     rc: int | None,
@@ -194,9 +205,7 @@ def _fake_launches(
         launches.append(model)
         stdout.write(text.encode())
         if state_file is not None:
-            state_file.write_text(json.dumps(_BOX), encoding="utf-8")
-            # Two fast launches could else share one tick of the file clock.
-            os.utime(state_file, ns=(0, len(launches)))
+            _save_box(state_file, env)
         return _proc(code)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
@@ -319,8 +328,14 @@ def test_a_job_launches_its_command_in_its_own_environment(
         command=("python", "study.py"),
         env={"SECRET": "s3cr3t"},
     )
-    sup.ChildRun(job=job, log_dir=tmp_path).launch()
-    assert ran == [(("python", "study.py"), {"SECRET": "s3cr3t"})]
+    run = sup.ChildRun(job=job, log_dir=tmp_path)
+    ids = set()
+    for _ in range(2):
+        run.launch()
+        ids.add(run.launch_id)
+        env = {"SECRET": "s3cr3t", LAUNCH_ID_ENV: run.launch_id}
+        assert ran.pop() == (("python", "study.py"), env)
+    assert len(ids) == 2, "each launch has an id of its own"
     assert "s3cr3t" not in repr(job), "the environment holds credentials"
 
 
@@ -634,6 +649,26 @@ def test_a_child_that_never_had_a_box_did_not_lose_the_one_of_an_earlier_run(
     assert len(launches) == 1 + policy.MAX_CRASH_RELAUNCHES
 
 
+@pytest.mark.parametrize("own", [True, False], ids=["own-box", "leftover"])
+def test_an_adopted_shard_lost_only_a_box_that_its_own_launch_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeAws, own: bool
+) -> None:
+    monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
+    fake_s3.replies["describe_instances"] = {"Reservations": []}
+    shard, supervisor = _shard_fleet(tmp_path)
+    env = {**os.environ, **shard.job.env, LAUNCH_ID_ENV: "adopted"}
+    with subprocess.Popen(["cat"], env=env, stdin=subprocess.PIPE) as proc:
+        monkeypatch.setattr(shardruns, "find_adoptable", lambda *_a: proc.pid)
+        assert shard.adopt()
+    _fake_launches(monkeypatch, rc=None)
+    _save_box(
+        shard.job.state_file, {LAUNCH_ID_ENV: "adopted" if own else "earlier"}
+    )
+    supervisor.step()
+    want = (0, 1) if own else (1, 0)
+    assert (shard.crash_relaunches, shard.reclaim_relaunches) == want
+
+
 @pytest.mark.parametrize("state", ["", "{}", "null", "[]", "1", '["region"]'])
 def test_an_unreadable_state_file_counts_as_a_box_that_may_run(
     tmp_path: Path, fake_s3: FakeAws, state: str
@@ -659,10 +694,12 @@ _DROUGHT = "RuntimeError: No spot capacity for any (instance type, region)\n"
         ({"Reservations": [{"Instances": [{"InstanceId": "i-1"}]}]}, "crash"),
         ({"Reservations": []}, "reclaim"),
         (client_error("RequestExpired"), "crash"),  # unknown: it may be billed
+        # Credentials from a program that is missing: also no answer.
+        (FileNotFoundError("credential_process"), "crash"),
         # No state file: only here do the words of the log decide.
         (None, None),
     ],
-    ids=["live", "gone", "no-answer", "no-state-file"],
+    ids=["live", "gone", "no-answer", "no-credentials", "no-state-file"],
 )
 @pytest.mark.parametrize("kind", ["lane", "shard"])
 def test_a_dead_runs_box_is_looked_up_before_the_verdict(

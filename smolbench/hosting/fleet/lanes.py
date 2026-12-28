@@ -22,12 +22,7 @@ from typing import Optional
 
 from smolbench.hosting.fleet import status
 from smolbench.hosting.fleet.jobs import LaneJob
-from smolbench.hosting.fleet.supervisor import (
-    ChildRun,
-    Supervisor,
-    box_may_run,
-    saved_at,
-)
+from smolbench.hosting.fleet.supervisor import ChildRun, Supervisor, box_may_run
 
 # Match serve_model's ready line, not its earlier in-flight line.
 SERVE_HEALTHY_RE = re.compile(r"serve_model: '.+?' is up at http://\S+")
@@ -59,7 +54,6 @@ class LaneRun(ChildRun):
 
     def launch(self) -> None:
         """Start the child and stamp the lane's first launch."""
-        self.state_before = saved_at(self.job.state_file)
         super().launch()
         if self.lane_started_at is None:
             self.lane_started_at = time.monotonic()

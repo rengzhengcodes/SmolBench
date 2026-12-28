@@ -24,7 +24,8 @@ class Job:
     Attributes:
         key: Name in logs and reports, and stem of the log file.
         command: Program and arguments.
-        env: Complete child environment, not a parent overlay.
+        env: Complete child environment, not a parent overlay. A launch adds
+            only its own id.
     """
 
     key: str

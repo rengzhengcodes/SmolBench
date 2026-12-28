@@ -416,8 +416,12 @@ def _load_state() -> Optional[dict[str, Any]]:
 def _save_state(state: dict[str, Any]) -> None:
     """Write the state file, owner-only from the moment it is created.
 
-    ``os.open`` prevents a write-before-chmod window for stored secrets.
+    ``os.open`` prevents a write-before-chmod window for stored secrets. A child
+    of the fleet adds its launch's id, by which its supervisor knows that this
+    launch had the box; a writer without one keeps the id in ``state``.
     """
+    if launch_id := os.getenv(_aws.LAUNCH_ID_ENV):
+        state = {**state, "launch_id": launch_id}
     path = state_path()
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.fchmod(fd, 0o600)  # re-assert before os.fdopen takes the descriptor
@@ -1701,6 +1705,8 @@ def serve_model(
         except ValueError as err:
             raise ValueError(f"{model!r}: {err}") from None
     state = _require_state()
+    # A caller that did not provision has not yet saved the box as its own.
+    _save_state(state)
     # BEFORE the swap: a mismatched box must not generate one row.
     _assert_required_gpu(state, model)
     serve_payload = {

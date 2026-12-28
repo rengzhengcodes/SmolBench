@@ -126,6 +126,17 @@ def test_a_capture_serve_is_not_satisfied_by_a_generation_serve(calls):
         assert len(_served(calls)) == serves
 
 
+def test_a_skipped_serve_still_saves_the_box_it_reuses(calls, monkeypatch):
+    """Else the fleet takes the loss of that box for a crash of the child."""
+    _serve()
+    calls.clear()
+    saved = []
+    monkeypatch.setattr(ec2, "_save_state", saved.append)
+    _serve()
+    assert not _served(calls)
+    assert [state["instance_id"] for state in saved] == ["i-abc123"]
+
+
 def test_attn_helpers_post_and_poll_the_agent(calls, monkeypatch):
     batch = {"served_model_name": MODEL, "tp": 4, "jobs": [{"job_id": "q0"}]}
     assert ec2.attn_start(dict(_STATE), batch) == {"ok": True, "jobs": 2}

@@ -18,12 +18,7 @@ from typing import Any, ClassVar, Optional
 
 from smolbench.hosting import aws as _aws
 from smolbench.hosting.fleet.jobs import REPO_ROOT, ShardJob
-from smolbench.hosting.fleet.supervisor import (
-    ChildRun,
-    Supervisor,
-    box_may_run,
-    saved_at,
-)
+from smolbench.hosting.fleet.supervisor import ChildRun, Supervisor, box_may_run
 
 #: Seconds between passes; policy controls relaunch delays.
 POLL_SECONDS = 30
@@ -56,6 +51,7 @@ class ShardRun(ChildRun):
         )
         if self.adopted_pid is None:
             return False
+        self.launch_id = _environ(self.adopted_pid).get(_aws.LAUNCH_ID_ENV)
         logging.info("%s: adopted live pid %s", self.key, self.adopted_pid)
         return True
 
@@ -85,7 +81,6 @@ class ShardRun(ChildRun):
 
         From here on this shard owns a real process handle.
         """
-        self.state_before = saved_at(self.job.state_file)
         super().launch()
         self.adopted_pid = None
 
@@ -128,6 +123,16 @@ class ShardFleet(Supervisor):
         return box_may_run(run, run.job.state_file)
 
 
+def _environ(pid: int) -> dict[str, str]:
+    """Return a process's environment, empty if the process is gone."""
+    try:
+        environ = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return {}
+    entries = environ.decode(errors="replace").split("\0")
+    return dict(e.split("=", 1) for e in entries if "=" in e)
+
+
 def find_adoptable(
     pattern: str, env: Mapping[str, Optional[str]]
 ) -> Optional[int]:
@@ -147,15 +152,10 @@ def find_adoptable(
         ).stdout.split()
     except OSError:
         return None
-    for pid in pids:
-        try:
-            environ = Path(f"/proc/{pid}/environ").read_bytes()
-        except OSError:
-            continue
-        entries = environ.decode(errors="replace").split("\0")
-        kv = dict(e.split("=", 1) for e in entries if "=" in e)
-        if all(kv.get(name) == value for name, value in env.items()):
-            return int(pid)
+    for pid in map(int, pids):
+        kv = _environ(pid)
+        if kv and all(kv.get(name) == value for name, value in env.items()):
+            return pid
     return None
 
 

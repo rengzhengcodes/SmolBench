@@ -4,7 +4,8 @@
 restart-policy, back-off, halt, and shutdown loop over many of them. `lanes.py`
 supervises lanes (one model on one box) and `shards.py` supervises shards (one
 part of a model's run). Nothing in this package loads a dotenv file or imports
-`lifecycle`, so a child's environment is only what its job says.
+`lifecycle`, so a child's environment is only what its job says and the id of
+the launch.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import logging
 import os
 import subprocess
 import time
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,8 +44,9 @@ class ChildRun:
     job: Job
     log_dir: Path
     proc: Optional[subprocess.Popen] = None
-    #: `saved_at` of the box's state file just before the last launch.
-    state_before: Optional[int] = None
+    #: Id of the last launch, which its child writes in the state file of its
+    #: box. None before a launch, and for a child that no fleet launched.
+    launch_id: Optional[str] = None
     #: Crash relaunch count for policy caps.
     crash_relaunches: int = 0
     #: Reclaim relaunch count for policy caps.
@@ -104,6 +107,7 @@ class ChildRun:
         the family gate checks. The separator marks where this launch begins.
         """
         self.pending_relaunch_at = None
+        self.launch_id = uuid.uuid4().hex
         self.log_dir.mkdir(parents=True, exist_ok=True)
         # Unbuffered: the separator is in the file before the child writes, and
         # closing the log has nothing left to flush.
@@ -115,7 +119,7 @@ class ChildRun:
                 self.job.command,
                 stdout=sink,
                 stderr=subprocess.STDOUT,
-                env=self.job.env,
+                env={**self.job.env, _aws.LAUNCH_ID_ENV: self.launch_id},
                 **self.popen_options,
             )
         logging.info(
@@ -191,14 +195,6 @@ class ChildRun:
         return self.since_launch(self.tail())
 
 
-def saved_at(state_file: Path) -> Optional[int]:
-    """Return when a state file was last written, or None without one."""
-    try:
-        return state_file.stat().st_mtime_ns
-    except OSError:
-        return None
-
-
 def box_may_run(run: ChildRun, state_file: Path) -> Optional[bool]:
     """Ask AWS now whether the box that a run's last launch saved is live.
 
@@ -208,16 +204,19 @@ def box_may_run(run: ChildRun, state_file: Path) -> Optional[bool]:
 
     Returns:
         False only if AWS says that the box is gone. None if the launch saved
-        no box: a file it left as it was names the box of an earlier launch.
+        no box: there is no file, or it holds the id of another launch.
     """
-    if saved_at(state_file) == run.state_before:
-        logging.warning("%s: its last launch saved no box", run.key)
-        return None
     try:
+        if not state_file.exists():
+            logging.warning("%s: has no box on record", run.key)
+            return None
         state = json.loads(state_file.read_text(encoding="utf-8"))
+        region, box = state["region"], state["instance_id"]
+        if state.get("launch_id") != run.launch_id:
+            logging.warning("%s: its last launch saved no box", run.key)
+            return None
         live = _aws.live_instances(
-            _aws.ec2_client(state["region"]),
-            {"Name": "instance-id", "Values": [state["instance_id"]]},
+            _aws.ec2_client(region), {"Name": "instance-id", "Values": [box]}
         )
     except (
         OSError,
