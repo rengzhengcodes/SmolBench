@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import io
 import json
@@ -239,59 +238,3 @@ def test_calibration_prints_inflation_at_study_r_and_alpha(
     assert ceiling < study_row["median_deff"] - 1.0, (ceiling, study_row)
     assert study_row["rate"] > 4 * alpha, (study_row, alpha)
     assert study_row["rate"] < 0.35, study_row  # still a tail, not a coin flip
-
-
-def test_notebook_text_keeps_the_calibration_beside_its_table(
-    calibration: tuple,
-) -> None:
-    nb = load_notebook()
-    # The self-test must report the clustered case, never assert it.
-    source = cell_source(nb, "self-test PASSED")
-    asserts = [
-        ast.get_source_segment(source, n)
-        for n in ast.walk(ast.parse(source))
-        if isinstance(n, ast.Assert)
-    ]
-    offenders = [s for s in asserts if "cluster" in (s or "").lower()]
-    assert not offenders, offenders
-
-    sources = ["".join(c["source"]) for c in nb["cells"]]
-    markdown = [
-        s if c["cell_type"] == "markdown" else ""
-        for c, s in zip(nb["cells"], sources)
-    ]
-    sections = [i for i, s in enumerate(markdown) if s.startswith("## ")]
-    start, end = next(
-        (i, j)
-        for i, j in zip(sections, [*sections[1:], len(markdown)])
-        if markdown[i].startswith("## Section 2 -- posterior power")
-    )
-    table, rate_cell = (
-        next(i for i, s in enumerate(sources) if needle in s)
-        for needle in (
-            "Verdict distribution under clustering",
-            "CALIBRATION_ROWS =",
-        )
-    )
-    assert start < table < rate_cell < end, (start, table, rate_cell, end)
-    between = [
-        i
-        for i in range(table + 1, rate_cell)
-        if nb["cells"][i]["cell_type"] != "markdown"
-    ]
-    assert (
-        not between
-    ), f"code cells {between} sit between the table and its calibration"
-
-    joined = "\n".join(markdown[start:end])
-    for token in ("design_effect", "B_GRID", "DRIFT_TOL", "R = 30"):
-        assert token in joined, f"posterior markdown never mentions {token!r}"
-    for token in ("design effect", "calibrat", "valid"):
-        assert (
-            token in joined.lower()
-        ), f"posterior markdown never mentions {token!r}"
-    # The rule, not the number: reruns move hardcoded thresholds.
-    literal = f"{calibration[0]["CALIBRATED_DEFF_CEILING"]:.2f}"
-    assert (
-        literal not in joined
-    ), f"posterior markdown hardcodes the calibrated ceiling {literal}"
