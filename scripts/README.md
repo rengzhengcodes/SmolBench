@@ -17,6 +17,10 @@ path to avoid collisions with test-loader module names.
 
 Keep these files together: they import each other as siblings. `teardown.py` takes no run file.
 
+A run file of `run_fleet.py` or `run_shards.py` can change the periods, labels or separator of the
+quizzes with its `pattern` key; see
+[Another pattern](../notebooks/induction/README.md#another-pattern).
+
 These scripts choose what to run and pass it as job payloads to `smolbench/serving/provider.py`
 (`LaneFleet`, `submit_shards`, `fleet_status`, `teardown_fleet`). The code behind the provider
 does not know which study it runs. It is in `smolbench/hosting/fleet/`:

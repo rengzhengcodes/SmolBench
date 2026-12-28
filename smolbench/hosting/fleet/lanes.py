@@ -264,7 +264,14 @@ class LaneFleet(Supervisor):
                 exc,
             )
             return
-        swept = {row["lane"] for row in rows}
+        # By tag, not by lane name: another experiment can have a box for the
+        # same model.
+        tags = {row["experiment_tag"] for row in rows}
+        swept = {
+            key
+            for key, run in self.runs.items()
+            if run.job.env["EC2_EXPERIMENT_TAG"] in tags
+        }
         self.sighted |= swept
         if not unanswered:
             self.gone = self.sighted - swept

@@ -33,6 +33,7 @@ from smolbench.hosting.fleet import (
     status,
 )
 from smolbench.hosting.fleet import supervisor as sup
+from smolbench.induction.pattern_options import PUBLISHED, PatternOptions
 from smolbench.serving import provider, vllm as specs
 from smolbench.storage import s3
 from smolbench.common.paths import repo_root
@@ -69,6 +70,9 @@ _SHARDS = {
     "types": "g6e.12xlarge",
     "regions": "us-east-2",
 }
+#: Another pattern, as the ``pattern`` of a run file.
+_OTHER = {"experiment": "induction-other", "sep": ";"}
+_OTHER_JSON = '{"experiment":"induction-other","sep":";"}'
 _UP = "INFO:root:serve_model: '{}' is up at http://1.2.3.4:8000/v1"
 _DONE = "INDUCTION STUDY RUN COMPLETE\n"
 _CRASH = "Traceback (most recent call last):\n  KeyError: 'boom'\n"
@@ -224,7 +228,7 @@ def _fake_fleet(
     monkeypatch.setattr(
         fleet,
         "build_results_store",
-        lambda: SimpleNamespace(exists=lambda _addr: False),
+        lambda _pattern: SimpleNamespace(exists=lambda _addr: False),
     )
     return _fake_launches(monkeypatch, **launches), shutdowns
 
@@ -268,6 +272,7 @@ def test_lane_env_and_commands() -> None:
         "EC2_EXPERIMENT_TAG": "scaling-gemma-4-e2b",
         "INDUCTION_STATE_FILE": ".ec2_state_scaling_gemma-4-e2b.json",
         "INDUCTION_MODELS": "gemma-4-e2b",
+        "INDUCTION_PATTERN": "",
         "EC2_REGIONS": "us-east-1,us-east-2,us-west-2",
         "EC2_INSTANCE_TYPES": "g6e.4xlarge,g6e.8xlarge",
         "EC2_REQUIRE_GPU": "L40S:1",
@@ -972,6 +977,104 @@ def test_a_shards_driver_records_its_box_where_the_supervisor_looks(
     assert os.environ["EC2_STATE_FILE"] == str(shards.state_file_for(plan, 2))
 
 
+def test_a_shard_of_another_pattern_shares_nothing_with_the_published_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    published, other = _plan(), _plan(pattern=PatternOptions(**_OTHER))
+    # A value that a sourced keys.env exported reaches neither shard. Unset, the
+    # driver would read its keys.env, so the published pattern is set as well.
+    monkeypatch.setenv("INDUCTION_PATTERN", '{"inherited": true}')
+    payloads = [shards.shard_job(plan, 1) for plan in (published, other)]
+    patterns = [job.env["INDUCTION_PATTERN"] for job in payloads]
+    assert patterns == ["", _OTHER_JSON]
+    assert [job.process_env["INDUCTION_PATTERN"] for job in payloads] == [
+        None,
+        _OTHER_JSON,
+    ]
+    assert other.tag == "induction-other"
+    assert payloads[0].state_file != payloads[1].state_file
+    assert _plan(pattern=other.pattern, tag="mine").tag == "mine"
+    # An empty tag is the default one, to the driver and to the supervisor.
+    for plan in (other, _plan(pattern=other.pattern, tag="")):
+        driver, exc, _ = import_run_study(
+            "induction_run_study_other_shard", shards.shard_env(plan, 1)
+        )
+        assert exc is None, exc
+        assert driver.PATTERN == other.pattern
+        assert driver.EXPERIMENT.results_dir.parent.name == "induction-other"
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "environ", dict(os.environ))
+            driver.EXPERIMENT._apply_env()
+            box = os.environ["EC2_STATE_FILE"]
+        assert box == str(shards.state_file_for(plan, 1))
+
+
+def test_run_shards_logs_and_submits_another_pattern_under_its_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    submit = Mock(return_value={})
+    monkeypatch.setattr(shards.provider, "submit_shards", submit)
+    for keys in ({}, {"pattern": _OTHER}):
+        assert shards.main(_argv(tmp_path, **_SHARDS, **keys)) == 0
+    submitted = [call.args for call in submit.mock_calls]
+    folders = [logs for _, _, logs in submitted]
+    assert folders == [
+        NOTEBOOKS / name / "results" / "fleet_logs"
+        for name in ("induction", "induction-other")
+    ]
+    assert [
+        {job.env["INDUCTION_PATTERN"] for job in payloads}
+        for _, payloads, _ in submitted
+    ] == [{""}, {_OTHER_JSON}]
+
+
+def test_a_fleet_of_another_pattern_shares_nothing_with_the_published_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    budgeted, stores, fleets = [], [], []
+    monkeypatch.setattr(
+        laneenv.run_study,
+        "completion_budget",
+        lambda model, seeds, *, pattern: budgeted.append((model, pattern)),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "resolve_store",
+        lambda folder: stores.append(folder)
+        or SimpleNamespace(exists=lambda _addr: False),
+    )
+    monkeypatch.setattr(
+        laneruns.LaneFleet,
+        "run",
+        lambda self, *, gate: fleets.append((self, gate)),
+    )
+    for keys in ({}, {"pattern": _OTHER}):
+        assert fleet.main(_argv(tmp_path, lanes=["glm-4.7"], **keys)) == 0
+        fleets[-1][0].check_output()
+    patterns = [PUBLISHED, PatternOptions(**_OTHER)]
+    assert budgeted == [("glm-4.7", pattern) for pattern in patterns]
+    folders = [
+        NOTEBOOKS / name / "results"
+        for name in ("induction", "induction-other")
+    ]
+    # The check reads the marks that the lanes write.
+    assert stores == folders
+    # Another experiment's state would mark these lanes as finished.
+    assert [f.state_path.parent for f, _ in fleets] == [
+        folder / "fleet_logs" for folder in folders
+    ]
+    first, second = (f.runs["glm-4.7"].job for f, _ in fleets)
+    assert first.env["EC2_EXPERIMENT_TAG"] == "scaling-glm-4.7"
+    assert second.env == first.env | {
+        "INDUCTION_PATTERN": _OTHER_JSON,
+        # The fleet's prefix stays, so that teardown.py finds the box.
+        "EC2_EXPERIMENT_TAG": "scaling-glm-4.7-induction-other",
+        "INDUCTION_STATE_FILE": (
+            ".ec2_state_scaling_glm-4.7-induction-other.json"
+        ),
+    }
+
+
 def test_shard_tag_defaults_outside_the_fleet_teardown_blast_radius() -> None:
     plan = _plan()
     assert plan.tag == laneenv.STUDY.fleet.standalone_tag
@@ -1000,6 +1103,16 @@ def test_shard_tag_defaults_outside_the_fleet_teardown_blast_radius() -> None:
         ({"no_shard": True, "state_file": "x"}, "no_shard requires"),
         ({"only_shards": [0, 3]}, r"only_shards: \[3\] outside 0\.\.2"),
         ({"only_shards": []}, "only_shards: "),
+        ({"pattern": {"sep": ";"}}, "pattern: .*experiment must name"),
+        (
+            {"pattern": {"sep": ";", "experiment": "induction"}},
+            "pattern.experiment: String should match pattern",
+        ),
+        ({"pattern": _OTHER | {"sep": ""}}, "pattern: .*separator"),
+        ({"pattern": _OTHER | {"labels": ["a"]}}, "pattern: .*must equal n"),
+        ({"pattern": {"periods": [0]}}, "pattern: "),
+        ({"sep": ";"}, "sep: Extra inputs"),
+        ({"pattern": _OTHER, "tag": "induction-scaling"}, "study's boxes"),
     ],
 )
 def test_run_shards_refuses_a_bad_plan_before_any_launch(
@@ -1026,7 +1139,7 @@ def test_allowed_fleet_prefix_tag_launches_every_shard_not_already_live(
         lambda pattern, env: found.get(env["INDUCTION_SHARD"]),
     )
     (tmp_path / "gemma-4-12b-s1of3.log").write_text(_DONE)
-    monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(shards, "log_dir", lambda _experiment: tmp_path)
     monkeypatch.setattr(shardruns.ShardRun, "shutdown", lambda self: None)
     argv = _argv(tmp_path, **_SHARDS, tag="scaling")
     assert shards.main([*argv, "--allow-fleet-prefix"]) == 0
@@ -1062,8 +1175,11 @@ def test_run_fleet_launches_the_named_lanes_and_gates_unless_told_not_to(
     assert (lanes.state_path, gated) == (logs / "fleet_state.json", gate)
     assert (lanes.first_tiers, lanes.gated_tiers) == (("D", "A"), ("B", "C"))
     assert lanes.gate_keys == fleet.GATE_MODELS
-    assert lanes.check == fleet.check_cot
+    assert lanes.check.func == fleet.check_cot
+    assert lanes.check.keywords == {"pattern": PUBLISHED}
     for bad in (
+        {"pattern": {"sep": ";"}},
+        {"pattern": _OTHER | {"sep": ""}},
         {"lanes": ["glm-9"]},
         {"lanes": []},
         {"no_gate": True},
@@ -1144,7 +1260,12 @@ def test_only_a_sweep_of_every_region_can_say_that_a_box_is_gone(
     _fake_launches(monkeypatch, rc=None)
     lanes = _lane_fleet(tmp_path, "glm-4.7", "gemma-4-e2b")
     lanes.launch(list(lanes.runs))
-    glm, gemma = [_ROW], [_ROW | {"lane": "gemma-4-e2b"}]
+    # The sweep lists the box of another experiment on the same model too.
+    other = _ROW | {"experiment_tag": "scaling-gemma-4-e2b-induction-other"}
+    glm, gemma = (
+        [_ROW | {"experiment_tag": f"scaling-{key}"}, other]
+        for key in ("glm-4.7", "gemma-4-e2b")
+    )
     down = ["us-east-2"]
     sweeps = [
         (([], []), []),  # no box yet: nothing is lost
@@ -1402,7 +1523,9 @@ def test_a_store_outage_leaves_the_lane_unchecked_instead_of_halting_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     store = FakeAws(replies={"build_store": RuntimeError("no credentials")})
-    monkeypatch.setattr(fleet, "build_results_store", store.build_store)
+    monkeypatch.setattr(
+        fleet, "build_results_store", lambda _pattern: store.build_store()
+    )
     lanes = _lane_fleet(tmp_path, "gemma-4-e2b")
     lanes.check_output()
     run = lanes.runs["gemma-4-e2b"]
@@ -1415,7 +1538,7 @@ def test_a_lane_that_does_not_think_is_halted_and_stopped(
     monkeypatch.setattr(
         fleet,
         "build_results_store",
-        lambda: SimpleNamespace(
+        lambda _pattern: SimpleNamespace(
             exists=lambda _addr: True,
             load_marks=lambda _addr: compliant_marks(
                 "gemma-4-e2b", [("q", 1, "1", 1, None)]
@@ -1644,7 +1767,7 @@ def test_run_shards_launches_the_selected_shards_and_reports_a_halt(
         "present",
         lambda _, key: asked.append(key) or True,
     )
-    monkeypatch.setattr(shards, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(shards, "log_dir", lambda _experiment: tmp_path)
     config = tmp_path / "config"
     config.mkdir()
     assert shards.main(_argv(config, **_SHARDS, only_shards=[2, 0, 2])) == 1
@@ -1925,6 +2048,22 @@ def test_the_teardown_script_acts_through_provider_only_when_told_to(
         ({"INDUCTION_MODELS": "m", "INDUCTION_SHARD": "1/2"}, False),
         ({"INDUCTION_MODELS": "m"}, False),
         ({"INDUCTION_MODELS": "other", "INDUCTION_SHARD": "0/2"}, False),
+        (
+            {
+                "INDUCTION_MODELS": "m",
+                "INDUCTION_SHARD": "0/2",
+                "INDUCTION_PATTERN": "",
+            },
+            True,
+        ),
+        (
+            {
+                "INDUCTION_MODELS": "m",
+                "INDUCTION_SHARD": "0/2",
+                "INDUCTION_PATTERN": _OTHER_JSON,
+            },
+            False,
+        ),
     ],
 )
 def test_only_a_live_driver_of_the_same_shard_is_adopted(

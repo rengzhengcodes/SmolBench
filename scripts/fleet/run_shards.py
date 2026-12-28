@@ -9,11 +9,15 @@ and ``shard_env`` only layers onto it.
 
     scripts/fleet/run_shards.py <config.yaml> <run-name> [--allow-fleet-prefix]
 
-``ShardPlan`` lists the keys of a run::
+``ShardPlan`` lists the keys of a run, and ``PatternOptions`` those of its
+``pattern``::
 
     runs:
       gemma-4-12b: {model: gemma-4-12b, count: 3, types: g6e.12xlarge,
                     regions: "us-east-2,us-west-2"}
+      semicolons: {model: gemma-4-12b, count: 3, types: g6e.12xlarge,
+                   regions: "us-east-2,us-west-2",
+                   pattern: {experiment: induction-semicolons, sep: ";"}}
 """
 
 from __future__ import annotations
@@ -26,10 +30,15 @@ from pathlib import Path
 from typing import Optional
 
 from pydantic import Field, model_validator
-from study_paths import DRIVER, LOG_DIR, REPO_ROOT
+from study_paths import DRIVER, REPO_ROOT, log_dir
 
 from smolbench.common.study_config import load_study_config
 from smolbench.experiments.run_config import RunModel, run_from_argv
+from smolbench.induction.pattern_options import (
+    PATTERN_ENV,
+    PUBLISHED,
+    PatternOptions,
+)
 from smolbench.serving import provider
 
 FLEET = load_study_config().fleet
@@ -51,13 +60,20 @@ class ShardPlan(RunModel):
     force_rerun: str = ""
     #: ``EC2_REQUEST_TIMEOUT_SECONDS``; 0 keeps the inherited value.
     request_timeout: int = 0
+    #: ``INDUCTION_PATTERN``: other periods, labels or separator, and the
+    #: experiment name that they need.
+    pattern: PatternOptions = PUBLISHED
     #: Base ``EC2_EXPERIMENT_TAG``; the driver derives the shard suffix. The
-    #: study-config default keeps driver and supervisor together, outside the
-    #: fleet's tag prefix (see ``refuse_fleet_prefix_tag``).
-    tag: str = FLEET.standalone_tag
+    #: default is the driver's own, which keeps driver and supervisor together,
+    #: outside the fleet's tag prefix (see ``refuse_fleet_prefix_tag``).
+    tag: str = Field(
+        # An invalid pattern is not in ``run``, and is reported as such.
+        default_factory=lambda run: run.get("pattern", PUBLISHED).default_tag
+    )
     #: One unsharded run; needs ``count: 1`` and ``state_file``.
     no_shard: bool = False
-    #: ``INDUCTION_STATE_FILE`` of a ``no_shard`` run.
+    #: ``INDUCTION_STATE_FILE`` of a ``no_shard`` run. It names the box, so no
+    #: two runs may share it.
     state_file: str = ""
     #: Shard indices to launch; null is all. Skipping empty shards keeps them
     #: from consuming vCPU quota before they exit.
@@ -73,6 +89,13 @@ class ShardPlan(RunModel):
             raise ValueError(
                 f"only_shards: {outside} outside 0..{self.count - 1}"
             )
+        # Adoption tells the two patterns apart, so both drivers would run, and
+        # the first to finish would terminate the other's box.
+        if self.pattern.experiment and self.tag == FLEET.standalone_tag:
+            raise ValueError(
+                f"tag {self.tag!r} names the published study's boxes; leave it "
+                f"out to use {self.pattern.default_tag!r}"
+            )
         return self
 
 
@@ -80,13 +103,15 @@ def shard_env(plan: ShardPlan, index: int) -> dict[str, str]:
     """Build the complete child environment for shard ``index``.
 
     Preserves the base tag because the driver derives shard tags. Names the
-    state file so that an inherited name cannot replace it.
+    state file and the pattern so that an inherited value, or one of the
+    driver's dotenv file, cannot replace them.
 
     Args:
         index: Zero-based shard index.
     """
     env = dict(os.environ)
     env["INDUCTION_MODELS"] = plan.model
+    env[PATTERN_ENV] = plan.pattern.to_env()
     env["EC2_EXPERIMENT_TAG"] = plan.tag
     env["EC2_INSTANCE_TYPES"] = plan.types
     env["EC2_REGIONS"] = plan.regions
@@ -113,8 +138,8 @@ def state_file_for(plan: ShardPlan, index: int) -> Path:
     """
     if plan.no_shard:
         return REPO_ROOT / plan.state_file
-    # The driver reads an empty tag as the study's standalone tag.
-    tag = plan.tag or FLEET.standalone_tag
+    # The driver reads an empty tag as the pattern's default.
+    tag = plan.tag or plan.pattern.default_tag
     return (
         REPO_ROOT / f".ec2_state_{tag}-{plan.model}-s{index}of{plan.count}.json"
     )
@@ -124,7 +149,7 @@ def shard_job(plan: ShardPlan, index: int) -> provider.ShardJob:
     """Return the fleet's payload for shard ``index``.
 
     The payload is built with the environment as it is now. The driver takes no
-    run file: ``shard_env`` selects the model and the seeds.
+    run file: ``shard_env`` selects the model, the pattern and the seeds.
 
     Args:
         index: Zero-based shard index.
@@ -144,6 +169,8 @@ def shard_job(plan: ShardPlan, index: int) -> provider.ShardJob:
             "INDUCTION_SHARD": (
                 None if plan.no_shard else f"{index}/{plan.count}"
             ),
+            # Without it, this run would adopt the published study's shard.
+            PATTERN_ENV: plan.pattern.to_env() or None,
         },
         done_marker="INDUCTION STUDY RUN COMPLETE",
     )
@@ -196,12 +223,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     selected = sorted(set(plan.only_shards or range(plan.count)))
 
+    logs = log_dir(plan.pattern.results_name)
     # Snapshot the inherited launch environment once.
     jobs = [shard_job(plan, index) for index in selected]
     logging.info(
         "run_shards[%s]: shards %s of %d", plan.model, selected, plan.count
     )
-    return 1 if provider.submit_shards("run_shards", jobs, LOG_DIR) else 0
+    return 1 if provider.submit_shards("run_shards", jobs, logs) else 0
 
 
 if __name__ == "__main__":

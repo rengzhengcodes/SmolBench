@@ -17,6 +17,11 @@ from typing import Optional
 from study_paths import DRIVER
 
 from smolbench.common.study_config import load_study_config, roster_keys
+from smolbench.induction.pattern_options import (
+    PATTERN_ENV,
+    PUBLISHED,
+    PatternOptions,
+)
 from smolbench.serving import provider
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 
@@ -132,16 +137,25 @@ class Lane:
 
     Attributes:
         key: Spec key, also passed as vLLM's `--served-model-name`.
+        pattern: What the lane asks about. A named experiment gets a box of its
+            own, so that its fleet cannot shut down the published study's.
     """
 
     key: str
     tag: str
     tier: Tier
+    pattern: PatternOptions = PUBLISHED
+
+    @property
+    def _box(self) -> str:
+        """Return the lane's part of its box's tag and state file names."""
+        experiment = self.pattern.experiment
+        return f"{self.key}-{experiment}" if experiment else self.key
 
     @property
     def experiment_tag(self) -> str:
         """Return the shared `smolbench:experiment` tag."""
-        return f"{STUDY.fleet.tag_prefix}{self.key}"
+        return f"{STUDY.fleet.tag_prefix}{self._box}"
 
     @property
     def state_file(self) -> str:
@@ -151,7 +165,7 @@ class Lane:
         by construction.
         """
 
-        return f".ec2_state_scaling_{self.key}.json"
+        return f".ec2_state_scaling_{self._box}.json"
 
 
 def _gpu_pin(tier: Tier) -> str:
@@ -275,6 +289,9 @@ def lane_env(
         # A private state file prevents cross-lane reattachment.
         "INDUCTION_STATE_FILE": lane.state_file,
         "INDUCTION_MODELS": lane.key,
+        # Set for the published pattern too, or the driver would take the
+        # variable from its dotenv file.
+        PATTERN_ENV: lane.pattern.to_env(),
         "EC2_INSTANCE_TYPES": lane.tier.instance_types,
         "EC2_REGIONS": DEFAULT_REGIONS,
         "EC2_REQUIRE_GPU": GPU_PINS[lane.tier.name],
@@ -294,7 +311,8 @@ def lane_env(
 def lane_job(lane: Lane) -> provider.LaneJob:
     """Return the fleet's payload for a lane, with the environment as it is now.
 
-    The driver takes no run file: `lane_env` selects the lane's model.
+    The driver takes no run file: `lane_env` selects the lane's model and
+    pattern.
     """
     return provider.LaneJob(
         key=lane.key,

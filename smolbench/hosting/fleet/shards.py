@@ -137,7 +137,7 @@ def find_adoptable(
     """Return the PID and launch id of a live process to adopt, or ``None``.
 
     The process is one that ``pgrep -f pattern`` finds and ``env`` fits.
-    Compares each variable of ``env`` (None means unset) with
+    Compares each variable of ``env`` (None means unset or empty) with
     ``/proc/<pid>/environ``; first match wins because launch discipline permits
     at most one process per shard. The launch id, None if the process has none,
     comes from the same read: the process may end before a second one.
@@ -153,7 +153,9 @@ def find_adoptable(
         return None
     for pid in map(int, pids):
         kv = _environ(pid)
-        if kv and all(kv.get(name) == value for name, value in env.items()):
+        if kv and all(
+            (kv.get(name) or None) == value for name, value in env.items()
+        ):
             return pid, kv.get(_aws.LAUNCH_ID_ENV) or None
     return None
 

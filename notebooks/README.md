@@ -30,8 +30,9 @@ Neither rule below raises when broken; a bad move shows up as wrong data.
 mints the short S3 experiment prefix only from a repo-relative path of
 exactly three components shaped `notebooks/<study>/results`; anything else
 takes the full-path fallback and a different prefix. Scripts may sit at any
-depth: `<study>` comes from the literal `notebook_dir="induction"` passed to
-`Experiment`, never from a `__file__`.
+depth: `<study>` comes from the `notebook_dir` passed to `Experiment`, never from a
+`__file__`. It is `induction`, or the experiment name of a run on
+[another pattern](induction/README.md#another-pattern), whose folder holds only `results/`.
 
 **`notebooks/induction/run_study.py` is loaded and launched by literal path.**
 `scripts/fleet/study_paths.py` holds the path as `DRIVER`.

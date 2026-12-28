@@ -388,6 +388,8 @@ which the table leaves out.
    `INDUCTION_MODELS` takes a comma-separated list. Leave it out to run the whole roster
    in `smolbench/common/study_config.toml`, which also holds models outside the table.
    The module docstring of `run_study.py` lists the other settings.
+   [Another pattern](notebooks/induction/README.md#another-pattern) explains how to change the
+   periods, labels or separator.
 
 1. Run the study, then terminate the instance:
 

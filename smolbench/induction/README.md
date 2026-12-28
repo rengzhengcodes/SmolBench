@@ -21,6 +21,10 @@ Extensional: the intensional rules, then "Position 2: fizz. Position 3: buzz.
 
 Queries ask how many positions carry a label.
 
+`pattern_options.py` holds the run-file keys that change the periods, labels or separator of a
+run, and the rule that such a run needs an experiment name of its own; see
+[Another pattern](../../notebooks/induction/README.md#another-pattern).
+
 ## The experiment API
 
 `smolbench.experiments.experiment.Experiment` is the shared harness.

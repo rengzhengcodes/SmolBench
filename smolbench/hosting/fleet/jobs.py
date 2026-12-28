@@ -88,7 +88,7 @@ class ShardJob(Job):
             terminates.
         process_pattern: `pgrep -f` pattern of the command.
         process_env: Variables that identify this shard among those processes;
-            None means unset.
+            None means unset or empty.
         done_marker: Log text of a successful run, because an adopted process
             has no exit status.
     """
