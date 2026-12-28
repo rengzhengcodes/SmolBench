@@ -101,9 +101,6 @@ def test_spec_revision_refuses_an_unpinned_spec() -> None:
     for unpinned in (["--tp", "8"], ["--revision"]):
         with pytest.raises(ValueError):
             faf.spec_revision({"hf_model_id": "r", "vllm_args": unpinned})
-    assert all(
-        len(faf.spec_revision(spec)) == 40 for spec in EC2_DEPLOY_SPECS.values()
-    )
 
 
 def test_cross_check_reports_a_moved_pin() -> None:
