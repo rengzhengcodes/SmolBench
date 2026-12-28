@@ -31,6 +31,18 @@ def ec2_client(region: str) -> Any:
     return s3.fresh_client("ec2", region)
 
 
+def quick_ec2_client(region: str) -> Any:
+    """Return an EC2 client that gives up after one attempt of seconds.
+
+    It is for the fleet's lookup of a dead run's box: with botocore's defaults
+    one lookup can take minutes, in which no other run is supervised.
+    """
+    config = s3.client_config(
+        connect_timeout=5, read_timeout=10, retries={"total_max_attempts": 1}
+    )
+    return s3.fresh_client("ec2", region, config=config)
+
+
 def live_instances(
     client: Any, instance_filter: dict[str, Any]
 ) -> list[dict[str, Any]]:

@@ -216,7 +216,8 @@ def box_may_run(run: ChildRun, state_file: Path) -> Optional[bool]:
             logging.warning("%s: its last launch saved no box", run.key)
             return None
         live = _aws.live_instances(
-            _aws.ec2_client(region), {"Name": "instance-id", "Values": [box]}
+            _aws.quick_ec2_client(region),
+            {"Name": "instance-id", "Values": [box]},
         )
     except (
         OSError,
@@ -295,36 +296,45 @@ class Supervisor:
         )
 
     def step(self) -> None:
-        """Finish clean exits and apply the restart policy to the others.
+        """Finish clean exits, then apply the restart policy to the others.
+
+        The clean exits come first because their boxes bill until the shutdown,
+        and `present` can take seconds for each failed one.
 
         Uses a deadline rather than sleeping for backoff so one run cannot stall
         the rest.
         """
-        now = time.monotonic()
-        for key, run in self.runs.items():
-            if run.terminal or run.held:
-                continue
+        polled = [
+            (run.poll(), run)
+            for run in self.runs.values()
+            if not (run.terminal or run.held)
+        ]
+        for rc, run in sorted(polled, key=lambda pair: pair[0] != 0):
             if run.pending_relaunch_at is not None:
-                if now >= run.pending_relaunch_at:
+                if time.monotonic() >= run.pending_relaunch_at:
                     run.launch()
-            elif (rc := run.poll()) == 0:
+            elif rc == 0:
                 logging.info(
                     "%s[%s]: complete; shutting down its instance.",
                     self.name,
-                    key,
+                    run.key,
                 )
                 run.shutdown()
                 run.done = True
             elif rc is not None:
                 decision = policy.count_and_decide(
-                    run, run.exit_evidence(), self.present(key), rc
+                    run, run.exit_evidence(), self.present(run.key), rc
                 )
                 if decision.delay_seconds is None:
                     self.halt(run, decision.reason)
                     continue
-                logging.warning("%s[%s]: %s", self.name, key, decision.reason)
+                logging.warning(
+                    "%s[%s]: %s", self.name, run.key, decision.reason
+                )
                 if decision.delay_seconds:
-                    run.pending_relaunch_at = now + decision.delay_seconds
+                    run.pending_relaunch_at = (
+                        time.monotonic() + decision.delay_seconds
+                    )
                 else:
                     run.launch()
 

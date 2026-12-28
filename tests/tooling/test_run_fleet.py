@@ -736,6 +736,39 @@ def test_a_dead_runs_box_is_looked_up_before_the_verdict(
     )
 
 
+def test_a_slow_lookup_delays_no_shutdown_and_shortens_no_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_s3: FakeAws,
+    clock: SimpleNamespace,
+) -> None:
+    """A finished box bills until its shutdown, wherever its run is listed."""
+    events = []
+
+    def describe(**_kwargs: Any) -> dict[str, Any]:
+        events.append("lookup")
+        clock.now += 300
+        return {"Reservations": []}
+
+    fake_s3.replies["describe_instances"] = describe
+    monkeypatch.setattr(
+        laneruns.LaneRun, "shutdown", lambda run: events.append(run.key)
+    )
+    lanes = _lane_fleet(tmp_path, "glm-4.7", "gemma-4-e2b", "gemma-4-12b")
+    lost, done, also_lost = lanes.runs.values()
+    scripts = {done.key: [(0, "")]}
+    launches = _fake_launches(monkeypatch, rc=1, scripts=scripts)
+    lanes.launch(list(lanes.runs))
+    for run in (lost, also_lost):
+        _save_box(run.job.state_file, {LAUNCH_ID_ENV: run.launch_id})
+    started = clock.monotonic()
+    lanes.step()
+    assert events == [done.key, "lookup", "lookup"] and done.done
+    assert lost.pending_relaunch_at == started + 300 + 60
+    assert also_lost.pending_relaunch_at == started + 600 + 60
+    assert len(launches) == 3
+
+
 _NO_TRACE = (None, "1")
 _PROSE = "Alright, let's tackle this step by step. " * 12
 

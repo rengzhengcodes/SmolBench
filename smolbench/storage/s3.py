@@ -22,7 +22,18 @@ from typing import Any, Optional
 from urllib.parse import parse_qs, urlsplit
 
 
-def fresh_client(service: str, region: Optional[str] = None):
+def client_config(**settings: Any) -> Any:
+    """Return a botocore ``Config`` with ``settings``."""
+    # Lazy: inference paths load this module without boto3 or botocore.
+    # pylint: disable-next=import-outside-toplevel
+    from botocore.config import Config
+
+    return Config(**settings)
+
+
+def fresh_client(
+    service: str, region: Optional[str] = None, config: Any = None
+) -> Any:
     """Build a boto3 client from a new ``boto3.session.Session``.
 
     Avoids ``boto3.client(...)`` because the process-wide default session
@@ -36,11 +47,14 @@ def fresh_client(service: str, region: Optional[str] = None):
     Args:
         region: If ``None``, defers to boto3's resolution order (used for IAM, a
             global service).
+        config: A `client_config`, or ``None`` for boto3's defaults.
     """
     # Lazy: inference paths load this module without boto3 or botocore.
     import boto3  # pylint: disable=import-outside-toplevel
 
-    return boto3.session.Session().client(service, region_name=region)
+    return boto3.session.Session().client(
+        service, region_name=region, config=config
+    )
 
 
 def signing_client(region: str) -> Any:
@@ -52,11 +66,9 @@ def signing_client(region: str) -> Any:
     # Lazy: inference paths load this module without boto3 or botocore.
     import boto3.session  # pylint: disable=import-outside-toplevel
 
-    # pylint: disable-next=import-outside-toplevel
-    from botocore.config import Config
-
+    config = client_config(signature_version="s3v4")
     return boto3.session.Session().client(
-        "s3", region_name=region, config=Config(signature_version="s3v4")
+        "s3", region_name=region, config=config
     )
 
 
@@ -74,10 +86,7 @@ def bulk_client(region: Optional[str], workers: int, anonymous: bool) -> Any:
     import boto3  # pylint: disable=import-outside-toplevel
     from botocore import UNSIGNED  # pylint: disable=import-outside-toplevel
 
-    # pylint: disable-next=import-outside-toplevel
-    from botocore.config import Config
-
-    config = Config(
+    config = client_config(
         signature_version=UNSIGNED if anonymous else None,
         max_pool_connections=workers,
     )

@@ -137,10 +137,12 @@ class FakeAws:
         self.page_size: int | None = None  # keys per ``list_objects_v2`` page
         self.calls: list[tuple[str, dict]] = []
 
-    def fresh(self, service: str, region: str | None = None) -> FakeAws:
+    def fresh(
+        self, service: str, region: str | None = None, **config: Any
+    ) -> FakeAws:
         """Stand in for ``storage.s3.fresh_client``."""
         self.calls.append(
-            ("fresh_client", {"service": service, "region": region})
+            ("fresh_client", {"service": service, "region": region, **config})
         )
         return self
 

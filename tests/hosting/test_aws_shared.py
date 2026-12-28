@@ -4,6 +4,7 @@ import json
 from contextlib import nullcontext
 from unittest.mock import Mock, call
 
+import boto3
 import pytest
 import tenacity
 from botocore.exceptions import ClientError
@@ -11,7 +12,7 @@ from botocore.exceptions import ClientError
 from smolbench.hosting import aws as _aws
 from smolbench.serving import bedrock as aws
 from smolbench.storage import s3
-from tests.fakes import FakeAws, client_error
+from tests.fakes import FakeAws, client_error, set_fake_key
 
 ROLE, BUCKET = "smolbench-role", "smolbench-model-cache-000000000000"
 SSM_CORE = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
@@ -23,6 +24,21 @@ def _fake_iam(monkeypatch, raises):
     sleeps = []
     monkeypatch.setattr(_aws.time, "sleep", sleeps.append)
     return fake, sleeps
+
+
+def test_only_the_lookup_of_a_dead_runs_box_has_short_time_limits(
+    monkeypatch,
+):
+    set_fake_key(monkeypatch)
+    assert _limits(_aws.quick_ec2_client("us-east-2")) == (5, 10, 1)
+    default = boto3.session.Session().client("ec2", region_name="us-east-2")
+    assert _limits(_aws.ec2_client("us-east-2")) == _limits(default)
+
+
+def _limits(client):
+    config = client.meta.config
+    attempts = (config.retries or {}).get("total_max_attempts")
+    return config.connect_timeout, config.read_timeout, attempts
 
 
 _LIST = {
