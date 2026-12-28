@@ -40,12 +40,23 @@ power_targets = [0.80, 0.90]
 equivalence_deltas = [0.10, 0.15, 0.20]
 """
 
+#: The numbers of ``GOOD_TOML``, which are those of the committed file.
+STUDY = sc.StudyParams(n_replicates=30, base_seed=0, n_harmonics=9)
+ANALYSIS = sc.AnalysisParams(
+    seed=0,
+    alpha=0.05,
+    power_targets=(0.80, 0.90),
+    equivalence_deltas=(0.10, 0.15, 0.20),
+)
+
 
 def test_the_committed_config_is_the_studys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Bucket, fleet and roster are pinned; no environment changes them."""
+    """Every section is pinned; no environment changes it."""
     config = sc.load_study_config()
+    # The loader does not check these numbers, so a slip in the file ends here.
+    assert (config.study, config.analysis) == (STUDY, ANALYSIS)
     assert config.results == sc.ResultsConfig(
         "smolbench-results-414266451290", "us-west-2", ""
     )
@@ -91,15 +102,7 @@ def test_a_well_formed_file_loads_and_the_committed_one_only_once(
         "b_tag",
     )
     assert config.roster.n_rungs == 2
-    assert config.study == sc.StudyParams(
-        n_replicates=30, base_seed=0, n_harmonics=9
-    )
-    assert config.analysis == sc.AnalysisParams(
-        seed=0,
-        alpha=0.05,
-        power_targets=(0.80, 0.90),
-        equivalence_deltas=(0.10, 0.15, 0.20),
-    )
+    assert (config.study, config.analysis) == (STUDY, ANALYSIS)
     assert sc.load_study_config() is sc.load_study_config()
 
 
