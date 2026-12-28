@@ -85,7 +85,6 @@ def client_error(
 #: sends).
 _S3_ARGUMENTS = {
     "put_object": ({"Bucket", "Key", "Body"}, {"IfNoneMatch", "ContentType"}),
-    "copy_object": ({"Bucket", "Key", "CopySource"}, {"TaggingDirective"}),
     "get_object": ({"Bucket", "Key"}, set()),
     "head_object": ({"Bucket", "Key"}, set()),
     "list_objects_v2": ({"Bucket"}, {"Prefix", "MaxKeys", "ContinuationToken"}),
@@ -186,10 +185,9 @@ class FakeAws:
                 f"unknown {sorted(unknown)}, got {sorted(kwargs)}"
             )
         self.bucket = self.bucket or kwargs["Bucket"]
-        named = {kwargs["Bucket"], kwargs.get("CopySource", kwargs)["Bucket"]}
-        assert named == {
-            self.bucket
-        }, f"{operation} on bucket(s) {sorted(named)}, not {self.bucket!r}"
+        assert (
+            kwargs["Bucket"] == self.bucket
+        ), f"{operation} on bucket {kwargs["Bucket"]!r}, not {self.bucket!r}"
 
     def _body(self, operation: str, kwargs: dict, code: str) -> bytes:
         self._check(operation, kwargs)
@@ -211,12 +209,6 @@ class FakeAws:
         self._refuse_overwrite(kwargs)
         self.calls.append(("put_object", kwargs))
         self.objects[key] = kwargs["Body"]
-
-    def copy_object(self, **kwargs: Any) -> None:
-        self._check("copy_object", kwargs)
-        self._refuse_overwrite(kwargs)
-        self.calls.append(("copy_object", kwargs))
-        self.objects[kwargs["Key"]] = self.objects[kwargs["CopySource"]["Key"]]
 
     def get_object(self, **kwargs: Any) -> dict:
         return {

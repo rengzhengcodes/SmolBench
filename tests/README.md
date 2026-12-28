@@ -18,7 +18,7 @@ Tests are grouped by subsystem under test:
 - `analysis/` -- the induction analysis scripts' imports, the shared LaTeX
   tables and the entropy figure.
 - `tooling/` -- the import rules between layers, fleet and bucket provisioning,
-  result audits and snapshots, and architecture tooling.
+  result audits, and architecture tooling.
 - `common/` -- answer parsing and the study roster.
 - `storage/` -- the S3 bucket template and the weights cache bucket.
 - `io/` -- result files and the results store.

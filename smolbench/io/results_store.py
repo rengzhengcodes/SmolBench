@@ -39,8 +39,8 @@ def resolve_results_location() -> tuple[str, str]:
     This is for tools that address the bucket directly. Reads and strips
     ``SMOLBENCH_RESULTS_S3`` at call time (not import time, since notebooks run
     ``load_dotenv`` after importing smolbench). Tools without a ``results_dir``
-    (provisioners, auditors, snapshot exporters) use this instead of
-    ``resolve_store``, which takes the local store when the variable is unset.
+    (provisioners, auditors) use this instead of ``resolve_store``, which takes
+    the local store when the variable is unset.
 
     Returns:
         ``(bucket, base_prefix)`` with ``base_prefix`` empty for a bucket-only

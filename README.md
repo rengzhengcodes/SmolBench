@@ -426,7 +426,7 @@ tests run offline once both are cached.
 | `scripts/deduction/horn/` | Sweep drivers for vLLM and Bedrock, chain-length calibration, and the demo |
 | `notebooks/induction/` | The induction study driver and the induction table |
 | `scripts/fleet/` | Launch, supervise, list and terminate the induction study's EC2 fleet |
-| `scripts/results/` | Results-bucket provisioning, completeness audits, and analysis-data snapshots |
+| `scripts/results/` | Results-bucket provisioning and completeness audits |
 | `scripts/arch/` | The model-architecture facts pipeline |
 | `notebooks/deduction/analysis/` | Horn tables and figures |
 | `notebooks/ablations/` | Ablations over both studies: Bedrock serving, attention entropy, output cap |

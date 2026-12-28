@@ -45,7 +45,6 @@ development on this repository; see the [runbook](cloud/README.md).
 | --- | --- |
 | `provision_results_bucket.py` | ADMIN-credentialed, one-time idempotent runbook that provisions the S3-backed results bucket, or another private bucket from a run file; see the root [README's AWS setup](../README.md#set-up-aws). |
 | `audit_run_completeness.py` | Finds data faults that row/key counts miss. |
-| `snapshot_analysis_data.py` | Publishes current data with its repair audit trail. |
 
 ## scripts/smoke/ -- live AWS smoke tests
 
