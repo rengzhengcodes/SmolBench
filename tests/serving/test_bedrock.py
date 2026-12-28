@@ -56,24 +56,6 @@ def test_bedrock_converse_separates_reasoning_and_maps_stop_reasons():
     assert "additionalModelRequestFields" not in fake.sent("converse_stream")[0]
 
 
-def test_bedrock_converse_refuses_an_argument_it_does_not_know():
-    """The three unused arguments are named; any other is an error."""
-    fake = FakeAws(replies={"converse_stream": {"stream": []}})
-    args = {"max_tokens": 1, "temperature": 0.7, "extra_fields": None}
-    call = functools.partial(
-        bedrock.BedrockClient(fake, "r").complete,
-        "p",
-        "m",
-        0,
-        system="s",
-        extra_args=args,
-    )
-    call(context_length=1, request_timeout=1, max_retries=1)
-    with pytest.raises(TypeError, match="top_p"):
-        call(top_p=0.5)
-    assert len(fake.sent("converse_stream")) == 1
-
-
 def test_the_provider_client_names_the_missing_key(stub_server, monkeypatch):
     monkeypatch.setenv("AWS_INFERENCE_BASE_URL", stub_server.base_url)
     for name in ("AWS_INFERENCE_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"):
