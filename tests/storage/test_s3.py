@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from botocore import UNSIGNED
 from botocore.exceptions import EndpointConnectionError
+from requests import HTTPError
 
 from smolbench.io import objects
 from smolbench.storage import s3
@@ -67,6 +68,8 @@ def test_presign_put_signs_if_none_match_and_refuses_a_client_that_drops_it():
         (EndpointConnectionError(endpoint_url="x"), "", 1, 1),
         (ValueError("bad npz: no .response at all"), "", 0, 0),
         (KeyError("a bug"), "", 0, 0),
+        (HTTPError(response="<html>not a dict"), "", 0, 0),
+        (HTTPError(response={"Error": None}), "", 0, 0),
     ],
 )
 def test_an_access_failure_is_not_a_missing_key_or_a_bug(
