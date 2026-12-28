@@ -657,7 +657,11 @@ def test_an_adopted_shard_lost_only_a_box_that_its_own_launch_saved(
     fake_s3.replies["describe_instances"] = {"Reservations": []}
     shard, supervisor = _shard_fleet(tmp_path)
     env = {**os.environ, **shard.job.env, LAUNCH_ID_ENV: "adopted"}
-    with subprocess.Popen(["cat"], env=env, stdin=subprocess.PIPE) as proc:
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "bufsize": 0}
+    with subprocess.Popen(["cat"], env=env, **pipes) as proc:
+        # /proc shows no environment until the program has started.
+        proc.stdin.write(b"up")
+        assert proc.stdout.read(2) == b"up"
         monkeypatch.setattr(shardruns, "find_adoptable", lambda *_a: proc.pid)
         assert shard.adopt()
     _fake_launches(monkeypatch, rc=None)
