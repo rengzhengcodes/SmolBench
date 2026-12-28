@@ -504,6 +504,27 @@ def test_wait_public_ip(monkeypatch, polls, expected_ip, polls_used):
 
 
 @pytest.mark.parametrize(
+    "wait,args",
+    [
+        (ec2._wait_public_ip, ("us-east-2", "i-1")),
+        (ec2._wait_agent, ({"public_ip": "1.2.3.4"},)),
+        (ec2._wait_model_ready, ({}, "m")),
+    ],
+)
+def test_a_wait_that_runs_out_raises(monkeypatch, wait, args):
+    """A box or model that never got ready must not be taken for ready."""
+    clock = SimpleNamespace(time=Mock(side_effect=[0.0, 1e9]), sleep=None)
+    monkeypatch.setattr(ec2._aws, "time", clock)
+    monkeypatch.setattr(ec2, "_describe_instance", lambda *_a: {})
+    probe = Mock(return_value={"container": "running"})
+    if wait is ec2._wait_agent:
+        probe = raiser(RuntimeError("down"))
+    monkeypatch.setattr(ec2, "_probe_status", probe)
+    with pytest.raises(TimeoutError):
+        wait(*args)
+
+
+@pytest.mark.parametrize(
     "error,retries,failures,sleeps",
     [
         (requests.exceptions.ConnectionError, 4, 2, [15, 15]),  # then answers
