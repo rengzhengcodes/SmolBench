@@ -197,7 +197,7 @@ The main outputs in each directory are:
 | `horn_table_full.tex`, `horn_table.md` | The full table, grouped by family, with every arm |
 | `horn_summary.json` | Every number in the tables |
 | `horn_ladder_arms.pdf`, `horn_ladder_deltas.pdf` | Pass rates and deltas per model family |
-| `horn_routes.pdf`, `horn_route_outcomes*.pdf` | How proofs used the derivation trees |
+| `horn_routes.pdf`, `horn_route_outcomes5*.pdf` | How proofs used the derivation trees |
 | `reasoning_length_increase.pdf` | Output length relative to the high-density arm |
 
 The outputs match the submitted ones byte for byte, except for the creation date
