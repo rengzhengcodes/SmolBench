@@ -18,8 +18,11 @@ from typing import Any, ClassVar, Optional
 
 from smolbench.hosting import aws as _aws
 from smolbench.hosting.fleet.jobs import REPO_ROOT, ShardJob
-from smolbench.hosting.fleet.supervisor import ChildRun, Supervisor
-from smolbench.storage import s3
+from smolbench.hosting.fleet.supervisor import (
+    ChildRun,
+    Supervisor,
+    box_may_run,
+)
 
 #: Seconds between passes; policy controls relaunch delays.
 POLL_SECONDS = 30
@@ -115,22 +118,8 @@ class ShardFleet(Supervisor):
     runs: dict[str, ShardRun]
 
     def present(self, key: str) -> bool:
-        """Return whether the box in the shard's state file is live.
-
-        It counts as live without an answer: the exit is then a crash, which has
-        few relaunches, because the box may still be billed.
-        """
-        path = self.runs[key].job.state_file
-        try:
-            state = json.loads(path.read_text(encoding="utf-8"))
-            live = _aws.live_instances(
-                _aws.ec2_client(state["region"]),
-                {"Name": "instance-id", "Values": [state["instance_id"]]},
-            )
-        except (OSError, ValueError, KeyError, *s3.aws_errors()) as exc:
-            logging.warning("%s: cannot tell if its box runs (%r)", key, exc)
-            return True
-        return bool(live)
+        """Return whether the box in the shard's state file may be live."""
+        return box_may_run(key, self.runs[key].job.state_file)
 
 
 def find_adoptable(

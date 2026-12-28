@@ -22,7 +22,11 @@ from typing import Optional
 
 from smolbench.hosting.fleet import status
 from smolbench.hosting.fleet.jobs import LaneJob
-from smolbench.hosting.fleet.supervisor import ChildRun, Supervisor
+from smolbench.hosting.fleet.supervisor import (
+    ChildRun,
+    Supervisor,
+    box_may_run,
+)
 
 # Match serve_model's ready line, not its earlier in-flight line.
 SERVE_HEALTHY_RE = re.compile(r"serve_model: '.+?' is up at http://\S+")
@@ -151,9 +155,9 @@ class LaneFleet(Supervisor):
         ]
         self.check = check
         self.state_path = log_dir / FLEET_STATE_FILENAME
-        #: Lanes in the last successful sweep. None until a sweep has found any:
-        #: an empty first sweep is unknown, not gone, or every lane would get
-        #: reclaim retries before a single box had been described.
+        #: Lanes in the last successful sweep, for the status lines alone. None
+        #: until a sweep has found any: an empty first sweep is unknown, not
+        #: gone.
         self.seen: Optional[set[str]] = None
 
     def save(self) -> None:
@@ -234,14 +238,14 @@ class LaneFleet(Supervisor):
         return len(resumed)
 
     def present(self, key: str) -> bool:
-        """Return the presence of a lane.
+        """Return whether the box in the lane's state file may be live.
 
-        A never-sighted fleet is treated as unknown and present.
+        The sweep does not tell: it can be minutes old.
         """
-        return self.seen is None or key in self.seen
+        return box_may_run(key, self.runs[key].job.state_file)
 
     def sweep(self) -> None:
-        """Refresh presence; a failed describe sweep leaves it unchanged."""
+        """Refresh `seen`; a failed describe sweep leaves it unchanged."""
         try:
             swept = {row["lane"] for row in status.fleet_rows()}
         # One bad sweep is logged and must not end the monitor loop of every
@@ -276,7 +280,7 @@ class LaneFleet(Supervisor):
                 print(
                     f"ALERT [{key}]: process exited non-zero (rc={run.poll()})."
                 )
-            if run.alive and not self.present(key):
+            if run.alive and self.seen is not None and key not in self.seen:
                 print(
                     f"ALERT [{key}]: subprocess is still running but its "
                     "instance is gone or shutting down."

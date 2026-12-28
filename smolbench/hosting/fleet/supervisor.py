@@ -10,6 +10,7 @@ part of a model's run). Nothing in this package loads a dotenv file or imports
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import subprocess
@@ -19,8 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 
+from smolbench.hosting import aws as _aws
 from smolbench.hosting.fleet import policy
 from smolbench.hosting.fleet.jobs import Job
+from smolbench.storage import s3
 
 #: Read enough tail data that a reclaim pattern cannot fall outside the window
 #: and be misclassified as a crash.
@@ -186,6 +189,25 @@ class ChildRun:
         return self.since_launch(self.tail())
 
 
+def box_may_run(key: str, state_file: Path) -> bool:
+    """Ask AWS now whether the box that a run's state file names is live.
+
+    It counts as live without an answer: the exit is then a crash, which has few
+    relaunches, because the box may still be billed. Without a state file the
+    run had no box to lose, so that is a crash too.
+    """
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        live = _aws.live_instances(
+            _aws.ec2_client(state["region"]),
+            {"Name": "instance-id", "Values": [state["instance_id"]]},
+        )
+    except (OSError, ValueError, KeyError, *s3.aws_errors()) as exc:
+        logging.warning("%s: cannot tell if its box runs (%r)", key, exc)
+        return True
+    return bool(live)
+
+
 class Supervisor:
     """Keep `runs` going until each one completes or halts.
 
@@ -211,9 +233,9 @@ class Supervisor:
         """Inspect the runs before each tick's restart decisions."""
 
     def present(self, key: str) -> bool:
-        """Return whether the instance of `key` still exists.
+        """Return whether the instance of `key` may still run.
 
-        The answer holds as far as is known.
+        `step` asks this once for each non-zero exit.
         """
         del key
         return True

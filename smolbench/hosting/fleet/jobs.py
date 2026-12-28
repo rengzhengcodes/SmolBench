@@ -53,6 +53,11 @@ class LaneJob(Job):
     state_file_env: str
 
     @property
+    def state_file(self) -> Path:
+        """EC2 state file of the job's box, which exists once it had one."""
+        return REPO_ROOT / self.env[self.state_file_env]
+
+    @property
     def shutdown_command(self) -> list[str]:
         """Command that shuts the job's box down.
 

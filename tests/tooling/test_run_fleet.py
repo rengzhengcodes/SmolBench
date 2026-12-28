@@ -127,6 +127,12 @@ def _shard_fleet(log_dir: Path, **state: Any) -> tuple[Any, Any]:
     )
 
 
+@pytest.fixture(autouse=True)
+def _own_state_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep the lanes away from the state files of real boxes in the repo."""
+    monkeypatch.setattr(jobs, "REPO_ROOT", tmp_path)
+
+
 @pytest.fixture(name="clock")
 def _clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A clock that only sleeping advances.
@@ -271,8 +277,8 @@ def test_lane_env_and_commands() -> None:
         laneenv.run_study.MODELS
     )
     assert len(tags) == len(states) == 21
-    # `LaneFleet.present` finds a lane in the sweep by its key: a tag that names
-    # it otherwise would turn every crash into a reclaim.
+    # `LaneFleet.print_status` finds a lane in the sweep by its key: a tag that
+    # names it otherwise would raise a false alert.
     assert tags == {f"scaling-{key}" for key in laneenv.LANES}
     assert all(
         s.startswith(".ec2_state_scaling_") and s.endswith(".json")
@@ -490,25 +496,79 @@ def test_an_unreachable_box_is_a_crash_while_aws_lists_it(
     assert policy.classify_exit(str(raised.value), False) == "reclaim"
 
 
-def test_an_unreachable_lane_is_a_reclaim_once_the_sweep_misses_its_box(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock: SimpleNamespace
-) -> None:
-    del clock  # Unused: the fixture makes each tick instant.
-    monkeypatch.setattr(ec2, "_load_state", lambda: _BOX)
-    with pytest.raises(RuntimeError) as raised:
-        ec2.raise_endpoint_unreachable(OSError("refused"))
-    _fake_fleet(monkeypatch, rc=1, log_text=f"{raised.value}\n")
-    rows = [_ROW]
-    monkeypatch.setattr(status, "fleet_rows", lambda: list(rows))
+_LISTED = {
+    "Reservations": [
+        {
+            "Instances": [
+                {
+                    "InstanceId": "i-1",
+                    "Tags": [
+                        {
+                            "Key": "smolbench:experiment",
+                            "Value": "scaling-glm-4.7",
+                        }
+                    ],
+                }
+            ]
+        }
+    ]
+}
+
+
+def _dying_lane(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rc: int | None = 1
+) -> tuple[Any, Any]:
+    """A launched lane with a box, whose child logs a crash and exits `rc`."""
+    _fake_launches(monkeypatch, rc=rc, log_text=_CRASH)
+    monkeypatch.setattr(
+        fleet, "build_results_store", raiser(RuntimeError("no store"))
+    )
     lanes = _lane_fleet(tmp_path, "glm-4.7")
     (run,) = lanes.runs.values()
+    state = tmp_path / ".ec2_state_scaling_glm-4.7.json"
+    state.write_text(json.dumps(_BOX), encoding="utf-8")
     lanes.launch([run.key])
+    return lanes, run
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_box_lost_between_two_sweeps_is_a_reclaim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeAws
+) -> None:
+    fake_s3.replies["describe_instances"] = _LISTED
+    lanes, run = _dying_lane(monkeypatch, tmp_path)
     lanes.tick()
     assert (run.crash_relaunches, run.reclaim_relaunches) == (1, 0)
-    rows.clear()
-    lanes.ticks = laneruns.DESCRIBE_EVERY_N_TICKS - 1  # the next tick sweeps
+    fake_s3.replies["describe_instances"] = {"Reservations": []}
     lanes.tick()
+    assert lanes.ticks % laneruns.DESCRIBE_EVERY_N_TICKS, "it did not sweep"
     assert (run.crash_relaunches, run.reclaim_relaunches) == (1, 1)
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_box_lost_before_the_first_sweep_is_a_reclaim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeAws
+) -> None:
+    fake_s3.replies["describe_instances"] = {"Reservations": []}
+    lanes, run = _dying_lane(monkeypatch, tmp_path)
+    lanes.tick()
+    assert (run.crash_relaunches, run.reclaim_relaunches) == (0, 1)
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_crash_while_aws_does_not_answer_is_not_a_reclaim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeAws
+) -> None:
+    fake_s3.replies["describe_instances"] = _LISTED
+    lanes, run = _dying_lane(monkeypatch, tmp_path)
+    lanes.tick()
+    fake_s3.replies["describe_instances"] = client_error("RequestExpired")
+    lanes.ticks = laneruns.DESCRIBE_EVERY_N_TICKS - 1  # the next tick sweeps
+    while not run.halted:
+        lanes.tick()
+    # The box may still be billed, so it does not get the reclaim relaunches.
+    assert run.reclaim_relaunches == 0
+    assert run.crash_relaunches == policy.MAX_CRASH_RELAUNCHES + 1
 
 
 @pytest.mark.parametrize(
@@ -521,23 +581,31 @@ def test_an_unreachable_lane_is_a_reclaim_once_the_sweep_misses_its_box(
     ],
     ids=["live", "gone", "no-answer", "no-state-file"],
 )
-def test_a_dead_shards_box_is_looked_up_before_the_verdict(
+@pytest.mark.parametrize("kind", ["lane", "shard"])
+def test_a_dead_runs_box_is_looked_up_before_the_verdict(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     fake_s3: FakeAws,
+    kind: str,
     answer: Any,
     verdict: str,
 ) -> None:
     _fake_launches(monkeypatch, rc=1, log_text="endpoint unreachable\n")
     monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
     fake_s3.replies["describe_instances"] = answer
-    shard, supervisor = _shard_fleet(tmp_path)
+    if kind == "lane":
+        supervisor = _lane_fleet(tmp_path, "glm-4.7")
+        state_file = tmp_path / ".ec2_state_scaling_glm-4.7.json"
+    else:
+        shard, supervisor = _shard_fleet(tmp_path)
+        state_file = shard.job.state_file
+    (run,) = supervisor.runs.values()
     if answer is not None:
-        shard.job.state_file.write_text(json.dumps(_BOX), encoding="utf-8")
-    supervisor.launch([shard.key])
+        state_file.write_text(json.dumps(_BOX), encoding="utf-8")
+    supervisor.launch([run.key])
     supervisor.step()
     want = (1, 0) if verdict == "reclaim" else (0, 1)
-    assert (shard.reclaim_relaunches, shard.crash_relaunches) == want
+    assert (run.reclaim_relaunches, run.crash_relaunches) == want
     asked = [{"Name": "instance-id", "Values": ["i-1"]}]
     asked += [{"Name": "instance-state-name", "Values": ["pending", "running"]}]
     assert fake_s3.sent("describe_instances") == (
@@ -815,7 +883,6 @@ def test_a_reclaim_backs_off_and_is_bounded(
     )
     if kind == "lane":
         owner = _lane_fleet(tmp_path, "glm-4.7")
-        owner.seen = {"glm-4.7"}  # present: the verdict comes from the log tail
     else:
         _, owner = _shard_fleet(tmp_path)
     (run,) = owner.runs.values()
@@ -844,24 +911,22 @@ def test_a_reclaim_backs_off_and_is_bounded(
 
 
 def test_an_empty_first_sweep_is_unknown_and_a_later_one_means_gone(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    _fake_launches(monkeypatch, rc=None)
     lanes = _lane_fleet(tmp_path, "glm-4.7")
     down = RuntimeError("throttled")
     sweeps = Mock(side_effect=[[], down, [{"lane": "glm-4.7"}], down, []])
     monkeypatch.setattr(status, "fleet_rows", sweeps)
-    seen = []
+    lanes.launch(["glm-4.7"])
+    alerts = []
     for _ in range(5):
         lanes.sweep()
-        seen.append((lanes.seen, lanes.present("glm-4.7")))
-    assert seen == [
-        (None, True),
-        (None, True),
-        ({"glm-4.7"}, True),
-        ({"glm-4.7"}, True),
-        (set(), False),
-    ]
-    assert policy.classify_exit("", instance_present=False) == "reclaim"
+        lanes.print_status()
+        alerts.append("instance is gone" in capsys.readouterr().out)
+    assert alerts == [False, False, False, False, True]
 
 
 def test_the_budget_alert_uses_a_clock_a_relaunch_cannot_reset(
@@ -940,8 +1005,7 @@ def test_a_failed_family_gate_halts_the_never_launched_lanes(
     assert "qwen3.5-27b" in caplog.text and "never launched" in caplog.text
     assert "fleet finished with" in caplog.text
     assert _stored(tmp_path)["qwen3.5-27b"]["halted"] is True
-    # Every sweep was empty, which is unknown rather than gone: crashes stay
-    # crashes.
+    # No lane ever had a box, so none was lost: crashes stay crashes.
     reason = "crashed 3 time(s) (last rc=1); exceeded MAX_CRASH_RELAUNCHES=2"
     assert halted["glm-4.7"] == reason
     assert launches.count("glm-4.7") == 1 + policy.MAX_CRASH_RELAUNCHES == 3
