@@ -23,10 +23,11 @@ FIRST_CELL = (MODELS[0], INFOS[0])
 
 
 def test_the_design_has_the_studys_ladders_and_contrast_counts() -> None:
-    families = study_config.load_study_config().roster.families
+    config = study_config.load_study_config()
+    assert N_REPLICATES == config.study.n_replicates
     assert study_design.FAMILIES == {
         family: tuple(map(study_config.tag_for, rungs))
-        for family, rungs in families.items()
+        for family, rungs in config.roster.families.items()
     }
     assert len(study_design.build_primary_contrasts()) == N_PRIMARY == 210
     secondary = study_design.build_secondary_contrasts()
