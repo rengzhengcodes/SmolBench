@@ -5,6 +5,9 @@
 Takes no parameters: ``[fleet]`` in ``study_config.toml`` sets the regions and
 the tag prefix. Deleting local state cannot stop billing, because the provider
 recovers boxes from their tags; only termination reclaims them.
+
+The exit code is 1 if a region gave no answer, for a plain listing too, because
+instances there may still bill. It is also 1 if the prompt is declined.
 """
 
 import sys
