@@ -1445,7 +1445,8 @@ def test_how_far_back_a_reclaim_marker_counts(tmp_path: Path) -> None:
     """In a lane's last 40 lines, or in a shard's last 2,000 characters."""
     for run, inside, outside in (
         (_lane_run(tmp_path, "glm-4.7"), "\n" * 39 + "x", "\n" * 40 + "x"),
-        (_shard_fleet(tmp_path)[0], "\n" * 1972, "\n" * 1973),
+        # One long line: the shard window counts characters, not lines.
+        (_shard_fleet(tmp_path)[0], "x" * 1972, "x" * 1973),
     ):
         for later, verdict in ((inside, "reclaim"), (outside, "crash")):
             run.log.write_text("InsufficientInstanceCapacity" + later)

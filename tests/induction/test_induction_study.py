@@ -98,7 +98,8 @@ def test_probe_seeds_span_the_range_sorted_and_deduplicated(run_study, length):
     assert probes == sorted(set(probes))
     assert run_study.PROBE_SEEDS == 6 and len(probes) == min(length, 6)
     assert {seeds[0], seeds[-1]} <= set(probes) <= set(seeds)
-    assert run_study.probe_seeds(range(30)) == [0, 5, 11, 17, 23, 29]
+    if length == 30:
+        assert probes == [0, 5, 11, 17, 23, 29]
 
 
 def test_the_request_timeout_scales_with_the_budget_above_a_floor(run_study):
