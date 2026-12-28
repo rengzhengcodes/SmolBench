@@ -22,7 +22,7 @@ Tests are grouped by subsystem under test:
   result audits and snapshots, architecture tooling, and notebook/statistics
   integration.
 - `common/` -- answer parsing and the study roster.
-- `storage/` -- the S3 bucket template, the raw run log, and the weights cache bucket.
+- `storage/` -- the S3 bucket template and the weights cache bucket.
 - `io/` -- result files and the results store.
 - `serving/` -- the OpenAI-compatible client, the provider, the Bedrock
   adapter, vLLM model roster, tokenizers, and attention-capture polling.
