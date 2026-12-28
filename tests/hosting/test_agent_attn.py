@@ -332,7 +332,8 @@ _BAD_FIELDS = {
         [0, 0, 0, 3, 3, 3],
         None,
     ),
-    "positions": ([5], [-1], ["4"], None),
+    # Without a position the gate fails, but only after the prefill.
+    "positions": ([], [5], [-1], ["4"], None),
 }
 
 

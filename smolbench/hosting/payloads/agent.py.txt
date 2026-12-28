@@ -231,7 +231,7 @@ def attn_job(name, tp, job):
     # and would capture some of these wrongly.
     if not (job["mode"] in ("mass", "summary") and job["query_start"] in range(n)
             and len(classes) == n and {*classes} <= {*range(5)}
-            and {*job["positions"]} <= {*range(n)}):
+            and job["positions"] and all(p in range(n) for p in job["positions"])):
         raise ValueError("bad mode, query_start, classes or positions")
     cur = os.path.join(ATTN_DIR, "current.json")
     doc = {"job_id": job_id, "seq": ATTN_SEQ, "n_tokens": n,
