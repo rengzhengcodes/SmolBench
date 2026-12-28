@@ -30,8 +30,7 @@ import re
 import string
 import sys
 import threading
-import time
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -47,7 +46,6 @@ from smolbench.deduction.horn.render import ALL_ARMS
 from smolbench.deduction.horn.stats import (
     model_key,
     parse_rows,
-    row_key,
     row_lines,
 )
 from smolbench.common.paths import parse_s3_uri
@@ -943,31 +941,9 @@ def render_horn_rung(
     return rung
 
 
-#: Characters a rows-file label may hold: the label becomes part of a file name.
-HORN_LABEL = re.compile(r"[A-Za-z0-9._-]+")
-
-
-def horn_rows_path(
-    key: str, results_dir: Path = RESULTS_DIR, label: Optional[str] = None
-) -> Path:
-    """Return the path of one model's rows file, or of a labelled working copy.
-
-    Reports read ``horn/<key>.jsonl``. A second process for the same model uses
-    ``horn/<key>--<label>.jsonl``, so that it holds its own ``run_horn`` rows
-    lock. Nothing is created.
-
-    Raises:
-        ValueError: If ``label`` is empty or contains characters outside
-            ``A-Za-z0-9._-``.
-    """
-    if label is None:
-        return results_dir / "horn" / f"{key}.jsonl"
-    if not HORN_LABEL.fullmatch(label):
-        raise ValueError(
-            "rows label must be non-empty and use only A-Za-z0-9._-, "
-            f"got {label!r}"
-        )
-    return results_dir / "horn" / f"{key}--{label}.jsonl"
+def horn_rows_path(key: str, results_dir: Path = RESULTS_DIR) -> Path:
+    """Return the path of one model's rows file; nothing is created."""
+    return results_dir / "horn" / f"{key}.jsonl"
 
 
 def _dump_row(row: dict) -> str:
@@ -1070,125 +1046,6 @@ def push_horn_rows(key: str, s3_uri: str, *, out: Path) -> Optional[str]:
     return part
 
 
-def count_horn_duplicates(key: str, s3_uri: str, rows: Sequence[dict]) -> int:
-    """Count the rows in ``rows`` that duplicate another bucket row.
-
-    A row is a duplicate when the bucket holds a different line with the same
-    ``(model, rung, arm, seed, rep)`` and a verdict other than ``exception``
-    (which ``sweep.done_keys`` retries). Downloads every part for ``key``;
-    non-JSON-object lines are ignored. If both rows of a pair are in ``rows``,
-    each counts.
-
-    Args:
-        key: Roster key of the model.
-        s3_uri: ``s3://bucket[/prefix]`` of the results store.
-        rows: Already-pushed rows as ``run_horn`` returns them, with the
-            ``provider`` field. Rows absent from the bucket are not counted.
-    """
-    by_cell: dict[tuple, list[str]] = collections.defaultdict(list)
-    for line in _remote_horn_lines(*_open_horn_prefix(s3_uri, key)):
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
-            lines = by_cell[row_key(row)]
-            if row.get("verdict") != "exception":
-                lines.append(line)
-    return sum(
-        any(line != _dump_row(row) for line in by_cell[row_key(row)])
-        for row in rows
-    )
-
-
-def _ramp_clock() -> float:
-    """Return monotonic seconds for ``_Ramp``; tests replace this name."""
-    return time.monotonic()
-
-
-class _Ramp:
-    """A limit on cells in flight that starts low and doubles every interval.
-
-    ``acquire`` is called by a pool thread that is about to start a cell. It
-    waits until fewer than ``limit()`` cells are in flight, or until the stop
-    flag is set or the deadline has passed. ``limit()`` is ``start * 2 ** n``
-    (at most ``ceiling``) after ``n`` whole intervals since construction, so the
-    first ``interval_s`` seconds run at most ``start`` cells.
-
-    Design: a condition variable, not polling. A waiter sleeps until a cell
-    finishes (``release``), the next doubling, the deadline or ``wake`` (the
-    stop flag), whichever is first, so it neither spins nor starts a cell late.
-    The pool keeps ``ceiling`` threads; a limit on the pool size alone could not
-    grow while it runs.
-    """
-
-    #: Added to a computed sleep so that a waiter wakes just after a boundary,
-    #: not just before it.
-    _SLACK_S = 0.001
-
-    def __init__(self, start: int, ceiling: int, interval_s: float) -> None:
-        self.start, self.ceiling, self.interval_s = start, ceiling, interval_s
-        self._t0 = _ramp_clock()
-        self._cond = threading.Condition()
-        self._running = 0
-
-    def limit(self) -> int:
-        """Return the number of cells allowed in flight now."""
-        steps = int((_ramp_clock() - self._t0) // self.interval_s)
-        # The exponent is capped: the result is clamped to ``ceiling`` long
-        # before 2**62.
-        return min(self.ceiling, self.start * 2 ** min(steps, 62))
-
-    def _seconds_to_next_step(self) -> Optional[float]:
-        """Return seconds to the next doubling, or ``None`` at ``ceiling``."""
-        if self.limit() >= self.ceiling:
-            return None
-        return (
-            self.interval_s
-            - (_ramp_clock() - self._t0) % self.interval_s
-            + self._SLACK_S
-        )
-
-    def acquire(
-        self, stop: threading.Event, deadline: Optional[datetime]
-    ) -> bool:
-        """Wait for a free slot and take it; the caller must ``release`` it.
-
-        Returns:
-            ``False``, with no slot taken, when ``stop`` is set or ``deadline``
-            has passed.
-        """
-        with self._cond:
-            while True:
-                if stop.is_set() or (
-                    deadline is not None and utcnow() >= deadline
-                ):
-                    return False
-                if self._running < self.limit():
-                    self._running += 1
-                    return True
-                sleeps = (
-                    []
-                    if deadline is None
-                    else [(deadline - utcnow()).total_seconds()]
-                )
-                step = self._seconds_to_next_step()
-                if step is not None:
-                    sleeps.append(step)
-                self._cond.wait(min(sleeps) if sleeps else None)
-
-    def release(self) -> None:
-        """Give a slot back and wake the waiters."""
-        with self._cond:
-            self._running -= 1
-            self._cond.notify_all()
-
-    def wake(self) -> None:
-        """Wake the waiters so that they see a stop flag that was just set."""
-        with self._cond:
-            self._cond.notify_all()
-
-
 class HornRunStopped(RuntimeError):
     """``run_horn`` stopped early because consecutive cells failed.
 
@@ -1197,48 +1054,6 @@ class HornRunStopped(RuntimeError):
     row collected is on disk. The message carries the failure count and the
     error text of the last failed row.
     """
-
-
-def check_horn_limits(
-    reps: int,
-    concurrency: int,
-    push_every: int,
-    max_consecutive_failures: int,
-    rep_indices: Optional[Collection[int]],
-    ramp_start: Optional[int],
-    ramp_minutes: float,
-) -> None:
-    """Refuse the ``run_horn`` options that would go wrong without an error.
-
-    They would wait forever, spend without the failure limit, run no or not all
-    of the named replicates, or fill the append-only bucket with one object per
-    row. ``run_protocol.HornRun`` calls this too, before anything is billed.
-
-    Raises:
-        ValueError: If an option does not meet the limit ``run_horn`` states.
-    """
-    if push_every < 1:
-        raise ValueError(f"push_every: {push_every} must be at least 1")
-    if max_consecutive_failures < 0:
-        raise ValueError(
-            f"max_consecutive_failures: {max_consecutive_failures} must be at "
-            "least 0"
-        )
-    if rep_indices is not None and not set(rep_indices) <= set(range(reps)):
-        raise ValueError(
-            f"rep_indices: {sorted(rep_indices)} must lie in range(reps), "
-            f"that is 0-{reps - 1}"
-        )
-    if ramp_start is not None:
-        if not 1 <= ramp_start <= concurrency:
-            raise ValueError(
-                f"ramp_start: {ramp_start} must be at least 1 and must not "
-                f"exceed concurrency {concurrency}"
-            )
-        if not 0 < ramp_minutes < float("inf"):
-            raise ValueError(
-                f"ramp_minutes: {ramp_minutes} must be positive and finite"
-            )
 
 
 def run_horn(
@@ -1256,9 +1071,6 @@ def run_horn(
     max_tokens: int = HORN_MAX_TOKENS,
     deadline: Optional[datetime] = None,
     max_consecutive_failures: int = 8,
-    rep_indices: Optional[Sequence[int]] = None,
-    ramp_start: Optional[int] = None,
-    ramp_minutes: float = 30,
 ) -> list[dict]:
     """Run and score one model's outstanding Horn cells with ``sweep.run_cell``.
 
@@ -1268,11 +1080,7 @@ def run_horn(
     Pulls bucket rows into ``out`` under the per-file rows lock, pushes new rows
     periodically, and pushes again in a ``finally`` block. Do not call
     ``pull_horn_rows`` on a locked ``out`` file (pull does not take the lock).
-    Prints how many cells were already done and left unstarted, and how many
-    rows are duplicates.
-
-    ``rep_indices`` and a distinct ``out`` (``horn_rows_path(key, label=...)``)
-    allow parallel processes for one model on disjoint cells.
+    Prints how many cells were already done and left unstarted.
 
     Args:
         rung: Rung folder from ``render_horn_rung``; needs a prompt for every
@@ -1287,33 +1095,26 @@ def run_horn(
         deadline: Timezone-aware instant from which no new cell starts.
         max_consecutive_failures: Consecutive ``exception`` rows (in write
             order) that stop the run; at least 0, and ``0`` disables the check.
-        rep_indices: Replicate indices within ``range(reps)`` to run; ``None``
-            runs all, and an empty sequence runs nothing.
-        ramp_start: Initial in-flight cell limit in ``1..concurrency``; ``None``
-            disables ramping.
-        ramp_minutes: Positive, finite minutes between doublings of the ramp
-            limit (used only when ``ramp_start`` is set).
 
     Returns:
         The rows written by this call.
 
     Raises:
-        ValueError: If ``check_horn_limits`` refuses an option; nothing is sent.
+        ValueError: If ``push_every`` or ``max_consecutive_failures`` is below
+            its limit, which would fill the append-only bucket with one object
+            per row, or spend without the failure limit. Nothing is sent.
         RuntimeError: If another sweep holds the rows lock.
         HornRunStopped: If ``max_consecutive_failures`` stopped the run.
         FileNotFoundError: If a requested arm of a seed has no rendered prompt.
         OSError: If ``out`` is gone when its rows are pushed.
     """
-    wanted = None if rep_indices is None else set(rep_indices)
-    check_horn_limits(
-        reps,
-        concurrency,
-        push_every,
-        max_consecutive_failures,
-        wanted,
-        ramp_start,
-        ramp_minutes,
-    )
+    if push_every < 1:
+        raise ValueError(f"push_every: {push_every} must be at least 1")
+    if max_consecutive_failures < 0:
+        raise ValueError(
+            f"max_consecutive_failures: {max_consecutive_failures} must be at "
+            "least 0"
+        )
     push_errors = objects.aws_errors()
     out = out or horn_rows_path(model.key)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1353,11 +1154,7 @@ def run_horn(
         cells = sweep.cells_in(
             rung, list(dict.fromkeys(arms)), list(seeds), reps
         )
-        if wanted is not None:
-            cells = [c for c in cells if c.rep in wanted]
         todo = [c for c in cells if (st.model,) + c.key not in done]
-        # The overlap guard, first half: a process that was given cells that the
-        # other process already pushed sees them here, before it bills anything.
         print(
             f"{model.key}: {len(cells) - len(todo)} of {len(cells)} cells "
             "of this call are already done "
@@ -1368,33 +1165,11 @@ def run_horn(
         # their own, so a check in the result loop alone would let them start
         # cells after the deadline.
         stop = threading.Event()
-        # Design: the ramp is a limit checked when a cell is about to start, not
-        # a smaller pool, so the deadline and the stop flag keep their meaning
-        # while a thread waits. A ramp that starts at ``concurrency`` limits
-        # nothing, so none is built.
-        ramp = (
-            None
-            if ramp_start is None or ramp_start == concurrency
-            else _Ramp(ramp_start, concurrency, ramp_minutes * 60)
-        )
-
-        def halt() -> None:
-            """Set the stop flag and wake the threads that wait for the ramp."""
-            stop.set()
-            if ramp is not None:
-                ramp.wake()
 
         def start_cell(cell):
             if stop.is_set() or (deadline is not None and utcnow() >= deadline):
                 return None  # not started: no request, no row
-            if ramp is None:
-                return sweep.run_cell(client, cell, st)
-            if not ramp.acquire(stop, deadline):
-                return None  # the stop or the deadline came while it waited
-            try:
-                return sweep.run_cell(client, cell, st)
-            finally:
-                ramp.release()
+            return sweep.run_cell(client, cell, st)
 
         stopped: Optional[str] = None
         missing: Optional[OSError] = None
@@ -1430,7 +1205,7 @@ def run_horn(
                     if 0 < max_consecutive_failures <= failures:
                         # Workers may pick a cell before the cancel below; the
                         # flag stops them.
-                        halt()
+                        stop.set()
                         stopped = (
                             f"{model.key}: {failures} consecutive cells "
                             f"failed; last error: {row.get("reason")}"
@@ -1451,9 +1226,8 @@ def run_horn(
                 # Cells that have not started are dropped, so an interrupt does
                 # not bill the rest of the queue. Cells already running are
                 # billed either way, so their rows are kept before the final
-                # push. A thread that waits for the ramp counts as started, so
-                # it is stopped by the flag, not by the cancel.
-                halt()
+                # push.
+                stop.set()
                 for fut in futs:
                     fut.cancel()
                 for fut in futs:
@@ -1488,18 +1262,6 @@ def run_horn(
                     # or an error that ended the loop is still the one to
                     # report.
                     missing = err
-        # The overlap guard, second half. A failed read is reported, not raised:
-        # the rows are on disk and pushed, and the count is only a warning.
-        if rows:
-            try:
-                dups = count_horn_duplicates(model.key, s3_uri, rows)
-                print(
-                    f"{model.key}: {dups} of {len(rows)} rows written by "
-                    "this call duplicate "
-                    f"cells that another row in the bucket covers"
-                )
-            except push_errors as err:
-                print(f"{model.key}: could not count duplicate rows: {err}")
         # Every future is done here (the pool has shut down); a cell that
         # returned ``None`` or was cancelled never started.
         unstarted = sum(

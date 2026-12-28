@@ -3,7 +3,6 @@
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
 
-import collections
 import json
 import os
 import re
@@ -335,15 +334,9 @@ def test_push_and_pull_horn_rows_are_append_only_and_exact(
     assert bt.pull_horn_rows(key, URI, results_dir=tmp_path / "fresh") == 3
     pulled = (tmp_path / f"fresh/horn/{key}.jsonl").read_text()
     assert pulled == '{"n": 1}\n{"n": 2}\n{"n": 3}\n'
-    none, folder = tmp_path / "none.jsonl", tmp_path / "horn"
+    none = tmp_path / "none.jsonl"
     assert bt.pull_horn_rows("deepseek-v3.1", URI, out=none) == 0
     assert not none.exists()
-    assert bt.horn_rows_path(key, tmp_path) == folder / f"{key}.jsonl"
-    labelled = bt.horn_rows_path(key, tmp_path, "east-2.v1_x")
-    assert labelled == folder / f"{key}--east-2.v1_x.jsonl"
-    for bad in ("", "a/b", "a b", "é", "../x"):
-        with pytest.raises(ValueError, match="label"):
-            bt.horn_rows_path(key, tmp_path, bad)
 
 
 def test_a_torn_last_line_is_neither_pushed_nor_counted(fake_s3, out):
@@ -845,26 +838,9 @@ def test_horn_periodic_push_failure_is_survived_and_the_final_one_is_raised(
     assert len(mantle.requests) == 16
 
 
-def test_horn_survives_a_failed_duplicate_count(
-    fake_s3, monkeypatch, capsys, horn
-):
-    """The rows are on disk and pushed by then; the count is only a warning."""
-    expired = client_error("ExpiredToken", "GetObject")
-    monkeypatch.setattr(bt, "count_horn_duplicates", raiser(expired))
-    assert len(horn(arms=("lem",), s3_uri=URI)) == 1
-    assert len(_bucket_lines(fake_s3)) == 1
-    assert "could not count duplicate rows" in capsys.readouterr().out
-
-
 BAD_ARGUMENTS = {
-    "rep_indices": [{"rep_indices": bad} for bad in ([3], [0, -1], [1, 7])],
     "max_consecutive_failures": [{"max_consecutive_failures": -1}],
     "push_every": [{"push_every": bad} for bad in (0, -1)],
-    "ramp_start": [{"concurrency": 8, "ramp_start": bad} for bad in (9, 0, -1)],
-    "ramp_minutes": [
-        {"ramp_start": 2, "ramp_minutes": bad}
-        for bad in (0, -1.0, float("inf"), float("nan"))
-    ],
 }
 
 
@@ -879,216 +855,41 @@ def test_horn_refuses_bad_arguments_before_sending(mantle, word, kw, horn, out):
     assert mantle.requests == [] and not out.exists()
 
 
-def test_horn_rep_indices_run_only_those_replicates_later_call_sends_rest(
-    mantle, capsys, horn
+def test_horn_replicates_are_the_decoding_seeds_and_done_ones_are_not_resent(
+    mantle, capsys, horn, out
 ):
-    rows = horn(reps=3, rep_indices=[1])
-    assert len(rows) == 8 == len(mantle.requests)
-    assert {r["rep"] for r in rows} == {1}
-    # The decoding seed is the replicate index, also when a filter picks the
-    # replicate.
-    assert {r["body"]["seed"] for r in mantle.requests} == {1}
-    printed = capsys.readouterr().out
-    assert "0 of 8 cells of this call are already done" in printed
+    assert len(horn()) == 8 == len(mantle.requests)
+    assert (
+        "0 of 8 cells of this call are already done" in capsys.readouterr().out
+    )
     assert len(horn(reps=3)) == 16
-    assert {r["body"]["seed"] for r in mantle.requests[8:]} == {0, 2}
-    assert horn(reps=3, rep_indices=[0, 1, 2]) == []
-    # An empty filter runs nothing.
-    assert horn("none", reps=3, rep_indices=[]) == []
-    assert len(mantle.requests) == 24
-    printed = capsys.readouterr().out
-    assert "8 of 24 cells of this call are already done" in printed
-    assert "24 of 24 cells of this call" in printed
-
-
-# ------------------------------------------------- two processes of one model
-
-
-@pytest.fixture(name="process")
-def fixture_process(rung, tmp_path):
-    """Run one process: its own region, replicates and rows file."""
-
-    def process(region, rep_indices, **kw):
-        out = bt.horn_rows_path(NEMO.key, tmp_path, region)
-        kw |= {"region": region, "rep_indices": rep_indices}
-        return out, _horn_run(rung, out, reps=3, s3_uri=URI, **kw)
-
-    return process
-
-
-def _times_stored(fake_s3):
-    """How many bucket rows each cell has, sorted."""
-    rows = map(json.loads, _bucket_lines(fake_s3))
-    cells = collections.Counter((r["arm"], r["seed"], r["rep"]) for r in rows)
-    return sorted(cells.values())
-
-
-def test_two_processes_of_one_model_fill_store_once_every_file_after_pull(
-    mantle, fake_s3, tmp_path, monkeypatch, capsys, process
-):
-    # Both pushes pick the same stamp.
-    monkeypatch.setattr(bt, "utcnow", lambda: NOW)
-    out1, rows1 = process("us-east-1", [0, 2])
-    out2, rows2 = process("us-east-2", [1])
-    assert (len(rows1), len(rows2)) == (16, 8) and len(mantle.requests) == 24
-    assert _times_stored(fake_s3) == [1] * 24
-    # The same-instant pushes took distinct, free stamps.
-    assert len(_parts(fake_s3)) == 2
-    regions = {
-        (r["rep"] == 1, r["provider"])
-        for r in map(json.loads, _bucket_lines(fake_s3))
-    }
-    assert regions == {
-        (True, "bedrock-mantle:us-east-2"),
-        (False, "bedrock-mantle:us-east-1"),
-    }
-    printed = capsys.readouterr().out
-    for n in (16, 8):
-        assert f"0 of {n} cells of this call are already done" in printed
-        assert f"0 of {n} rows written by this call duplicate" in printed
-
-    # The second process pulled the first one's rows; the first file lacks the
-    # second's until a pull.
-    assert (len(_lines(out1)), len(_lines(out2))) == (16, 24)
-    assert bt.pull_horn_rows(NEMO.key, URI, out=out1) == 8
-    assert bt.pull_horn_rows(NEMO.key, URI, out=out2) == 0
-    for out in (out1, out2):
-        assert sorted(_lines(out)) == _bucket_lines(fake_s3)
-    # The reports read the main file, which no labelled run writes: a pull fills
-    # it with every row.
-    main = bt.horn_rows_path(NEMO.key, tmp_path)
-    assert not main.exists()
-    assert bt.pull_horn_rows(NEMO.key, URI, results_dir=tmp_path) == 24
-    cells, dropped = stats.load_rows([main])
+    assert (
+        "8 of 24 cells of this call are already done" in capsys.readouterr().out
+    )
+    seeds = [r["body"]["seed"] for r in mantle.requests]
+    assert set(seeds[:8]) == {0} and set(seeds[8:]) == {1, 2}
+    assert horn(reps=3) == [] and len(mantle.requests) == 24
+    cells, dropped = stats.load_rows([out])
     per_seed = cells[(NEMO.key, "m2")].values()
-    assert not dropped
-    assert len(per_seed) == 8
+    assert not dropped and len(per_seed) == 8
     assert {len(reps) for c in per_seed for reps in c.values()} == {3}
-    assert process("us-east-1", [0, 2])[1] == []
-    assert len(mantle.requests) == 24
 
 
-def test_overlapping_processes_report_the_duplicate_rows(
-    fake_s3, monkeypatch, capsys, horn, out, process
-):
-    # Process A keeps replicate 1 local; its rows reach the bucket while process
-    # B runs 1 and 2.
-    rows_a, pushed = horn(reps=3, rep_indices=[1]), []
-
-    def push_once():
-        if not pushed:
-            pushed.append(bt.push_horn_rows(NEMO.key, URI, out=out))
-
-    _slow_cells(monkeypatch, 0, push_once)
-    capsys.readouterr()
-    _, rows_b = process("us-east-2", [1, 2], concurrency=1)
-    printed = capsys.readouterr().out
-    assert "0 of 16 cells of this call are already done" in printed
-    assert "8 of 16 rows written by this call duplicate" in printed
-    assert _times_stored(fake_s3) == [1] * 8 + [2] * 8
-    for rows in (rows_a, rows_b):
-        assert bt.count_horn_duplicates(NEMO.key, URI, rows) == 8
-    # A process that starts now finds replicate 1 done and says so.
-    assert horn("late", reps=3, rep_indices=[1], s3_uri=URI) == []
-    printed = capsys.readouterr().out
-    assert "8 of 8 cells of this call are already done" in printed
-
-
-def test_an_exception_row_does_not_make_a_retry_a_duplicate(fake_s3, out):
-    del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
-    cell = {"model": "m", "rung": "r", "arm": "lem", "seed": 100, "rep": 0}
-    cell["provider"] = "p"
-    failed = cell | {"verdict": "exception"}
-    retried = cell | {"verdict": "success", "t": 1}
-    out.write_text(bt._dump_row(failed) + "\n" + bt._dump_row(retried) + "\n")
-    assert bt.push_horn_rows(NEMO.key, URI, out=out)
-    # Only the failed row is covered.
-    assert bt.count_horn_duplicates(NEMO.key, URI, [failed, retried]) == 1
-    assert bt.count_horn_duplicates(NEMO.key, URI, [retried]) == 0
-
-
-# ------------------------------------------------- the load ramp
-
-
-@pytest.fixture(name="ramp_run")
-def fixture_ramp_run(horn, monkeypatch):
-    """Run the cells of one theory, each holding for ``seconds``.
-
-    Returns the rows and, as each cell began, (cells in flight, seconds since
-    the ramp started).
-    """
-    clock, started, seen = bt._ramp_clock, [], []
-    lock, inflight = threading.Lock(), [0]
-
-    def watched_clock():
-        started.append(clock())
-        return started[-1]
+def test_horn_runs_as_many_cells_at_once_as_the_concurrency(monkeypatch, horn):
+    lock, inflight, seen = threading.Lock(), [0], []
 
     def begin():
         with lock:
             inflight[0] += 1
-            # Without a ramp there is no start time.
-            elapsed = clock() - started[0] if started else 0.0
-            seen.append((inflight[0], elapsed))
+            seen.append(inflight[0])
 
     def end():
         with lock:
             inflight[0] -= 1
 
-    def ramp_run(seconds, **kw):
-        _slow_cells(monkeypatch, seconds, begin, end)
-        monkeypatch.setattr(bt, "_ramp_clock", watched_clock)
-        return horn(**kw), seen
-
-    return ramp_run
-
-
-def test_horn_ramp_never_exceeds_the_current_limit_and_reaches_the_concurrency(
-    mantle, ramp_run
-):
-    ramp = {"ramp_start": 2, "ramp_minutes": 0.01}
-    interval = 0.01 * 60
-    rows, seen = ramp_run(0.25, reps=4, concurrency=8, **ramp)
-    assert len(rows) == 32 == len(mantle.requests)
-    for flying, elapsed in seen:
-        assert flying <= min(8, 2 * 2 ** int(elapsed // interval)), elapsed
-    # The limit starts at ramp_start and reaches the concurrency.
-    assert max(flying for flying, elapsed in seen if elapsed < interval) == 2
-    assert max(flying for flying, _ in seen) == 8
-
-
-@pytest.mark.parametrize(
-    "kw, most",
-    [
-        ({"concurrency": 8}, 8),
-        ({"concurrency": 4, "ramp_start": 4, "ramp_minutes": 30}, 4),
-    ],
-)
-def test_horn_without_a_ramp_or_with_one_at_the_concurrency_starts_every_worker(
-    ramp_run, kw, most
-):
-    rows, seen = ramp_run(0.25, **kw)
-    assert len(rows) == 8 and max(flying for flying, _ in seen) == most
-
-
-def test_cells_waiting_for_the_ramp_give_up_at_the_deadline_or_the_stop(
-    mantle, monkeypatch, capsys, horn, ramp_run
-):
-    begun, soon = time.monotonic(), bt.utcnow() + timedelta(seconds=0.4)
-    slow = {"concurrency": 4, "ramp_start": 1, "ramp_minutes": 30}
-    rows, seen = ramp_run(1.0, deadline=soon, **slow)
-    # Only the cell that held the single slot ran.
-    assert len(rows) == 1 == len(mantle.requests) == len(seen)
-    printed = capsys.readouterr().out
-    assert "7 of 8 cells left unstarted (deadline passed)" in printed
-    _reject(mantle, monkeypatch)
-    slow["max_consecutive_failures"] = 2
-    with pytest.raises(bt.HornRunStopped, match="2 consecutive"):
-        horn("stop", **slow)
-    # One slot: a third cell may start before the stop flag is set.
-    assert 2 <= len(mantle.requests) - 1 <= 3
-    # No waiting cell waited out the 30-minute ramp.
-    assert time.monotonic() - begun < 20
+    _slow_cells(monkeypatch, 0.25, begin, end)
+    assert len(horn(concurrency=4)) == 8 == len(seen)
+    assert max(seen) == 4
 
 
 def test_horn_reference_gives_published_rates_and_output_lengths(tmp_path):

@@ -319,15 +319,7 @@ python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.
 
 Leave out the run name to list the runs of a file. For a new experiment, copy
 `configs/protocol.yaml`; keys left out keep the protocol values, and the pydantic
-models `InductionRun` and `HornRun` in `run_protocol.py` list them all. Several regions can
-run disjoint replicates of one model:
-
-```yaml
-defaults: {study: horn, model: gemma-4-31b, deadline: "2026-11-16T10:30:00Z"}
-runs:
-  gemma-east-1: {rep_indices: [0, 2], rows_label: east-1}
-  gemma-east-2: {rep_indices: [1], rows_label: east-2, region: us-east-2}
-```
+models `InductionRun` and `HornRun` in `run_protocol.py` list them all.
 
 The attention replay takes a run file too:
 

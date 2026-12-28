@@ -15,16 +15,8 @@ to proceed if the model does not reason), and runs the study. Both studies
 resume from the bucket, so rerunning the same entry continues after a deadline
 stop or repeated failures.
 
-Two processes can collect one model's cells concurrently (the README has an
-example over two Bedrock regions) if the caller gives each disjoint cells
-(``rep_indices``) and its own local rows file (``rows_label``; the rows lock is
-per file). Splitting by replicate, not by arm, keeps arm and region
-unconfounded. Each process pulls bucket rows before choosing cells, pushes only
-rows the bucket lacks, and prints how many cells were already done and how many
-were covered twice. A labelled file is a working copy; reports read
-``horn/<model>.jsonl``, refreshed from the bucket by
-``bedrock_trio.pull_horn_rows``. ``ramp_start`` avoids the 503 responses that
-Bedrock sends when load more than doubles within 30 minutes.
+Run each entry in one process at a time: two would collect, and bill, the same
+cells.
 
 Exit codes: 0 when the run finishes or stops at its deadline; 2 when
 ``run_horn`` stops after consecutive failures (``bedrock_trio.HornRunStopped``,
@@ -54,7 +46,6 @@ from pydantic import (
 )
 
 from smolbench.experiments.run_config import (
-    Indices,
     RunModel,
     Seeds,
     run_from_argv,
@@ -136,31 +127,6 @@ class HornRun(_Run):
     max_consecutive_failures: NonNegativeInt = 8
     #: New rows per upload.
     push_every: PositiveInt = 200
-    #: Run only these of ``range(reps)``; a second process takes the others.
-    rep_indices: Optional[Indices] = None
-    #: Use the rows file ``horn/<model>--<label>.jsonl``, so that a second
-    #: process can run at once.
-    rows_label: Optional[str] = Field(
-        None, pattern=f"^{bt.HORN_LABEL.pattern}$"
-    )
-    #: Cells in flight at the start, doubled every ``ramp_minutes`` up to
-    #: ``concurrency``.
-    ramp_start: Optional[PositiveInt] = None
-    ramp_minutes: float = Field(30, gt=0, allow_inf_nan=False)
-
-    @model_validator(mode="after")
-    def _check_against_each_other(self) -> HornRun:
-        """Make the checks of ``bt.run_horn`` before the billed probe."""
-        bt.check_horn_limits(
-            self.reps,
-            self.concurrency,
-            self.push_every,
-            self.max_consecutive_failures,
-            self.rep_indices,
-            self.ramp_start,
-            self.ramp_minutes,
-        )
-        return self
 
 
 #: The schema of one run; ``study`` selects the model.
@@ -176,23 +142,6 @@ def _seed_text(seeds: Sequence[int]) -> str:
     ):
         return f"{seeds[0]}-{seeds[-1]}"
     return ",".join(map(str, seeds))
-
-
-def _horn_scope_text(args: HornRun) -> str:
-    """Format the Horn scope and the ramp (or ``none``) for the start line."""
-    text = ""
-    if args.rep_indices is not None:
-        text += f", rep indices {",".join(map(str, args.rep_indices))}"
-    if args.rows_label is not None:
-        text += f", rows label {args.rows_label}"
-    if args.ramp_start is not None and args.ramp_start < args.concurrency:
-        text += (
-            f", ramp {args.ramp_start} doubling every "
-            f"{args.ramp_minutes:g} min to {args.concurrency}"
-        )
-    else:
-        text += ", ramp none"
-    return text
 
 
 def _prepare(args: ProtocolRun, s3_uri: str) -> tuple[bt.BedrockModel, dict]:
@@ -263,34 +212,14 @@ def _run_induction(args: InductionRun, s3_uri: str, results: Path) -> int:
     return EXIT_OK
 
 
-def _print_horn_summary(args: HornRun, s3_uri: str, results: Path) -> None:
-    """Print verdict and finish-reason counts for the process's rows file.
-
-    For a labelled file (a working copy), also prints the command that refreshes
-    the main rows file that reports read.
-    """
-    path = bt.horn_rows_path(args.model, results, args.rows_label)
-    if args.rows_label is not None:
-        main_path = bt.horn_rows_path(args.model, results)
-        print(
-            f"  {path} is a working copy: it holds this process's rows and "
-            "the bucket's rows as of its start, "
-            "not the other process's later rows, and the reports read "
-            f"{main_path}.\n"
-            f"  Refresh {main_path} with every row of the bucket (no "
-            "process may be writing it) by running from "
-            f"the repository root:\n"
-            '    python -c "import sys; '
-            "sys.path.insert(0, 'notebooks/ablations'); "
-            "import bedrock_trio as bt; "
-            f"print(bt.pull_horn_rows({args.model!r}, {s3_uri!r}, "
-            f'results_dir=bt.Path({str(results)!r})))"'
-        )
+def _print_horn_summary(key: str, results: Path) -> None:
+    """Print verdict and finish-reason counts for the model's rows file."""
+    path = bt.horn_rows_path(key, results)
     if not path.exists():
         return
     print(f"  counts by (model, arm) over {path}")
     for (model, arm), counts in sorted(bt.horn_breakdown([path]).items()):
-        if model == args.model:
+        if model == key:
             print(f"  {arm}: {counts}")
 
 
@@ -310,24 +239,21 @@ def _run_horn(args: HornRun, s3_uri: str, results: Path) -> int:
             args.seeds,
             args.reps,
             concurrency=args.concurrency,
-            out=bt.horn_rows_path(model.key, results, args.rows_label),
+            out=bt.horn_rows_path(model.key, results),
             arms=args.arms,
             s3_uri=s3_uri,
             push_every=args.push_every,
             deadline=args.deadline,
             max_consecutive_failures=args.max_consecutive_failures,
-            rep_indices=args.rep_indices,
-            ramp_start=args.ramp_start,
-            ramp_minutes=args.ramp_minutes,
         )
     except bt.HornRunStopped as err:
         # The rows are on disk and pushed; the run is continued by running its
         # entry again.
         LOG.error("stopped: %s", err)
-        _print_horn_summary(args, s3_uri, results)
+        _print_horn_summary(args.model, results)
         return EXIT_STOPPED
     print(f"== {model.key} horn: {len(rows)} rows written by this call")
-    _print_horn_summary(args, s3_uri, results)
+    _print_horn_summary(args.model, results)
     return EXIT_OK
 
 
@@ -351,7 +277,6 @@ def run(args: ProtocolRun) -> int:
         + f", arms {" ".join(arms)}, concurrency {args.concurrency}, "
         f"results {s3_uri} (mirror {results})"
         f", deadline {deadline.isoformat() if deadline else "none"}"
-        + (_horn_scope_text(args) if args.study == "horn" else "")
     )
     # Design: a deadline already past is answered before authenticating, so
     # that a late start costs neither a token nor the (billed) reasoning probe.

@@ -107,17 +107,14 @@ def test_defaults_are_the_protocol_and_smoke_switches_them(rp, tmp_path):
     ind, horn = load("induction"), load("horn")
     assert ind.seeds == list(range(30))
     assert ind.concurrency == 12 and not ind.smoke
-    nulls = dict.fromkeys(
-        ("rep_indices", "rows_label", "ramp_start", "deadline")
-    )
-    want = nulls | {
+    want = {
+        "deadline": None,
         "seeds": list(range(100, 200)),
         "reps": 3,
         "arms": list(bt.HORN_ARMS),
         "concurrency": 24,
         "max_consecutive_failures": 8,
         "push_every": 200,
-        "ramp_minutes": 30,
     }
     assert horn.model_dump(include=set(want)) == want
     smoke = load("horn", smoke=True)
@@ -126,13 +123,8 @@ def test_defaults_are_the_protocol_and_smoke_switches_them(rp, tmp_path):
     assert load("horn", smoke=True, seeds="100", reps=2).reps == 2
     for seeds in ("100-102", [100, 101, 102, 100]):
         assert load("horn", seeds=seeds).seeds == [100, 101, 102]
-    for indices in ([0, 2], [1], [2, 0]):
-        assert load("horn", rep_indices=indices).rep_indices == indices
-    assert load("horn", rep_indices=[1, 1]).rep_indices == [1]
-    # Null is their default.
-    assert load("horn", **nulls) == horn
-    assert load("horn", smoke=True, **nulls) == smoke
-    for key in ("seeds", "reps", "arms", "concurrency", "ramp_minutes"):
+    assert load("horn", deadline=None) == horn
+    for key in ("seeds", "reps", "arms", "concurrency"):
         problem = rf"horn\.{key}: Input should be a valid"
         for is_smoke in (False, True):
             with pytest.raises(ValueError, match=problem):
@@ -199,34 +191,19 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     keys |= {"seeds": "100-101", "reps": 3, "region": "us-west-2"}
     keys["deadline"] = "2099-01-01T00:00:00Z"
     args = (NEMO, "us-west-2", HIGH, tmp_path, [100, 101], 3)
-    want = passed | {
-        "deadline": datetime(2099, 1, 1, tzinfo=timezone.utc),
-        "rep_indices": None,
-        "ramp_start": None,
-        "ramp_minutes": 30,
-    }
+    want = passed | {"deadline": datetime(2099, 1, 1, tzinfo=timezone.utc)}
     results = tmp_path / "results"
     run(**keys, smoke=True)
     out = results / f"{bt.SMOKE_PREFIX}/horn/{NEMO.key}.jsonl"
     assert run_horn.call_args == call(*args, **want, s3_uri=SMOKE_URI, out=out)
     assert calls["bucket"] == [SMOKE_URI]
-    assert "ramp none" in capsys.readouterr().out
-    # Without smoke: the protocol prefix and folder. A label, a filter and a
-    # ramp reach the run too.
-    more = {"rep_indices": [0, 2], "ramp_start": 2, "ramp_minutes": 0.5}
-    run(**keys, **more, rows_label="east-1")
-    want |= more | {
-        "s3_uri": bt.RESULTS_S3,
-        "out": results / f"horn/{NEMO.key}--east-1.jsonl",
-    }
+    # Without smoke: the protocol prefix and folder.
+    run(**keys)
+    out = results / f"horn/{NEMO.key}.jsonl"
+    want |= {"s3_uri": bt.RESULTS_S3, "out": out}
     assert run_horn.call_args == call(*args, **want)
     assert calls["bucket"][1:] == [bt.RESULTS_S3]
-    printed = capsys.readouterr().out
-    assert (
-        ", rep indices 0,2, rows label east-1, "
-        "ramp 2 doubling every 0.5 min to 8" in printed
-    )
-    assert "seeds 100-101 x 3 reps" in printed and "ramp none" not in printed
+    assert "seeds 100-101 x 3 reps" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -325,10 +302,6 @@ def test_induction_checks_the_prompts_unless_told_to_skip(
 
 
 BAD_VALUES = {
-    "rep_indices": [["a"], [-1], [], "0,2", [1.5], [True], [3]],
-    "rows_label": ["", "a/b", "a b", "a\n"],
-    "ramp_start": [0, "x", 9],
-    "ramp_minutes": [0, -2, float("nan"), float("inf")],
     "max_consecutive_failures": [-1],
     "concurrency": [0, 1.5, "8"],
     "push_every": [0],
@@ -338,8 +311,12 @@ BAD_VALUES = {
     "seeds": [[], [-1], "3-", 7],
     "study": ["nope", None],
     "skip_prompt_check": [True, False],
-    # No longer a key: a run always writes to the bucket.
+    # No longer keys.
     "s3": [True, False],
+    "rep_indices": [[0]],
+    "rows_label": ["east-1"],
+    "ramp_start": [2],
+    "ramp_minutes": [30],
 }
 
 
@@ -359,11 +336,3 @@ def test_bad_values_are_errors_before_any_billed_call(run, calls, mantle, bad):
     assert not calls["mint"]
     assert calls["probe"] == 0
     assert not _posts(mantle)
-
-
-def test_the_summary_of_a_labelled_run_counts_its_own_file(
-    run, mantle, tmp_path, capsys
-):
-    _proof_response(mantle, tmp_path, reasoning="plan")
-    run(**SMOKE_HORN, arms=["lem"], seeds="100", reps=1, rows_label="east-2")
-    assert "lem: " in capsys.readouterr().out
