@@ -68,6 +68,17 @@ def test_kv_bytes_refuses_a_sliding_layer_without_a_window(
         kvb.kv_bytes(cfg, CTX)
 
 
+def test_e2b_shares_kv_layers_and_only_four_models_cache_a_latent() -> None:
+    """The audit table is too coarse for the first and lacks eight models."""
+    assert len(kvb._kv_layers(_cfg("gemma-4-e2b"))) == 35 - 20
+    assert {model for model in RAW if kvb._latent(_cfg(model))} == {
+        "deepseek-v3.1",
+        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "glm-4.7-flash",
+    }
+
+
 def test_replication_is_per_layer() -> None:
     """tp=4 replicates Gemma-4-12B's 1-head global layers.
 
