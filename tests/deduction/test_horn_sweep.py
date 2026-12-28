@@ -3,6 +3,8 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
@@ -389,6 +391,22 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
         with pytest.raises(SystemExit, match=message):
             calibrate.main(_argv(tmp_path, **keys | bad))
     assert len(commands) == 1
+
+
+@pytest.mark.parametrize("module", [sweep.__name__, bedrock_sweep.__name__])
+def test_python_m_starts_the_sweep(module, tmp_path):
+    """Without its main block it would exit with 0 and send nothing."""
+    config = tmp_path / "runs.yaml"
+    config.write_text("runs: {one: {nope: 1}}")
+    done = subprocess.run(
+        [sys.executable, "-m", module, str(config), "one"],
+        check=False,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1
+    assert "runs.one.nope: Extra inputs are not permitted" in done.stderr
 
 
 @pytest.mark.parametrize(

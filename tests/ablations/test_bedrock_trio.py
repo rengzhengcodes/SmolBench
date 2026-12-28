@@ -869,6 +869,9 @@ def test_horn_replicates_are_the_decoding_seeds_and_done_ones_are_not_resent(
     seeds = [r["body"]["seed"] for r in mantle.requests]
     assert set(seeds[:8]) == {0} and set(seeds[8:]) == {1, 2}
     assert horn(reps=3) == [] and len(mantle.requests) == 24
+    # Each row records the region that answered it.
+    (row,) = horn("west", region="us-west-2", arms=("lem",))
+    assert row["provider"] == "bedrock-mantle:us-west-2"
     cells, dropped = stats.load_rows([out])
     per_seed = cells[(NEMO.key, "m2")].values()
     assert not dropped and len(per_seed) == 8

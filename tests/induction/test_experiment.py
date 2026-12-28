@@ -124,13 +124,15 @@ def test_summarize_delegates_to_the_harness(monkeypatch, exp):
 
 
 def test_provision_asks_for_no_machine_without_a_results_store(
-    monkeypatch, exp, tmp_path
+    monkeypatch, exp
 ):
+    # Never under the repository root, wherever the temporary folder is.
+    outside = repo_root().parent / "outside"
     launch = raiser(AssertionError("must not launch"))
     monkeypatch.setattr(provider, "provision_spot_instance", launch)
     monkeypatch.setenv("SMOLBENCH_RESULTS_S3", "s3://some-bucket")
-    monkeypatch.setattr(Experiment, "results_dir", tmp_path)
-    with pytest.raises(ValueError, match=str(tmp_path)):
+    monkeypatch.setattr(Experiment, "results_dir", outside)
+    with pytest.raises(ValueError, match=str(outside)):
         dataclasses.replace(exp, force_seeds=frozenset({0})).provision()
 
 

@@ -116,6 +116,19 @@ def test_cross_check_reports_a_moved_pin() -> None:
     assert any("missing revision" in p for p in faf.cross_check(held))
 
 
+def test_cross_check_reports_a_field_that_differs_from_the_tracked_config(
+    outputs: tuple[Path, Path],
+) -> None:
+    bundle = faf.collect(fetch=_fake_fetch([]))
+    outputs[0].write_text(json.dumps(bundle["raw"]))
+    assert faf.cross_check(bundle["facts"]) == []
+    bundle["raw"]["glm-4.7"]["config"]["num_attention_heads"] = 16
+    outputs[0].write_text(json.dumps(bundle["raw"]))
+    assert faf.cross_check(bundle["facts"]) == [
+        "glm-4.7.num_attention_heads: tracked=16 fetched=8"
+    ]
+
+
 def test_cross_check_refuses_a_tracked_config_without_a_compared_field(
     outputs: tuple[Path, Path],
 ) -> None:
