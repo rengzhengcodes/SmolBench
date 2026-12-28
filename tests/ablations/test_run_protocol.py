@@ -212,6 +212,36 @@ def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
     assert "deadline none" in printed
 
 
+@pytest.mark.parametrize("taken", ["bucket", "folder"])
+def test_a_probe_record_whose_stamp_is_taken_gets_the_next_second(
+    run, calls, mantle, fake_s3, tmp_path, monkeypatch, taken
+):
+    """A collision after the billed probe neither ends the run nor replaces."""
+    now = datetime(2026, 11, 16, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(bt, "utcnow", lambda: now)
+    names = [f"probes--20261116T1000{s:02}.000000Z.json" for s in (0, 1)]
+    folder = f"{bt.SMOKE_PREFIX}/probes"
+    key = f"bedrock-trio/{folder}/{names[0]}"
+    local = tmp_path / "results" / folder
+    if taken == "bucket":
+        fake_s3.objects[key] = b"other"
+    else:
+        local.mkdir(parents=True)
+        (local / names[0]).write_bytes(b"other")
+    _proof_response(mantle, tmp_path, reasoning="plan")
+    run(**SMOKE_HORN, arms=["lem"], seeds="100")
+    assert calls["probe"] == 1
+    if taken == "bucket":
+        assert fake_s3.objects[key] == b"other"
+        assert not (local / names[0]).exists()
+    else:
+        assert key not in fake_s3.objects
+        assert (local / names[0]).read_bytes() == b"other"
+    body = fake_s3.objects[f"bedrock-trio/{folder}/{names[1]}"]
+    assert (local / names[1]).read_bytes() == body
+    assert json.loads(body)["ids"] == {NEMO.key: NEMO.bedrock_id}
+
+
 def _no_rows(*_args, out, **_kw):
     """Stand in for ``run_horn``: leave an empty rows file."""
     out.parent.mkdir(parents=True, exist_ok=True)

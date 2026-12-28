@@ -353,7 +353,9 @@ python notebooks/ablations/run_attention.py notebooks/ablations/configs/attentio
 
 `run_attention.py` prints the plan and stops; it launches only with `--approved`.
 
-Score the local mirror against the published values (the `report` run above fills it):
+The `report` run fills the local mirror but does not score it. To score it against the
+published values, run these two commands separately. They read the mirror of the protocol
+runs, not that of a smoke run:
 
 ```
 python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml report-bedrock

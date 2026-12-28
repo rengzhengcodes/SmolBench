@@ -37,7 +37,7 @@ import logging
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Optional, Union
 
@@ -181,7 +181,8 @@ def _prepare(
     Checks the bucket, drops an inherited ``AWS_BEARER_TOKEN_BEDROCK`` before it
     mints a token for this process, and runs one small billed probe. The record
     (model id, accepted fields, every probe made) is written to
-    ``<results>/probes/probes--<stamp>.json`` and uploaded under the same name.
+    ``<results>/probes/probes--<stamp>.json`` and uploaded under the same name;
+    the stamp moves on one second at a time while its name is taken.
 
     Returns:
         ``(model, reasoning_args)``.
@@ -212,11 +213,25 @@ def _prepare(
         "reasoning_args": {model.key: reasoning},
         "probes": {model.key: probes},
     }
-    name = f"probes/probes--{format_run_ts(bt.utcnow())}.json"
-    path = results / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    LOG.info("probe record uploaded to %s", bt.push_file(path, s3_uri, name))
+    (results / "probes").mkdir(parents=True, exist_ok=True)
+    when = bt.utcnow()
+    while True:
+        name = f"probes/probes--{format_run_ts(when)}.json"
+        path = results / name
+        # The probe is billed by now, so a taken name must not end the run.
+        try:
+            with path.open("x", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, indent=2) + "\n")
+            try:
+                key = bt.push_file(path, s3_uri, name)
+                break
+            except FileExistsError:
+                # The bucket holds another run's record under this name.
+                path.unlink()
+                raise
+        except FileExistsError:
+            when += timedelta(seconds=1)
+    LOG.info("probe record uploaded to %s", key)
     return model, reasoning
 
 
@@ -351,7 +366,9 @@ def _run_report(args: ReportRun, s3_uri: str, results: Path) -> int:
     )
     paths = [bt.horn_rows_path(key, results) for key in bt.TRIO]
     for key, path in zip(bt.TRIO, paths, strict=True):
-        # The pull appends to the file, so it must not meet a run that does.
+        # The pull appends to the file, so it must not meet a run that does. The
+        # lock needs the file, so a model without rows is left with an empty
+        # one: removing it could take it from a run that has just opened it.
         fh = bt.sweep.lock_rows(path)
         if fh is None:
             raise RuntimeError(f"{path} is locked: a Horn run is writing it")
