@@ -144,6 +144,13 @@ def test_a_rendered_prompt_continues_with_longer_labels():
         assert not set("abc") & set("".join(labels))
 
 
+def test_filler_lines_that_reach_the_target_exactly_all_fit():
+    state = periodic._FillerState(iter(["line"] * 200))
+    assert (
+        periodic._largest_fitting_count("arm", lambda n: n, 100, state) == 100
+    )
+
+
 def test_filler_failures_name_the_condition():
     tok, state = NewlineMergeTokenizer(), periodic._FillerState(iter(()))
     arm = ABLATION_CONDITIONS["related_intens"]
