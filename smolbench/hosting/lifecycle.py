@@ -1705,8 +1705,6 @@ def serve_model(
         except ValueError as err:
             raise ValueError(f"{model!r}: {err}") from None
     state = _require_state()
-    # A caller that did not provision has not yet saved the box as its own.
-    _save_state(state)
     # BEFORE the swap: a mismatched box must not generate one row.
     _assert_required_gpu(state, model)
     serve_payload = {
@@ -1724,6 +1722,22 @@ def serve_model(
     }
     if settings is not None:
         settings.apply(serve_payload)
+    # A child of the fleet that did not provision has not yet saved the box as
+    # its own. Not before the checks above: they fail on every relaunch, and
+    # with a dead box marked they would look like reclaims.
+    launch_id = os.getenv(_aws.LAUNCH_ID_ENV)
+    if launch_id and state.get("launch_id") != launch_id:
+        current = _load_state()
+        if current is None or current.get("instance_id") != state.get(
+            "instance_id"
+        ):
+            logging.warning(
+                "serve_model: state file no longer records this instance (%s); "
+                "not writing launch_id.",
+                state.get("instance_id"),
+            )
+        else:
+            _save_state(current)
     if not force:
         # Decide BEFORE yielding: the yield must sit outside this try, or an
         # exception raised by the with-body would be swallowed here and the

@@ -1,11 +1,13 @@
 """Capture serves and the ``/attn`` helpers, offline."""
 
 import copy
+import json
 from unittest.mock import Mock
 
 import pytest
 
 from smolbench.hosting import lifecycle as ec2
+from smolbench.hosting.aws import LAUNCH_ID_ENV
 from smolbench.hosting.payloads import ATTENTION_CAPTURE_PLUGIN_PY
 from smolbench.serving import ec2 as client, provider
 from smolbench.serving.vllm import EC2_DEPLOY_SPECS
@@ -46,10 +48,22 @@ _BAD_SETTINGS = {
 }
 
 
+@pytest.fixture(name="state_file")
+def fixture_state_file(monkeypatch, tmp_path):
+    """Save the box in a real state file, as no fleet launch would."""
+    path = tmp_path / "state.json"
+    monkeypatch.setenv("EC2_STATE_FILE", str(path))
+    monkeypatch.delenv(LAUNCH_ID_ENV, raising=False)
+    # Not the format of `_save_state`, so that any save changes the file.
+    path.write_text(json.dumps(_STATE), encoding="utf-8")
+    return path
+
+
 @pytest.fixture(name="calls")
-def fixture_calls(monkeypatch):
+def fixture_calls(monkeypatch, state_file):
     """Stub the agent; return its (method, path, payload) calls."""
-    state, made = dict(_STATE), []
+    assert state_file.exists()
+    made = []
 
     def fake_agent(unused_state, method, path, payload=None, **_kw):
         made.append((method, path, payload))
@@ -59,9 +73,6 @@ def fixture_calls(monkeypatch):
 
     stubs = {
         "EC2_REQUIRE_GPU": "",
-        "_require_state": lambda: state,
-        "_load_state": lambda: dict(state),
-        "_save_state": state.update,
         "_agent": fake_agent,
         "_wait_model_ready": lambda *a, **k: None,
     }
@@ -126,15 +137,83 @@ def test_a_capture_serve_is_not_satisfied_by_a_generation_serve(calls):
         assert len(_served(calls)) == serves
 
 
-def test_a_skipped_serve_still_saves_the_box_it_reuses(calls, monkeypatch):
+def test_a_skipped_serve_marks_the_box_once_for_each_fleet_launch(
+    calls, state_file, monkeypatch
+):
     """Else the fleet takes the loss of that box for a crash of the child."""
     _serve()
     calls.clear()
-    saved = []
-    monkeypatch.setattr(ec2, "_save_state", saved.append)
-    _serve()
+    before = json.loads(state_file.read_text())
+    # A notebook has no launch id, and its serve writes nothing.
+    launches = ("", False), ("a", True), ("a", False), ("b", True), ("", False)
+    for launch_id, marks in launches:
+        monkeypatch.setenv(LAUNCH_ID_ENV, launch_id)
+        text = json.dumps(json.loads(state_file.read_text()))
+        state_file.write_text(text)
+        _serve()
+        assert (state_file.read_text() != text) == marks
     assert not _served(calls)
-    assert [state["instance_id"] for state in saved] == ["i-abc123"]
+    assert json.loads(state_file.read_text()) == before | {"launch_id": "b"}
+
+
+@pytest.mark.usefixtures("calls")
+def test_a_swap_without_a_launch_id_writes_nothing_before_the_model_is_up(
+    state_file, monkeypatch
+):
+    before, seen = state_file.read_text(), []
+    monkeypatch.setattr(
+        ec2,
+        "_wait_model_ready",
+        lambda *_a: seen.append(state_file.read_text()),
+    )
+    _serve()
+    assert seen == [before]
+    after = json.loads(state_file.read_text())
+    assert after.keys() - _STATE.keys() == {"serving", "last_serve"}
+
+
+@pytest.mark.parametrize(
+    "name, stub",
+    [
+        ("EC2_REQUIRE_GPU", "B200"),
+        ("derive_tp", raiser(RuntimeError("no tp"))),
+    ],
+)
+def test_a_serve_refused_before_the_box_is_touched_does_not_mark_it(
+    calls, state_file, monkeypatch, name, stub
+):
+    """Else a dead box would make this lasting fault look like a reclaim."""
+    before = state_file.read_text()
+    monkeypatch.setenv(LAUNCH_ID_ENV, "current")
+    monkeypatch.setattr(ec2, name, stub)
+    with pytest.raises(RuntimeError):
+        _serve()
+    assert not calls
+    assert state_file.read_text() == before
+
+
+def test_the_box_is_marked_before_it_is_touched(state_file, monkeypatch):
+    """A box reclaimed during the serve is a loss of this launch."""
+    monkeypatch.setenv(LAUNCH_ID_ENV, "current")
+    monkeypatch.setattr(ec2, "EC2_REQUIRE_GPU", "")
+    monkeypatch.setattr(ec2, "_agent", raiser(RuntimeError("unreachable")))
+    with pytest.raises(RuntimeError, match="unreachable"):
+        _serve()
+    marked = _STATE | {"launch_id": "current"}
+    assert json.loads(state_file.read_text()) == marked
+
+
+@pytest.mark.usefixtures("calls")
+def test_a_serve_does_not_mark_a_box_that_replaced_its_own(
+    state_file, monkeypatch
+):
+    other = json.dumps(_STATE | {"instance_id": "i-other"})
+    monkeypatch.setenv(LAUNCH_ID_ENV, "current")
+    monkeypatch.setattr(
+        ec2, "_assert_required_gpu", lambda *_a: state_file.write_text(other)
+    )
+    _serve()
+    assert state_file.read_text() == other
 
 
 def test_attn_helpers_post_and_poll_the_agent(calls, monkeypatch):
