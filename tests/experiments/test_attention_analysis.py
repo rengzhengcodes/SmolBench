@@ -164,6 +164,14 @@ def test_load_capture_joins_summary_ranks_in_rank_order(version) -> None:
     assert list(out["layers"]) == [0, 1, 2, 3]
 
 
+def test_load_capture_reads_a_capture_of_one_rank() -> None:
+    cap = synthetic_capture(2)
+    out = load_stored(FakeAws({RANKS[0]: capture_npz(cap, 0, 1, "summary")}), 1)
+    np.testing.assert_array_equal(
+        out["sum_entropy"], cap["summary"]["sum_entropy"]
+    )
+
+
 def test_safe_divide_refuses_a_negative_count() -> None:
     with pytest.raises(ValueError, match="negative count -2"):
         attention_analysis.safe_divide(np.ones(3), np.asarray([1, 0, -2]))
