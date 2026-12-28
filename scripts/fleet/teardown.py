@@ -19,7 +19,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``--yes`` skips the confirmation prompt. No local file is deleted.
 
     Returns:
-        1 if confirmation is declined; otherwise 0.
+        1 if confirmation is declined or a region gave no answer, because
+        instances there may still bill; otherwise 0.
 
     Raises:
         SystemExit: On any other word; nothing is listed or terminated.
@@ -28,19 +29,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if given - {"--terminate", "--yes"}:
         sys.exit("usage: teardown.py [--terminate [--yes]]")
 
-    rows = provider.fleet_status()
-    print(provider.format_fleet_status(rows))
+    rows, unanswered = provider.fleet_status()
+    print(provider.format_fleet_status(rows, unanswered))
+    code = 1 if unanswered else 0
 
     if "--terminate" not in given:
         print(
             "(read-only listing -- pass --terminate to actually terminate "
             "these instances)"
         )
-        return 0
+        return code
 
     if not rows:
         print("Nothing to terminate.")
-        return 0
+        return code
 
     lanes = sorted(row.get("lane", "?") for row in rows)
     if "--yes" not in given:
@@ -53,7 +55,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     terminated = provider.teardown_fleet(rows)
     print(f"Terminated {len(terminated)} instance(s).")
-    return 0
+    return code
 
 
 if __name__ == "__main__":

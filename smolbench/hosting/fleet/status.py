@@ -25,11 +25,12 @@ FLEET = load_study_config().fleet
 def fleet_rows(
     regions: Sequence[str] = FLEET.regions,
     client_factory: Optional[Callable[[str], Any]] = None,
-) -> list[dict]:
+) -> tuple[list[dict], list[str]]:
     """List every running or pending EC2 instance tagged for this fleet.
 
     Applies and re-checks the tag prefix so another experiment cannot leak in.
-    Failed regions are logged and skipped.
+    A region whose lookup failed is logged and named in the result: its
+    instances are unknown, not gone.
 
     Args:
         client_factory: Client factory, or None for the lazy default.
@@ -37,9 +38,10 @@ def fleet_rows(
     Returns:
         Row dicts with keys `region`, `experiment_tag`, `lane`, `instance_id`,
         `instance_type`, `availability_zone`, `state`, and `age_hours` as
-        `format_fleet_table` requires.
+        `format_fleet_table` requires, and the regions that gave no answer.
     """
     rows: list[dict] = []
+    unanswered: list[str] = []
     now = datetime.now(timezone.utc)
     tag_prefix = FLEET.tag_prefix
     factory = client_factory or _aws.ec2_client
@@ -56,6 +58,7 @@ def fleet_rows(
                 region,
                 exc,
             )
+            unanswered.append(region)
             continue
 
         for instance in instances:
@@ -83,22 +86,29 @@ def fleet_rows(
                     "age_hours": age_hours,
                 }
             )
-    return rows
+    return rows, unanswered
 
 
-def format_fleet_table(rows: Sequence[dict]) -> str:
-    """Render `rows` from `fleet_rows` as a fixed-width text table.
+def format_fleet_table(rows: Sequence[dict], unanswered: Sequence[str]) -> str:
+    """Render the result of `fleet_rows` as a fixed-width text table.
 
     Empty rows render an explicit message so operators can distinguish them from
-    a broken query.
+    a broken query, and each region without an answer is named.
 
     Returns:
         Fixed-width table text.
     """
+    warning = (
+        f"fleet_status: NO ANSWER from {", ".join(unanswered)}: instances "
+        "there are not listed and may still run and bill.\n"
+        if unanswered
+        else ""
+    )
     if not rows:
+        where = "the other regions" if unanswered else "any region"
         return (
-            f"fleet_status: no {FLEET.tag_prefix}* instances found in any "
-            "region.\n"
+            f"fleet_status: no {FLEET.tag_prefix}* instances found in "
+            f"{where}.\n{warning}"
         )
 
     columns = (
@@ -118,9 +128,8 @@ def format_fleet_table(rows: Sequence[dict]) -> str:
     ]
     widths = [max(map(len, cells)) for cells in zip(*table)]
     table.insert(1, ["-" * width for width in widths])
-    return "".join(
-        "  ".join(c.ljust(w) for c, w in zip(r, widths)) + "\n" for r in table
-    )
+    lines = ("  ".join(c.ljust(w) for c, w in zip(r, widths)) for r in table)
+    return "\n".join([*lines, warning])
 
 
 def terminate_fleet(

@@ -155,10 +155,12 @@ class LaneFleet(Supervisor):
         ]
         self.check = check
         self.state_path = log_dir / FLEET_STATE_FILENAME
-        #: Lanes in the last successful sweep, for the status lines alone. None
-        #: until a sweep has found any: an empty first sweep is unknown, not
-        #: gone.
-        self.seen: Optional[set[str]] = None
+        #: Lanes whose box a sweep has listed. One never listed may still wait
+        #: for its box, so it is not gone.
+        self.sighted: set[str] = set()
+        #: Sighted lanes that the last sweep did not list, for the status lines
+        #: alone. Empty when any region gave no answer.
+        self.gone: set[str] = set()
 
     def save(self) -> None:
         """Atomically save resumable lane state.
@@ -245,9 +247,10 @@ class LaneFleet(Supervisor):
         return box_may_run(key, self.runs[key].job.state_file)
 
     def sweep(self) -> None:
-        """Refresh `seen`; a failed describe sweep leaves it unchanged."""
+        """Refresh `gone`; only an answer of every region can fill it."""
+        self.gone = set()
         try:
-            swept = {row["lane"] for row in status.fleet_rows()}
+            rows, unanswered = status.fleet_rows()
         # One bad sweep is logged and must not end the monitor loop of every
         # lane.
         except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -257,8 +260,10 @@ class LaneFleet(Supervisor):
                 exc,
             )
             return
-        if swept or self.seen is not None:
-            self.seen = swept
+        swept = {row["lane"] for row in rows}
+        self.sighted |= swept
+        if not unanswered:
+            self.gone = self.sighted - swept
 
     def print_status(self) -> None:
         """Print one line per lane, and its alerts."""
@@ -280,7 +285,7 @@ class LaneFleet(Supervisor):
                 print(
                     f"ALERT [{key}]: process exited non-zero (rc={run.poll()})."
                 )
-            if run.alive and self.seen is not None and key not in self.seen:
+            if run.alive and key in self.gone:
                 print(
                     f"ALERT [{key}]: subprocess is still running but its "
                     "instance is gone or shutting down."

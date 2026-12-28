@@ -266,17 +266,20 @@ def submit_shards(
     return shards.run_shards(name, jobs, log_dir)
 
 
-def fleet_status() -> list[dict]:
-    """List the fleet's live instances. See `status.fleet_rows`."""
+def fleet_status() -> tuple[list[dict], list[str]]:
+    """List the fleet's live instances and the regions without an answer.
+
+    See `status.fleet_rows`.
+    """
     return status.fleet_rows()
 
 
-def format_fleet_status(rows: Sequence[dict]) -> str:
-    """Render the rows of `fleet_status` as a table.
+def format_fleet_status(rows: Sequence[dict], unanswered: Sequence[str]) -> str:
+    """Render the result of `fleet_status` as a table.
 
     See `status.format_fleet_table`.
     """
-    return status.format_fleet_table(rows)
+    return status.format_fleet_table(rows, unanswered)
 
 
 def teardown_fleet(rows: list[dict]) -> list[dict]:

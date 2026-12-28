@@ -206,7 +206,7 @@ def _fake_fleet(
     monkeypatch.setattr(
         subprocess, "run", lambda cmd, env, **_k: shutdowns.append((cmd, env))
     )
-    monkeypatch.setattr(status, "fleet_rows", lambda: [])
+    monkeypatch.setattr(status, "fleet_rows", lambda: ([], []))
     monkeypatch.setattr(
         fleet,
         "build_results_store",
@@ -678,9 +678,10 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
     page = {"Reservations": [{"Instances": boxes}]}
     regions = ("us-east-1", "us-east-2", "us-west-2")
     clients = defaultdict(lambda: FakeAws(replies={"describe_instances": page}))
-    rows = status.fleet_rows(
+    rows, unanswered = status.fleet_rows(
         regions=regions, client_factory=clients.__getitem__
     )
+    assert not unanswered
     assert sorted(clients) == list(regions)
     assert all(client.sent("describe_instances") for client in clients.values())
     assert len(rows) == 3
@@ -691,10 +692,10 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
     filters = {f["Name"]: sorted(f["Values"]) for f in sent["Filters"]}
     assert filters["tag:smolbench:experiment"] == ["scaling-*"]
     assert filters["instance-state-name"] == ["pending", "running"]
-    text = status.format_fleet_table([_ROW])
+    text = status.format_fleet_table([_ROW], [])
     # The lane itself leads its line, not the tag that ends in its name.
     assert "\nglm-4.7 " in text and "i-ours" in text and "p5e.48xlarge" in text
-    assert status.format_fleet_table([]).strip() != ""
+    assert status.format_fleet_table([], []).strip() != ""
 
 
 def test_shard_env_and_state_file(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -910,23 +911,85 @@ def test_a_reclaim_backs_off_and_is_bounded(
     assert run.halted and run.reclaim_relaunches == 13 == len(launches)
 
 
-def test_an_empty_first_sweep_is_unknown_and_a_later_one_means_gone(
+@pytest.mark.usefixtures("clock")
+def test_only_a_sweep_of_every_region_can_say_that_a_box_is_gone(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _fake_launches(monkeypatch, rc=None)
-    lanes = _lane_fleet(tmp_path, "glm-4.7")
-    down = RuntimeError("throttled")
-    sweeps = Mock(side_effect=[[], down, [{"lane": "glm-4.7"}], down, []])
-    monkeypatch.setattr(status, "fleet_rows", sweeps)
-    lanes.launch(["glm-4.7"])
+    lanes = _lane_fleet(tmp_path, "glm-4.7", "gemma-4-e2b")
+    lanes.launch(list(lanes.runs))
+    glm, gemma = [_ROW], [_ROW | {"lane": "gemma-4-e2b"}]
+    down = ["us-east-2"]
+    sweeps = [
+        (([], []), []),  # no box yet: nothing is lost
+        ((gemma, []), []),  # the other lane still waits for its box
+        (([], down), []),
+        ((glm, down), []),
+        (([], down), []),
+        (RuntimeError("throttled"), []),
+        ((glm, []), ["gemma-4-e2b"]),
+        (([], down), []),  # its new box may be in the silent region
+        ((gemma, down), []),
+        (([], []), ["gemma-4-e2b", "glm-4.7"]),
+    ]
+    monkeypatch.setattr(
+        status, "fleet_rows", Mock(side_effect=[s for s, _ in sweeps])
+    )
     alerts = []
-    for _ in range(5):
+    for _ in sweeps:
         lanes.sweep()
         lanes.print_status()
-        alerts.append("instance is gone" in capsys.readouterr().out)
-    assert alerts == [False, False, False, False, True]
+        out = capsys.readouterr().out
+        alerts.append(
+            [k for k in sorted(lanes.runs) if f"ALERT [{k}]: subprocess" in out]
+        )
+    assert alerts == [want for _, want in sweeps]
+
+
+@pytest.mark.usefixtures("clock")
+def test_a_failed_lookup_does_not_make_a_running_box_look_gone(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_s3: FakeAws,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_s3.replies["describe_instances"] = _LISTED
+    lanes, _ = _dying_lane(monkeypatch, tmp_path, rc=None)
+    lanes.tick()
+    fake_s3.replies["describe_instances"] = client_error("RequestExpired")
+    lanes.ticks = laneruns.DESCRIBE_EVERY_N_TICKS - 1  # the next tick sweeps
+    lanes.tick()
+    assert "instance is gone" not in capsys.readouterr().out
+
+
+def test_a_region_without_an_answer_is_reported_by_listing_and_teardown(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its boxes may still bill, so neither may look like a full success."""
+    down, *up = status.FLEET.regions
+    page: dict[str, Any] = {"Reservations": []}
+    clients = {r: FakeAws(replies={"describe_instances": page}) for r in up}
+    clients[down] = FakeAws(
+        replies={"describe_instances": client_error("RequestExpired")}
+    )
+    monkeypatch.setattr(status._aws, "ec2_client", clients.__getitem__)
+    for argv in ([], ["--terminate", "--yes"]):
+        assert teardown_cli.main(argv) == 1
+        out = capsys.readouterr().out
+        assert f"NO ANSWER from {down}" in out
+        assert "any region" not in out
+    # What the other regions list is still terminated.
+    clients[up[0]].replies.update(
+        describe_instances=_LISTED, terminate_instances=None
+    )
+    assert teardown_cli.main(["--terminate", "--yes"]) == 1
+    out = capsys.readouterr().out
+    assert "Terminated 1 instance(s)" in out and f"NO ANSWER from {down}" in out
+    assert clients[up[0]].sent("terminate_instances") == [
+        {"InstanceIds": ["i-1"]}
+    ]
 
 
 def test_the_budget_alert_uses_a_clock_a_relaunch_cannot_reset(
@@ -1546,7 +1609,7 @@ def test_the_teardown_script_acts_through_provider_only_when_told_to(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     ec2_client = FakeAws(replies={"terminate_instances": None})
-    monkeypatch.setattr(status, "fleet_rows", lambda: [_ROW])
+    monkeypatch.setattr(status, "fleet_rows", lambda: ([_ROW], []))
     monkeypatch.setattr(status._aws, "ec2_client", lambda region: ec2_client)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
     assert teardown_cli.main(["--yes"]) == teardown_cli.main([]) == 0
