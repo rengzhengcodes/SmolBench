@@ -1101,6 +1101,7 @@ def test_the_labels_are_accepted_for_the_induction_study(
     "name, bad",
     [
         *(("arms", bad) for bad in ("lem", [0], [None])),
+        *((name, b"01") for name in ("reps", "seeds")),  # 48 and 49
         *(
             (name, bad)
             for name in ("reps", "seeds")

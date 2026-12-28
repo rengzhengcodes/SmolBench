@@ -1652,7 +1652,7 @@ class ReplaySelection:
                     f"{name} must be a bool, got {getattr(self, name)!r}"
                 )
         # An empty filter selects nothing; only ``None`` is no filter. Text
-        # would be read letter by letter and match nothing.
+        # would be read letter by letter and match nothing; bytes, as numbers.
         for name, kind in (
             ("arms", str),
             ("reps", numbers.Integral),
@@ -1662,7 +1662,7 @@ class ReplaySelection:
             if given is None:
                 continue
             values = tuple(given)
-            if isinstance(given, str) or not all(
+            if isinstance(given, (str, bytes, bytearray)) or not all(
                 isinstance(v, kind) and not isinstance(v, bool) for v in values
             ):
                 raise ValueError(
