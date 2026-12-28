@@ -23,7 +23,8 @@ from tests._paths import REPO_ROOT
 from tests.fakes import _argv, raiser
 
 HORN = {"study": "horn", "model": NEMO.key}
-SMOKE_HORN = HORN | {"smoke": True, "s3": False}
+SMOKE_HORN = HORN | {"smoke": True}
+SMOKE_URI = f"{bt.RESULTS_S3}/{bt.SMOKE_PREFIX}"
 
 
 @pytest.fixture(name="driver")
@@ -39,8 +40,9 @@ def fixture_rp(driver):
 
 
 @pytest.fixture(name="calls")
-def fixture_calls(driver, tmp_path, monkeypatch):
+def fixture_calls(driver, fake_s3, tmp_path, monkeypatch):
     """Results under ``tmp_path``; the calls of the faked probe and bucket."""
+    del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
     calls = {"mint": driver[1], "probe": 0, "bucket": []}
 
     def pick_reasoning_args(model, region):
@@ -153,16 +155,18 @@ def test_the_committed_file_is_the_protocol_for_every_model_and_a_smoke_run(rp):
 
 
 def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
-    run, calls, mantle, tmp_path, capsys
+    run, calls, mantle, fake_s3, tmp_path, capsys
 ):
     _proof_response(mantle, tmp_path, reasoning="plan")
     run(**SMOKE_HORN, arms=["lem"], seeds="100", reps=2)
     rows = tmp_path / f"results/{bt.SMOKE_PREFIX}/horn/{NEMO.key}.jsonl"
     assert len(_lines(rows)) == 2
-    # A smoke run stays out of the protocol folder.
+    # A smoke run stays out of the protocol folder and prefix.
     assert not (tmp_path / "results" / "horn").exists()
-    # ``s3: false`` skips the bucket check.
-    assert calls == {"mint": ["us-east-1"], "probe": 1, "bucket": []}
+    (key,) = fake_s3.objects
+    assert key.startswith(f"bedrock-trio/{bt.SMOKE_PREFIX}/deduction/horn/")
+    assert fake_s3.objects[key] == rows.read_bytes()
+    assert calls == {"mint": ["us-east-1"], "probe": 1, "bucket": [SMOKE_URI]}
     posts = _posts(mantle)
     # Not the stale token.
     tokens = [post["headers"]["Authorization"] for post in posts]
@@ -201,12 +205,11 @@ def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
         "ramp_start": None,
         "ramp_minutes": 30,
     }
-    smoke_uri = f"{bt.RESULTS_S3}/{bt.SMOKE_PREFIX}"
     results = tmp_path / "results"
     run(**keys, smoke=True)
     out = results / f"{bt.SMOKE_PREFIX}/horn/{NEMO.key}.jsonl"
-    assert run_horn.call_args == call(*args, **want, s3_uri=smoke_uri, out=out)
-    assert calls["bucket"] == [smoke_uri]
+    assert run_horn.call_args == call(*args, **want, s3_uri=SMOKE_URI, out=out)
+    assert calls["bucket"] == [SMOKE_URI]
     assert "ramp none" in capsys.readouterr().out
     # Without smoke: the protocol prefix and folder. A label, a filter and a
     # ramp reach the run too.
@@ -335,7 +338,8 @@ BAD_VALUES = {
     "seeds": [[], [-1], "3-", 7],
     "study": ["nope", None],
     "skip_prompt_check": [True, False],
-    "s3": [None, "no"],
+    # No longer a key: a run always writes to the bucket.
+    "s3": [True, False],
 }
 
 

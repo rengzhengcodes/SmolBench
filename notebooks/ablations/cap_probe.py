@@ -7,9 +7,12 @@ Horn cells with a larger cap through one transport and reports, per cell, the
 completion tokens and the finish reason. A completion longer than the
 model-card cap shows that the endpoint honours the larger one.
 
-Rows go to ``results/cap_probe/<label>.jsonl`` (a rerun skips the cells already
-there). With ``push: true`` the file is also uploaded once, as
-``probes/cap-probe--<label>--<stamp>.jsonl`` under ``bedrock_trio.RESULTS_S3``.
+Rows go to ``results/cap_probe/<label>.jsonl`` and to the bucket the run file
+names, as ``<s3_uri>/cap-probe--<label>/deduction/horn/<model>/rows--*.jsonl``.
+The label folder keeps the rows of two probes, and those of the protocol runs,
+apart: they are rows of the same cells at different caps. A rerun skips the
+cells in the local file, and over mantle also those in the bucket. The probes of
+2026-11-13 are single files, ``probes/cap-probe--<label>--<stamp>.jsonl``.
 
 usage::
 
@@ -28,7 +31,6 @@ from typing import Literal
 
 import bedrock_trio as bt
 
-from smolbench.io.results_store import format_run_ts, utcnow
 from smolbench.experiments.run_config import RunModel, Seeds, run_from_argv
 from smolbench.deduction.horn import bedrock_sweep, repro
 from smolbench.deduction.horn.stats import row_lines
@@ -46,15 +48,16 @@ class ProbeRun(RunModel):
     """The keys of a probe."""
 
     transport: Literal["mantle", "converse"]
+    #: Bedrock region.
     region: str
+    #: ``s3://bucket[/prefix]`` that gets the rows.
+    s3_uri: str
     model: Literal[tuple(CARD_CAPS)]
     arm: str
     #: Output cap to probe.
     max_tokens: int
     seeds: Seeds = [100, 101]
-    #: Upload the rows file to the bucket.
-    push: bool = False
-    #: Render the rung and stop.
+    #: Render the rung and stop; nothing is sent or stored.
     render_only: bool = False
 
 
@@ -63,6 +66,9 @@ def run_probe(a: ProbeRun) -> list[dict]:
 
     The file is ``results/cap_probe/<label>.jsonl``. Replaces
     ``AWS_BEARER_TOKEN_BEDROCK`` by a fresh token for the probe's region.
+
+    Raises:
+        RuntimeError: If the bucket cannot be listed; nothing is sent.
     """
     # The digest check needs the four paper arms, so they are rendered with the
     # probe's arm.
@@ -75,13 +81,15 @@ def run_probe(a: ProbeRun) -> list[dict]:
     label = f"{a.transport}--{a.region}--{a.model}--{a.arm}--cap{a.max_tokens}"
     out = PROBE_DIR / f"{label}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
+    s3_uri = f"{a.s3_uri.rstrip("/")}/cap-probe--{label}"
+    bt.check_bucket(s3_uri)
     # A token is minted for the probe's own region; one left in the environment
     # may be for another region or expired.
     os.environ.pop("AWS_BEARER_TOKEN_BEDROCK", None)
     bt.mint_token(a.region)
     if a.transport == "mantle":
         bt.run_horn(
-            bt.TRIO[a.model], a.region, REASONING, rung, a.seeds, 1,
+            bt.TRIO[a.model], a.region, REASONING, rung, a.seeds, 1, s3_uri,
             concurrency=4, out=out, arms=(a.arm,), max_tokens=a.max_tokens,
         )  # fmt: skip
     else:
@@ -94,17 +102,12 @@ def run_probe(a: ProbeRun) -> list[dict]:
             max_tokens=a.max_tokens, context_length=bt.HORN_CONTEXT_LENGTH,
             extra_fields=REASONING, out=str(out),
         ))  # fmt: skip
-    rows = [
+        # ``run_horn`` pushes its rows itself; the Converse sweep is local.
+        bt.push_horn_rows(a.model, s3_uri, out=out)
+    print(f"rows are in {out} and below {s3_uri}")
+    return [
         json.loads(line) for line in row_lines(out.read_text(encoding="utf-8"))
     ]
-    if a.push and rows:
-        key = bt.push_file(
-            out,
-            bt.RESULTS_S3,
-            f"probes/cap-probe--{label}--{format_run_ts(utcnow())}.jsonl",
-        )
-        print(f"pushed {key}")
-    return rows
 
 
 def main(argv: list[str] | None = None) -> int:

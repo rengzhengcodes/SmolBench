@@ -14,7 +14,7 @@ from test_bedrock_trio import (
     bt,
 )
 
-from tests.fakes import FakeAws, _argv
+from tests.fakes import FakeAws, _argv, raiser
 
 
 @pytest.fixture(name="probe")
@@ -40,13 +40,22 @@ def fixture_argv(tmp_path):
             arm=arm,
             max_tokens=9000,
             seeds="100",
-            **extra,
+            **{"s3_uri": f"{bt.RESULTS_S3}/probes"} | extra,
         )
 
     return write
 
 
-def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
+def _stored(fake_s3, label):
+    """The one object of the bucket, which must be a rows part of ``label``."""
+    (key,) = fake_s3.objects
+    folder = f"bedrock-trio/probes/cap-probe--{label}/deduction/horn"
+    prefix = re.escape(f"{folder}/{DSV31.key}/rows--")
+    assert re.fullmatch(prefix + r"\d{8}T\d{6}\.\d{6}Z\.jsonl", key)
+    return fake_s3.objects[key]
+
+
+def test_mantle_probe_reports_completion_over_card_cap_stores_it_and_resumes(
     probe, argv, mantle, fake_s3, tmp_path, capsys
 ):
     assert probe.main(argv("mantle", "us-east-1", render_only=True)) == 0
@@ -56,7 +65,7 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
     rendered = (tmp_path / "rungs/m2/s0100").iterdir()
     arms = {path.name for path in rendered if path.is_dir()}
     assert arms == {"tjunk", *bt.HORN_PAPER_ARMS}
-    assert not (tmp_path / "cap_probe").exists()
+    assert not (tmp_path / "cap_probe").exists() and not fake_s3.objects
 
     _proof_response(mantle, tmp_path, reasoning="plan")
     mantle.default_response["usage"] = {
@@ -64,7 +73,7 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
         "completion_tokens": 8193,
         "total_tokens": 8198,
     }
-    assert probe.main(argv("mantle", "us-east-1", push=True)) == 0
+    assert probe.main(argv("mantle", "us-east-1")) == 0
     (request,) = mantle.requests
     body = request["body"]
     assert body["model"] == bt.TRIO[DSV31.key].bedrock_id
@@ -73,15 +82,33 @@ def test_mantle_probe_reports_completion_over_card_cap_pushes_it_and_resumes(
     assert request["headers"]["Authorization"] == "Bearer for us-east-1"
     label = f"mantle--us-east-1--{DSV31.key}--tjunk--cap9000"
     out = tmp_path / "cap_probe" / f"{label}.jsonl"
-    (key,) = fake_s3.objects
-    prefix = re.escape(f"bedrock-trio/probes/cap-probe--{label}--")
-    assert re.fullmatch(prefix + r"\d{8}T\d{6}\.\d{6}Z\.jsonl", key)
-    assert fake_s3.objects[key] == out.read_bytes()
+    assert _stored(fake_s3, label) == out.read_bytes()
     printed = capsys.readouterr().out
     assert "completion_tokens=8193 over_card_cap(8192)=True" in printed
     assert probe.main(argv("mantle", "us-east-1")) == 0
     # A rerun skips the cell already there.
     assert len(mantle.requests) == 1 == len(_lines(out))
+    # So does one on a machine without the file.
+    out.unlink()
+    assert probe.main(argv("mantle", "us-east-1")) == 0
+    assert len(mantle.requests) == 1 == len(_lines(out))
+
+
+@pytest.mark.parametrize("transport", ["mantle", "converse"])
+def test_a_probe_without_its_bucket_sends_nothing(
+    probe, argv, mantle, converse, monkeypatch, transport
+):
+    monkeypatch.setattr(bt, "check_bucket", raiser(RuntimeError("no bucket")))
+    with pytest.raises(RuntimeError, match="no bucket"):
+        probe.main(argv(transport, "us-east-1"))
+    assert not mantle.requests and not converse.calls
+    # Nor does a run file that names none, or still has the old switch.
+    for keys, problem in (
+        ({"s3_uri": None}, "s3_uri"),
+        ({"push": True}, "push"),
+    ):
+        with pytest.raises(SystemExit, match=rf"runs\.one\.{problem}: "):
+            probe.main(argv(transport, "us-east-1", **keys))
 
 
 @pytest.fixture(name="converse")
@@ -115,7 +142,7 @@ def fixture_converse(monkeypatch):
     "text", ["no proof", "no\u2028proof", "no\u2029proof", "no\x85proof"]
 )
 def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(
-    probe, argv, converse, tmp_path, capsys, text
+    probe, argv, converse, fake_s3, tmp_path, capsys, text
 ):
     converse.text = text
     client = {"service": "bedrock-runtime", "region": "us-east-2"}
@@ -133,3 +160,4 @@ def test_the_converse_probe_sends_the_published_id_cap_and_reasoning_field(
     row = json.loads(written)  # the only one
     assert (row["arm"], row["completion_tokens"]) == ("pad", 100)
     assert text in written  # the sweep writes the reply as it came
+    assert _stored(fake_s3, label).decode() == written

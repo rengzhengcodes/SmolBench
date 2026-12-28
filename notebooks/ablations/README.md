@@ -59,7 +59,8 @@ overwritten or deleted, and a rerun adds new stamped keys.
 | `induction/<model>/seed=<s>/<arm>--<stamp>.yaml` | One induction replicate, in the released-results layout |
 | `deduction/horn/<model>/rows--<stamp>.jsonl` | A part of Horn rows: the rows one push added |
 | `probes/probes--<stamp>.json` | Model ids and the reasoning fields each model accepted |
-| `probes/cap-probe--<label>--<stamp>.jsonl` | Rows of one output-cap probe (`cap_probe.py`) |
+| `probes/cap-probe--<label>/deduction/horn/<model>/rows--<stamp>.jsonl` | Rows of one output-cap probe (`cap_probe.py`; its run file gives `probes` as `s3_uri`) |
+| `probes/cap-probe--<label>--<stamp>.jsonl` | Rows of the probes of 2026-11-13, one file per probe |
 | `attention-v2/induction/<model>/seed=<s>/<arm>--<stamp>/q<i>.r<rank>.{npz,json}` | Attention summary of one induction mark, one object pair per tensor-parallel rank |
 | `attention-v2/induction/<model>/seed=<s>/<arm>--<stamp>/manifest--<ts>.json` | What one replay captured for that run |
 | `attention-v2/deduction/horn/<model>/<rung>/<arm>/s<seed>.rep<rep>.r<rank>.{npz,json}` | Attention summary of one Horn cell, with manifests beside them |
@@ -76,7 +77,7 @@ before it picks the cells to run, and induction asks the bucket whether a replic
 A run on a second machine therefore continues where the first stopped, without re-billing
 finished work. Horn rows are pushed every 200 new rows and when the run ends; on an
 interrupt the cells already running finish and their rows are kept and pushed.
-`RESULTS_S3 = None` in the notebook keeps everything local.
+There is no local-only run: without access to the bucket a run stops before it bills anything.
 
 A smoke run (`SMOKE = True`) writes under `bedrock-trio/smoke-2/` with the same layout and
 mirrors to `results/smoke-2/`, so the protocol prefix only ever holds protocol runs.

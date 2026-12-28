@@ -94,8 +94,6 @@ class _Run(RunModel):
     smoke: bool = False
     #: Bedrock region.
     region: str = bt.DEFAULT_REGION
-    #: False keeps results local, without the bucket.
-    s3: bool = True
 
     @model_validator(mode="before")
     @classmethod
@@ -197,14 +195,11 @@ def _horn_scope_text(args: HornRun) -> str:
     return text
 
 
-def _prepare(
-    args: ProtocolRun, s3_uri: Optional[str]
-) -> tuple[bt.BedrockModel, dict]:
+def _prepare(args: ProtocolRun, s3_uri: str) -> tuple[bt.BedrockModel, dict]:
     """Authenticate and probe reasoning arguments (notebook cells 3 and 5).
 
-    Checks the bucket when ``s3_uri`` is set, drops an inherited
-    ``AWS_BEARER_TOKEN_BEDROCK`` before it mints a token for this process, and
-    runs one small billed probe.
+    Checks the bucket, drops an inherited ``AWS_BEARER_TOKEN_BEDROCK`` before it
+    mints a token for this process, and runs one small billed probe.
 
     Returns:
         ``(model, reasoning_args)``.
@@ -213,9 +208,8 @@ def _prepare(
         RuntimeError: If the bucket is unreachable or the model does not reason.
         requests.exceptions.RequestException: If the reasoning probe fails.
     """
-    if s3_uri is not None:
-        bt.check_bucket(s3_uri)
-        LOG.info("results bucket %s is reachable", s3_uri)
+    bt.check_bucket(s3_uri)
+    LOG.info("results bucket %s is reachable", s3_uri)
     # A token left in the environment may belong to another session (and expire
     # with it); drop it so that the one used here is minted for this process.
     os.environ.pop("AWS_BEARER_TOKEN_BEDROCK", None)
@@ -232,9 +226,7 @@ def _prepare(
     return model, reasoning
 
 
-def _run_induction(
-    args: InductionRun, s3_uri: Optional[str], results: Path
-) -> int:
+def _run_induction(args: InductionRun, s3_uri: str, results: Path) -> int:
     """Run the induction study for ``args.model`` (notebook cells 7 and 9)."""
     model, reasoning = _prepare(args, s3_uri)
     if not args.skip_prompt_check:
@@ -250,18 +242,15 @@ def _run_induction(
             "related_intens (added lines, pad tokens): %s",
             added,
         )
-    harness = bt.induction_harness(
-        [model], args.seeds, results_dir=results, s3_uri=s3_uri
-    )
+    harness = bt.induction_harness([model], args.seeds, s3_uri)
     bt.run_induction(
         harness, model, args.region, reasoning, max_parallel=args.concurrency
     )
-    if s3_uri is not None:
-        LOG.info(
-            "mirrored %d files to %s",
-            bt.pull_induction(s3_uri, results),
-            results / "induction",
-        )
+    LOG.info(
+        "mirrored %d files to %s",
+        bt.pull_induction(s3_uri, results),
+        results / "induction",
+    )
     print(
         f"== {model.key} induction summary (marks, unreasoned, null scores, "
         "empty responses per arm)"
@@ -274,9 +263,7 @@ def _run_induction(
     return EXIT_OK
 
 
-def _print_horn_summary(
-    args: HornRun, s3_uri: Optional[str], results: Path
-) -> None:
+def _print_horn_summary(args: HornRun, s3_uri: str, results: Path) -> None:
     """Print verdict and finish-reason counts for the process's rows file.
 
     For a labelled file (a working copy), also prints the command that refreshes
@@ -285,26 +272,20 @@ def _print_horn_summary(
     path = bt.horn_rows_path(args.model, results, args.rows_label)
     if args.rows_label is not None:
         main_path = bt.horn_rows_path(args.model, results)
-        if s3_uri is None:
-            print(
-                f"  {path} is a working copy of this process; with s3: false "
-                f"nothing links it to {main_path}"
-            )
-        else:
-            print(
-                f"  {path} is a working copy: it holds this process's rows and "
-                "the bucket's rows as of its start, "
-                "not the other process's later rows, and the reports read "
-                f"{main_path}.\n"
-                f"  Refresh {main_path} with every row of the bucket (no "
-                "process may be writing it) by running from "
-                f"the repository root:\n"
-                '    python -c "import sys; '
-                "sys.path.insert(0, 'notebooks/ablations'); "
-                "import bedrock_trio as bt; "
-                f"print(bt.pull_horn_rows({args.model!r}, {s3_uri!r}, "
-                f'results_dir=bt.Path({str(results)!r})))"'
-            )
+        print(
+            f"  {path} is a working copy: it holds this process's rows and "
+            "the bucket's rows as of its start, "
+            "not the other process's later rows, and the reports read "
+            f"{main_path}.\n"
+            f"  Refresh {main_path} with every row of the bucket (no "
+            "process may be writing it) by running from "
+            f"the repository root:\n"
+            '    python -c "import sys; '
+            "sys.path.insert(0, 'notebooks/ablations'); "
+            "import bedrock_trio as bt; "
+            f"print(bt.pull_horn_rows({args.model!r}, {s3_uri!r}, "
+            f'results_dir=bt.Path({str(results)!r})))"'
+        )
     if not path.exists():
         return
     print(f"  counts by (model, arm) over {path}")
@@ -313,7 +294,7 @@ def _print_horn_summary(
             print(f"  {arm}: {counts}")
 
 
-def _run_horn(args: HornRun, s3_uri: Optional[str], results: Path) -> int:
+def _run_horn(args: HornRun, s3_uri: str, results: Path) -> int:
     """Run the Horn study for ``args.model`` (notebook cell 11)."""
     model, reasoning = _prepare(args, s3_uri)
     m = bt.horn_m(model.key)
@@ -359,7 +340,6 @@ def run(args: ProtocolRun) -> int:
         )
         return EXIT_ERROR
     s3_uri, results = bt.results_location(args.smoke)
-    s3_uri = s3_uri if args.s3 else None
     arms, deadline = (
         (args.arms, args.deadline)
         if args.study == "horn"
@@ -369,9 +349,8 @@ def run(args: ProtocolRun) -> int:
         f"{args.model} {args.study}: seeds {_seed_text(args.seeds)}"
         + (f" x {args.reps} reps" if args.study == "horn" else "")
         + f", arms {" ".join(arms)}, concurrency {args.concurrency}, "
-        f"results {s3_uri or results}"
-        + (f" (mirror {results})" if s3_uri else "")
-        + f", deadline {deadline.isoformat() if deadline else "none"}"
+        f"results {s3_uri} (mirror {results})"
+        f", deadline {deadline.isoformat() if deadline else "none"}"
         + (_horn_scope_text(args) if args.study == "horn" else "")
     )
     # Design: a deadline already past is answered before authenticating, so

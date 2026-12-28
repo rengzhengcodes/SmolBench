@@ -166,8 +166,8 @@ def _clients(fake_s3):
     return {(c["service"], c["region"]) for c in fake_s3.sent("fresh_client")}
 
 
-def _harness(root, **kw):
-    return bt.induction_harness([DSV31], seeds=[0], results_dir=root, **kw)
+def _harness():
+    return bt.induction_harness([DSV31], seeds=[0], s3_uri=URI)
 
 
 def _induce(harness):
@@ -184,21 +184,23 @@ def _induce(harness):
     ],
 )
 def test_induction_writes_released_layout_sends_only_missing_arms_and_resumes(
-    mantle, rs, tmp_path, monkeypatch, arms, sent, empty
+    mantle, rs, fake_s3, tmp_path, monkeypatch, arms, sent, empty
 ):
+    del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
     if empty:
         mantle.default_response = _final("", reasoning="280")
     with monkeypatch.context() as m:
         m.setattr(bt, "INDUCTION_ARMS", arms)
-        _induce(_harness(tmp_path))
+        _induce(_harness())
     assert len(mantle.requests) == sent, "9 questions per arm"
-    harness = _harness(tmp_path)
+    harness = _harness()
     for _ in range(2):  # the second run bills nothing
         _induce(harness)
         assert len(mantle.requests) == 36
     assert {r["body"]["model"] for r in mantle.requests} == {"deepseek.v3-v1:0"}
     assert all("temperature" not in r["body"] for r in mantle.requests)
 
+    assert bt.pull_induction(URI, tmp_path) == 4
     assert _loaded(tmp_path) == _cells(bt.INDUCTION_ARMS)
     seed_dir = tmp_path / "induction/induction/deepseek-v3.1/seed=0"
     assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
@@ -222,10 +224,11 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
 ):
     del rs  # Unused: the fixture installs the stub tokenizer in the driver.
     local, mirror, fresh = (tmp_path / name for name in ("a", "b", "c"))
+    monkeypatch.setattr(bt, "RESULTS_DIR", local)
     # The bucket as the earlier runner left it: the three paper arms of seed 0.
     with monkeypatch.context() as m:
         m.setattr(bt, "INDUCTION_ARMS", bt.INDUCTION_PAPER_ARMS)
-        _induce(_harness(local, s3_uri=URI))
+        _induce(_harness())
     before = dict(fake_s3.objects)
     assert len(mantle.requests) == 27 and len(before) == 3
     # A tree without the ablation arm: the mirror and both reports work.
@@ -236,7 +239,7 @@ def test_induction_s3_adds_only_review_arm_resumes_and_pulls_readable_tree(
     text = induction_repro.report(mirror / "induction")
     assert "noise_intens-extens" in text and "related_intens" not in text
 
-    harness = _harness(local, s3_uri=URI)
+    harness = _harness()
     assert isinstance(harness.store, S3ResultsStore)
     assert harness.store.describe() == URI + "/induction"
     _induce(harness)
@@ -371,6 +374,12 @@ def test_put_new_reports_a_lost_race_as_an_existing_file():
 
 
 def _horn_run(rung, out, region="us-east-1", reps=1, **kw):
+    """Run the cells of ``rung`` into ``out``.
+
+    Without ``s3_uri`` the bucket prefix is the file's own, so that a run does
+    not find the cells of the test's other files done.
+    """
+    kw.setdefault("s3_uri", f"{URI}/{out.stem}")
     return bt.run_horn(NEMO, region, HIGH, rung, [100], reps, out=out, **kw)
 
 
@@ -442,16 +451,18 @@ def fixture_out(tmp_path):
 
 
 @pytest.fixture(name="horn")
-def fixture_horn(rung, tmp_path):
+def fixture_horn(rung, fake_s3, tmp_path):
     """Run the cells of ``rung`` into ``<name>.jsonl``, by default ``out``."""
+    del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
     return lambda name="rows", **kw: _horn_run(
         rung, tmp_path / f"{name}.jsonl", **kw
     )
 
 
 def test_render_horn_rung_leaves_all_eight_arms_and_keeps_paper_arms_identical(
-    mantle, tmp_path, monkeypatch
+    mantle, fake_s3, tmp_path, monkeypatch
 ):
+    del fake_s3  # Unused: the fixture routes the S3 client to a fake bucket.
     paper_arms = bt.HORN_PAPER_ARMS
     assert bt.HORN_ARMS == tuple(ALL_ARMS)
     assert bt.HORN_ARMS[:4] == paper_arms

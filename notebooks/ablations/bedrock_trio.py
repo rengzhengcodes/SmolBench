@@ -11,8 +11,8 @@ opt-in induction arm ``related_intens``.
 
 The private S3 bucket (``RESULTS_S3``) is the store of record for both studies
 and ``RESULTS_DIR`` a local mirror of it that the report cells read. Objects in
-the bucket are append-only: every writer here adds a new stamped key. Pass
-``s3_uri=None`` everywhere to keep the results local only.
+the bucket are append-only: every writer here adds a new stamped key. A run
+always writes to a bucket; there is no local-only collection.
 """
 
 from __future__ import annotations
@@ -50,13 +50,10 @@ from smolbench.deduction.horn.stats import (
     row_key,
     row_lines,
 )
-from smolbench.common import Marks
 from smolbench.common.paths import parse_s3_uri
 from smolbench.io import objects
-from smolbench.io.result_files import marks_from_yaml, marks_to_yaml, yaml_loads
+from smolbench.io.result_files import yaml_loads
 from smolbench.io.results_store import (
-    ReplicateAddress,
-    ResultsStore,
     S3ResultsStore,
     format_run_ts,
     utcnow,
@@ -102,8 +99,7 @@ HORN_CONTEXT_LENGTH = 131072
 HORN_SCORING = "iclr"
 # Output cap of the one-question reasoning probe.
 PROBE_MAX_TOKENS = 4096
-#: Store of record for both studies (private, append-only); ``None`` keeps
-#: results local.
+#: Store of record for both studies (private, append-only).
 RESULTS_S3 = "s3://smolbench-rebuttals-414266451290/bedrock-trio"
 #: Region of the results bucket; Bedrock inference has its own region
 #: (``DEFAULT_REGION``).
@@ -385,9 +381,7 @@ def check_bucket(s3_uri: str) -> None:
     except objects.aws_errors() as err:
         raise RuntimeError(
             f"cannot list {s3_uri} in {RESULTS_S3_REGION}: "
-            f"{type(err).__name__}: {err}. "
-            "Refresh the AWS credentials, or set RESULTS_S3 = None to keep "
-            "results local."
+            f"{type(err).__name__}: {err}. Refresh the AWS credentials."
         ) from err
 
 
@@ -412,71 +406,6 @@ def push_file(path: Path, s3_uri: str, rel_key: str) -> str:
 
 
 # -------------------------------------------------------------------- induction
-
-
-@dataclass
-class ReproLayoutStore(ResultsStore):
-    """Local results store in the released-results layout.
-
-    Writes ``<root>/induction/<model>/seed=<seed>/<arm>--<stamp>.yaml``, which
-    ``smolbench.induction.repro`` (``select_runs``, ``load_cells``, ``report``)
-    reads. The built-in ``LocalResultsStore`` uses a different layout.
-    """
-
-    root: Path
-
-    def _seed_dir(self, model: str, seed: int) -> Path:
-        return self.root / "induction" / model / f"seed={seed}"
-
-    def _runs(self, addr: ReplicateAddress) -> list[Path]:
-        if addr.model is None:
-            return []
-        return sorted(
-            self._seed_dir(addr.model, addr.seed).glob(f"{addr.info}--*.yaml")
-        )
-
-    def exists(self, addr: ReplicateAddress) -> bool:
-        return bool(self._runs(addr))
-
-    def dump_marks(
-        self, marks: Marks, addr: ReplicateAddress, run_ts: datetime
-    ) -> None:
-        if addr.model is None:
-            raise ValueError(
-                f"refusing to write {addr!r}: the layout is keyed by model"
-            )
-        path = (
-            self._seed_dir(addr.model, addr.seed)
-            / f"{addr.info}--{format_run_ts(run_ts)}.yaml"
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(marks_to_yaml(marks), encoding="utf-8")
-
-    def load_marks(self, addr: ReplicateAddress) -> Marks:
-        runs = self._runs(addr)
-        if not runs:
-            raise FileNotFoundError(f"no run for {addr!r} under {self.root}")
-        return marks_from_yaml(runs[0].read_text(encoding="utf-8"))
-
-    def list_seeds(
-        self, model: Optional[str], tag: str, info: str
-    ) -> list[int]:
-        if model is None:
-            return []
-        base = self.root / "induction" / model
-        return sorted(
-            int(d.name.removeprefix("seed="))
-            for d in base.glob("seed=*")
-            if any(d.glob(f"{info}--*.yaml"))
-        )
-
-    def supersede_all(self, addr: ReplicateAddress, reason: str) -> int:
-        raise NotImplementedError(
-            "re-collection is not supported here; delete the files"
-        )
-
-    def describe(self) -> str:
-        return f"local {self.root}/induction"
 
 
 def load_run_study() -> ModuleType:
@@ -518,8 +447,7 @@ def induction_quizzes(seed: int, model: str) -> dict[str, tuple]:
 def induction_harness(
     models: Sequence[BedrockModel],
     seeds: Sequence[int],
-    results_dir: Path = RESULTS_DIR,
-    s3_uri: Optional[str] = None,
+    s3_uri: str,
 ):
     """Build a ``ReplicateHarness`` over ``INDUCTION_ARMS`` (released layout).
 
@@ -528,17 +456,11 @@ def induction_harness(
 
     Args:
         seeds: Replicate seeds (ICLR: 0-29); each is also the decoding seed.
-        results_dir: Local results root; without ``s3_uri``, YAMLs go under
-            ``<results_dir>/induction/``.
-        s3_uri: ``s3://bucket[/prefix]`` of the store of record. When set,
-            replicates are written and looked up as
+        s3_uri: ``s3://bucket[/prefix]`` of the store of record. Replicates are
+            written and looked up as
             ``<prefix>/induction/<model>/seed=<seed>/<arm>--<stamp>.yaml`` and
             nothing is written locally; ``pull_induction`` mirrors them
             afterwards.
-
-    Returns:
-        The harness, on an ``S3ResultsStore`` with ``s3_uri`` and on a
-        ``ReproLayoutStore`` without.
     """
     # Late: loads ``serving.provider`` and ``hosting.fleet``, which importing
     # this module must not load.
@@ -546,23 +468,21 @@ def induction_harness(
     from smolbench.experiments.replicates import ReplicateHarness
 
     harness = ReplicateHarness(
-        results_dir=results_dir / "induction",
+        # Required, but not used: the bucket is the store.
+        results_dir=RESULTS_DIR / "induction",
         archetype_tags={m.key: m.tag for m in models},
         make_quizzes=induction_quizzes,
         seeds=tuple(seeds),
         info_types=INDUCTION_ARMS,
     )
     # ``store`` is a cached_property; set it before first use.
-    if s3_uri is None:
-        harness.__dict__["store"] = ReproLayoutStore(results_dir / "induction")
-    else:
-        bucket, base = parse_s3_uri(s3_uri)
-        harness.__dict__["store"] = S3ResultsStore(
-            bucket,
-            base_prefix=base,
-            experiment="induction",
-            region=RESULTS_S3_REGION,
-        )
+    bucket, base = parse_s3_uri(s3_uri)
+    harness.__dict__["store"] = S3ResultsStore(
+        bucket,
+        base_prefix=base,
+        experiment="induction",
+        region=RESULTS_S3_REGION,
+    )
     return harness
 
 
@@ -1328,10 +1248,10 @@ def run_horn(
     rung: Path,
     seeds: Sequence[int],
     reps: int,
+    s3_uri: str,
     concurrency: int = 8,
     out: Optional[Path] = None,
     arms: Sequence[str] = HORN_ARMS,
-    s3_uri: Optional[str] = None,
     push_every: int = 200,
     max_tokens: int = HORN_MAX_TOKENS,
     deadline: Optional[datetime] = None,
@@ -1345,11 +1265,11 @@ def run_horn(
     Uses the replicate index as decoding seed and temperature 0.7 (ICLR
     protocol). Skips rows already in ``out`` other than ``exception`` rows.
 
-    With ``s3_uri``, pulls bucket rows into ``out`` under the per-file rows
-    lock, pushes new rows periodically, and pushes again in a ``finally`` block.
-    Do not call ``pull_horn_rows`` on a locked ``out`` file (pull does not take
-    the lock). Prints how many cells were already done and left unstarted, and
-    with ``s3_uri`` how many rows are duplicates.
+    Pulls bucket rows into ``out`` under the per-file rows lock, pushes new rows
+    periodically, and pushes again in a ``finally`` block. Do not call
+    ``pull_horn_rows`` on a locked ``out`` file (pull does not take the lock).
+    Prints how many cells were already done and left unstarted, and how many
+    rows are duplicates.
 
     ``rep_indices`` and a distinct ``out`` (``horn_rows_path(key, label=...)``)
     allow parallel processes for one model on disjoint cells.
@@ -1357,9 +1277,10 @@ def run_horn(
     Args:
         rung: Rung folder from ``render_horn_rung``; needs a prompt for every
             arm and seed.
+        s3_uri: ``s3://bucket[/prefix]`` of the store of record. The rows go
+            below ``<prefix>/deduction/horn/<model.key>/``, and the rows there
+            count as done.
         out: Local rows file; defaults to ``horn_rows_path(model.key)``.
-        s3_uri: ``s3://bucket[/prefix]`` of the store of record; ``None`` keeps
-            rows local.
         push_every: New rows per periodic push; at least 1.
         max_tokens: Requested output cap; ``sweep.run_cell`` cuts it per cell to
             fit ``HORN_CONTEXT_LENGTH``.
@@ -1426,8 +1347,7 @@ def run_horn(
         # Pull under the lock and before ``done_keys``: another process cannot
         # append meanwhile, and the cells another machine finished are not run
         # again.
-        if s3_uri is not None:
-            pull_horn_rows(model.key, s3_uri, out=out)
+        pull_horn_rows(model.key, s3_uri, out=out)
         done = sweep.done_keys(out)
         # Each arm once: a repeated arm would run and bill every cell twice.
         cells = sweep.cells_in(
@@ -1516,7 +1436,7 @@ def run_horn(
                             f"failed; last error: {row.get("reason")}"
                         )
                         break
-                    if s3_uri is not None and unpushed >= push_every:
+                    if unpushed >= push_every:
                         # The rows are safe on disk; the push after the loop
                         # retries.
                         try:
@@ -1549,29 +1469,28 @@ def run_horn(
                         print(
                             f"{model.key}: a running cell left no row: {err!r}"
                         )
-                if s3_uri is not None:
-                    try:
-                        push_horn_rows(model.key, s3_uri, out=out)
-                    except push_errors as err:
-                        # A run stopped by failures usually has expired
-                        # credentials, and the push fails with them. The stop is
-                        # the error to report.
-                        if not stopped:
-                            raise
-                        print(
-                            f"{model.key}: final push failed, "
-                            f"the rows are in {out}: {err}"
-                        )
-                    except OSError as err:
-                        if err.filename != str(out) or out.exists():
-                            raise
-                        # The rows file is gone. Raised at the end, so that a
-                        # stop or an error that ended the loop is still the one
-                        # to report.
-                        missing = err
+                try:
+                    push_horn_rows(model.key, s3_uri, out=out)
+                except push_errors as err:
+                    # A run stopped by failures usually has expired credentials,
+                    # and the push fails with them. The stop is the error to
+                    # report.
+                    if not stopped:
+                        raise
+                    print(
+                        f"{model.key}: final push failed, "
+                        f"the rows are in {out}: {err}"
+                    )
+                except OSError as err:
+                    if err.filename != str(out) or out.exists():
+                        raise
+                    # The rows file is gone. Raised at the end, so that a stop
+                    # or an error that ended the loop is still the one to
+                    # report.
+                    missing = err
         # The overlap guard, second half. A failed read is reported, not raised:
         # the rows are on disk and pushed, and the count is only a warning.
-        if s3_uri is not None and rows:
+        if rows:
             try:
                 dups = count_horn_duplicates(model.key, s3_uri, rows)
                 print(

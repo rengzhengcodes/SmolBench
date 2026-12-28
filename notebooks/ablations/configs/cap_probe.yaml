@@ -1,5 +1,5 @@
-# Output-cap probes over both transports (keys: cap_probe.ProbeRun). Neither run uploads its rows;
-# add `push: true` to a run to upload them to the results bucket.
+# Output-cap probes over both transports (keys: cap_probe.ProbeRun). The rows go below `s3_uri`.
+defaults: {s3_uri: s3://smolbench-rebuttals-414266451290/bedrock-trio/probes}
 runs:
   deepseek-mantle: {transport: mantle, region: us-east-1, model: deepseek-v3.1, arm: lem, max_tokens: 65536}
   nemotron-converse:
