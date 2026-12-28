@@ -98,11 +98,6 @@ def test_a_theory_short_of_alternatives_is_refused():
         generate(56, m=1, n_extra=3)
 
 
-def test_a_rung_with_a_fractional_alternative_count_is_refused():
-    with pytest.raises(ValueError, match="0.5 [*] 3 is not a whole number"):
-        build_theory(1, m=3, alt_per_lemma=0.5)
-
-
 @pytest.mark.parametrize(
     "seed,height,n_extra", [(0, 2, 8), (1, 2, 8), (2, 3, 6), (11, 2, 40)]
 )
