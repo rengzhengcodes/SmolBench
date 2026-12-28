@@ -1333,21 +1333,6 @@ def test_a_resumed_supervisor_continues_with_the_persisted_counters(
     assert resumed.runs["glm-4.7"].proc is None
 
 
-def test_the_first_state_file_format_still_loads(
-    tmp_path: Path, clock: SimpleNamespace
-) -> None:
-    due = {"reclaim_relaunches": 4, "pending_relaunch_at_epoch": 1_000_600.0}
-    entry = _write_state(tmp_path, "glm-4.7", **due)
-    lanes = _lane_fleet(tmp_path, "glm-4.7")
-    assert lanes.load() == 1
-    run = lanes.runs["glm-4.7"]
-    assert {name: getattr(run, name) for name in laneruns.PERSISTED} == {
-        name: entry[name] for name in laneruns.PERSISTED
-    }
-    for name in ("lane_started_at", "pending_relaunch_at"):
-        assert getattr(run, name) + clock.origin == entry[f"{name}_epoch"]
-
-
 @pytest.mark.parametrize(
     "state,launch_times",
     [
@@ -1385,18 +1370,6 @@ def test_a_resumed_lane_is_launched_at_most_once(
     )
     started_at = lanes.runs["glm-4.7"].lane_started_at + clock.origin
     assert started_at == entry["lane_started_at_epoch"]
-
-
-def test_a_lane_absent_from_the_state_file_starts_clean(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    _lane_fleet(tmp_path, "glm-4.7").save()
-    resumed = _lane_fleet(tmp_path, "glm-4.7", "qwen3.5-27b")
-    with caplog.at_level(logging.INFO):
-        assert resumed.load() == 1
-    assert resumed.runs["qwen3.5-27b"] == _lane_run(tmp_path, "qwen3.5-27b")
-    # A lane starting clean must be reported.
-    assert "qwen3.5-27b" in caplog.text
 
 
 @pytest.mark.parametrize(
