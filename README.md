@@ -275,7 +275,7 @@ OpenAI-compatible endpoint:
 
 ```
 python -m smolbench.deduction.horn.cli smolbench/deduction/horn/configs/cli.yaml m12
-python scripts/deduction/horn/sweep.py scripts/deduction/horn/configs/sweep.yaml my-model
+python -m smolbench.deduction.horn.sweep scripts/deduction/horn/configs/sweep.yaml my-model
 ```
 
 `scripts/deduction/horn/README.md` describes the sweep driver's main keys.
@@ -423,7 +423,7 @@ tests run offline once both are cached.
 | Path | Contents |
 |---|---|
 | `smolbench/` | The Python package; [its README](smolbench/README.md) says what each part holds and may import |
-| `scripts/deduction/horn/` | Sweep drivers for vLLM and Bedrock, chain-length calibration, and the demo |
+| `scripts/deduction/horn/` | Chain-length calibration and the demo |
 | `notebooks/induction/` | The induction study driver and the induction table |
 | `scripts/fleet/` | Launch, supervise, list and terminate the induction study's EC2 fleet |
 | `scripts/results/` | Results-bucket provisioning and completeness audits |

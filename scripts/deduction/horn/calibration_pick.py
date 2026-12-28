@@ -1,7 +1,7 @@
 """Pick each model's chain length from its calibration levels.
 
 Reads ``<results_dir>/<spec_key>_m<m>.jsonl`` files (one lem-only calibration
-level per file, as ``sweep.py`` / ``bedrock_sweep.py`` write them), fits a
+level per file, as the sweeps write them), fits a
 logistic curve of the pass rate against ``log m`` per model over every level
 with at least ``min_cells`` scored cells, and reports the level nearest (in log
 m) to where the fitted curve crosses ``target``. Models whose fitted curve never

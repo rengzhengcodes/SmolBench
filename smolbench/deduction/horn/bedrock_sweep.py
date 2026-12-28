@@ -13,7 +13,7 @@ inline reasoning, and scores `stopReason == max_tokens` as `length`.
 `--dry-run` lists cells and the request settings and sends nothing.
 
 Example:
-    python scripts/deduction/horn/bedrock_sweep.py <config.yaml> \\
+    python -m smolbench.deduction.horn.bedrock_sweep <config.yaml> \\
         glm-4.7-flash [--dry-run]
 
     runs:
@@ -25,6 +25,7 @@ Example:
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from typing import Any, Optional
 
@@ -104,3 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     a, given = run_from_argv(BedrockRun, argv, switches=("--dry-run",))
     return run(a, dry_run="--dry-run" in given)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

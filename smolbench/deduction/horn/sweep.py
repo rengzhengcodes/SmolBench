@@ -24,7 +24,8 @@ cells and the request settings and sends nothing. The endpoint's API key is read
 from ``HORN_API_KEY``.
 
 Example:
-    python scripts/deduction/horn/sweep.py <config.yaml> qwen3.5-27b [--dry-run]
+    python -m smolbench.deduction.horn.sweep <config.yaml> \\
+        qwen3.5-27b [--dry-run]
 
     runs:
       qwen3.5-27b: {endpoint: "http://127.0.0.1:8000/v1", model: qwen3.5-27b,
@@ -39,6 +40,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -616,3 +618,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     a, given = run_from_argv(EndpointRun, argv, switches=("--dry-run",))
     return run(a, dry_run="--dry-run" in given)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

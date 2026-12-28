@@ -53,8 +53,9 @@ from .stats import (
 PROTOCOL_PATH = Path(__file__).with_name("iclr.json")
 #: Files of one theory that the digest covers, relative to ``<rung>/s<seed>/``.
 ARM_FILES = ("prompt.md", "system.md", "meta.json")
-SWEEP = "scripts/deduction/horn/sweep.py"
-BEDROCK_SWEEP = "scripts/deduction/horn/bedrock_sweep.py"
+#: The modules that ``python -m`` starts a sweep with.
+SWEEP = "smolbench.deduction.horn.sweep"
+BEDROCK_SWEEP = "smolbench.deduction.horn.bedrock_sweep"
 
 
 def load_protocol() -> dict:
@@ -205,7 +206,7 @@ def serve_command(key: str) -> list[str]:
 def sweep_run(
     key: str, rung: Path, out: Path, endpoint: str | None = None
 ) -> tuple[str, dict]:
-    """Return the sweep script for `key` and the keys of its run on `rung`.
+    """Return the sweep module for `key` and the keys of its run on `rung`.
 
     The run has the protocol's settings.
     """
@@ -424,10 +425,10 @@ def cmd_command(a: CommandRun) -> int:
         print("# 2. Run the sweep:")
     else:
         print("# Run the sweep on AWS Bedrock (uses your AWS credentials):")
-    script, run = sweep_run(a.model, Path(a.rung), Path(a.out), a.endpoint)
+    module, run = sweep_run(a.model, Path(a.rung), Path(a.out), a.endpoint)
     print(f"cat > {a.model}.yaml <<'EOF'")
     YAML().dump({"runs": {a.model: run}}, sys.stdout)
-    print(f"EOF\npython {script} {a.model}.yaml {a.model}")
+    print(f"EOF\npython -m {module} {a.model}.yaml {a.model}")
     return 0
 
 

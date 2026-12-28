@@ -79,21 +79,22 @@ def test_render_matches_the_served_rung(tmp_path):
 
 
 def _printed_run(tmp_path, capsys, **keys):
-    """The printed command's script, and the run its schema reads."""
+    """The printed command's module, and the run its schema reads."""
     assert repro.cmd_command(repro.CommandRun(command="command", **keys)) == 0
     printed = capsys.readouterr().out.split("<<'EOF'\n")[1]
     config, command = printed.split("EOF\n")
-    _, script, file, name = command.split()
+    python, flag, module, file, name = command.split()
+    assert (python, flag) == ("python", "-m")
     (tmp_path / file).write_text(config)
-    bedrock = "bedrock" in script
+    bedrock = "bedrock" in module
     schema = bedrock_sweep.BedrockRun if bedrock else sweep.EndpointRun
-    return script, load_run(tmp_path / file, name, schema)
+    return module, load_run(tmp_path / file, name, schema)
 
 
 def test_commands_carry_the_protocol_settings(tmp_path, capsys):
     keys = {"model": "glm-4.7", "rung": "m48", "out": "rows.jsonl"}
-    script, run = _printed_run(tmp_path, capsys, **keys)
-    assert script.endswith("bedrock_sweep.py")
+    module, run = _printed_run(tmp_path, capsys, **keys)
+    assert module == bedrock_sweep.__name__
     wanted = {"model": "zai.glm-4.7", "spec_key": "glm-4.7", "rung_dir": "m48"}
     wanted |= {
         "out": "rows.jsonl",
@@ -104,8 +105,8 @@ def test_commands_carry_the_protocol_settings(tmp_path, capsys):
     assert wanted.items() <= vars(run).items()
     model, endpoint = "qwen3.5-27b", "http://h:1/v1"
     keys = {"model": model, "rung": "r", "out": "o", "endpoint": endpoint}
-    script, run = _printed_run(tmp_path, capsys, **keys)
-    assert script.endswith("/sweep.py")
+    module, run = _printed_run(tmp_path, capsys, **keys)
+    assert module == sweep.__name__
     assert (run.endpoint, run.model) == (endpoint, model)
     serve = repro.serve_command(model)
     assert serve[:3] == ["vllm", "serve", "Qwen/Qwen3.5-27B"]

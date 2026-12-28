@@ -155,8 +155,8 @@ same `m` gives the same files, byte for byte, on any machine. The same seed at d
 
 ## 7. Running
 
-Served models: `scripts/deduction/horn/sweep.py` sends each cell (arm x seed x replicate)
-as one chat completion to an OpenAI-compatible endpoint (vLLM), with the system prompt,
+Served models: `python -m smolbench.deduction.horn.sweep <config.yaml> <run-name>` sends
+each cell (arm x seed x replicate) as one chat completion to an OpenAI-compatible endpoint (vLLM), with the system prompt,
 temperature 0.7, the roster model's thinking arguments, and no tools. The output cap is
 `max_tokens` (default 32,768; the ICLR runs used 131,072), cut per cell so that prompt
 and output fit `context_length` (131,072). The answer is extracted under `scoring`
@@ -229,11 +229,11 @@ differ across GPU types and tensor-parallel layouts.
 | `checker.py` | `verify`, `certify`, `designed_proof`, `closure`, `route_of` |
 | `extract.py` | the two scoring modes: `final_proof_block`, `extract_answer`, `verdict_fields` |
 | `stats.py` | `load_rows` (dedupe by cell), `pass_rate`, `contrast` |
-| `sweep.py`, `bedrock_sweep.py` | the sweep over an OpenAI-compatible endpoint and over AWS Bedrock: run schemas, `run_cell`, `run_sweep`, the rows file |
+| `sweep.py`, `bedrock_sweep.py` | the sweep over an OpenAI-compatible endpoint and over AWS Bedrock, started with `python -m`: run schemas, `run_cell`, `run_sweep`, the rows file |
 | `cli.py` | `render` (certifies and writes a rung) and `check` |
 | `repro.py`, `iclr.json` | the ICLR protocol record; `models`, `render`, `verify`, `command`, `report` |
 | `examples/` | one small theory rendered in every arm, with its designed proofs |
-| `../../../scripts/deduction/horn/` | the commands: `sweep.py` and `bedrock_sweep.py` (each starts the module of its name above), calibration, `demo.py` |
+| `../../../scripts/deduction/horn/` | the commands: calibration, `demo.py` |
 | `../../../notebooks/deduction/analysis/` | `make_figures.py` and the table, route and reasoning-length modules it runs |
 | `../../../tests/deduction/test_horn_*.py` | generator, checker, certificate, drivers, scoring modes, reproduction |
 

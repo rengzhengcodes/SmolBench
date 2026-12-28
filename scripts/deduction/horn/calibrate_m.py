@@ -9,9 +9,10 @@ when the target is bracketed by two adjacent levels, or at the end of the
 ladder. Picks the level nearest the target crossing of a logistic fit over the
 levels run (`calibration_pick`). Keeps every level run in
 `<out_dir>/<spec_key>_m<m>.jsonl`, never runs a level twice, and re-sends
-exception rows by rerunning up to three times. Supports `bedrock`
-(`bedrock_sweep.py`) and `openai` (a served vLLM endpoint via `sweep.py`, with
-the API key in `HORN_API_KEY`). `CalibrationRun` lists the keys, including the
+exception rows by rerunning up to three times. The backend `bedrock` starts
+`smolbench.deduction.horn.bedrock_sweep`; `openai` (a served vLLM endpoint, with
+the API key in `HORN_API_KEY`) starts `smolbench.deduction.horn.sweep`, both
+with `python -m`. `CalibrationRun` lists the keys, including the
 sweep's; the sweep's schema checks those before any level runs. Each level's
 sweep reads `<out_dir>/<spec_key>_m<m>.yaml`, written here. Writes
 `<out_dir>/<spec_key>_calibration.json`.
@@ -31,6 +32,7 @@ Example:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -46,6 +48,7 @@ sys.path.insert(0, str(HERE))
 # pylint: disable=wrong-import-position
 # Same directory; it puts the repository root on sys.path.
 from calibration_pick import pick, read_rows, tally
+from smolbench.common.paths import repo_root
 from smolbench.deduction.horn import bedrock_sweep, sweep
 from smolbench.experiments.run_config import RunModel, run_from_argv
 
@@ -134,15 +137,15 @@ class CalibrationRun(RunModel):
 
 
 def sweep_run(a: CalibrationRun, m: int) -> tuple[str, sweep.SweepRun]:
-    """Return the sweep script of `a.backend` and its run at level `m`.
+    """Return the sweep module of `a.backend` and its run at level `m`.
 
     The run is of the lem arm.
     """
     if a.backend == "bedrock":
-        script, schema = "bedrock_sweep.py", bedrock_sweep.BedrockRun
+        module, schema = bedrock_sweep.__name__, bedrock_sweep.BedrockRun
     else:
-        script, schema = "sweep.py", sweep.EndpointRun
-    return script, schema(
+        module, schema = sweep.__name__, sweep.EndpointRun
+    return module, schema(
         arms=["lem"],
         rung_dir=str(Path(a.calib_root) / f"calib_m{m}"),
         out=str(Path(a.out_dir) / f"{a.spec_key}_m{m}.jsonl"),
@@ -160,12 +163,15 @@ def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
         OSError: If a prompt or a skip file that the sweep needs is missing
             or cannot be read.
     """
-    script, run = sweep_run(a, m)
+    module, run = sweep_run(a, m)
     out = Path(run.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     config = out.with_suffix(".yaml")
     with config.open("w", encoding="utf-8") as fh:
         YAML().dump({"runs": {f"m{m}": run.model_dump(exclude_unset=True)}}, fh)
+    # The sweep imports this checkout from any working directory.
+    path = [str(repo_root()), os.getenv("PYTHONPATH")]
+    env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, path))}
     counts = (0, 0, 0, 0)
     for _ in range(3):  # rerun picks up exception rows
         # The sweep refuses a missing prompt or skip file, but its exit status
@@ -175,8 +181,9 @@ def run_level(a: CalibrationRun, m: int) -> tuple[int, int, int, int]:
         for skip_file in run.skip_from:
             Path(skip_file).stat()
         subprocess.run(
-            [sys.executable, str(HERE / script), str(config), f"m{m}"],
+            [sys.executable, "-m", module, str(config), f"m{m}"],
             check=False,
+            env=env,
         )
         if out.exists():
             counts = tally(

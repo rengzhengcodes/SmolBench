@@ -30,9 +30,9 @@ does not know which study it runs. It is in `smolbench/hosting/fleet/`:
 | `policy.py` | Shared reclaim/crash classification, relaunch caps, and backoff. |
 | `status.py` | Live-instance listing, and termination of listed instances that carry the fleet's tag prefix. |
 
-## scripts/deduction/horn/ -- Horn sweep and calibration drivers
+## scripts/deduction/horn/ -- Horn calibration and demo
 
-The Horn sweep and calibration drivers live in [`scripts/deduction/horn/`](deduction/horn/); see the [Horn benchmark documentation](../smolbench/deduction/horn/README.md).
+The Horn chain-length calibration and the demo live in [`scripts/deduction/horn/`](deduction/horn/); see the [Horn benchmark documentation](../smolbench/deduction/horn/README.md).
 
 ## scripts/cloud/ -- Claude Code cloud sessions
 

@@ -87,9 +87,9 @@ def test_sweep_request_reasoning_split_and_cap_hit(rung, stub_server, tmp_path):
     args = _args(
         stub_server.base_url, rung, out, seeds="0", replicates=2, concurrency=1
     )
-    assert _load("sweep").main([*args, "--dry-run"]) == 0
+    assert sweep.main([*args, "--dry-run"]) == 0
     assert not out.exists() and not stub_server.requests
-    assert _load("sweep").main(args) == 0
+    assert sweep.main(args) == 0
     body = stub_server.requests[0]["body"]
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
     assert (body["max_tokens"], body["temperature"]) == (32768, 0.7)
@@ -104,7 +104,7 @@ def test_sweep_request_reasoning_split_and_cap_hit(rung, stub_server, tmp_path):
         assert r["reasoning_chars"] > 0
         assert r["sampling"]["max_tokens"] == r["max_tokens_sent"] == 32768
     # A cap hit is a scored cell: nothing is left to send.
-    assert _load("sweep").main(args) == 0
+    assert sweep.main(args) == 0
     assert len(stub_server.requests) == 4 and _rows(out) == rows
 
 
@@ -128,7 +128,7 @@ def test_concurrent_cells_second_rung_and_torn_tail(
     shutil.copytree(rung, rung_b)
     for n, directory in enumerate((rung, rung_b), 1):
         args = _args("http://x", directory, out, replicates=2, concurrency=4)
-        assert _load("sweep").main(args) == 0
+        assert sweep.main(args) == 0
         rows = _rows(out)
         assert len(rows) == len(sent) == 8 * n
         assert {r["verdict"] for r in rows} == {"success"}
@@ -138,7 +138,7 @@ def test_concurrent_cells_second_rung_and_torn_tail(
     torn = '{"model": "stub-model", "rung": "x", "arm": "lem", "seed": 0, "re'
     with out.open("a") as fh:
         fh.write(torn)
-    assert _load("sweep").main(_args("http://x", rung, out, replicates=2)) == 0
+    assert sweep.main(_args("http://x", rung, out, replicates=2)) == 0
     assert _rows(out) == rows and len(sent) == 16
 
 
@@ -231,7 +231,7 @@ def test_abort_is_exception_retried_and_nonzero_exit(
     stub_server.queue_response(_reply("", "abort"))
     keys = {"spec_key": "ministral-3-8b", "concurrency": 1, "replicates": 1}
     args = _args(stub_server.base_url, rung, out, seeds="0", **keys)
-    assert _load("sweep").main(args) == 1
+    assert sweep.main(args) == 1
     rows = _rows(out)
     exc = [r for r in rows if r["verdict"] == "exception"]
     assert exc and all("abort" in r["reason"] for r in exc)
@@ -244,7 +244,7 @@ def test_abort_is_exception_retried_and_nonzero_exit(
     # aborted cells are not done: a rerun sends only them again and, once they
     # stop, exits 0
     n_before = len(stub_server.requests)
-    assert _load("sweep").main(args) == 0
+    assert sweep.main(args) == 0
     assert len(stub_server.requests) == n_before + len(exc)
 
 
@@ -300,7 +300,7 @@ def test_bedrock_sweep_rows_keep_their_fields(tmp_path, monkeypatch):
         "concurrency": 1,
     }
     # Seed 1 does not load.
-    assert _load("bedrock_sweep").main(_argv(tmp_path, **keys)) == 1
+    assert bedrock_sweep.main(_argv(tmp_path, **keys)) == 1
     ok, bad = _rows(out)
     head = "model spec_key rung arm seed rep provider sampling ts".split()
     sent = "n_prompt_tokens_rendered prompt_tokens completion_tokens "
@@ -333,8 +333,10 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     calibrate = _load("calibrate_m")
     commands = []
 
-    def fake_run(cmd, check):
+    def fake_run(cmd, check, env):
         del check  # Unused: calibrate_m passes it to subprocess.run by keyword.
+        # The sweep imports this checkout from any working directory.
+        assert env["PYTHONPATH"].split(os.pathsep)[0] == str(REPO_ROOT)
         commands.append(cmd)
         verdicts = ["success"] * 7 + ["invalid_step"] * 3
         rows = [
@@ -348,9 +350,10 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     monkeypatch.setattr(calibrate.subprocess, "run", fake_run)
     keys = CALIBRATION | {"out_dir": tmp_path, "timeout": 9}
     assert calibrate.main(_argv(tmp_path, **keys)) == 0
-    _, script, *argv = commands[0]  # the only one: see the count at the end
+    # The only one: see the count at the end.
+    _, flag, module, *argv = commands[0]
     run = load_run(*argv, bedrock_sweep.BedrockRun)
-    assert script.endswith("bedrock_sweep.py")
+    assert (flag, module) == ("-m", bedrock_sweep.__name__)
     passed_on = {"rung_dir": "rungs/calib_m12", "spec_key": "K", "timeout": 9}
     defaults = {"max_tokens": 131072, "replicates": 1, "arms": ["lem"]}
     defaults |= {"concurrency": 10, "max_retries": 6}
@@ -364,10 +367,10 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     argv = _argv(tmp_path, **keys | openai, stream=False)
     # The three keys that sweep_run sets itself are never passed on twice.
     assert not calibrate.SWEEP_KEYS & {"arms", "rung_dir", "out"}
-    script, run = calibrate.sweep_run(
+    module, run = calibrate.sweep_run(
         load_run(*argv, calibrate.CalibrationRun), 6
     )
-    assert script == "sweep.py"
+    assert module == sweep.__name__
     passed_on = {"thinking": "off", "stream": False, **endpoint}
     assert passed_on.items() <= vars(run).items()
     # A key the sweep would refuse stops the search before any level runs,

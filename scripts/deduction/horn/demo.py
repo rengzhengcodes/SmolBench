@@ -1,7 +1,7 @@
 """Run the Horn pipeline end to end on a laptop, with no model.
 
 Renders a small rung, starts a local OpenAI-compatible server that answers every
-prompt with the rung's designed proof, runs ``sweep.py`` against it under both
+prompt with the rung's designed proof, runs the sweep against it under both
 scoring modes, and prints the report. Every cell should pass under ``default``
 scoring.
 

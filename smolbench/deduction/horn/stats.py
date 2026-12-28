@@ -24,7 +24,7 @@ Cells = dict[tuple[str, str], dict[str, dict[int, list[bool]]]]
 #: (a, b) -> contrast "a-b", all relative to the low-density arm.
 DELTAS = (("lem", "both"), ("pad", "both"), ("disc", "both"))
 
-#: Resume key of a row: the model, then ``Cell.key`` of the sweep script; the
+#: Resume key of a row: the model, then ``Cell.key`` of the sweep; the
 #: order matters.
 KEY_FIELDS = ("model", "rung", "arm", "seed", "rep")
 
