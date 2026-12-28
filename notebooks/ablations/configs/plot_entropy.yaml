@@ -1,3 +1,4 @@
-# python notebooks/ablations/plot_entropy.py notebooks/ablations/configs/plot_entropy.yaml recompute
+# Mirrors the attention captures from the bucket and bootstraps the intervals from them:
+#   python notebooks/ablations/plot_entropy.py notebooks/ablations/configs/plot_entropy.yaml recompute
 runs:
   recompute: {recompute: true}

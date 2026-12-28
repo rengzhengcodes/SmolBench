@@ -1,5 +1,8 @@
 """Offline tests of ``run_protocol.py`` against the shared OpenAI stub."""
 
+import json
+import re
+import shutil
 from datetime import datetime, timezone
 from unittest.mock import call, create_autospec
 
@@ -66,6 +69,17 @@ def fixture_run(rp, calls, tmp_path):
         assert rp.main(_argv(tmp_path, **keys)) == code
 
     return run
+
+
+@pytest.fixture(name="induction")
+def fixture_induction(run, monkeypatch):
+    """Run one induction seed under the stub tokenizer, by default unchecked."""
+    run_study = bt.load_run_study()
+    monkeypatch.setattr(run_study, "for_model", lambda _model: StubTokenizer())
+    keys = SMOKE_HORN | {"study": "induction", "seeds": [0]}
+    return lambda code=0, **kw: run(
+        code, **keys | {"skip_prompt_check": True} | kw
+    )
 
 
 def _posts(mantle):
@@ -138,6 +152,7 @@ def test_the_committed_file_is_the_protocol_for_every_model_and_a_smoke_run(rp):
         for name in yaml_loads(path.read_text())["runs"]
     }
     assert runs.pop("smoke").smoke
+    assert runs.pop("report") == rp.ReportRun(study="report")
     schemas = {"induction": rp.InductionRun, "horn": rp.HornRun}
     assert runs == {
         f"{model}-{study}": schema(study=study, model=model)
@@ -146,8 +161,16 @@ def test_the_committed_file_is_the_protocol_for_every_model_and_a_smoke_run(rp):
     }
 
 
+def _by_name(fake_s3):
+    """Map the first part of an object's file name to (key, body)."""
+    return {
+        key.rsplit("/", 1)[1].split("--")[0]: (key, body)
+        for key, body in fake_s3.objects.items()
+    }
+
+
 def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
-    run, calls, mantle, fake_s3, tmp_path, capsys
+    run, calls, mantle, fake_s3, tmp_path, capsys, caplog
 ):
     _proof_response(mantle, tmp_path, reasoning="plan")
     run(**SMOKE_HORN, arms=["lem"], seeds="100", reps=2)
@@ -155,9 +178,25 @@ def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
     assert len(_lines(rows)) == 2
     # A smoke run stays out of the protocol folder and prefix.
     assert not (tmp_path / "results" / "horn").exists()
-    (key,) = fake_s3.objects
-    assert key.startswith(f"bedrock-trio/{bt.SMOKE_PREFIX}/deduction/horn/")
-    assert fake_s3.objects[key] == rows.read_bytes()
+    prefix = f"bedrock-trio/{bt.SMOKE_PREFIX}"
+    stored = _by_name(fake_s3)
+    assert set(stored) == {"rows", "probes"} and len(fake_s3.objects) == 2
+    key, body = stored["rows"]
+    assert key.startswith(f"{prefix}/deduction/horn/")
+    assert body == rows.read_bytes()
+    # The record of the reasoning probe, also kept beside the results.
+    key, body = stored["probes"]
+    assert re.fullmatch(rf"{prefix}/probes/probes--[\dT.]+Z\.json", key)
+    assert json.loads(body) == {
+        "region": "us-east-1",
+        "ids": {NEMO.key: NEMO.bedrock_id},
+        "reasoning_args": {NEMO.key: HIGH},
+        "probes": {NEMO.key: [{}]},
+    }
+    local = tmp_path / "results" / key.removeprefix("bedrock-trio/")
+    assert local.read_bytes() == body
+    # The stub's listing does not name the model.
+    assert f"{NEMO.bedrock_id!r} not in GET /models" in caplog.text
     assert calls == {"mint": ["us-east-1"], "probe": 1, "bucket": [SMOKE_URI]}
     posts = _posts(mantle)
     # Not the stale token.
@@ -173,10 +212,17 @@ def test_horn_smoke_uses_its_own_token_and_writes_under_the_smoke_folder(
     assert "deadline none" in printed
 
 
+def _no_rows(*_args, out, **_kw):
+    """Stand in for ``run_horn``: leave an empty rows file."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.touch()
+    return []
+
+
 def test_the_run_gets_every_option_and_the_bucket_check_the_prefix_of_the_run(
     run, calls, tmp_path, monkeypatch, capsys
 ):
-    run_horn = create_autospec(bt.run_horn, return_value=[])
+    run_horn = create_autospec(bt.run_horn, side_effect=_no_rows)
     monkeypatch.setattr(bt, "run_horn", run_horn)
     monkeypatch.setattr(
         bt, "render_horn_rung", lambda m, seeds, rungs_dir, arms: tmp_path
@@ -222,7 +268,13 @@ def test_an_error_is_logged_and_exits_with_1_or_a_stopped_horn_run_with_2(
     )
     # A model that does not reason ends the run before any study.
     monkeypatch.setattr(bt, "run_horn", raiser(AssertionError("must not run")))
-    monkeypatch.setattr(bt, name, raiser(error))
+
+    def fail(*args, **kw):
+        if name == "run_horn":
+            _no_rows(*args, **kw)
+        raise error
+
+    monkeypatch.setattr(bt, name, fail)
     run(code, **SMOKE_HORN)
     assert str(error) in caplog.text and "must not run" not in caplog.text
 
@@ -272,10 +324,8 @@ def test_a_past_deadline_exits_zero_without_authenticating_or_sending(
 
 
 def test_induction_checks_the_prompts_unless_told_to_skip(
-    run, mantle, tmp_path, monkeypatch, capsys
+    induction, mantle, tmp_path, monkeypatch, capsys
 ):
-    run_study = bt.load_run_study()
-    monkeypatch.setattr(run_study, "for_model", lambda _model: StubTokenizer())
     mantle.default_response = _final("280", reasoning="2520 / 9")
     checked = []
 
@@ -288,8 +338,7 @@ def test_induction_checks_the_prompts_unless_told_to_skip(
         bt, "released_queries", lambda key, seed: {"released": (key, seed)}
     )
     monkeypatch.setattr(bt, "check_induction_prompts", check_prompts)
-    keys = SMOKE_HORN | {"study": "induction", "seeds": [0]}
-    run(**keys, skip_prompt_check=True)
+    induction()
     assert not checked
     assert len(_posts(mantle)) == 36, "four arms x 9 questions"
     smoke_dir = tmp_path / "results" / bt.SMOKE_PREFIX
@@ -297,8 +346,80 @@ def test_induction_checks_the_prompts_unless_told_to_skip(
     assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
     printed = capsys.readouterr().out
     assert "'unreasoned': 0" in printed and "extens" in printed
-    run(**keys)
+    induction(skip_prompt_check=False)
     assert checked == [{"released": (NEMO.key, 0)}]
+
+
+def test_an_unreasoned_answer_ends_a_run_of_either_study_in_an_error(
+    run, induction, mantle, tmp_path, monkeypatch, caplog
+):
+    mantle.default_response = _final("280")
+    induction(1)
+    problem = "answers without reasoning: {'%s %s': "
+    assert problem % (NEMO.key, "extens") in caplog.text
+    _proof_response(mantle, tmp_path)
+    keys = SMOKE_HORN | {"seeds": "100", "reps": 1}
+    run(1, **keys, arms=["lem"])
+    assert problem % (NEMO.key, "lem") in caplog.text
+    # Also when repeated failures stopped the run: exit code 2 would invite a
+    # rerun.
+    monkeypatch.setattr(mantle, "reply", lambda _body: (400, {"error": {}}))
+    caplog.clear()
+    run(1, **keys, arms=["lem", "pad"], max_consecutive_failures=1)
+    assert "1 consecutive" in caplog.text
+    assert problem % (NEMO.key, "lem") in caplog.text
+
+
+def test_a_failed_listing_is_a_warning_and_the_run_goes_on(
+    run, mantle, tmp_path, monkeypatch, caplog
+):
+    _proof_response(mantle, tmp_path, reasoning="plan")
+    answer = mantle.reply
+    monkeypatch.setattr(
+        mantle, "reply", lambda b: (500, {}) if b is None else answer(b)
+    )
+    run(**SMOKE_HORN, arms=["lem"], seeds="100")
+    assert "GET /v1/models failed: 500" in caplog.text
+    assert len(_posts(mantle)) == 1
+
+
+def test_a_report_mirrors_the_bucket_and_sends_no_request(
+    run, induction, calls, mantle, fake_s3, tmp_path, capsys, caplog
+):
+    mantle.default_response = _final("280", reasoning="2520 / 9")
+    induction()
+    _proof_response(mantle, tmp_path, reasoning="plan")
+    run(**SMOKE_HORN, arms=["lem"], seeds="100")
+    smoke = tmp_path / "results" / bt.SMOKE_PREFIX
+    rows = smoke / f"horn/{NEMO.key}.jsonl"
+    stored, body = dict(fake_s3.objects), rows.read_bytes()
+    sent, minted = len(mantle.requests), list(calls["mint"])
+    # As on a fresh checkout.
+    shutil.rmtree(tmp_path / "results")
+    capsys.readouterr()
+    run(study="report", smoke=True)
+    assert rows.read_bytes() == body
+    seed_dir = smoke / f"induction/induction/{NEMO.key}/seed=0"
+    assert _arms(seed_dir.glob("*.yaml")) == sorted(bt.INDUCTION_ARMS)
+    printed = capsys.readouterr().out
+    assert f"  {NEMO.key} related_intens: {{'replicates': 1" in printed
+    assert f"  {NEMO.key} lem: {{'rows': 1" in printed
+    # The published cells, from the committed file.
+    assert "deepseek-v3.1 m64 lem: pass 64.0% of 300" in printed
+    assert f"{NEMO.key} m20 rep: pass 61.3% of 300" in printed
+    # Neither a file that a run is writing nor an unreasoned answer passes.
+    with bt.sweep.lock_rows(rows):
+        run(1, study="report", smoke=True)
+    assert "is locked" in caplog.text
+    row = json.loads(body) | {"reasoning": ""}
+    rows.write_text(json.dumps(row) + "\n")
+    run(1, study="report", smoke=True)
+    assert "answers without reasoning" in caplog.text
+    assert (len(mantle.requests), calls["mint"]) == (sent, minted)
+    assert fake_s3.objects == stored
+    # The protocol prefix holds nothing here.
+    run(study="report")
+    assert calls["bucket"][-1] == bt.RESULTS_S3
 
 
 BAD_VALUES = {

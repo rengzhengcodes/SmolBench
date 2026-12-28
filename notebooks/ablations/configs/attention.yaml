@@ -1,7 +1,13 @@
-# The Gemma attention replays, started from the repository root with
+# The attention replays, started from the repository root with
 #   python notebooks/ablations/run_attention.py notebooks/ablations/configs/attention.yaml <run-name>
 # This prints the plan; add --approved to launch the billed box. The keys are in run_attention.AttentionRun.
 defaults: {model: gemma-4-31b}
 runs:
   induction: {mode: summary}
   horn: {study: horn, seeds: 100-189, arms: [lem, pad, both, tjunk], reps: 0-2}
+  # DeepSeek's longest cell needs this context, and the context this share of GPU memory; a context of
+  # 131072 tokens does not start on 8 x H200.
+  deepseek-induction: {model: deepseek-v3.1, mode: summary, capture_max_model_len: 122880, gpu_memory_utilization: 0.98}
+  deepseek-horn:
+    {model: deepseek-v3.1, study: horn, seeds: 100-189, arms: [lem, pad, both, tjunk], reps: 0-2,
+     capture_max_model_len: 122880, gpu_memory_utilization: 0.98}

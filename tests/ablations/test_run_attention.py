@@ -184,7 +184,7 @@ def test_the_provider_defaults_are_set_before_the_provider_is_imported(
     assert json.loads(done.stdout.strip().splitlines()[-1]) == want
 
 
-def test_default_locations_follow_the_notebook(cli) -> None:
+def test_default_locations_are_those_of_the_study_runs(cli) -> None:
     bucket = "s3://smolbench-rebuttals-414266451290/bedrock-trio"
     assert cli.default_locations(False) == (
         ar.bt.RESULTS_DIR / "induction",
@@ -296,6 +296,15 @@ def test_the_committed_file_holds_the_documented_replays(cli) -> None:
     for study, keys in (("induction", {"mode": "summary"}), ("horn", horn)):
         run = cli.AttentionRun(model=GEMMA, study=study, **keys)
         assert load_run(path, study, cli.AttentionRun) == run
+        # The longest DeepSeek cells need this context and memory share.
+        run = cli.AttentionRun(
+            model=DSV31,
+            study=study,
+            capture_max_model_len=122880,
+            gpu_memory_utilization=0.98,
+            **keys,
+        )
+        assert load_run(path, f"deepseek-{study}", cli.AttentionRun) == run
 
 
 def test_the_entropy_plot_reads_the_captures_only_when_asked(monkeypatch):
@@ -309,6 +318,44 @@ def test_the_entropy_plot_reads_the_captures_only_when_asked(monkeypatch):
     config = str(ABLATIONS / "configs" / "plot_entropy.yaml")
     assert plot.main([config, "recompute"]) == 0
     assert calls == ["plot", "recompute", "plot"]
+
+
+def test_a_recompute_pulls_the_captures_and_reads_that_mirror(
+    tmp_path, monkeypatch, capsys
+):
+    plot = load_by_path(
+        ABLATIONS / "plot_entropy.py", "plot_entropy_under_test"
+    )
+    monkeypatch.setitem(sys.modules, "attention_replay", ar)
+    monkeypatch.setattr(plot, "RESULTS_DIR", tmp_path)
+    mirror, pulled = tmp_path / "attention-v2", []
+
+    def pull(*_args, study, **_kw):
+        pulled.append(study)
+        return 7
+
+    def read(key, folder):
+        assert (key, folder) == (GEMMA, mirror)
+        assert pulled == ["induction", "horn"]
+        stats = {name: 0.5 for _, name, _ in plot.STATISTICS}
+        stats |= {
+            "prompt_entropy_jobs": 2,
+            "prompt_entropy_global_per_job": [1.0, 3.0],
+            "job_labels": [f"m64/lem/s{s}.rep0" for s in (0, 1)],
+        }
+        return {("horn", "lem"): stats}
+
+    pull = _spy(monkeypatch, "pull_captures", pull)
+    monkeypatch.setattr(ar, "read_entropy_table", read)
+    plot.recompute(plot.MODELS[:1])
+    assert pull.call_args == call(
+        ar.DEFAULT_S3_URI, mirror, [GEMMA], study="horn"
+    )
+    saved = json.loads((tmp_path / f"attention_ci--{GEMMA}.json").read_text())
+    assert saved["horn/lem"]["mean"] == 2.0
+    out = capsys.readouterr().out
+    assert "horn: 7 capture files copied" in out
+    assert "horn lem: n 2, prompt H 0.500, sd 0.500, global 0.500" in out
 
 
 def test_without_approved_the_plan_is_printed_and_nothing_is_built(
@@ -551,7 +598,7 @@ def test_audit_only_audits_the_stored_captures_and_never_launches(
         "0 already stored, 0 partial, 2 manifests" in out
     )
     assert jobs[1].job_id in out
-    # Defaults: 8 workers, every seed, the notebook's destination.
+    # Defaults: 8 workers, every seed, the default destination.
     args, kw = seen.call_args
     assert args == (GEMMA, root, s3_uri)
     assert (kw["workers"], kw["seeds"]) == (8, None)

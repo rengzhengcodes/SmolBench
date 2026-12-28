@@ -849,7 +849,7 @@ BAD_ARGUMENTS = {
     [(word, kw) for word, kws in BAD_ARGUMENTS.items() for kw in kws],
 )
 def test_horn_refuses_bad_arguments_before_sending(mantle, word, kw, horn, out):
-    """The notebook and ``cap_probe`` call it without a ``HornRun``."""
+    """``cap_probe`` calls it without the checks of a ``HornRun``."""
     with pytest.raises(ValueError, match=word):
         horn(reps=3, **kw)
     assert mantle.requests == [] and not out.exists()

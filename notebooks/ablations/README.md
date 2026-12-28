@@ -4,8 +4,8 @@ This folder holds the ablations that reuse the two studies' run code:
 
 | Ablation | Question | Where |
 |---|---|---|
-| Serving stack | Do both studies give the same picture on Amazon Bedrock, for three ladder models from three labs? | `notebooks/ablations/bedrock_trio.ipynb`, `run_protocol.py` |
-| Added induction arm | Does length-matched padding with irrelevant rules (`related_intens`), not whitespace, change accuracy? | `smolbench/induction/periodic.py` (`ABLATION_CONDITIONS`), run by the Bedrock notebook |
+| Serving stack | Do both studies give the same picture on Amazon Bedrock, for three ladder models from three labs? | `notebooks/ablations/run_protocol.py`, `bedrock_trio.py` |
+| Added induction arm | Does length-matched padding with irrelevant rules (`related_intens`), not whitespace, change accuracy? | `smolbench/induction/periodic.py` (`ABLATION_CONDITIONS`), run by `run_protocol.py` |
 | Added Horn arms | Which part of the low-density prompt costs: line count (`rep`), rule structure (`tjunk`), leaf connection (`fwd`) or not knowing the lemmas (`marked-lemma`)? | `smolbench/deduction/horn/render.py` (`ABLATION_ARMS`), `notebooks/deduction/ablations/` |
 | Attention entropy | How does the entropy of attention over the prompt differ between conditions? | `notebooks/ablations/attention_replay.py`, `run_attention.py`, `plot_entropy.py` |
 | Output cap | Does an endpoint honour an output cap above the model-card cap? | `notebooks/ablations/cap_probe.py` |
@@ -14,34 +14,45 @@ The bucket `smolbench-rebuttals-414266451290`, its IAM policy `SmolbenchRebuttal
 the EC2 tag `smolbench-rebuttal-attention` keep their names: stored objects and running
 instances are keyed on them.
 
-`bedrock_trio.ipynb` runs both studies on Amazon Bedrock with reasoning switched on: periodic
+`run_protocol.py` runs both studies on Amazon Bedrock with reasoning switched on: periodic
 induction (arms `intens`, `noise_intens`, `extens` and the ablation arm `related_intens`) and Horn-rule deduction (eight arms: the
 paper arms `lem`, `pad`, `disc`, `both` and the ablation arms `fwd`, `tjunk`, `rep`,
 `marked-lemma`). It runs them for three ladder models from three labs:
 
-| roster key | lab | parameters | Horn `m` |
-|---|---|---|---|
-| `gemma-4-31b` | Google | 30.7B dense | 64 |
-| `nemotron-3-super-120b-a12b` | NVIDIA | 120B MoE, 12B active | 20 |
-| `deepseek-v3.1` | DeepSeek | 685B MoE, 37B active | 64 |
+| roster key | Bedrock id | lab | parameters | Horn `m` |
+|---|---|---|---|---|
+| `gemma-4-31b` | `google.gemma-4-31b` (served under `/openai/v1`) | Google | 30.7B dense | 64 |
+| `nemotron-3-super-120b-a12b` | `nvidia.nemotron-super-3-120b` | NVIDIA | 120B MoE, 12B active | 20 |
+| `deepseek-v3.1` | `deepseek.v3.1` | DeepSeek | 685B MoE, 37B active | 64 |
 
-The notebook's first cell explains the choice and lists how these runs differ from the
-ICLR runs: the induction temperature default, the seeding, the serving stack (bedrock-mantle,
-where the published induction rows and the Gemma Horn rows came from self-hosted vLLM) and
-the reasoning switch (`reasoning_effort: high` is tried first for every model, where the
-ICLR induction runs sent `chat_template_kwargs`). On this branch the `extens` and
-`noise_intens` arms also differ from the published ones (see Caveats). The output budgets
-follow the ICLR rule.
+The steps between them are 3.9x and 5.7x in total parameters. Bedrock hosts no other three
+ladder models from different large labs: Qwen3.5 is only on SageMaker, and Gemma-4 E2B/12B and
+Nemotron-3 Nano-4B are not hosted.
+
+These runs differ from the ICLR runs in:
+
+- **Serving stack.** They use bedrock-mantle. The published induction rows and the Gemma Horn
+  rows came from self-hosted vLLM.
+- **Induction temperature.** It is not sent, as at ICLR, but the server default here is
+  Bedrock's, not the one of vLLM's `generation_config.json`.
+- **Seeding.** Every request is seeded: the replicate seed for induction, the replicate index
+  for Horn. The published DeepSeek and Nemotron Horn rows came from unseeded Converse calls.
+- **Reasoning switch.** `reasoning_effort: high` is tried first for every model, where the ICLR
+  induction runs sent `chat_template_kwargs`.
+- **Arms.** On this branch `extens` and `noise_intens` differ from the published arms (see
+  Caveats).
+
+The output budgets follow the ICLR rule.
 
 | File | Contents |
 |---|---|
-| `bedrock_trio.ipynb` | The notebook: authenticate, force reasoning, check prompts, run, report |
-| `bedrock_trio.py` | Roster, endpoint switch, results store and reasoning checks over the existing run code |
-| `run_protocol.py` | The same two studies as the runs of a YAML file, one model and one region per process |
+| `run_protocol.py` | The entry point: one study of one model per process (authenticate, force reasoning, check prompts, run), and a report over the bucket |
+| `bedrock_trio.py` | Roster, endpoint switch, bucket transfers and reasoning checks over the existing run code |
 | `configs/` | [Run files](../../README.md#run-files); `protocol.yaml` is the published protocol |
 | `cap_probe.py` | Probes whether an endpoint honours an output cap above the model-card cap |
 | `attention_replay.py` | Replays stored induction and Horn transcripts through self-hosted checkpoints to capture attention (see below) |
 | `run_attention.py` | The replay from the command line: plan, launch (with `--approved`), audit |
+| `plot_entropy.py` | The attention figure; its `recompute` run mirrors the captures and prints their statistics |
 | `attention_state/` | EC2 state of a replay in progress (not committed) |
 | `results/` | Local mirror of the bucket (not committed), described below |
 | `rungs/` | Rendered Horn rungs (not committed) |
@@ -58,7 +69,7 @@ overwritten or deleted, and a rerun adds new stamped keys.
 |---|---|
 | `induction/<model>/seed=<s>/<arm>--<stamp>.yaml` | One induction replicate, in the released-results layout |
 | `deduction/horn/<model>/rows--<stamp>.jsonl` | A part of Horn rows: the rows one push added |
-| `probes/probes--<stamp>.json` | Model ids and the reasoning fields each model accepted |
+| `probes/probes--<stamp>.json` | Model id and the reasoning fields it accepted, one file per run |
 | `probes/cap-probe--<label>/deduction/horn/<model>/rows--<stamp>.jsonl` | Rows of one output-cap probe (`cap_probe.py`; its run file gives `probes` as `s3_uri`) |
 | `probes/cap-probe--<label>--<stamp>.jsonl` | Rows of the probes of 2026-11-13, one file per probe |
 | `attention-v2/induction/<model>/seed=<s>/<arm>--<stamp>/q<i>.r<rank>.{npz,json}` | Attention summary of one induction mark, one object pair per tensor-parallel rank |
@@ -66,11 +77,11 @@ overwritten or deleted, and a rerun adds new stamped keys.
 | `attention-v2/deduction/horn/<model>/<rung>/<arm>/s<seed>.rep<rep>.r<rank>.{npz,json}` | Attention summary of one Horn cell, with manifests beside them |
 | `attention-v2-check/` | One Gemma seed captured in both capture modes, to compare them |
 
-`results/` is a mirror that the report cells read: `results/induction/induction/<model>/seed=<s>/...`
+`results/` is a mirror that the reports read: `results/induction/induction/<model>/seed=<s>/...`
 (what `smolbench.induction.repro` reads), `results/horn/<model>.jsonl` (what
-`smolbench.deduction.horn.repro report` reads) and `results/probes.json`. The notebook mirrors
-at the end of a run and again before it reports, so a fresh checkout can report from the
-bucket alone.
+`smolbench.deduction.horn.repro report` reads) and `results/probes/`. A run mirrors its own model
+when it ends. The `report` run of `run_protocol.py` mirrors both studies of all three models, so
+a fresh checkout can report from the bucket alone.
 
 A run resumes from the bucket, not from the local files: a Horn run pulls the bucket's rows
 before it picks the cells to run, and induction asks the bucket whether a replicate exists.
@@ -79,7 +90,7 @@ finished work. Horn rows are pushed every 200 new rows and when the run ends; on
 interrupt the cells already running finish and their rows are kept and pushed.
 There is no local-only run: without access to the bucket a run stops before it bills anything.
 
-A smoke run (`SMOKE = True`) writes under `bedrock-trio/smoke-2/` with the same layout and
+A smoke run (`smoke: true`) writes under `bedrock-trio/smoke-2/` with the same layout and
 mirrors to `results/smoke-2/`, so the protocol prefix only ever holds protocol runs.
 `bedrock-trio/smoke/` holds the first smoke (2026-11-13). Its scores are valid, but the
 non-ASCII characters of its stored reasoning and responses are mis-decoded (UTF-8 read as
@@ -122,7 +133,7 @@ row records its region in `provider`.
 ## Caveats
 
 - **Horn arms.** `horn_repro.report` gives contrasts for the four paper arms only; the four
-  ablation arms appear in its per-arm pass rates and in the notebook's per-arm breakdown.
+  ablation arms appear in its per-arm pass rates and in the counts that `run_protocol.py` prints.
 - **Output budgets.** Both studies send the ICLR budgets: for Horn a 131,072-token cap cut
   to fit a 131,072-token context, for induction `run_study.completion_budget`.
   bedrock-mantle honours them. `cap_probe.py` checked this on 2026-11-13 on mantle in
@@ -138,12 +149,12 @@ row records its region in `provider`.
 - **Answers in the reasoning channel.** Bedrock sometimes returns an induction answer as
   the whole reasoning text with an empty response (seen for Nemotron Super on `extens`: 3 of
   18 marks in the smoke, each 4 completion tokens long and each the correct number). Such a
-  mark is graded as wrong, as an empty answer was at ICLR, and the notebook counts it as
+  mark is graded as wrong, as an empty answer was at ICLR, and `run_protocol.py` counts it as
   `empty_response`. It passes the reasoning check, which only tests for reasoning text.
 - **Horn reference.** The published DeepSeek and Nemotron Horn rows ran through the Bedrock
-  Converse API in `us-east-2` without a seed. The notebook prints their pass rates and
+  Converse API in `us-east-2` without a seed. The `report` run prints their pass rates and
   answer lengths (`bedrock_trio.horn_reference`, from
-  `notebooks/deduction/ablations/bedrock_cells.csv`) next to its own seeded mantle runs.
+  `notebooks/deduction/ablations/bedrock_cells.csv`) below the counts of the seeded mantle runs.
 - **`related_intens`.** The ablation arm for induction: the rules, then irrelevant rules of the
   same form (one of the replicate's periods with a fresh label that no question asks about),
   filled to the token count of `extens` under the model's tokenizer, with a few whitespace
@@ -168,8 +179,8 @@ row records its region in `provider`.
 - **`extens`.** On this branch the `extens` context is the intensional rules followed by the
   listing. The published `extens` and `noise_intens` values come from the earlier arm, which
   carried the listing only, so only `intens` is like-for-like with the published values. The
-  notebook's prompt check compares each arm with the released prompts in the way that
-  matches this.
+  prompt check of an induction run (`bedrock_trio.check_induction_prompts`) compares each arm
+  with the released prompts in the way that matches this.
 
 ## Attention
 
@@ -208,21 +219,23 @@ The captures measure the open checkpoint reading Bedrock's text, not Bedrock's o
 text, the chat template is the open repository's, and newlines around the thinking
 delimiters are not restored.
 
-The notebook section is off by default and has two switches:
+`run_attention.py` runs the replay of one model and study:
 
-- `ATTENTION = True` plans the replay offline (jobs, tokens, errors, storage estimate) and
-  reports the captures already stored. Planning makes no AWS call.
-- `ATTENTION_APPROVED = True` launches. `replay_model` provisions one billed EC2 spot GPU
+- Without a switch it plans the replay offline (jobs, tokens, errors, storage estimate). Planning
+  makes no AWS call.
+- `--approved` launches. `replay_model` provisions one billed EC2 spot GPU
   instance, serves the checkpoint, captures, terminates the instance and then audits every
   stored array against the model's shape. It refuses anything but the literal `True` before
   any AWS client is built.
+
+The `recompute` run of `plot_entropy.py` reports the captures already stored.
 
 Safeguards: a mark with mis-decoded text is listed as an error and never sent; jobs already
 in the bucket are skipped; uploads use `If-None-Match: *`, so they cannot replace an
 object; a job with only some of its rank objects is reported as partial.
 
-The instance serves from the fleet's weight mirror (`EC2_S3_MODEL_CACHE`, set in the
-notebook's first cell). `replay_model` refuses to launch without it: on 2026-11-16 an
+The instance serves from the fleet's weight mirror (`EC2_S3_MODEL_CACHE`, which
+`run_attention.py` sets). `replay_model` refuses to launch without it: on 2026-11-16 an
 instance without the mirror was billed for 15 minutes and vLLM failed at startup.
 
 `deepseek-v3.1`: vLLM serves it with multi-head latent attention. The plugin captures that
@@ -231,7 +244,8 @@ prefill path does. The pinned vLLM image starts this model only when the weight 
 the repository's metadata archive (`meta.tar`, with `tokenizer.json`; added 2026-11-16).
 Without the archive vLLM fails at startup on a billed instance. For capture it is served with
 a 49,152-token context by default; `capture_max_model_len` raises it. The longest cell
-captured is 121,265 tokens, with a 122,880-token context. vLLM's flash-attention backend for this layer treats a sequence of 512 tokens or fewer
+captured is 121,265 tokens, with a 122,880-token context and a GPU memory share of 0.98; the
+DeepSeek runs in `configs/attention.yaml` set both. vLLM's flash-attention backend for this layer treats a sequence of 512 tokens or fewer
 as decode, a path the plugin refuses to capture, so the plugin sets that threshold to 1 when
 it loads; short `intens` marks then take the captured prefill path.
 
@@ -279,7 +293,12 @@ Every cell has all 270 responses. Twenty-four of them were captured in a second 
   an ordinary absolute error. Their metas record the tolerance, and the audit refuses any
   tolerance above 0.05.
 
-`plot_entropy.py` draws this table as `figures/entropy_ci.pdf`.
+`plot_entropy.py` draws this table as `figures/entropy_ci.pdf`, from the intervals that its
+`recompute` run writes:
+
+```
+python notebooks/ablations/plot_entropy.py notebooks/ablations/configs/plot_entropy.yaml recompute
+```
 
 `bedrock-trio/smoke-2/attention/` holds the Gemma pilot on the second smoke (54 jobs). It
 predates the prompt entropy and the `related_intens` arm and is not read.
@@ -293,44 +312,47 @@ the default suite. In an environment with torch, run
 
 You need:
 - AWS credentials that can call Bedrock in `us-east-1` and read and write the results
-  bucket in `us-west-2`. A short-term bearer token is minted from them. The notebook uses an
-  `AWS_BEARER_TOKEN_BEDROCK` that is already set; `run_protocol.py` and `cap_probe.py`
-  always mint a new one.
+  bucket in `us-west-2`. `run_protocol.py` and `cap_probe.py` mint a short-term bearer token
+  from them and ignore an `AWS_BEARER_TOKEN_BEDROCK` that is already set.
 - Access to the three models.
 - The Hugging Face tokenizers. `google/gemma-4-31B-it` is gated, so set `HF_TOKEN` unless
   it is already cached.
 
-```
-uv sync --all-extras
-.venv/bin/python -m ipykernel install --user --name smolbench
-```
-
-Open `notebooks/ablations/bedrock_trio.ipynb` with the `smolbench` kernel, set `SMOKE`, and run all
-cells. `SMOKE = True` runs 2 induction seeds and 2 Horn seeds × 1 replicate per model;
-`SMOKE = False` runs the full protocol. A rerun skips finished replicates and rows.
-
-The same runs without the notebook, one model per process. A YAML file describes the
-experiment and each process takes one entry of it:
+Install with `uv sync --all-extras`. A YAML file describes the experiment and each process takes
+one entry of it. `smoke` runs 2 Horn seeds × 1 replicate of one model:
 
 ```
+python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.yaml smoke
 python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.yaml gemma-4-31b-induction
 python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.yaml gemma-4-31b-horn
 ```
 
+A rerun skips finished replicates and rows. A run ends in an error (exit code 1) if any stored
+answer of its model came back without reasoning.
+
 Leave out the run name to list the runs of a file. For a new experiment, copy
 `configs/protocol.yaml`; keys left out keep the protocol values, and the pydantic
 models `InductionRun` and `HornRun` in `run_protocol.py` list them all.
+
+Mirror the bucket, print the counts of both studies next to the published Bedrock Horn cells, and
+make the reasoning check over everything stored (this sends no request to a model):
+
+```
+python notebooks/ablations/run_protocol.py notebooks/ablations/configs/protocol.yaml report
+```
 
 The attention replay takes a run file too:
 
 ```
 python notebooks/ablations/run_attention.py notebooks/ablations/configs/attention.yaml induction
 python notebooks/ablations/run_attention.py notebooks/ablations/configs/attention.yaml horn
+python notebooks/ablations/run_attention.py notebooks/ablations/configs/attention.yaml deepseek-induction
+python notebooks/ablations/run_attention.py notebooks/ablations/configs/attention.yaml deepseek-horn
 ```
 
 `run_attention.py` prints the plan and stops; it launches only with `--approved`.
 
-Score the local mirror without the notebook (the notebook's report cells pull it first):
+Score the local mirror against the published values (the `report` run above fills it):
 
 ```
 python -m smolbench.induction.repro smolbench/induction/configs/iclr.yaml report-bedrock

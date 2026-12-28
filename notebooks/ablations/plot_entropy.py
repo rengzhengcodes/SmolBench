@@ -6,9 +6,10 @@ Usage::
     python notebooks/ablations/plot_entropy.py \\
         notebooks/ablations/configs/plot_entropy.yaml recompute
 
-The second run (``recompute: true``) first reads the local mirror of the
-attention captures (``results/attention-v2``, see
-``attention_replay.pull_captures``), bootstraps the intervals with
+The second run (``recompute: true``) first copies the attention captures that
+are missing locally from the bucket to ``results/attention-v2``
+(``attention_replay.pull_captures``; needs AWS credentials), prints the entropy
+statistics per study and arm, bootstraps the intervals with
 ``attention_replay.entropy_ci`` and writes
 ``results/attention_ci--<model>.json``. Without it the figure is drawn from
 those files. The figure goes to ``figures/entropy_ci.pdf`` and
@@ -55,6 +56,19 @@ STUDIES: tuple[tuple[str, str, int], ...] = (
     ("horn", "Deduction", 2),
 )
 N_BOOT = 10_000
+#: Label, key in ``attention_replay.read_entropy_table`` and format of the
+#: statistics that ``recompute`` prints: over all layers unless the label says
+#: otherwise. In Gemma's sliding-window layers only the first response tokens
+#: reach the prompt, so read its global value.
+STATISTICS: tuple[tuple[str, str, str], ...] = (
+    ("n", "prompt_entropy_jobs", "d"),
+    ("prompt H", "prompt_entropy_mean", ".3f"),
+    ("sd", "prompt_entropy_sd", ".3f"),
+    ("global", "prompt_entropy_global_mean", ".3f"),
+    ("window", "prompt_entropy_window_mean", ".3f"),
+    ("row H", "entropy_mean", ".3f"),
+    ("pad ratio", "ratio_mean", ".4f"),
+)
 
 
 class PlotRun(RunModel):
@@ -65,18 +79,24 @@ class PlotRun(RunModel):
 
 
 def recompute(models: tuple[tuple[str, str, str], ...] = MODELS) -> None:
-    """Bootstrap intervals from the capture mirror into one JSON file per model.
+    """Bootstrap intervals from the captures into one JSON file per model.
 
-    Reads ``results/attention-v2`` and writes
-    ``results/attention_ci--<model>.json``. Requires the cached model
+    Brings the mirror ``results/attention-v2`` up to date with the bucket and
+    writes ``results/attention_ci--<model>.json``. Requires the cached model
     configuration.
     """
     # Late on purpose: plotting from the stored intervals must not load the
     # replay driver, which brings in the Bedrock and GPU-serving modules.
     import attention_replay as ar  # pylint: disable=import-outside-toplevel
 
+    mirror = RESULTS_DIR / ar.CAPTURE_FOLDER
+    keys = [key for key, _, _ in models]
+    for study in ar.STUDIES:
+        copied = ar.pull_captures(ar.DEFAULT_S3_URI, mirror, keys, study=study)
+        print(f"{study}: {copied} capture files copied to {mirror}")
     for key, _, layers in models:
-        table = ar.read_entropy_table(key, RESULTS_DIR / ar.CAPTURE_FOLDER)
+        print(f"{key} (H: entropy in nats; interval over {layers} layers)")
+        table = ar.read_entropy_table(key, mirror)
         out: dict[str, dict[str, object]] = {}
         for (study, arm), stats in table.items():
             ci = ar.entropy_ci(stats, layers=layers, n_boot=N_BOOT, seed=0)
@@ -85,6 +105,14 @@ def recompute(models: tuple[tuple[str, str, str], ...] = MODELS) -> None:
                 "layers": layers,
                 "n_boot": N_BOOT,
             }
+            printed = ", ".join(
+                f"{label} {stats[name]:{spec}}"
+                for label, name, spec in STATISTICS
+            )
+            print(
+                f"  {study} {arm}: {printed}, 95% interval "
+                f"[{ci[1]:.3f}, {ci[2]:.3f}] over {ci[4]} seeds"
+            )
         path = RESULTS_DIR / f"attention_ci--{key}.json"
         path.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
         print(f"wrote {path}")

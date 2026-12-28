@@ -4,7 +4,8 @@
         <run-name> [--approved]
 
 ``AttentionRun`` lists the keys and their defaults; ``configs/attention.yaml``
-holds the Gemma runs, and leaving out the run name lists the runs. More runs::
+holds the Gemma and DeepSeek runs, and leaving out the run name lists the runs.
+More runs::
 
     smoke: {smoke: true}
     induction-a: {seeds: 0-9, run_label: s0-9}
@@ -93,7 +94,7 @@ _LIST_LIMIT: int = 10
 
 
 def default_locations(smoke: bool) -> tuple[Path, str]:
-    """Return the default (results root, S3 destination), as the notebook does.
+    """Return the default (results root, S3 destination) of a replay.
 
     They are ``bt.RESULTS_DIR[/<smoke prefix>] / "induction"`` and
     ``<bt.RESULTS_S3>[/<smoke prefix>]/attention-v2``. ``smoke`` selects the

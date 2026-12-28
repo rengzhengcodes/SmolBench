@@ -1,18 +1,17 @@
 """Run the induction and Horn studies on Amazon Bedrock for three ladder models.
 
-``bedrock_trio.ipynb`` and ``run_protocol.py`` drive this module, which reuses
-the existing run code: ``serving.bedrock`` (bedrock-mantle, OpenAI-compatible)
-sends the requests, ``ReplicateHarness`` and
-``notebooks/induction/run_study.make_quizzes`` run the induction study, and
-``smolbench/deduction/horn/sweep.py`` runs and scores the Horn cells. Added here
-are the model roster, a per-model endpoint switch, a results store with the
-released-results layout, a check that every response was reasoned, and the
-opt-in induction arm ``related_intens``.
+``run_protocol.py`` drives this module, which reuses the existing run code:
+``serving.bedrock`` (bedrock-mantle, OpenAI-compatible) sends the requests,
+``ReplicateHarness`` and ``notebooks/induction/run_study.make_quizzes`` run the
+induction study, and ``smolbench/deduction/horn/sweep.py`` runs and scores the
+Horn cells. Added here are the model roster, a per-model endpoint switch, the
+transfers to and from the results bucket, a check that every response was
+reasoned, and the opt-in induction arm ``related_intens``.
 
 The private S3 bucket (``RESULTS_S3``) is the store of record for both studies
-and ``RESULTS_DIR`` a local mirror of it that the report cells read. Objects in
-the bucket are append-only: every writer here adds a new stamped key. A run
-always writes to a bucket; there is no local-only collection.
+and ``RESULTS_DIR`` a local mirror of it that the reports read. Objects in the
+bucket are append-only: every writer here adds a new stamped key. A run always
+writes to a bucket; there is no local-only collection.
 """
 
 from __future__ import annotations
@@ -231,7 +230,7 @@ def resolve_ids(
 ) -> dict[str, BedrockModel]:
     """Return the roster, logging a warning for every ID missing from a listing.
 
-    ``listing`` holds the IDs from ``GET /models`` (all paths combined).
+    ``listing`` holds the IDs from ``GET /models`` on the paths of the roster.
     """
     for key, model in trio.items():
         if model.bedrock_id not in listing:

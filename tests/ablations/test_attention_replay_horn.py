@@ -1121,7 +1121,7 @@ def test_the_labels_are_accepted_for_the_induction_study(
 def test_a_selection_that_would_silently_pick_or_label_wrongly_is_refused(
     horn, name, bad
 ) -> None:
-    """The notebook passes these without the checks of a run file."""
+    """A direct call passes these without the checks of a run file."""
     with pytest.raises(ValueError, match=f"^{name} must be"):
         horn_plan(horn, **{name: bad})
 

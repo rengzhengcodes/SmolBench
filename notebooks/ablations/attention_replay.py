@@ -1561,9 +1561,9 @@ class ReplaySelection:
     ``plan_replay``, ``replay_model``, and ``audit_existing`` accept these
     fields as keywords and construct one selection. After initialization,
     filters are frozen sets, `mode` is resolved, and paths are ``Path`` objects.
-    The notebook builds one without ``run_attention.AttentionRun``, so the
-    values that would select or label the wrong tokens without an error are
-    refused here.
+    The values that would select or label the wrong tokens without an error are
+    refused here, for a caller without the checks of
+    ``run_attention.AttentionRun``.
 
     Raises:
         ValueError: When `study` or `mode` is unknown; a deduction-only field
@@ -4011,8 +4011,8 @@ def replay_model(
         raise RuntimeError(
             f"{model_key}: EC2_S3_MODEL_CACHE is not set, so the instance "
             "would have no weight mirror. Set it (and EC2_S3_CACHE_REGION) in "
-            "the environment before Python starts, as the notebook's first "
-            "cell does."
+            "the environment before the provider is first used, as "
+            "run_attention.py does."
         )
     make_s3 = s3_client_factory or _default_s3_factory
     max_len = plan.capture_max_model_len
