@@ -165,7 +165,9 @@ What you set up yourself:
 
    The script takes the bucket, the region and the role name (`EC2_INSTANCE_ROLE_NAME`)
    from the environment, by the same code as a launch, so it has no run-file keys. It does
-   not load a `keys.env`. It creates the bucket if absent, and creates or updates the role
+   not load a `keys.env`. The lanes of `run_fleet.py` take the bucket and region from the
+   shell, but a role name other than the default only from `notebooks/induction/keys.env`.
+   The script creates the bucket if absent, and creates or updates the role
    and instance profile: list/read/write access to that one bucket (no delete) and
    `AmazonSSMManagedInstanceCore`. It needs `s3:ListBucket`, `s3:CreateBucket`,
    `iam:CreateRole`, `iam:PutRolePolicy`, `iam:AttachRolePolicy`,
