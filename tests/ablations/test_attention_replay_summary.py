@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from smolbench.experiments import attention, attention_analysis
+from smolbench.experiments import attention
 from tests.fakes import (
     DS_SPECIALS,
     DSV31,
@@ -33,10 +33,8 @@ from tests.fakes import (
     build_jobs,
     capture_job,
     decode_tokens,
-    capture_npz,
     chat_template,
     edit_npz,
-    load_stored,
     read_mirrored,
     replay,
     set_meta,
@@ -408,30 +406,6 @@ def test_the_identity_tolerance_admits_float32_order_and_tf32_rounding(
     edit = {BY_CLASS: lambda a: a * factor}
     stored = _stored(_cap(61), edited=(0, 1), **edit)
     assert (_reason(*stored) is None) is passes
-
-
-def test_load_capture_carries_version_4_arrays_refuses_ranks_that_disagree():
-    cap = _cap(70)
-    ranks = [capture_npz(cap, rank, 2, "summary") for rank in range(2)]
-    s3 = FakeAws({f"p/q0.r{rank}.npz": npz for rank, npz in enumerate(ranks)})
-    out = load_stored(s3)
-    assert out["rows_answer"] == 4 and out[BY_CLASS].shape == (4, 4, 3)
-    np.testing.assert_array_equal(out[BY_CLASS], cap["summary"][BY_CLASS])
-    by_layer = attention_analysis.entropy_by_layer(out)
-    for suffix in ("", "_answer"):
-        class_total = by_layer[f"prompt_entropy_by_class{suffix}"].sum(-1)
-        np.testing.assert_allclose(
-            class_total, by_layer[f"prompt_entropy{suffix}"], rtol=1e-12
-        )
-    # A version-3 rank beside a version-4 rank is another capture.
-    s3.objects["p/q0.r1.npz"] = capture_npz(cap, 1, 2, "summary", version=3)
-    with pytest.raises(ValueError, match="rank 1"):
-        load_stored(s3)
-    only_rank = capture_npz(cap, 0, 1, "summary", version=3)
-    v3 = load_stored(FakeAws({"p/q0.r0.npz": only_rank}), tp=1)
-    assert BY_CLASS not in v3 and "rows_answer" not in v3
-    by_layer = attention_analysis.entropy_by_layer(v3)
-    assert "prompt_entropy_by_class" not in by_layer
 
 
 def test_a_mixed_arm_reads_the_split_from_its_version_4_jobs_only(

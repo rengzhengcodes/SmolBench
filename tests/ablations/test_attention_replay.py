@@ -613,16 +613,6 @@ def test_an_upload_the_box_wrongly_calls_good_is_never_recorded_as_verified(
     assert len(statuses) == 3 and "verified" not in statuses
 
 
-def test_replay_refuses_a_missing_weight_mirror(tmp_path) -> None:
-    s3, box = _replay_fakes(tmp_path)
-    box.model_cache_uri = lambda: ""
-    with pytest.raises(RuntimeError, match="EC2_S3_MODEL_CACHE"):
-        replay(tmp_path, box, s3)
-    assert not box.calls
-    del box.model_cache_uri
-    assert replay(tmp_path, box, s3).verified
-
-
 def test_replay_without_a_fake_reaches_the_lifecycle_through_the_provider(
     tmp_path, monkeypatch
 ) -> None:

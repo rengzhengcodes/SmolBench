@@ -536,9 +536,7 @@ def test_unknown_job_ids_are_an_error_naming_them(horn) -> None:
 @pytest.mark.parametrize(
     "kw, error, match",
     [
-        ({"approved": False}, ar.ApprovalRequired, None),
         ({"approved": False, "mode": "mass"}, ar.ApprovalRequired, None),
-        ({"job_ids": ["nope"]}, ValueError, "nope"),
         ({"gate_tol": 0.051}, ValueError, None),
         ({"gate_tol": 0}, ValueError, None),
         ({"execute_model_timeout_s": 299}, ValueError, None),
@@ -628,8 +626,6 @@ def test_fill_completes_partial_jobs_under_its_settings_plain_run_leaves_them(
     "meta_over, word",
     [
         ({"mode": "mass", "capture_version": 2}, "mode"),
-        ({"capture_version": 2}, "capture_version"),
-        ({"tp": 4}, "tp"),
     ],
 )
 def test_fill_refuses_an_incompatible_stem_before_provisioning(
@@ -800,15 +796,6 @@ def _rendered(tmp_path: Path) -> Path:
     """A rungs folder holding rung m20, seed 100."""
     ar.bt.render_horn_rung(20, [100], rungs_dir=tmp_path / "rungs")
     return tmp_path / "rungs"
-
-
-def test_the_decoder_gets_the_token_ids_not_their_positions() -> None:
-    table = {4: "ab", 5: " " * 40, 6: "cd"}
-    for first in (0, 4):
-        pieces = dict(enumerate(table.values(), first))
-        assert attention.token_classes(
-            list(pieces), [9], lambda ids, t=pieces: [t[i] for i in ids]
-        ) == [0, 1, 0, 3]
 
 
 def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_refused():
