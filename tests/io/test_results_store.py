@@ -9,11 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from scripts.results import sync_results
 from smolbench.common import study_config
 from smolbench.common.paths import parse_s3_uri
 from smolbench.experiments import replicates
-from smolbench.experiments.run_config import load_run
 from smolbench.io import results_store as rs
 from smolbench.io.result_files import marks_to_yaml, read_marks, write_marks
 from smolbench.io.results_store import (
@@ -26,11 +24,9 @@ from smolbench.io.results_store import (
     sync_down,
 )
 from smolbench.induction import repro
-from tests._paths import REPO_ROOT, SCRIPTS
 from tests.fakes import (
     GEMMA,
     FakeAws,
-    _argv,
     attention_replay,
     graded_marks,
     make_quizzes,
@@ -283,14 +279,10 @@ def test_sync_down_translates_and_guards(
     for model, info in (("stub-model", "intens"), ("gpt-oss-120b", "extens")):
         key = log_key(model, 1776, info, experiment="divisor/one_hop")
         fake_s3.objects[key] = BODY
-    keys = {"results_dir": str(divisor), "tags": TAGS, "prefix": "one_hop_"}
-    assert sync_results.main(_argv(tmp_path, **keys)) == 0
+    assert sync_down(divisor, TAGS, "one_hop_") == 2
     for cell in ("decode_intens", "moe_extens"):
         path = divisor / f"one_hop_{cell}" / "rep_1776.yaml"
         assert path.read_bytes() == BODY
-    argv = _argv(tmp_path, **keys | {"tags": ["stub-model"]})
-    with pytest.raises(SystemExit, match="runs.one.tags"):
-        sync_results.main(argv)
     # Refetch on unverifiable ETags or changed same-length regrades.
     assert len(RERUN) == len(BODY) and RERUN != BODY, "premise"
     for seed, local, suffix, downloads in [
@@ -323,25 +315,6 @@ def test_sync_down_translates_and_guards(
     monkeypatch.delenv("SMOLBENCH_RESULTS_S3")
     with pytest.raises(RuntimeError, match=URI):  # names the URI it needs
         sync_down(results, TAGS)
-
-
-def test_a_sync_run_without_tags_is_refused(tmp_path: Path) -> None:
-    argv = _argv(tmp_path, results_dir="notebooks/periodic/results")
-    with pytest.raises(SystemExit, match="runs.one.tags: Field required"):
-        sync_results.main(argv)
-
-
-def test_the_committed_sync_run_names_real_models_and_the_study_folder():
-    run = load_run(
-        SCRIPTS / "results" / "configs" / "sync_results.yaml",
-        "induction",
-        sync_results.SyncRun,
-    )
-    assert set(run.model_fields_set) == set(sync_results.SyncRun.model_fields)
-    assert run.tags == {key: study_config.tag_for(key) for key in run.tags}
-    assert (
-        experiment_name(REPO_ROOT / run.results_dir, run.prefix) == "induction"
-    )
 
 
 @pytest.mark.usefixtures("s3_env")

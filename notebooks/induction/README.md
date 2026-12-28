@@ -33,6 +33,9 @@ to the store, so a script's depth affects only where it reads from.
   (`MODELS`, `COT_ARGS`) from `smolbench/common/study_config.toml` and owns
   the sweep config.
 
+`run_study.EXPERIMENT.sync_down()` fills `results/` from S3, for every model of the study;
+[`smolbench/README.md`](../../smolbench/README.md#syncing-down-for-analysis) has the one-line command.
+
 ## analysis/ -- the published table
 
 `induction_results.py` writes the paper's accuracy table from a results folder that the

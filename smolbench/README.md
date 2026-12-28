@@ -52,16 +52,12 @@ induction/gemma-4-12b/seed=0/extens--20260810T193000.000000Z.yaml
 
 ### Syncing down for analysis
 
-`ReplicateHarness.sync_down()` translates S3 records to the local analysis layout. Outside a notebook, supply model tags in a [run file](../README.md#run-files)
-such as `scripts/results/configs/sync_results.yaml`:
+`Experiment.sync_down()` copies the earliest surviving S3 run of every model of the study into the local
+layout. For the induction study, from the repository root:
 
 ```
-.venv/bin/python scripts/results/sync_results.py <config.yaml> <run-name>
+PYTHONPATH=notebooks/induction python -c "import run_study; run_study.EXPERIMENT.sync_down()"
 ```
 
-```yaml
-runs:
-  induction: {results_dir: notebooks/induction/results, tags: {gemma-4-12b: gemma4_12b}}
-```
-
-`tags` maps each model to its tag; `prefix: one_hop_` supplies a harness prefix. Run this before analysis: analysis scripts read local trees. Sync is one-way and overwrites matching local paths.
+`run_study` loads `notebooks/induction/keys.env`, and `SMOLBENCH_RESULTS_S3` must be set there or in the
+environment. The call reads S3 only and starts no instance. Sync is one-way and overwrites matching local paths.
