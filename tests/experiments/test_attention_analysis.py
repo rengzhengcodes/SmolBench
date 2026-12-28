@@ -151,7 +151,7 @@ def test_load_capture_joins_summary_ranks_in_rank_order(version) -> None:
         "sliding_window",
     }
     assert out["kind"] == "summary"
-    assert out["rows"] == 11
+    assert isinstance(out["rows"], int) and out["rows"] == 11
     assert out["query_start"] == 14
     for name in names:
         np.testing.assert_array_equal(
