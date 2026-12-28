@@ -376,15 +376,15 @@ def test_calibrate_passes_on_the_sweep_keys_and_records_the_levels(
     # A key the sweep would refuse stops the search before any level runs,
     # though the level has rows. The last two are keys of the other backend.
     for bad, message in [
-        ({"order": "sideways"}, r"runs\.one\.order: Input should be "),
+        ({"order": "sideways"}, "the bedrock sweep rejected its keys: order: "),
         ({"thinking": "on"}, "thinking: Extra"),
         ({"backend": "openai"}, "endpoint: Field required"),
         ({"start": 5}, "start 5 is not on the ladder"),
         (
             openai | {"extra_fields": {"a": 1}},
-            r"runs\.one\.extra_fields: Extra inputs",
+            "openai sweep rejected its keys: extra_fields: Extra inputs",
         ),
-        (endpoint, r"runs\.one\.endpoint: Extra inputs"),
+        (endpoint, "bedrock sweep rejected its keys: endpoint: Extra inputs"),
     ]:
         with pytest.raises(SystemExit, match=message):
             calibrate.main(_argv(tmp_path, **keys | bad))
