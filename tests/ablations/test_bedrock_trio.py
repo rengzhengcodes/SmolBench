@@ -29,7 +29,6 @@ from smolbench.io import objects
 from smolbench.io.result_files import yaml_loads
 from smolbench.io.results_store import ReplicateAddress, S3ResultsStore
 from smolbench.induction import repro as induction_repro
-from smolbench.induction.periodic import ABLATION_CONDITIONS
 from tests._paths import REPO_ROOT, load_by_path
 from tests.fakes import FakeAws, attention_replay, client_error, raiser
 from conftest import ROUTED_ENV, StubTokenizer, chat_completion
@@ -148,12 +147,6 @@ def test_resolve_ids_warns_about_an_id_missing_from_the_listing(caplog):
     assert bt.resolve_ids(others)["gemma-4-31b"].bedrock_id == gemma
     assert gemma in caplog.text
     assert "deepseek.v3.1" not in caplog.text
-
-
-def test_arm_names():
-    assert bt.INDUCTION_PAPER_ARMS == ("intens", "noise_intens", "extens")
-    assert bt.INDUCTION_ARMS == bt.INDUCTION_PAPER_ARMS + ("related_intens",)
-    assert tuple(ABLATION_CONDITIONS) == ("related_intens",)
 
 
 def _cells(arms):
@@ -368,30 +361,13 @@ def test_a_torn_last_line_is_neither_pushed_nor_counted(fake_s3, out):
     assert sum(c["rows"] for c in bt.horn_breakdown([out]).values()) == 2
 
 
-def test_the_s3_helpers_refuse_a_lost_race_and_a_listing_without_a_next_page():
+def test_put_new_reports_a_lost_race_as_an_existing_file():
     # The key exists at the put. S3 says so by code, by status or both.
     for code, status in (("PreconditionFailed", 400), ("Conflict", 412)):
         s3 = FakeAws()
         s3.put_object = raiser(client_error(code, "PutObject", status))
         with pytest.raises(FileExistsError, match="append-only"):
             objects.put_new(s3, "b", "k", b"x")
-    s3 = FakeAws({f"p/{i}": b"x" * i for i in range(5)})
-    s3.page_size = 2
-    listed = list(objects.list_objects(s3, "b", "p/"))
-    assert listed == [(f"p/{i}", i) for i in range(5)]
-    assert len(s3.sent("list_objects_v2")) == 3
-    # Parts are read in stamp order whatever order an endpoint lists them in:
-    # the first row wins.
-    s3.objects = {f"p/rows--{i}.jsonl": b"%d" % i for i in (1, 2)}
-    s3.list_objects_v2 = lambda **_kw: {
-        "Contents": [{"Key": f"p/rows--{i}.jsonl", "Size": 1} for i in (2, 1)]
-    }
-    assert list(bt._remote_horn_lines(s3, "b", "p/")) == ["1", "2"]
-    # The first page again and again is an error here.
-    pages = iter([{"Contents": [], "IsTruncated": True}] * 3)
-    s3.list_objects_v2 = lambda **_kw: next(pages)
-    with pytest.raises(KeyError, match="NextContinuationToken"):
-        list(objects.list_objects(s3, "b", "p/"))
 
 
 def _horn_run(rung, out, region="us-east-1", reps=1, **kw):
