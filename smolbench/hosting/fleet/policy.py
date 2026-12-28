@@ -36,8 +36,8 @@ def classify_exit(log_tail: str, instance_present: Optional[bool]) -> str:
 
     Args:
         log_tail: Recent child-process log output.
-        instance_present: Whether the box that the launch saved may still run;
-            None if it saved none.
+        instance_present: Whether the box on record may still run; None if the
+            launch saved none and no box on record may run.
     """
     if instance_present is None:
         return "reclaim" if RECLAIM_RE.search(log_tail) else "crash"

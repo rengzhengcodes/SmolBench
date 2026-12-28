@@ -747,10 +747,20 @@ def test_a_dead_runs_box_is_looked_up_before_the_verdict(
         (_LISTED, True, policy.MAX_CRASH_RELAUNCHES),
         (client_error("RequestExpired"), True, policy.MAX_CRASH_RELAUNCHES),
         ({"Reservations": []}, True, policy.MAX_RECLAIM_RELAUNCHES),
-        # Only the box of an earlier launch is on record: this one got none.
-        (_LISTED, False, policy.MAX_RECLAIM_RELAUNCHES),
+        # Only the box of an earlier launch is on record: this one got none,
+        # but the earlier one may still be billed.
+        (_LISTED, False, policy.MAX_CRASH_RELAUNCHES),
+        (client_error("RequestExpired"), False, policy.MAX_CRASH_RELAUNCHES),
+        ({"Reservations": []}, False, policy.MAX_RECLAIM_RELAUNCHES),
     ],
-    ids=["live", "no-answer", "gone", "leftover"],
+    ids=[
+        "live",
+        "no-answer",
+        "gone",
+        "live-leftover",
+        "no-answer-leftover",
+        "gone-leftover",
+    ],
 )
 def test_no_word_in_the_log_gives_a_box_that_may_run_the_long_relaunches(
     monkeypatch: pytest.MonkeyPatch,

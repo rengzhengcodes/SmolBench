@@ -236,7 +236,7 @@ class LaneFleet(Supervisor):
         return len(resumed)
 
     def present(self, key: str) -> Optional[bool]:
-        """Return whether the box that the lane saved may be live.
+        """Return whether the box on record for the lane may be live.
 
         See `box_may_run`. The sweep does not tell: it can be minutes old.
         """

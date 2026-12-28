@@ -196,15 +196,16 @@ class ChildRun:
 
 
 def box_may_run(run: ChildRun, state_file: Path) -> Optional[bool]:
-    """Ask AWS now whether the box that a run's last launch saved is live.
+    """Ask AWS now whether the box on record for a run is live.
 
-    It counts as live without an answer, or if the file is unreadable: the exit
-    is then a crash, which has few relaunches, because the box may still be
-    billed.
+    The box of an earlier launch counts too: it is billed all the same. A box
+    counts as live without an answer, or if the file is unreadable: the exit is
+    then a crash, which has few relaunches.
 
     Returns:
-        False only if AWS says that the box is gone. None if the launch saved
-        no box: there is no file, or it holds the id of another launch.
+        True if the box may run. False if it is gone and the run's last launch
+        saved it. None if that launch saved no box: there is no file, or the box
+        is gone and the file holds the id of another launch.
     """
     try:
         if not state_file.exists():
@@ -212,9 +213,7 @@ def box_may_run(run: ChildRun, state_file: Path) -> Optional[bool]:
             return None
         state = json.loads(state_file.read_text(encoding="utf-8"))
         region, box = state["region"], state["instance_id"]
-        if state.get("launch_id") != run.launch_id:
-            logging.warning("%s: its last launch saved no box", run.key)
-            return None
+        saved_by = state.get("launch_id")
         live = _aws.live_instances(
             _aws.quick_ec2_client(region),
             {"Name": "instance-id", "Values": [box]},
@@ -228,7 +227,12 @@ def box_may_run(run: ChildRun, state_file: Path) -> Optional[bool]:
     ) as exc:
         logging.warning("%s: cannot tell if its box runs (%r)", run.key, exc)
         return True
-    return bool(live)
+    if live:
+        return True
+    if saved_by != run.launch_id:
+        logging.warning("%s: its last launch saved no box", run.key)
+        return None
+    return False
 
 
 class Supervisor:
@@ -258,8 +262,8 @@ class Supervisor:
     def present(self, key: str) -> Optional[bool]:
         """Return whether the instance of `key` may still run.
 
-        None means that its last launch saved no instance. `step` asks this once
-        for each non-zero exit.
+        None means that its last launch saved no instance and that none on
+        record may run. `step` asks this once for each non-zero exit.
         """
         del key
         return True

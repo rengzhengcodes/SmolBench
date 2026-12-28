@@ -115,7 +115,7 @@ class ShardFleet(Supervisor):
     runs: dict[str, ShardRun]
 
     def present(self, key: str) -> Optional[bool]:
-        """Return whether the box that the shard saved may be live.
+        """Return whether the box on record for the shard may be live.
 
         See `box_may_run`.
         """
