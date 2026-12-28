@@ -105,11 +105,9 @@ def format_fleet_table(rows: Sequence[dict], unanswered: Sequence[str]) -> str:
         else ""
     )
     if not rows:
-        where = "the other regions" if unanswered else "any region"
-        return (
-            f"fleet_status: no {FLEET.tag_prefix}* instances found in "
-            f"{where}.\n{warning}"
-        )
+        scope = "listed" if unanswered else "found in any region"
+        empty = f"fleet_status: no {FLEET.tag_prefix}* instances {scope}.\n"
+        return empty + warning
 
     columns = (
         "lane",

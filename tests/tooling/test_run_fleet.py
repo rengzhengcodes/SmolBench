@@ -851,7 +851,10 @@ def test_fleet_rows_reads_every_region_and_filters_on_the_scaling_prefix() -> (
     text = status.format_fleet_table([_ROW], [])
     # The lane itself leads its line, not the tag that ends in its name.
     assert "\nglm-4.7 " in text and "i-ours" in text and "p5e.48xlarge" in text
-    assert status.format_fleet_table([], []).strip() != ""
+    assert "found in any region" in status.format_fleet_table([], [])
+    # Without one answer, no region is known to be empty.
+    silent = status.format_fleet_table([], regions)
+    assert "found in" not in silent and "NO ANSWER from us-east-1" in silent
 
 
 def test_shard_env_and_state_file(monkeypatch: pytest.MonkeyPatch) -> None:
