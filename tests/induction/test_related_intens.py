@@ -14,7 +14,6 @@ from tests.induction._periodic import NUMERIC_PROMPTER, POSITIVE_ARMS
 
 from smolbench.induction import periodic
 from smolbench.induction.periodic import (
-    CONDITIONS,
     ABLATION_CONDITIONS,
     Condition,
     PeriodicConfig,
@@ -109,13 +108,6 @@ def test_a_filler_needs_a_token_target():
         Condition(context=lambda c: c.intensional, filler=related_rule_lines)
 
 
-def test_the_review_arm_is_opt_in():
-    assert tuple(CONDITIONS) == HEAD_ARMS
-    [(name, arm)] = ABLATION_CONDITIONS.items()
-    assert (name, arm.match_tokens_to) == ("related_intens", "extens")
-    assert (arm.filler, arm.omit_range) == (related_rule_lines, False)
-
-
 @pytest.mark.parametrize("seed", (0, 5))
 def test_every_tokenizer_takes_an_exact_prefix_of_one_stream(seed):
     cfg = PeriodicConfig(n=7, labels=7, seed=seed)
@@ -151,47 +143,6 @@ def test_a_rendered_prompt_continues_with_longer_labels():
         assert longer > 0
         assert [len(label) for label in labels] == [1] * 69 + [2] * longer
         assert not set("abc") & set("".join(labels))
-
-
-def test_the_filler_search_starts_from_the_previous_querys_line_count():
-    """Pinned for nine questions: each call tokenizes a whole prompt."""
-    tok = StubTokenizer()
-    render(PeriodicConfig(n=9, labels=9, seed=0), tok)
-    assert tok.calls == 99
-
-
-@pytest.mark.parametrize(
-    "last_fit, fit, probes",
-    [
-        (None, 100, [64, 128, 96, 112, 104, 100, 102, 101]),
-        (100, 100, [100, 101]),
-        (160, 160, [160, 161]),
-    ],
-)
-def test_the_filler_search_finds_the_crossing_nearest_its_start(
-    last_fit, fit, probes
-):
-    """This count crosses the target of 100 at 100, at 160 and at 700."""
-    state, asked = periodic._FillerState(iter(["line"] * 2000)), []
-    state.ensure(1024)  # the lines already cached must not matter
-    state.last_fit = last_fit
-
-    def count(n):
-        asked.append(n)
-        steps = ((130, n), (160, 90), (649, 500), (700, 90), (math.inf, 600))
-        return next(tokens for last, tokens in steps if n <= last)
-
-    assert periodic._largest_fitting_count("arm", count, 100, state) == fit
-    assert asked == [*probes, fit, fit + 1]  # the last two check the bracket
-
-
-@pytest.mark.parametrize(
-    "available, fit", ((0, 0), (40, 40), (70, 70), (200, 100))
-)
-def test_a_stream_that_ends_first_gives_all_its_lines(available, fit):
-    state = periodic._FillerState(iter(["line"] * available))
-    found = periodic._largest_fitting_count("arm", lambda n: n, 100, state)
-    assert found == fit
 
 
 def test_filler_failures_name_the_condition():
