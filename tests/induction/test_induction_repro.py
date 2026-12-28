@@ -226,6 +226,8 @@ def test_the_commands_run_from_a_run_file(data, tmp_path, monkeypatch, capsys):
         call(Path("o"), public[0], "", public),
         call(Path("o"), "b", "runs", ("b", None)),
     ]
+    with pytest.raises(SystemExit, match=r"\bout\b"):
+        main(command="fetch")
 
 
 def test_review_arm_is_reported_when_present_but_not_in_the_published_protocol(

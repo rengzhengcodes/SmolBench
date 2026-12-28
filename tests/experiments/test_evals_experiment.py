@@ -49,6 +49,13 @@ def test_safe_tags_are_accepted() -> None:
         assert validate_experiment_tag(tag) is None
 
 
+def test_the_info_arms_have_no_default() -> None:
+    study = stub_study()
+    del study["info_types"]
+    with pytest.raises(TypeError, match="info_types"):
+        Experiment(notebook_dir="somewhere", **study)
+
+
 def test_the_archetype_tags_are_a_snapshot() -> None:
     tags = {"stub-model": "decode"}
     exp = build(archetype_tags=tags)
