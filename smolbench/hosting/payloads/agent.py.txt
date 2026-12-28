@@ -375,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
             env = dict(payload.get("env") or {})  # -> docker -e NAME=value
             files = dict(payload.get("files") or {})  # -> HF_CACHE/<relpath>
             # Here, while the old container still serves; this agent runs as root.
-            for v in [*env.values(), *files.values()]:
+            for v in [*env, *env.values(), *files, *files.values()]:
                 if not isinstance(v, str):
                     raise TypeError("env/files must map str to str")
             for rel in files:

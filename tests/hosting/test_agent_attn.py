@@ -297,6 +297,9 @@ def _without(payload, key):
         ("_serve", SERVE | {"env": {"A": 1}}),
         ("_serve", SERVE | {"env": {"A": None}}),
         ("_serve", SERVE | {"files": {"a": None}}),
+        # JSON pairs also make a dict, and its keys need not be text.
+        ("_serve", SERVE | {"env": [[1, "x"]]}),
+        ("_serve", SERVE | {"files": [[1, "x"]]}),
         ("_serve", SERVE | {"files": {"../escape.py": "x"}}),
         ("_serve", SERVE | {"files": {"/etc/passwd": "x"}}),
         ("_serve", SERVE | {"files": {"ok/../../escape.py": "x"}}),
