@@ -310,7 +310,7 @@ def test_a_failed_rank_a_missing_job_or_an_agent_error_fails_the_job() -> None:
     assert set(result.failed) == {"a", "b", "e"}
     assert "agent reported an error" in result.failed["e"]
     assert not result.engine_died
-    assert "ok=false" in result.failed["a"]
+    assert "ok=false (r0: 'gate 0.4 > 0.03')" in result.failed["a"]
     assert "never reported" in result.failed["b"]
     # The failing rank's gate is still on record.
     assert result.gates["a"]["0"] == 0.4
