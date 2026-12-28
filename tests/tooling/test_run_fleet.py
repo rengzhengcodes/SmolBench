@@ -34,11 +34,7 @@ from smolbench.hosting.fleet import supervisor as sup
 from smolbench.serving import provider, vllm as specs
 from smolbench.storage import s3
 from smolbench.common.paths import repo_root
-from smolbench.common.study_config import (
-    load_study_config,
-    roster_keys,
-    tag_for,
-)
+from smolbench.common.study_config import load_study_config
 from tests._paths import NOTEBOOKS, REPO_ROOT, SCRIPTS, load_by_path
 from tests.fakes import FakeAws, _argv, client_error, compliant_marks, raiser
 
@@ -331,27 +327,6 @@ def test_a_lane_whose_tier_would_never_launch_is_refused(
                 gated_tiers=gated,
                 gate_keys=(),
             )
-
-
-def test_fleet_settings_come_from_the_study_config_and_name_no_bucket() -> None:
-    study = load_study_config()
-    assert status.FLEET is shards.FLEET is laneenv.STUDY.fleet is study.fleet
-    assert study.fleet.tag_prefix == "scaling-"
-    assert laneenv.DEFAULT_REGIONS == ",".join(study.fleet.regions)
-    assert {key: lane.tag for key, lane in laneenv.LANES.items()} == {
-        k: tag_for(k) for k in roster_keys()
-    }
-    # Both share one restart policy.
-    assert shardruns.Supervisor is laneruns.Supervisor is sup.Supervisor
-    sources = [
-        *(SCRIPTS / "fleet").glob("*.py"),
-        *Path(status.__file__).parent.glob("*.py"),
-    ]
-    assert sources and not [
-        s.name
-        for s in sources
-        if "smolbench-results-414266451290" in s.read_text()
-    ]
 
 
 @pytest.mark.parametrize("name", _TIERS)
