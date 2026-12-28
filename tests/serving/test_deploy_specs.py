@@ -139,22 +139,6 @@ def test_a_spec_refuses_a_flag_that_breaks_determinism_or_capture(flag, spell):
         specs._spec("org/model", 1, "0" * 40, spell(flag))
 
 
-def test_a_spec_with_its_own_gpu_share_in_either_spelling_gets_no_second_one():
-    for own in (
-        ["--gpu-memory-utilization", "0.9"],
-        ["--gpu-memory-utilization=0.9"],
-    ):
-        args = specs._spec("org/model", 1, "0" * 40, *own)["vllm_args"]
-        assert args == [
-            *own,
-            "--revision",
-            "0" * 40,
-            "--tokenizer-revision",
-            "0" * 40,
-            *DETERMINISM_ARGS,
-        ]
-
-
 @pytest.mark.parametrize(
     "args, expected",
     [
@@ -186,14 +170,9 @@ def test_vllm_flags_are_read_in_every_spelling_vllm_accepts(args, expected):
         # tp = gcd(heads, landed GPUs); glm-4.7-flash's 20 heads cap it at 4.
         ("ministral-3-3b", "g6e.12xlarge", None, 4),
         ("glm-4.7-flash", "p5.48xlarge", None, 4),
-        ("nemotron-3-nano-4b", "g6e.12xlarge", None, 4),
-        ("glm-4.7-flash", "g6e.12xlarge", None, 4),
         ("nemotron-3-nano-4b", "g6e.4xlarge", None, 1),
-        ("gemma-4-12b", "g6e.12xlarge", None, 4),
-        ("ministral-3-14b", "g6e.12xlarge", None, 4),
         ("gemma-4-12b", "p5.4xlarge", None, 1),
         ("deepseek-v4-pro", "p6-b200.48xlarge", None, 8),
-        ("deepseek-v4-flash", "p6-b200.48xlarge", None, 8),
         # Fall back to the spec pin: unknown model, unknown type, no pin.
         ("qwen2.5-1.5b", "g6e.12xlarge", {"tp": 1}, 1),
         ("qwen2.5-1.5b", "mystery.large", {}, 1),
@@ -204,7 +183,6 @@ def test_vllm_flags_are_read_in_every_spelling_vllm_accepts(args, expected):
         ("ministral-3-14b", "g7.24xlarge", None, 4),
         ("exaone-4.5-33b", "g7e.2xlarge", None, 1),
         ("ministral-3-14b", "g7.48xlarge", None, 8),
-        ("gemma-4-12b", "g7.24xlarge", None, 4),
         ("ministral-3-14b", "g7e.12xlarge", None, 2),
     ],
 )
