@@ -182,6 +182,8 @@ def test_the_markdown_table_does_not_depend_on_the_order_of_a_mapping(mf, data):
     summary = results.summarise(models)
     want = results.markdown_table(summary)
     entry = summary[MODEL]
+    mean = entry["arms"]["lem"]["mean"]
+    assert f"{mean:.3f} ± " in want.splitlines()[2].split(" | ")[4]
     for part in ("arms", "deltas"):
         entry[part] = dict(reversed(entry[part].items()))
     assert results.markdown_table(summary) == want
