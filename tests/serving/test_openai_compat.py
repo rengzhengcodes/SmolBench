@@ -330,8 +330,8 @@ def test_a_malformed_url_raises_at_the_first_attempt(url, error):
     assert attempts == ["m"]
 
 
-def test_a_zero_call_setting_is_refused(stub_server):
-    """An explicit 0 is not read as "use the default"."""
+def test_a_call_setting_below_one_is_refused(stub_server):
+    """0 is not read as "use the default", nor -1 raised to one worker."""
     client = _client(f"{stub_server.base_url}/chat/completions")
     with pytest.raises(ValueError, match=r"Invalid timeout \(10\.0, 0\)"):
         client.complete("p", "m", seed=1, request_timeout=0)
