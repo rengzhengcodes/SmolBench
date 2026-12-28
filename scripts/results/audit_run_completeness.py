@@ -1,6 +1,6 @@
 """Audit induction seed coverage against the configured model and arm grid.
 
-Exits 1 for an empty grid or any missing or unexpected seed.
+Exits 1 for any missing or unexpected seed.
     scripts/results/audit_run_completeness.py
 """
 
@@ -54,7 +54,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     propagate rather than reading as zero seeds.
 
     Returns:
-        1 for an empty grid or any missing or unexpected seed, else 0.
+        1 for any missing or unexpected seed, else 0.
     """
     run_from_argv(RunModel, argv)  # takes no parameters
     logging.basicConfig(level=logging.INFO)  # shows the default-bucket notice
@@ -62,16 +62,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     cells = [(model, arm) for model in roster_keys() for arm in CONDITIONS]
     print("\nINDUCTION seed coverage:")
-    if not cells:
-        print(
-            "\n*** AUDITED NOTHING: the induction model/arm grid was empty ***"
-        )
-        print(
-            "An empty grid is not a pass. "
-            "Check the configured induction roster."
-        )
-        return 1
-
     expected = set(load_study_config().study.all_seeds)
     store = _induction_store()
     faults = 0

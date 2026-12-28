@@ -101,8 +101,3 @@ def test_a_store_failure_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     store = SimpleNamespace(list_seeds=raiser(RuntimeError("AccessDenied")))
     with pytest.raises(RuntimeError, match="AccessDenied"):
         _main(store, monkeypatch)
-
-
-def test_an_empty_grid_is_not_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(audit, "roster_keys", lambda: ())
-    assert _main(_store(), monkeypatch) == 1

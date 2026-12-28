@@ -13,9 +13,6 @@ lists the keys of a run.
 from __future__ import annotations
 
 import sys
-from typing import Annotated, Literal
-
-from pydantic import Field
 
 import horn_reasoning_figure
 import horn_results
@@ -33,9 +30,6 @@ class FiguresRun(RunModel):
     #: The released results folder.
     data: FilePath
     out: FilePath = horn_results.OUT
-    scoring: Annotated[list[Literal[SCORING_MODES]], Field(min_length=1)] = (
-        list(SCORING_MODES)
-    )
     #: Do not verify the MANIFEST checksums.
     skip_check: bool = False
 
@@ -54,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"data: {p}")
             return 1
         print(f"data: {a.data} matches its MANIFEST")
-    for mode in a.scoring:
+    for mode in SCORING_MODES:
         for script in (horn_results, horn_routes, horn_reasoning_figure):
             print(f"== {script.__name__} ({mode})", flush=True)
             use_agg()

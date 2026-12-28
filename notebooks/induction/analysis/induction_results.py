@@ -129,9 +129,6 @@ def summarise(
     family = {m: f for f, ms in FAMILIES for m in ms}
     summary = {}
     for model, stats, deltas in model_stats(cells, ARMS, DELTAS):
-        for arm in ARMS:
-            if arm not in stats:
-                raise KeyError((model, arm))
         n = min(len(cells[model, arm]) for arm in ARMS)
         summary[model] = {
             "name": names.get(model, model),

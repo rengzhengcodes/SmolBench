@@ -129,12 +129,12 @@ def test_make_figures_without_a_low_density_arm(mf, data, tmp_path):
     folder, rows = data
     write_rows(folder / ROWS, [r for r in rows if r["arm"] != "both"])
     out = tmp_path / "out"
-    keys = {"data": folder, "out": out, "scoring": ["iclr"]}
+    keys = {"data": folder, "out": out}
     # The changed file fails the MANIFEST check.
     assert mf.main(_argv(tmp_path, **keys)) == 1
     assert mf.main(_argv(tmp_path, **keys, skip_check=True)) == 0
-    assert (out / "iclr" / "horn_routes.png").exists()
-    assert not (out / "default").exists()
+    for mode in ("iclr", "default"):
+        assert (out / mode / "horn_routes.png").exists(), mode
 
 
 def test_make_figures_refuses_a_rung_without_m_and_an_arm_with_one_seed(
@@ -202,8 +202,5 @@ def test_the_ratios_follow_the_ladder_and_leave_out_other_models(mf, data):
 def test_the_figure_scripts_declare_their_runs(mf):
     config = REPO_ROOT / "notebooks/deduction/analysis/configs/iclr.yaml"
     run = load_run(config, "figures", mf.FiguresRun)
-    assert run.scoring == ["iclr", "default"] and not run.skip_check
+    assert not run.skip_check
     assert mf.FiguresRun(data="d").out == mf.horn_results.OUT
-    for bad in ([], ["x"]):
-        with pytest.raises(ValueError, match="scoring"):
-            mf.FiguresRun(data="d", scoring=bad)
