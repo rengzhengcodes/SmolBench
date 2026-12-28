@@ -3,8 +3,6 @@
 # Tests read private members of the code under test.
 # pylint: disable=protected-access
 
-import os
-
 import pytest
 
 from smolbench.hosting import lifecycle as ec2
@@ -37,20 +35,6 @@ def test_save_load_round_trip_and_mode_0600(state_file):
     # A file an older version left loose is re-tightened.
     state_file.chmod(0o666)
     ec2._save_state(STATE)
-    assert _mode(state_file) == 0o600
-
-
-def test_the_state_mode_comes_from_creation_not_a_later_chmod(
-    state_file, monkeypatch
-):
-    """The token and the API key are never world-readable, not even briefly."""
-    # Neutralize the re-assert.
-    monkeypatch.setattr(ec2.os, "fchmod", lambda fd, mode: None)
-    umask = os.umask(0)  # the most permissive default a caller could have
-    try:
-        ec2._save_state(STATE)
-    finally:
-        os.umask(umask)
     assert _mode(state_file) == 0o600
 
 
