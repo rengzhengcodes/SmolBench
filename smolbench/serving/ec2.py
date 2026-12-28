@@ -26,13 +26,8 @@ def get_model_context_length(model: str) -> int:
     return spec.get("max_model_len", lifecycle.EC2_CONTEXT_LENGTH)
 
 
-def list_models(model: str = "") -> list[str]:
-    """Return the ``data[].id`` values from vLLM's ``GET /v1/models``.
-
-    Args:
-        model: Accepted and ignored.
-    """
-    del model  # Unused: the signature matches the Bedrock provider's.
+def list_models() -> list[str]:
+    """Return the ``data[].id`` values from vLLM's ``GET /v1/models``."""
     return model_ids(*lifecycle.endpoint())
 
 

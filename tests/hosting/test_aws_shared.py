@@ -1,6 +1,5 @@
 """The AWS primitives shared by the Bedrock and EC2 providers, offline."""
 
-import inspect
 import json
 from contextlib import nullcontext
 from unittest.mock import Mock, call
@@ -10,7 +9,7 @@ import tenacity
 from botocore.exceptions import ClientError
 
 from smolbench.hosting import aws as _aws
-from smolbench.serving import bedrock as aws, ec2
+from smolbench.serving import bedrock as aws
 from smolbench.storage import s3
 from tests.fakes import FakeAws, client_error
 
@@ -129,16 +128,6 @@ def test_poller(monkeypatch, checks, clock, sleeps, expected):
         poll = _aws.poller(timeout_s=10.0, interval_s=1.0)
         assert poll(Mock(side_effect=checks)) == expected
     assert fake.sleep.call_args_list == [call(s) for s in sleeps]
-
-
-def test_ec2_list_models_ignores_the_model_argument(stub_server, monkeypatch):
-    monkeypatch.setenv("EC2_INFERENCE_BASE_URL", stub_server.base_url)
-    monkeypatch.setenv("EC2_VLLM_API_KEY", "stub-key")
-    for args, kwargs in (((), {}), (("x",), {}), ((), {"model": "x"})):
-        assert ec2.list_models(*args, **kwargs) == ["stub-model"]
-    # Parity with aws.
-    model = inspect.signature(aws.list_models).parameters["model"]
-    assert model.default == ""
 
 
 @pytest.mark.parametrize(

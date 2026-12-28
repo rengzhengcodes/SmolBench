@@ -99,16 +99,12 @@ def get_model_context_length(model: str) -> int:
     return int(os.getenv("AWS_BEDROCK_CONTEXT_LENGTH", "200000"))
 
 
-def list_models(model: str = "") -> list[str]:
+def list_models() -> list[str]:
     """List model ids from the configured endpoint's ``GET /models`` response.
 
     Works on bedrock-mantle. The bedrock-runtime OpenAI surface returns 404 for
     ``GET /models``; use ``aws bedrock list-foundation-models`` there instead.
-
-    Args:
-        model: Unused; kept for parity with the EC2 provider.
     """
-    del model  # Unused: the signature matches the EC2 provider's.
     return model_ids(_base_url(), _api_key())
 
 
