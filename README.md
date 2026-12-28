@@ -150,7 +150,8 @@ What you set up yourself:
    for the model-weight cache.
 6. **Bedrock.** The current roster uses `us-east-2` for Bedrock models
    (`bedrock_region` in `smolbench/deduction/horn/iclr.json`). Enable access in the
-   Bedrock console for those model IDs in that region. `bedrock_sweep.py` loads
+   Bedrock console for those model IDs in that region. The sweep
+   `python -m smolbench.deduction.horn.bedrock_sweep` loads
    `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key) from the repository-root `.env`, or
    uses boto3's standard chain, which needs Bedrock `InvokeModelWithResponseStream`
    access for its `converse_stream` call. For the `smolbench.serving` client, set

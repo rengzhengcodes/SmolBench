@@ -162,8 +162,9 @@ temperature 0.7, the roster model's thinking arguments, and no tools. The output
 and output fit `context_length` (131,072). The answer is extracted under `scoring`
 (section 5), and `finish_reason = length` scores as a failure. Rows go to a JSONL file,
 keyed by (model, rung, arm, seed, replicate); rerunning the same command resumes, and a
-second sweep on the same file is refused. `bedrock_sweep.py` does the same over the AWS
-Bedrock Converse API (`extra_fields: {reasoning_effort: high}` switches thinking
+second sweep on the same file is refused.
+`python -m smolbench.deduction.horn.bedrock_sweep <config.yaml> <run-name>` does the same
+over the AWS Bedrock Converse API (`extra_fields: {reasoning_effort: high}` switches thinking
 on for GLM-4.7, DeepSeek-V3.1 and Nemotron-3).
 
 Design: 100 theories (seeds 100-199) x 3 replicates per arm, paired by theory. Per model,
