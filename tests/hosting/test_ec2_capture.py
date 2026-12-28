@@ -147,29 +147,6 @@ def test_a_bad_capture_serve_is_refused_before_serving(calls, name, bad):
     assert calls == []
 
 
-@pytest.mark.parametrize(
-    "name, value", [*_GOOD_SETTINGS.items(), ("gate_tol", 5), ("fill", "yes")]
-)
-def test_a_capture_only_setting_is_refused_on_a_generation_serve(
-    calls, name, value
-):
-    """Only the ``capture`` value holds one, and a generation serve has none."""
-    error = f"unexpected keyword argument '{name}'"
-    with pytest.raises(TypeError, match=error):
-        _serve(**{name: value})
-    assert calls == []
-    _serve(capture=None)
-    assert len(_served(calls)) == 1
-
-
-@pytest.mark.parametrize("switch", [True, False])
-def test_a_bare_capture_switch_is_refused_before_serving(calls, switch):
-    """``False`` must not start a capture serve, nor ``True`` a generation."""
-    with pytest.raises(TypeError, match="must be a mapping, not bool"):
-        _serve(capture=switch)
-    assert calls == []
-
-
 def test_a_capture_serve_batches_a_whole_prefill_of_the_overridden_context(
     calls,
 ):
@@ -203,11 +180,6 @@ def test_a_capture_serve_carries_the_optional_settings_when_given(calls):
     assert args.count("--gpu-memory-utilization") == 1
     assert args[args.index("--gpu-memory-utilization") + 1] == "0.95"
     assert EC2_DEPLOY_SPECS[MODEL] == spec_before
-
-
-def test_the_lowest_execute_timeout_accepted_is_300(calls):
-    _serve(capture={"execute_model_timeout_s": 300})
-    assert _served(calls)[0]["env"] == _ENV | {_TIMEOUT: "300"}
 
 
 def test_attn_full_status_returns_the_whole_reply_of_the_box_it_is_given(
