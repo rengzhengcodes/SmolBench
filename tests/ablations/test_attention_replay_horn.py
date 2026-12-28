@@ -768,11 +768,15 @@ def _rendered(tmp_path: Path) -> Path:
 
 
 def test_straddling_tokens_stay_unlabelled_and_overlapping_offsets_refused():
-    # "cd" is one token, half inside the span.
-    tok = CharTokenizer(DS_SPECIALS + ("cd",))
-    r = _rebuild("abcdef", tok=tok, model=DSV31, pad_query_spans=[(1, 3)])
+    # "ab" and "ef" are half inside the spans; "cd" crosses their shared edge.
+    tok = CharTokenizer(DS_SPECIALS + ("ab", "cd", "ef"))
+    spans = [(1, 3), (3, 5)]
+    r = _rebuild("abcdef", tok=tok, model=DSV31, pad_query_spans=spans)
+    assert r.classes.index(1) == tok.encode(r.prompt_text).ids.index(
+        tok.vocab["cd"]
+    )
     assert r.classes.count(1) == 1
-    assert any("1 straddle" in note for note in r.notes), r.notes
+    assert any("2 straddle" in note for note in r.notes), r.notes
     # Overlapping offsets: the single-span mapping needs the query's
     # tokens to tile it, the other does not.
     query = "Facts\nlem(x) ∧ a(x)\nadd(x) ∧ b(x)\nlem2(x)\nadd2 ∧ c\nGoal\n"
