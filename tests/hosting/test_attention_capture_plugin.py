@@ -1047,6 +1047,7 @@ _GUARD_CASES = {
     "output-dtype": ("out_dtype", torch.float16, "output-dtype"),
     # The gate would pass 0.38 for 0.37.
     "scale-disagrees": ("impl.scale", 0.38, "scale"),
+    "scale-is-nan": ("scale", math.nan, "scale"),
 }
 
 

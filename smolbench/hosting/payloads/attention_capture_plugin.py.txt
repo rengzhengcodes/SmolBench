@@ -813,7 +813,8 @@ def _mla_guard(layer, q, output):
     scale, layer_scale = float(layer.impl.scale), getattr(layer, "scale", None)
     if not 0 < scale < float("inf"):
         return "scale", "impl.scale=%r is not a finite positive number" % (scale,)
-    if layer_scale is not None and abs(float(layer_scale) - scale) > 1e-6 * scale:
+    # Not ``>``, which is false for a NaN.
+    if layer_scale is not None and not abs(float(layer_scale) - scale) <= 1e-6 * scale:
         return "scale", "layer.scale=%r differs from impl.scale=%r" % (layer_scale, scale)
     return None
 
