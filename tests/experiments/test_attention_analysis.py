@@ -162,6 +162,13 @@ def test_load_capture_joins_summary_ranks_in_rank_order(version) -> None:
     np.testing.assert_array_equal(out["classes"], cap["classes"])
     assert list(out["sliding_window"]) == [0, 5, 0, 9]
     assert list(out["layers"]) == [0, 1, 2, 3]
+    by_layer = attention_analysis.entropy_by_layer(out)
+    split = by_layer.get("prompt_entropy_by_class")
+    assert (split is None) == (version == 3)
+    if split is not None:
+        np.testing.assert_allclose(
+            split.sum(-1), by_layer["prompt_entropy"], rtol=1e-12
+        )
 
 
 def test_load_capture_reads_a_capture_of_one_rank() -> None:
