@@ -57,7 +57,7 @@ runs:
 
 | Key | Meaning |
 |---|---|
-| `experiment` | Name for the results: `induction-` and a word of your own. Required with any key below, and refused without one. |
+| `experiment` | Name for the results: `induction-` and a word of your own, but not `induction-scaling`, the EC2 tag of the published study. Required with any key below, and refused without one. |
 | `periods` | Nine distinct positive integers. |
 | `expect_seq_len` | The least common multiple of `periods`, which is the number of positions the evidence lists. Required with `periods`: nine pairwise coprime periods give at least 9,699,690 positions, which fits no model's context. |
 | `labels` | Nine labels, for the periods in ascending order. No label may hold a digit or the separator, or be part of another. |

@@ -102,6 +102,14 @@ def test_another_pattern_needs_a_name_of_its_own(keys):
     assert options.results_name == options.default_tag == NAME
 
 
+@pytest.mark.parametrize("suffix", ["", "-gemma-4-12b-s0of3"])
+def test_a_name_that_tags_the_published_boxes_is_refused(suffix):
+    """The name is the default EC2 tag, by which a run finds its box."""
+    name = PUBLISHED.default_tag + suffix
+    assert "published study's boxes" in _refused(experiment=name, sep=";")
+    assert PatternOptions(experiment="induction-scaling2", sep=";")
+
+
 def test_a_name_without_another_pattern_is_refused():
     """The published prompts would land among the other pattern's results."""
     assert "published value" in _refused(experiment=NAME)

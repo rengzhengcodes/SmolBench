@@ -73,6 +73,14 @@ class PatternOptions(RunModel):
                 f"experiment {self.experiment!r} names another pattern, but "
                 "every other key has its published value"
             )
+        # ``default_tag`` would name a published box: a run by hand would
+        # reattach to it, and ``--teardown`` would terminate it.
+        published = load_study_config().fleet.standalone_tag
+        if f"{self.experiment}-".startswith(f"{published}-"):
+            raise ValueError(
+                f"experiment {self.experiment!r}: {published!r} names the "
+                "published study's boxes; choose another name"
+            )
         return self
 
     def config(self, n: int, seed: int) -> PeriodicConfig:
