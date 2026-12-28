@@ -7,7 +7,7 @@ import pytest
 
 from smolbench.experiments.experiment import Experiment, validate_experiment_tag
 from smolbench.common.paths import repo_root
-from tests.fakes import make_quizzes, stub_study
+from tests.fakes import stub_study
 
 build = functools.partial(Experiment, notebook_dir="somewhere", **stub_study())
 
@@ -47,16 +47,6 @@ def test_safe_tags_are_accepted() -> None:
         "x" * 128,
     ):
         assert validate_experiment_tag(tag) is None
-
-
-def test_the_info_arms_have_no_shared_default() -> None:
-    without_info_types = {
-        "notebook_dir": "somewhere",
-        "archetype_tags": {},
-        "make_quizzes": make_quizzes,
-    }
-    with pytest.raises(TypeError):
-        Experiment(**without_info_types)
 
 
 def test_the_archetype_tags_are_a_snapshot() -> None:

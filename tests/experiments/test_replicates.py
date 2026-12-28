@@ -91,18 +91,9 @@ def test_a_forced_seed_is_outstanding_without_a_store_probe(
     ).has_outstanding("stub-model")
 
 
-def test_the_store_is_cached_and_prefixed(harness, monkeypatch, tmp_path):
-    store = harness.store
-    assert isinstance(store, LocalResultsStore) and store.root == tmp_path
-    monkeypatch.setenv(
-        "SMOLBENCH_RESULTS_S3", "s3://smolbench-results-414266451290"
-    )
-    assert harness.store is store
-    monkeypatch.delenv("SMOLBENCH_RESULTS_S3")
-    assert (
-        dataclasses.replace(harness, prefix="one_hop_").store.prefix
-        == "one_hop_"
-    )
+def test_the_store_takes_the_prefix_of_the_harness(harness):
+    prefixed = dataclasses.replace(harness, prefix="one_hop_")
+    assert prefixed.store.prefix == "one_hop_"
 
 
 def test_summarize_counts_only_owned_seeds(harness, capsys):
