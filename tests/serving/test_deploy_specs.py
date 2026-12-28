@@ -1,8 +1,7 @@
 """Lint the EC2 deploy pins: roster, image digest, tp and required GPU.
 
-The study rungs are checked against ``tests/fixtures/roster_configs.json``
-(facts of each checkpoint's config.json, vendored 2026-08-11; re-vendor a row
-when its rung is swapped).
+The study rungs are checked against ``scripts/arch/arch_configs_raw.json``, each
+checkpoint's own ``config.json``; refetch it when a rung is swapped.
 """
 
 # Tests read private members of the code under test.
@@ -25,9 +24,10 @@ from smolbench.serving.vllm import (
     MODEL_ATTENTION_HEADS,
     derive_tp,
 )
-from tests._paths import FIXTURES
+from tests._paths import SCRIPTS, load_by_path
 
-ROSTER = json.loads((FIXTURES / "roster_configs.json").read_text())
+kvb = load_by_path(SCRIPTS / "arch" / "kv_budget.py", "kv_budget")
+RAW = json.loads((SCRIPTS / "arch" / "arch_configs_raw.json").read_text())
 # The smoke canary is no study rung.
 STUDY_KEYS = sorted(set(EC2_DEPLOY_SPECS) - {"qwen2.5-1.5b"})
 #: vLLM's reasoning-parser names, vendored from vllm/reasoning/__init__.py.
@@ -67,21 +67,18 @@ def test_every_spec_is_deterministic_pinned_and_path_safe(key):
     assert re.fullmatch(r"[a-z0-9][a-z0-9.\-]*", key)
 
 
-def test_the_study_roster_is_the_vendored_one():
-    assert sorted(ROSTER) == STUDY_KEYS == sorted(MODEL_ATTENTION_HEADS)
+def test_every_study_rung_has_a_tracked_config():
+    assert sorted(RAW) == STUDY_KEYS == sorted(MODEL_ATTENTION_HEADS)
     assert len(STUDY_KEYS) == 21
 
 
 @pytest.mark.parametrize("key", STUDY_KEYS)
 def test_a_study_spec_matches_its_checkpoint(key):
-    spec, facts, tp = (
-        EC2_DEPLOY_SPECS[key],
-        ROSTER[key],
-        EC2_DEPLOY_SPECS[key]["tp"],
-    )
-    assert spec["hf_model_id"] == facts["repo"]
+    spec, tp = EC2_DEPLOY_SPECS[key], EC2_DEPLOY_SPECS[key]["tp"]
+    facts = kvb._text_config(RAW[key])
+    assert spec["hf_model_id"] == RAW[key]["repo"]
     assert MODEL_ATTENTION_HEADS[key] == facts["num_attention_heads"]
-    assert spec["max_model_len"] == 131072 <= facts["native_max_len"]
+    assert spec["max_model_len"] == 131072 <= facts["max_position_embeddings"]
     assert facts["num_attention_heads"] % tp == 0
     # vLLM replicates KV heads when tp > n_kv, so either direction may divide.
     kv = facts["num_key_value_heads"]
@@ -89,7 +86,8 @@ def test_a_study_spec_matches_its_checkpoint(key):
     for name in ("linear_num_key_heads", "linear_num_value_heads"):
         assert (facts.get(name) or 0) % tp == 0, name
     assert _flag(key, "--reasoning-parser") in KNOWN_PARSERS | {None}
-    multimodal = facts["architecture"].endswith("ForConditionalGeneration")
+    architecture = RAW[key]["config"]["architectures"][0]
+    multimodal = architecture.endswith("ForConditionalGeneration")
     assert ("--language-model-only" in spec["vllm_args"]) == multimodal
     # Every roster architecture is in-tree.
     assert "--trust-remote-code" not in spec["vllm_args"]

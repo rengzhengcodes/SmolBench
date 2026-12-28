@@ -30,7 +30,6 @@ _SMOKE_KEY = "qwen2.5-1.5b"
 
 _RAW_PATH = _HERE / "arch_configs_raw.json"
 _FACTS_PATH = _HERE / "arch_facts.json"
-_FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "roster_configs.json"
 
 #: Section of a ``derived`` record -> the config keys it holds.
 _SECTIONS: dict[str, tuple[str, ...]] = {
@@ -366,31 +365,36 @@ def collect(*, fetch: Optional[_FetchFn] = None) -> dict[str, Any]:
 
 
 def cross_check(facts: dict[str, Any]) -> list[str]:
-    """Check fixture agreement and pinned-vs-resolved revision equality.
+    """Check agreement with the tracked configs, and pinned-vs-resolved SHAs.
 
-    Compares the four fields shared with the fixture; a mismatch means the
-    upstream checkpoint moved under the study. Independently compares pinned
-    and resolved revisions for every fact.
+    Compares four fields with the tracked ``arch_configs_raw.json``; a mismatch
+    means the upstream checkpoint moved under the study. Independently compares
+    pinned and resolved revisions for every fact.
 
     Returns:
         Problem descriptions, empty when all checks pass.
 
     Raises:
-        KeyError: If a fixture row lacks one of the four fields.
+        KeyError: If a tracked config lacks one of the four fields.
     """
     problems: list[str] = []
 
-    if not _FIXTURE_PATH.exists():
-        problems.append(f"fixture missing: {_FIXTURE_PATH}")
+    if not _RAW_PATH.exists():
+        problems.append(f"tracked configs missing: {_RAW_PATH}")
     else:
-        fixture = json.loads(_FIXTURE_PATH.read_text())
-        missing = set(fixture) ^ set(facts)
+        tracked = json.loads(_RAW_PATH.read_text())
+        missing = set(tracked) ^ set(facts)
         if missing:
             problems.append(
-                f"roster key mismatch vs fixture: {sorted(missing)}"
+                f"roster key mismatch vs {_RAW_PATH.name}: {sorted(missing)}"
             )
 
-        for spec_key, expected in sorted(fixture.items()):
+        for spec_key, record in sorted(tracked.items()):
+            config = record["config"]
+            expected = {
+                **_hoist(config)[0],
+                "architecture": config["architectures"][0],
+            }
             actual = facts.get(spec_key)
             if not actual or "derived" not in actual:
                 problems.append(f"{spec_key}: no config fetched")
@@ -409,11 +413,11 @@ def cross_check(facts: dict[str, Any]) -> list[str]:
             ):
                 if merged.get(field) != expected[field]:
                     problems.append(
-                        f"{spec_key}.{field}: fixture={expected[field]!r} "
+                        f"{spec_key}.{field}: tracked={expected[field]!r} "
                         f"fetched={merged.get(field)!r}"
                     )
 
-    # Check every fact, including keys absent from the fixture.
+    # Check every fact, including keys absent from the tracked configs.
     for spec_key, record in sorted(facts.items()):
         pinned = record.get("pinned_revision")
         resolved = record.get("revision")
@@ -434,7 +438,7 @@ def cross_check(facts: dict[str, Any]) -> list[str]:
 class FetchRun(RunModel):
     """The one key of a run file."""
 
-    #: Compare with ``tests/fixtures/roster_configs.json``, and each record's
+    #: Compare with the tracked ``arch_configs_raw.json``, and each record's
     #: pinned with its resolved revision.
     check: bool = False
 
@@ -458,7 +462,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"  {line}")
             return 1
         print(
-            "cross-check vs tests/fixtures/roster_configs.json: all "
+            f"cross-check vs {_RAW_PATH.name}: all "
             f"{len(bundle["facts"])} agree"
         )
 

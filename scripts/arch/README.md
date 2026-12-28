@@ -40,12 +40,12 @@ One row per family.
 ## Checks
 
 ```bash
-# configs vs the test fixture and pins
+# fetched configs vs the tracked ones and the pins
 .venv/bin/python scripts/arch/fetch_arch_facts.py scripts/arch/configs/fetch_arch_facts.yaml check
 .venv/bin/python -m pytest tests/tooling/test_kv_budget.py  # KV formulas vs the audit table
 ```
 
-The `check` run compares four shared fields with `tests/fixtures/roster_configs.json`,
-which `tests/serving/test_deploy_specs.py` also pins, and each pinned revision with
-the resolved SHA; a mismatch means an upstream checkpoint moved. It writes the
+The `check` run compares four fields with the tracked `arch_configs_raw.json`, against
+which `tests/serving/test_deploy_specs.py` also pins the deploy specs, and each pinned
+revision with the resolved SHA; a mismatch means an upstream checkpoint moved. It writes the
 audit files only when every check passes.

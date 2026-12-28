@@ -116,18 +116,14 @@ def test_cross_check_reports_a_moved_pin() -> None:
     assert any("missing revision" in p for p in faf.cross_check(held))
 
 
-def test_cross_check_refuses_a_fixture_row_without_a_compared_field(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_cross_check_refuses_a_tracked_config_without_a_compared_field(
+    outputs: tuple[Path, Path],
 ) -> None:
-    facts = faf.collect(fetch=_fake_fetch([]))["facts"]
-    row = {
-        "architecture": "FakeForCausalLM",
-        "num_attention_heads": 8,
-        "max_position_embeddings": 131072,
-    }
-    fixture = tmp_path / "roster_configs.json"
-    fixture.write_text(json.dumps({key: row for key in facts}))
-    monkeypatch.setattr(faf, "_FIXTURE_PATH", fixture)
+    bundle = faf.collect(fetch=_fake_fetch([]))
+    facts, tracked = bundle["facts"], bundle["raw"]
+    for record in tracked.values():
+        del record["config"]["num_key_value_heads"]
+    outputs[0].write_text(json.dumps(tracked))
     for record in facts.values():
         del record["derived"]["attention"]["num_key_value_heads"]
     with pytest.raises(KeyError, match="num_key_value_heads"):
