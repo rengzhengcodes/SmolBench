@@ -152,14 +152,6 @@ def test_selected_models(run_study, monkeypatch):
         run_study.selected_models()
 
 
-def test_a_non_uniform_roster_context_raises(run_study):
-    with pytest.raises((RuntimeError, SystemExit)) as err:
-        run_study.find_shared_context_limit({"a": 131_072, "b": 32_768})
-    assert "32" in str(err.value) or "32768" in str(err.value)
-    shared = {"a": 131_072, "b": 131_072}
-    assert run_study.find_shared_context_limit(shared) == 131_072
-
-
 STAGES = ("provision", "run", "summarize", "teardown")
 
 

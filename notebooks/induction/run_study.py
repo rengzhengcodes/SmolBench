@@ -161,37 +161,10 @@ def base_experiment_tag() -> str:
     return tag
 
 
-def find_shared_context_limit(lengths: dict[str, int]) -> int:
-    """Return the one context-window length shared by every model in `lengths`.
-
-    Raises:
-        SystemExit: If `lengths` is empty or holds more than one distinct value.
-    """
-    if not lengths:
-        raise SystemExit(
-            "find_shared_context_limit: empty {model: context_length} mapping"
-        )
-    distinct = sorted(set(lengths.values()))
-    if len(distinct) > 1:
-        # A family's ceiling must differ from its siblings' by parameter
-        # count, not by the vendor's served context budget.
-        detail = "; ".join(
-            f"{length} -> "
-            f"{sorted(k for k, v in lengths.items() if v == length)}"
-            for length in distinct
-        )
-        raise SystemExit(
-            f"roster is served with {len(distinct)} different context lengths "
-            f"({detail}); align EC2_DEPLOY_SPECS max_model_len or drop the "
-            "outlier."
-        )
-    return distinct[0]
-
-
-#: Derived from specs so model context cannot confound scaling.
-CONTEXT_LIMIT: int = find_shared_context_limit(
-    {key: provider.get_model_context_length(key) for key in MODELS}
-)
+#: Derived from specs so model context cannot confound scaling: a roster with
+#: more than one context length fails to unpack here.
+CONTEXT_LIMIT: int
+(CONTEXT_LIMIT,) = {provider.get_model_context_length(key) for key in MODELS}
 
 #: The ``[study]`` section of study_config.toml, shared with the analysis chain
 #: (``study_design.py``) so the driver and the reports cannot restate it
