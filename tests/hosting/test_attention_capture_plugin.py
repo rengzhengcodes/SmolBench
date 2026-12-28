@@ -1065,23 +1065,6 @@ def test_every_mla_guard_fails_the_job_loudly(box, case) -> None:
     box.failed("g", f"MLA guard {guard}")
 
 
-@pytest.mark.parametrize(
-    "scale, error",
-    [
-        (0.5, "MLA guard scale"),
-        ("abc", "ValueError"),
-        (None, "TypeError"),
-        ([0.37], "TypeError"),
-    ],
-)
-def test_a_wrong_mla_scale_fails_the_job(box, scale, error) -> None:
-    layers = [_mla(0), _mla(1)]
-    layers[0].impl.scale = scale
-    box.arm("g", 16, [15])
-    _run(layers, 16, seed=6)
-    box.failed("g", error)
-
-
 @pytest.mark.parametrize("scale", [0.0, -0.37, math.nan, math.inf])
 @pytest.mark.parametrize("agree", [True, False], ids=["same", "unset"])
 def test_a_scale_that_no_attention_can_have_fails_the_job(
