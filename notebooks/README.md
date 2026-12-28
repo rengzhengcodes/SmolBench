@@ -57,6 +57,5 @@ their own directory on `sys.path` first.
 ## Tests
 
 `tests/analysis/` covers the induction analysis chain and `run_all.py`.
-`tests/tooling/test_analysis_stats.py` covers the analysis scripts' statistical
-contracts, `tests/tooling/test_stats_notebook_posterior.py` the notebook's
-posterior bootstrap and runs its cells.
+`tests/tooling/test_stats_notebook_posterior.py` covers the notebook's posterior
+bootstrap and runs its cells.

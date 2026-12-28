@@ -6,7 +6,14 @@ from scipy.stats import binomtest, chi2, permutation_test
 from statsmodels.duration.survfunc import survdiff
 from statsmodels.stats.contingency_tables import StratifiedTable
 
-from tests.analysis._trees import study_design
+from tests._paths import NOTEBOOKS
+from tests.analysis._trees import power_analysis, study_design
+
+
+def test_results_dir_is_the_store_mirror() -> None:
+    mirror = NOTEBOOKS / "induction" / "results"
+    for module in (study_design, power_analysis):
+        assert module.RESULTS_DIR == mirror, module.__name__
 
 
 def test_signflip_exact_p_matches_scipy() -> None:
@@ -82,3 +89,14 @@ def test_mcnemar_exact_p_matches_binomtest() -> None:
         study_design.mcnemar_exact_p(b, c), expected, atol=1e-12
     )
     assert study_design.mcnemar_exact_p(0, 0) == 1.0
+
+
+def test_paired_signal_reductions() -> None:
+    """Per-seed differences sum to b - c, the McNemar discordant margin."""
+    a = np.array([1, 1, 0, 1, 0, 0, 1, 1, 1], dtype=bool)  # 3 seeds of 3 items
+    b = np.array([0, 1, 1, 1, 0, 1, 0, 1, 0], dtype=bool)
+    nb, nc = int((a & ~b).sum()), int((~a & b).sum())
+    diffs = study_design.seed_diffs(a, b, np.repeat(np.arange(3), 3))
+    assert diffs == [0, -1, 2]  # per seed: (2-2), (1-2), (3-1)
+    assert (nb, nc) == (3, 2)  # A wins items 0, 6, 8; B wins 2, 5
+    assert sum(diffs) == nb - nc == 1
