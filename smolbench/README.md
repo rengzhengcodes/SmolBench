@@ -7,8 +7,8 @@ and `scripts/` follow the rule of the last row. Only `storage/`, `hosting/` and 
 | Package | Holds | May import |
 |---|---|---|
 | `common/` | `Quiz` and `Marks` types, answer parsing, the study roster (`study_config.toml`), the repository root and `s3://` URI parsing | `common` |
-| `storage/` | `s3.py`: clients, listing, mirroring, append-only writes, presigned PUTs for objects an instance uploads, bucket setup, the model-weights cache's bucket. `results.py`: the raw S3 run log | `common` |
-| `io/` | Result-file YAML (`result_files.py`), the results store, S3 access for experiment code (`objects.py`), LaTeX tables (`tables.py`), figures (`figures.py`) | `common`, `storage` |
+| `storage/` | `s3.py`: clients, listing, mirroring, append-only writes, presigned PUTs for objects an instance uploads, bucket setup, the model-weights cache's bucket | `common` |
+| `io/` | Result-file YAML (`result_files.py`), the results store with its S3 run log (`results_store.py`), S3 access for experiment code (`objects.py`), LaTeX tables (`tables.py`), figures (`figures.py`) | `common`, `storage` |
 | `hosting/` | EC2 lifecycle, the instance GPU table (`instances.py`), shared EC2 and IAM helpers, instance payloads, the fleet and its supervision | `common`, `storage` |
 | `serving/` | The provider (`provider.py`: the only way to `hosting`, its instances and its fleet, from the layers below), OpenAI-compatible client, EC2 chat client (`ec2.py`), Bedrock adapter (`bedrock.py`), vLLM model roster (`vllm.py`), tokenizers, attention-capture polling (`capture.py`) | `common`, `hosting` |
 | `experiments/`, `induction/`, `deduction/` | Run files, the replicate runner, attention capture jobs and analysis, the studies. `induction/`: the task generator, reproduction CLI and `iclr.json`. `deduction/horn/`: the Horn benchmark (theory generator, arms, checker, scoring modes, statistics), reproduction CLI and `iclr.json` | `common`, `serving`, `io` |

@@ -390,7 +390,7 @@ def ensure_cache_bucket(uri: str, region: str) -> str:
         RuntimeError: The bucket exists but this account cannot use it.
     """
     # Lazy: importing this module must not load ``smolbench.common``, which
-    # ``hosting.aws``, ``io.objects`` and ``storage.results`` do without.
+    # ``hosting.aws`` and ``io.objects`` do without.
     # pylint: disable-next=import-outside-toplevel
     from smolbench.common.paths import parse_s3_uri
 
