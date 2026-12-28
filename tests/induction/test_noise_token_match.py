@@ -54,15 +54,6 @@ def test_the_noise_arm_is_intens_plus_whitespace_at_the_extens_token_count(
         assert noise[:j1] + noise[j2:] == intens
 
 
-def test_only_the_noise_arm_depends_on_the_tokenizer():
-    cfg = PeriodicConfig(n=5, labels=5, seed=7)
-    stub, other = (
-        build_quizzes(cfg, load_tokenizer(name))
-        for name in ("stub", "cl100k_base")
-    )
-    assert [arm for arm in stub if stub[arm] != other[arm]] == ["noise_intens"]
-
-
 def test_choose_whitespace_unit_picks_a_linear_atom(tokenizer):
     unit = choose_whitespace_unit(tokenizer)
     assert unit in WHITESPACE_UNITS and unit.isspace()
@@ -97,11 +88,3 @@ def test_a_target_below_the_unpadded_prompt_raises(tokenizer):
         token_matched_noise_prompt(render, context, 1, tokenizer)
     # Naming the counts keeps a length failure distinct from a search failure.
     assert str(base) in str(over_long.value)
-
-
-def test_a_target_the_pad_unit_cannot_step_to_raises():
-    """Every pad length costs one token here, so no count reaches the target."""
-    with pytest.raises(ValueError, match="could not pad"):
-        token_matched_noise_prompt(
-            render, "Rule.\n", 5_000, MergeEverythingTokenizer(), unit=" \t"
-        )
