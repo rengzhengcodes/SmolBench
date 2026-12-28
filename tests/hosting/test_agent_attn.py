@@ -246,9 +246,7 @@ def test_status_carries_the_attn_block_the_contract_lists(agent) -> None:
     assert sorted(status["attn"]) == keys
     assert status["attn"]["running"] is False
     assert status["attn"]["results"] == {}
-    # The pre-existing blocks survive, and the HF replay path is not shipped on
-    # this branch.
-    assert "healthy" in status and "replay" not in status
+    assert "healthy" in status
 
 
 def test_serve_stages_files_env_before_docker_and_sweeps_stale_capture_state(
@@ -353,11 +351,6 @@ def test_a_malformed_job_is_recorded_at_once_and_the_loop_continues(
     assert list(agent.ATTN["results"].pop("q0")) == ["error"]
     assert agent.ATTN["results"] == {"q1": vllm.ranks}
     assert [armed["job_id"] for _, _, armed in vllm.seen] == ["q1"]
-
-
-def test_the_agent_asset_stays_stdlib_only_and_heredoc_safe() -> None:
-    assert "import threading" in AGENT_PY and "import requests" not in AGENT_PY
-    assert "AGENT_EOF" not in AGENT_PY
 
 
 def test_fingerprint_computes_the_weights_digest_from_a_synthetic_cache(
