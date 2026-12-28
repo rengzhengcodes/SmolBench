@@ -483,8 +483,9 @@ fewer layers than the model has.)
 
 ### Not verified live
 
-DeepSeek-V3.1 was captured on EC2 in November 2026, and every job passed the
-gate (`notebooks/ablations/README.md`). Still not checked on their own:
+DeepSeek-V3.1 was captured on EC2 in November 2026, and every stored capture
+passed the gate (`notebooks/ablations/README.md`). Still not checked on their
+own:
 
 * That repeated `kv_b_proj` calls are bit-identical.
 * That `prefill.q_data_type` equals the bf16 query dtype in the default
