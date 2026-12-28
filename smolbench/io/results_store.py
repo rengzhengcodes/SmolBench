@@ -37,10 +37,10 @@ def resolve_results_location() -> tuple[str, str]:
     """Resolve the S3 ``(bucket, base_prefix)`` pair.
 
     This is for tools that address the bucket directly. Reads and strips
-    ``SMOLBENCH_RESULTS_S3`` at call time (not import time, since notebooks run
-    ``load_dotenv`` after importing smolbench). Tools without a ``results_dir``
-    (provisioners, auditors) use this instead of ``resolve_store``, which takes
-    the local store when the variable is unset.
+    ``SMOLBENCH_RESULTS_S3`` at call time (not import time, since run_study.py
+    runs ``load_dotenv`` after importing smolbench). Tools without a
+    ``results_dir`` (provisioners, auditors) use this instead of
+    ``resolve_store``, which takes the local store when the variable is unset.
 
     Returns:
         ``(bucket, base_prefix)`` with ``base_prefix`` empty for a bucket-only
@@ -104,8 +104,8 @@ def format_run_ts(when: datetime) -> str:
 def experiment_name(results_dir: Path) -> str:
     """Derive an S3 experiment segment from a repository results directory.
 
-    Notebook result paths use the notebook name; the repository root maps to
-    ``""`` rather than ``"."``.
+    ``notebooks/<study>/results`` uses the study name; the repository root maps
+    to ``""`` rather than ``"."``.
 
     Args:
         results_dir: Results directory under ``repo_root()``.
@@ -608,8 +608,8 @@ def resolve_store(results_dir: Path) -> ResultsStore:
     The store is local only when ``SMOLBENCH_RESULTS_S3`` is unset or blank.
     Configured regions apply only to the project's bucket. Environment
     variables (``SMOLBENCH_RESULTS_S3``, ``SMOLBENCH_RESULTS_S3_REGION``,
-    ``AWS_REGION``) are read at call time, not import: notebooks run
-    ``load_dotenv`` after importing smolbench.
+    ``AWS_REGION``) are read at call time, not import: run_study.py
+    runs ``load_dotenv`` after importing smolbench.
 
     Args:
         results_dir: Need not exist; resolved non-strictly.

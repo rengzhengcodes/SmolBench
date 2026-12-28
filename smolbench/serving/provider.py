@@ -15,7 +15,7 @@ through hosting's own class, ``LaneFleet``; the fleet functions pass a caller's
 job payloads on. Code outside ``serving`` and ``hosting`` calls these.
 
 Dispatch happens at call time: the env var is read and the backend imported on
-each call, so a notebook only needs its env configured before the first call.
+each call, so a caller only needs its env configured before the first call.
 Importing this module imports neither backend nor the lifecycle, whose EC2_*
 settings freeze when it is imported. To mix providers per model in one process,
 import the backend module (``smolbench.serving.bedrock`` or

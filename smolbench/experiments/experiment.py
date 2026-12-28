@@ -33,7 +33,7 @@ class Experiment:
     Frozen configuration prevents mid-run changes.
 
     Attributes:
-        notebook_dir: Notebook directory containing the experiment's results.
+        notebook_dir: Folder under ``notebooks/`` that holds the results.
         archetype_tags: Mapping from model names to result-directory tags;
             copied at construction so it does not alias a caller mapping.
         make_quizzes: Factory creating quizzes for a seed and model.

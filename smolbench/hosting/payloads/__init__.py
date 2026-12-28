@@ -27,7 +27,7 @@ def _asset(name: str) -> str:
     return resources.files(__name__).joinpath(name).read_text(encoding="utf-8")
 
 
-# Control agent: the notebook's only way to drive the instance (no SSH, no SSM
+# Control agent: the client's only way to drive the instance (no SSH, no SSM
 # role). Bearer-authenticated HTTP on :9000; every authenticated request also
 # feeds the idle watchdog by touching last_active. /serve launches docker
 # asynchronously because a cold `docker run` may first pull the multi-GB vLLM

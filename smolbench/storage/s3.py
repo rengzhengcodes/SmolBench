@@ -38,7 +38,7 @@ def fresh_client(
 
     Avoids ``boto3.client(...)`` because the process-wide default session
     resolves ``~/.aws/credentials`` once and never re-reads it. Long-lived
-    callers (such as notebook kernels running multi-hour evals) outlive
+    callers (such as study drivers running multi-hour evals) outlive
     short-lived IdP sessions and would otherwise fail with
     ``RequestExpired``/``ExpiredToken`` until restarted. A fresh session per
     call (without reusing clients) picks up rotated credentials on the next

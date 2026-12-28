@@ -372,7 +372,7 @@ def server_config(
 # ---------------------------------------------------------------------------
 # Internal poll/timeout tuning: an implementation detail, NOT
 # env-configurable like the EC2_* knobs above. These bound how chattily this
-# module polls AWS and the instance; a notebook run should not tune them.
+# module polls AWS and the instance; a study run should not tune them.
 # ---------------------------------------------------------------------------
 # _wait_public_ip: budget and cadence for DescribeInstances reporting a
 # public IP after launch.
@@ -1421,7 +1421,7 @@ def provision_spot_instance(
 ) -> dict[str, Any]:
     """Provision (or reattach to) the experiment's EC2 spot instance.
 
-    Idempotent, so re-running the cell after a kernel restart is safe. Tries,
+    Idempotent, so calling it again from a new process is safe. Tries,
     in order, ``_adopt_existing`` (state-file box, else a live tagged one;
     re-authorizes the security group for the caller's current IP) and
     ``_launch_fresh`` (type-major capacity hunt), with the launch settings of

@@ -144,7 +144,7 @@ def test_a_skipped_serve_marks_the_box_once_for_each_fleet_launch(
     _serve()
     calls.clear()
     before = json.loads(state_file.read_text())
-    # A notebook has no launch id, and its serve writes nothing.
+    # A run outside the fleet has no launch id; its serve writes nothing.
     launches = ("", False), ("a", True), ("a", False), ("b", True), ("", False)
     for launch_id, marks in launches:
         monkeypatch.setenv(LAUNCH_ID_ENV, launch_id)

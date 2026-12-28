@@ -50,7 +50,7 @@ _CLIENT = ChatClient(
     env_prefix="EC2",
     connection=_connection,
     context_length=get_model_context_length,
-    # Injecting the spec-level prompt here keeps the notebook's user prompts
+    # Injecting the spec-level prompt here keeps the study's user prompts
     # byte-identical across archetypes.
     system_prompt=lambda model: EC2_DEPLOY_SPECS.get(model, {}).get(
         "system_prompt"
