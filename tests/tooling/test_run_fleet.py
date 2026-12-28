@@ -1112,6 +1112,10 @@ def test_shard_tag_defaults_outside_the_fleet_teardown_blast_radius() -> None:
         ({"pattern": {"periods": [0]}}, "pattern: "),
         ({"sep": ";"}, "sep: Extra inputs"),
         ({"pattern": _OTHER, "tag": "induction-scaling"}, "study's boxes"),
+        (
+            {"pattern": _OTHER, "tag": "induction-scaling-gemma-4-12b-s0of3"},
+            "study's boxes",
+        ),
     ],
 )
 def test_run_shards_refuses_a_bad_plan_before_any_launch(
@@ -2158,3 +2162,17 @@ def test_the_lane_shutdown_snippet_runs_and_names_the_lanes_state_file(
     runpy.run_path(str(script), run_name="__main__")
     state = ".ec2_state_scaling_glm-4.7.json"
     assert seen == [str(REPO_ROOT / state)] == [str(repo_root() / state)]
+
+
+def test_a_lane_job_without_its_experiment_tag_is_refused_before_a_launch():
+    """The sweep finds a lane's box by that tag on every tick."""
+    with pytest.raises(ValueError, match="no EC2_EXPERIMENT_TAG"):
+        provider.LaneJob(
+            key="m",
+            command=("true",),
+            env={},
+            label="m",
+            tier="a",
+            budget_hours=1,
+            state_file_env="EC2_STATE_FILE",
+        )

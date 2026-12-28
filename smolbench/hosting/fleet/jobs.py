@@ -46,12 +46,23 @@ class LaneJob(Job):
             that.
         state_file_env: Variable of `env` that holds the box's state file,
             relative to the repo root.
+
+    Raises:
+        ValueError: `env` lacks ``EC2_EXPERIMENT_TAG``, by which the fleet's
+            sweep finds the job's box.
     """
 
     label: str
     tier: str
     budget_hours: int
     state_file_env: str
+
+    def __post_init__(self) -> None:
+        # Refused here, before any launch: the sweep reads it every tick.
+        if not self.env.get("EC2_EXPERIMENT_TAG"):
+            raise ValueError(
+                f"lane {self.key!r}: env has no EC2_EXPERIMENT_TAG"
+            )
 
     @property
     def state_file(self) -> Path:

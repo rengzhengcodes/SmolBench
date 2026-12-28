@@ -91,7 +91,9 @@ class ShardPlan(RunModel):
             )
         # Adoption tells the two patterns apart, so both drivers would run, and
         # the first to finish would terminate the other's box.
-        if self.pattern.experiment and self.tag == FLEET.standalone_tag:
+        if self.pattern.experiment and f"{self.tag}-".startswith(
+            f"{FLEET.standalone_tag}-"
+        ):
             raise ValueError(
                 f"tag {self.tag!r} names the published study's boxes; leave it "
                 f"out to use {self.pattern.default_tag!r}"
