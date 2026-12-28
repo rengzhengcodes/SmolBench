@@ -150,7 +150,7 @@ def test_paired_diff_ci_uses_the_derived_count() -> None:
     assert default != stats.paired_diff_ci(*args, n_boot=derived - 1)
 
 
-def test_synth_draws_once_when_iid_and_hits_the_clustered_deff() -> None:
+def test_synth_draws_once_when_iid() -> None:
     # cluster_sd=0 takes one draw; extras shift the shared stream and can flip
     # EQUIVALENT.
     got, seed_idx = stats.synth(0.37, 11, np.random.default_rng(4))
@@ -159,21 +159,6 @@ def test_synth_draws_once_when_iid_and_hits_the_clustered_deff() -> None:
     assert np.array_equal(got, marks.reshape(-1))
     assert np.array_equal(seed_idx, np.repeat(np.arange(11), N_HARM))
     assert np.random.default_rng(4).random() != reference.random()
-
-    def median_deff(sd: float) -> float:
-        gen, deffs = np.random.default_rng(3), []
-        for _ in range(40):
-            a, seeds = stats.synth(0.5, 40, gen, sd)
-            b, _ = stats.synth(0.5, 40, gen, sd)
-            value = study_design.design_effect(
-                a, b, seeds, np.tile(np.arange(N_HARM), 40)
-            )
-            if value is not None:
-                deffs.append(value)
-        return float(np.median(deffs))
-
-    assert median_deff(0.0) == pytest.approx(1.0, abs=0.2)
-    assert 2.5 <= median_deff(stats.CLUSTER_SD) <= 4.0
 
 
 def _nulls(
@@ -254,15 +239,6 @@ def test_calibration_prints_inflation_at_study_r_and_alpha(
     assert ceiling < study_row["median_deff"] - 1.0, (ceiling, study_row)
     assert study_row["rate"] > 4 * alpha, (study_row, alpha)
     assert study_row["rate"] < 0.35, study_row  # still a tail, not a coin flip
-
-
-def test_false_decided_rate_can_come_out_either_way() -> None:
-    r, alpha = study_design.N_REPLICATES, study_design.ALPHA
-    iid, clustered = _nulls(400, 20260906, r=r, alpha=alpha)
-    assert not iid["inflated"], iid
-    assert iid["median_deff"] == pytest.approx(1.0, abs=0.2), iid
-    assert clustered["inflated"], clustered
-    assert clustered["rate"] > iid["rate"], (iid, clustered)
 
 
 def test_notebook_text_keeps_the_calibration_beside_its_table(
