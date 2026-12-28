@@ -16,6 +16,7 @@ from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from smolbench.experiments.replicates import ReplicateHarness
 from smolbench.io.results_store import experiment_name
 from smolbench.experiments.experiment import Experiment
+from smolbench.induction.pattern_options import PATTERN_ENV, PatternOptions
 from smolbench.induction.periodic import CONDITIONS, RenderedQuery
 from tests._paths import NOTEBOOKS
 
@@ -118,7 +119,7 @@ def test_completion_budget_exits_below_the_viability_floor(
         prompts={"intens": "word"}, token_counts={"intens": 200_000}, answer=1
     )
     monkeypatch.setattr(
-        run_study, "rendered_queries", lambda seed, model: [query]
+        run_study, "rendered_queries", lambda seed, model, pattern: [query]
     )
     assert run_study.MIN_VIABLE_BUDGET == 48_000
     with pytest.raises(SystemExit):
@@ -172,7 +173,7 @@ def fixture_driver(run_study, monkeypatch):
     driver = Mock(outstanding=())
     monkeypatch.setattr(run_study, "for_model", lambda model: StubTokenizer())
     monkeypatch.setattr(
-        run_study, "completion_budget", lambda model, seeds: 96_000
+        run_study, "completion_budget", lambda model, seeds, pattern: 96_000
     )
     monkeypatch.setattr(
         ReplicateHarness,
@@ -249,6 +250,67 @@ def test_the_driver_refuses_a_shard_outside_its_bounds(run_study, monkeypatch):
             run_study._parse_shard("INDUCTION_SHARD")
     monkeypatch.setenv("INDUCTION_SHARD", "2/3")
     assert run_study._parse_shard("INDUCTION_SHARD") == (2, 3)
+
+
+def test_another_pattern_reaches_the_prompts_under_a_name_of_its_own(
+    run_study, monkeypatch
+):
+    pattern = PatternOptions(
+        experiment="induction-other",
+        periods=[1, 2, 3, 5, 8, 9, 16, 45, 720],
+        expect_seq_len=720,
+        labels=list("abcdefghi"),
+        sep="; ",
+    )
+    monkeypatch.delenv("EC2_EXPERIMENT_TAG", raising=False)
+    env = {PATTERN_ENV: pattern.to_env()}
+    module, exc, _ = import_run_study("induction_run_study_pattern", env)
+    assert exc is None, exc
+    experiment = module.EXPERIMENT
+    assert experiment.results_dir == NOTEBOOKS / "induction-other" / "results"
+    assert experiment_name(experiment.results_dir) == "induction-other"
+    assert experiment.experiment_tag == "induction-other"
+    for driver in (module, run_study):
+        monkeypatch.setattr(driver, "for_model", lambda model: StubTokenizer())
+    quizzes = experiment.harness.make_quizzes(0, MODEL)
+    assert tuple(quizzes) == tuple(CONDITIONS)
+    prompt = quizzes["extens"][0].prompt
+    assert "Every 45 positions write h.\n" in prompt
+    assert "Position 720: a; b; c; d; e; f; g; h; i.\n" in prompt
+    assert "positions 1 through 720 include 'a'?" in prompt
+    answers = [720, 360, 240, 144, 90, 80, 45, 16, 1]
+    assert [q.answer for q in quizzes["intens"]] == answers
+    # The fleet and the ablations call the factory, which must not follow the
+    # environment of their process.
+    published = run_study.make_quizzes(0, MODEL)
+    assert module.make_quizzes(0, MODEL) == published != quizzes
+
+    monkeypatch.setenv("INDUCTION_MODELS", MODEL)
+    budget = Mock(return_value=96_000)
+    monkeypatch.setattr(module, "completion_budget", budget)
+    monkeypatch.setattr(
+        ReplicateHarness, "has_outstanding", lambda self, model: False
+    )
+    module.main([])
+    seeds = module.STUDY.all_seeds
+    assert budget.mock_calls == [call(MODEL, seeds, pattern=pattern)]
+
+
+def test_another_patterns_prompts_set_its_budget(run_study, monkeypatch):
+    monkeypatch.setattr(run_study, "for_model", lambda model: StubTokenizer())
+    longer = PatternOptions(experiment="induction-other", sep=" and also ")
+    published, other = (
+        run_study.completion_budget(MODEL, range(1), **given)
+        for given in ({}, {"pattern": longer})
+    )
+    assert other < published
+
+
+def test_the_driver_refuses_another_pattern_without_a_name():
+    env = {PATTERN_ENV: '{"sep": ";"}'}
+    module, exc, _ = import_run_study("induction_run_study_unnamed", env)
+    assert module is None and isinstance(exc, SystemExit)
+    assert "experiment must name" in str(exc)
 
 
 def test_a_bare_fleet_prefix_is_rejected_even_with_a_lane():

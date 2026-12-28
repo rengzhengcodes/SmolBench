@@ -11,8 +11,10 @@ Environment knobs (``keys.env`` or the fleet's per-lane export):
 - ``INDUCTION_SHARD``: ``index/count`` seed stride for one of several processes.
 - ``INDUCTION_STATE_FILE``: EC2 state-file override; defaults from the tag.
 - ``INDUCTION_FORCE_RERUN``: ``all`` or ``a-b`` seeds to re-collect.
-- ``EC2_EXPERIMENT_TAG``: fleet-exported base tag; defaults to the study's
-  ``standalone_tag``.
+- ``INDUCTION_PATTERN``: JSON of ``PatternOptions``, for other periods, labels
+  or separator; unset or empty is the published pattern.
+- ``EC2_EXPERIMENT_TAG``: fleet-exported base tag; defaults to the experiment
+  name of ``INDUCTION_PATTERN``, else to the study's ``standalone_tag``.
 
 The only command-line word is ``--teardown``, which terminates this experiment's
 EC2 instance and exits. It is for standalone use: under the fleet the supervisor
@@ -21,6 +23,7 @@ owns lifecycle.
 Replacing these knobs with a config file logged per replication is issue #62.
 """
 
+import functools
 import logging
 import os
 import string
@@ -34,7 +37,6 @@ from dotenv import load_dotenv
 from smolbench.common import Numeric
 from smolbench.experiments.experiment import (
     Experiment,
-    default_tag,
     validate_experiment_tag,
 )
 from smolbench.serving import provider
@@ -50,13 +52,13 @@ from smolbench.serving.tokenization import for_model
 from smolbench.induction.periodic import (
     CONDITIONS,
     Condition,
-    PeriodicConfig,
     Prompter,
     RenderedQuery,
     get_periodic_prompts,
     numeric_count_query_gen,
     quizzes_from_prompts,
 )
+from smolbench.induction.pattern_options import PUBLISHED, PatternOptions
 
 logging.basicConfig(level=logging.INFO)
 
@@ -129,6 +131,11 @@ def _parse_force_seeds(raw: str, full_range: range) -> Optional[frozenset[int]]:
 
 SHARD = _parse_shard("INDUCTION_SHARD")
 
+#: The pattern that ``EXPERIMENT`` asks about. The functions below take it as an
+#: argument that defaults to the published one, because the fleet and the
+#: ablations call them too and must not follow this process's environment.
+PATTERN: PatternOptions = PatternOptions.from_env()
+
 # Use the canonical roster to prevent duplicate-map drift.
 MODELS: dict[str, str] = {key: tag_for(key) for key in roster_keys()}
 
@@ -153,7 +160,7 @@ def base_experiment_tag() -> str:
     Raises:
         SystemExit: If the base tag is not itself a valid experiment tag.
     """
-    tag = default_tag()
+    tag = os.environ.get("EC2_EXPERIMENT_TAG") or PATTERN.default_tag
     try:
         validate_experiment_tag(tag)
     except ValueError as exc:
@@ -241,7 +248,11 @@ COT_ARGS: dict[str, dict] = {key: thinking_toggle(key) for key in roster_keys()}
 
 
 def rendered_queries(
-    seed: int, model: str, conditions: Optional[Mapping[str, Condition]] = None
+    seed: int,
+    model: str,
+    conditions: Optional[Mapping[str, Condition]] = None,
+    *,
+    pattern: PatternOptions = PUBLISHED,
 ) -> list[RenderedQuery]:
     """Render one replicate's queries across every arm of `conditions`.
 
@@ -253,13 +264,12 @@ def rendered_queries(
         conditions: Arms to render. ``None`` reads module-level ``CONDITIONS``
             (the four ``INFO_TYPES`` arms) at call time; pass
             ``{**CONDITIONS, **ABLATION_CONDITIONS}`` to add the ablation arm.
+        pattern: Periods, labels and separator to ask about.
     """
     # Resolved here, not as a default argument, so a patched ``CONDITIONS`` is
     # honoured.
     conditions = CONDITIONS if conditions is None else conditions
-    # ``labels`` must equal ``n`` when given as a count (one label per
-    # harmonic).
-    cfg = PeriodicConfig(n=N_HARMONICS, labels=N_HARMONICS, seed=seed)
+    cfg = pattern.config(N_HARMONICS, seed)
     prompter = Prompter(
         template,
         numeric_count_query_gen,
@@ -273,17 +283,23 @@ def rendered_queries(
 
 
 def make_quizzes(
-    seed: int, model: str, conditions: Optional[Mapping[str, Condition]] = None
+    seed: int,
+    model: str,
+    conditions: Optional[Mapping[str, Condition]] = None,
+    *,
+    pattern: PatternOptions = PUBLISHED,
 ) -> dict[str, tuple]:
     """Generate one replicate's quizzes, keyed by arm in `conditions` order.
 
-    `conditions` is as in `rendered_queries`; the same mapping goes to rendering
-    and to quiz assembly.
+    `conditions` and `pattern` are as in `rendered_queries`; the same mapping
+    goes to rendering and to quiz assembly.
     """
     # Resolved here for the reason given in ``rendered_queries``.
     conditions = CONDITIONS if conditions is None else conditions
     return quizzes_from_prompts(
-        rendered_queries(seed, model, conditions), Numeric, conditions
+        rendered_queries(seed, model, conditions, pattern=pattern),
+        Numeric,
+        conditions,
     )
 
 
@@ -297,11 +313,13 @@ def probe_seeds(seeds: range) -> list[int]:
     return sorted({seeds[i * last // steps] for i in range(PROBE_SEEDS)})
 
 
-def completion_budget(model: str, seeds: range) -> int:
+def completion_budget(
+    model: str, seeds: range, *, pattern: PatternOptions = PUBLISHED
+) -> int:
     """Derive the largest completion budget that fits `model`'s context.
 
-    Prompt lengths are probed at some of `seeds`; ``TEMPLATE_RESERVE`` covers
-    label variation between the probes.
+    The prompt lengths of `pattern` are probed at some of `seeds`;
+    ``TEMPLATE_RESERVE`` covers label variation between the probes.
 
     Raises:
         SystemExit: If the budget falls below ``MIN_VIABLE_BUDGET``, which would
@@ -311,7 +329,7 @@ def completion_budget(model: str, seeds: range) -> int:
     for seed in probe_seeds(seeds):
         # ``CONDITIONS`` only: the ablation arm has ``extens``'s token count, so
         # it can never be the worst prompt.
-        for query in rendered_queries(seed, model):
+        for query in rendered_queries(seed, model, pattern=pattern):
             worst = max(worst, *query.token_counts.values())
     budget = CONTEXT_LIMIT - worst - TEMPLATE_RESERVE
     if budget < MIN_VIABLE_BUDGET:
@@ -339,11 +357,12 @@ def request_timeout_seconds(budget: int) -> int:
     return max(REQUEST_TIMEOUT_FLOOR_SECONDS, ceil(budget / MIN_DECODE_TOK_S))
 
 
-# Separates this study's result-store keys from sibling studies.
+# ``notebook_dir`` separates the result-store keys from those of sibling studies
+# and, for another pattern, from the published ones.
 EXPERIMENT = Experiment(
-    notebook_dir="induction",
+    notebook_dir=PATTERN.results_name,
     archetype_tags=MODELS,
-    make_quizzes=make_quizzes,
+    make_quizzes=functools.partial(make_quizzes, pattern=PATTERN),
     info_types=INFO_TYPES,
     n_replicates=N_REPLICATES,
     base_seed=BASE_SEED,
@@ -421,7 +440,9 @@ def main(argv: Optional[list[str]] = None) -> None:
         logging.info(
             "warming tokenizer for %s: %s", model, for_model(model).name
         )
-        budgets[model] = completion_budget(model, STUDY.all_seeds)
+        budgets[model] = completion_budget(
+            model, STUDY.all_seeds, pattern=PATTERN
+        )
 
     # Avoid provisioning an idle billing instance.
     outstanding = [m for m in models if EXPERIMENT.harness.has_outstanding(m)]
