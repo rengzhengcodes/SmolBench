@@ -12,6 +12,7 @@ from conftest import StubTokenizer, import_run_study
 
 from smolbench.common import study_config
 from smolbench.serving.provider import get_model_context_length
+from smolbench.serving.vllm import EC2_DEPLOY_SPECS
 from smolbench.experiments.replicates import ReplicateHarness
 from smolbench.io.results_store import experiment_name
 from smolbench.experiments.experiment import Experiment
@@ -150,6 +151,14 @@ def test_selected_models(run_study, monkeypatch):
     monkeypatch.setenv("INDUCTION_MODELS", "gemma-4-e2b,not-a-model")
     with pytest.raises(SystemExit):
         run_study.selected_models()
+
+
+def test_a_roster_with_mixed_context_lengths_is_refused(monkeypatch):
+    shorter = EC2_DEPLOY_SPECS[MODEL] | {"max_model_len": 65_536}
+    monkeypatch.setitem(EC2_DEPLOY_SPECS, MODEL, shorter)
+    module, exc, _ = import_run_study("induction_run_study_mixed")
+    assert module is None and isinstance(exc, ValueError), exc
+    assert "too many values to unpack" in str(exc)
 
 
 STAGES = ("provision", "run", "summarize", "teardown")
