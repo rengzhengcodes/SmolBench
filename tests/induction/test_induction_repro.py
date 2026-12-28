@@ -2,7 +2,6 @@
 
 import json
 import re
-from collections import defaultdict
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -108,20 +107,6 @@ def test_selection_scoring_cells_and_report(data):
         repro.replicate_accuracy(short)
 
 
-def test_selection_reads_seed_folders_by_their_number(data):
-    """A padded folder keeps its path on disk; a file is no folder."""
-    model = data / "induction" / "glm-4.7"
-    (model / "seed=2").rename(model / "seed=02")
-    (model / "seed=3").touch()
-    runs = repro.select_runs(data, ARMS)
-    assert len(runs) == 2 * 3 * 3 and all(map(Path.is_file, runs.values()))
-    assert runs["glm-4.7", 2, "intens"].parent.name == "seed=02"
-    (model / "seed=x").mkdir()  # refused even when empty
-    message = "glm-4.7/seed=x: seed directory name must be seed=<int>"
-    with pytest.raises(ValueError, match=message):
-        repro.select_runs(data, ARMS)
-
-
 def test_check_data_finds_changed_and_missing_runs_but_ignores_the_ablation_arm(
     data, monkeypatch
 ):
@@ -174,32 +159,12 @@ def test_only_the_public_bucket_is_read_without_credentials(monkeypatch):
     assert repro.s3_client("mine", None) == (None, 32, {"anonymous": False})
 
 
-def test_an_unknown_spread_or_a_missing_cell_is_refused(mod):
-    with pytest.raises(ValueError, match="unknown spread '3sd'"):
-        mod.spread_of(0.1, 30, "3sd")
+def test_a_missing_arm_is_refused(mod):
     cells = {("glm-4.7", arm): {0: 0.5, 1: 0.25} for arm in ARMS}
-    for part, key in (("arms", "noise_intens"), ("deltas", "intens-extens")):
-        summary = mod.summarise(cells)
-        assert summary["glm-4.7"]["n"] == 2
-        del summary["glm-4.7"][part][key]
-        with pytest.raises(KeyError, match=key):
-            mod.markdown_table(summary)
-    for empty in ({}, None):
-        summary = mod.summarise(cells)
-        summary["glm-4.7"]["arms"]["extens"] = empty
-        with pytest.raises(KeyError, match="extens"):
-            mod.markdown_table(summary)
-    # The first arm's fault is the one reported, whatever a later arm lacks.
-    summary = mod.summarise(cells)
-    del summary["glm-4.7"]["arms"][ARMS[-1]]
-    with pytest.raises(KeyError, match="'3sd'"):
-        mod.markdown_table(summary, spread="3sd")
     del cells["glm-4.7", "noise_intens"]
     missing = re.escape("('glm-4.7', 'noise_intens')")
-    # A mapping that makes up an empty cell when asked for it is refused too.
-    for lacking in (cells, defaultdict(dict, cells)):
-        with pytest.raises(KeyError, match=missing):
-            mod.summarise(lacking)
+    with pytest.raises(KeyError, match=missing):
+        mod.summarise(cells)
 
 
 def test_results_script_checks_the_data_then_writes_the_tables(

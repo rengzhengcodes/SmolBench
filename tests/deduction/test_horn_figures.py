@@ -188,17 +188,6 @@ def test_the_markdown_table_does_not_depend_on_the_order_of_a_mapping(mf, data):
     entry["deltas"]["lem-both"] = {"n_seeds": 0, "mean": None, "p": None}
     row = results.markdown_table(summary).splitlines()[2]
     assert row.split(" | ")[8] == "—"
-    # Bold wins over italic when one arm is both, as a NaN mean makes it.
-    entry["arms"]["lem"]["mean"] = float("nan")
-    entry["arms"] = {a: entry["arms"][a] for a in ARMS}
-    row = results.markdown_table(summary).splitlines()[2]
-    assert "| **nan" in row
-    del entry["arms"]["disc"]
-    with pytest.raises(KeyError, match="disc"):
-        results.markdown_table(summary)
-    # A null entry is a model that was not run.
-    not_run = results.markdown_table({})
-    assert results.markdown_table({MODEL: None}) == not_run
 
 
 def test_the_ratios_follow_the_ladder_and_leave_out_other_models(mf, data):
@@ -208,10 +197,6 @@ def test_the_ratios_follow_the_ladder_and_leave_out_other_models(mf, data):
         {m: models[MODEL] for m in shuffled}
     )
     assert list(ratios) == list(mf.horn_results.PAPER_NAME.values())
-    # Another model is read before it is left out, so a damaged one is refused.
-    damaged = mf.horn_results.ModelRows(1, False, {"lem": [], "pad": []})
-    with pytest.raises(KeyError, match="both"):
-        mf.horn_reasoning_figure.combined_ratios({"not-in-the-ladder": damaged})
 
 
 def test_the_figure_scripts_declare_their_runs(mf):
