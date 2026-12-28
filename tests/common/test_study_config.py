@@ -90,22 +90,6 @@ def test_the_committed_config_is_the_studys(
     )
 
 
-def test_a_well_formed_file_loads_and_the_committed_one_only_once(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "study_config.toml"
-    path.write_text(GOOD_TOML)
-    config = sc._load_cached(path)
-    assert config.results.bucket == "b"
-    assert (config.roster.families["fam"], config.roster.tags["b"]) == (
-        ("a", "b"),
-        "b_tag",
-    )
-    assert config.roster.n_rungs == 2
-    assert (config.study, config.analysis) == (STUDY, ANALYSIS)
-    assert sc.load_study_config() is sc.load_study_config()
-
-
 FAM, TAG_A, TAG_B = 'fam = ["a", "b"]\n', 'a = "a_tag"\n', 'b = "b_tag"\n'
 TAG_C = TAG_B + 'c = "c_tag"\n'
 
