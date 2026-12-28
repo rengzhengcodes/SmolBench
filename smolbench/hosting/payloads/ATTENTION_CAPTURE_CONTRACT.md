@@ -77,6 +77,10 @@ tolerance, the wrapped classes, the step bound (or `unset`) and the fill mode.
 
 ## Agent endpoint `/attn`
 
+The agent listens on port 9000 (HTTP). Every request to it, `/serve` and `/status`
+included, needs the header `Authorization: Bearer <control token>`, with the token that
+the box got at launch (`control_token` in the client's state). Any other request gets 401.
+
 `POST /attn {"served_model_name": str, "tp": int, "jobs": [job, ...]}`; a job is
 
 ```json
@@ -87,7 +91,10 @@ tolerance, the wrapped classes, the step bound (or `unset`) and the fill mode.
 ```
 
 The reply is 202 (a background thread runs the jobs in the order sent), 400 for a
-malformed body, or 409 while a batch runs. `/status["attn"]` is
+malformed body, or 409 while a batch runs. Only these faults give 400: the body is not a
+JSON object, `served_model_name`, `tp` or `jobs` is missing, `int(tp)` fails, `jobs` is
+not a list, or a job has no `job_id`. Every other fault of a job is found after the 202,
+when its turn comes, and is reported in `results`. `/status["attn"]` is
 
 ```json
 {"running": true, "total": 16, "done": 3, "current": "q3", "error": null,
@@ -102,7 +109,9 @@ the longest sequences of a run first, so an out-of-memory prefill fails early.
 For each job the agent:
 
 1. removes old done files of that job id;
-2. refuses the job before any request unless `mode` is `"mass"` or `"summary"`,
+2. refuses the job before any request if one of the fields shown above is missing (a
+   missing `classes` gives the `error` `"'classes'"`), or unless `mode` is `"mass"` or
+   `"summary"`,
    `classes` has one value in `0..4` per token, `query_start` and every gate position
    are in `0 .. n_tokens - 1`, and there is at least one gate position. The plugin
    cannot report a job file that it cannot read, and captures some bad jobs wrongly;
